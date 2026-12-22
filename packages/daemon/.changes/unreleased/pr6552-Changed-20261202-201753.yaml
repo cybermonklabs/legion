@@ -1,5 +1,5 @@
 kind: Changed
-body: 'The worker image''s test Postgres (`legion-testpg`) allows 1063 connections, up from 1047, because a Dispatch server now opens up to 130 connections (one more for the backlink count''s daily sweep lease and one more for the listener that relays an issue''s moved backlink count to its open pages) and a Dispatch test suite runs up to eight servers against one Postgres.'
+body: 'The worker image''s test Postgres (`legion-testpg`) allows 1063 connections, up from 1047, because a Dispatch server now opens up to 129 connections (one more for the backlink count''s daily sweep lease and one more for the listener that relays an issue''s moved backlink count to its open pages) and a Dispatch test suite runs up to eight servers against one Postgres.'
 time: 2026-12-02T20:17:53Z
 custom:
     Issue: INFRA-7290

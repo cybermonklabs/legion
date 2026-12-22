@@ -1382,6 +1382,7 @@ export const QUESTION_MAP_RULES: Record<
   "message.delivery": "none",
   "message.edited": "none",
   "message.withdrawn": "none",
+  "plan.recorded": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
   "project.controller_changed": "none",
@@ -1395,6 +1396,7 @@ export const QUESTION_MAP_RULES: Record<
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
   "settings.spec_source.updated": "none",
+  "step.recorded": "none",
   "subscription.remove_requested": "none",
   "subscription.removed": "none",
   "suggestion.accepted": "none",
@@ -1778,6 +1780,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "references.published") {
     // This positions cursor readers; it changes no page's content.
+    return [];
+  }
+  if (event.type === "step.recorded" || event.type === "plan.recorded") {
+    // A record of a run is a row of the event log no issue owns, published on its own family
+    // (`notifications.dispatch.record.<PROJECT>.<KEY>.<type>`): the events view carries it to
+    // every page with no issue key and no document, and no read of this page shows it. The Steps
+    // tab and the Legion block read the runs again on their own (`StepsTab`'s catch-up,
+    // `LegionBlock`'s `runs_revision`). Read as a document's event below, it would throw for its
+    // missing artifact id, and the page would offer a reload on every write of a step.
     return [];
   }
   if (event.type === "priority.updated") {
@@ -2506,19 +2517,41 @@ export function correctedPostAddresses(
  * `dispatch://` and its owner, which could name anything and so is refreshed for rather than
  * missed. An event on neither an issue nor a project document refreshes every names read.
  */
-function namesReadsNaming(event: DispatchEvent): RefreshTarget {
+function namesReadsNaming(event: DispatchEvent): RefreshTarget[] {
   const touched = eventAddresses(event);
   if (touched === undefined) {
-    return { queryKey: ["reference-targets"] };
+    return [{ queryKey: ["reference-targets"] }, prioritiesCiting(() => true)];
   }
   const post = correctedPostAddresses(event);
+  const names = (address: unknown) =>
+    typeof address === "string" &&
+    (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true);
+  return [
+    {
+      queryKey: ["reference-targets"],
+      when: (_data, query) => rowsOf<unknown>(query.queryKey[1]).some(names),
+    },
+    prioritiesCiting(names),
+  ];
+}
+
+/**
+ * Every priorities read (`["priorities"]`) whose descriptions cite an address `names` holds, as
+ * the read answers each reference a description cites (`description_references`, the batched
+ * reference read's answer). The priority page and the priorities table draw each of those titles
+ * from that answer, and the description's editor reads none of them again (`referenceSeed`), so a
+ * change of the words under a cited address reads the priorities again, or the title keeps the
+ * words it had when the page loaded. A read whose descriptions cite nothing the event changes is
+ * not read again.
+ */
+function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
   return {
-    queryKey: ["reference-targets"],
-    when: (_data, query) =>
-      rowsOf<unknown>(query.queryKey[1]).some(
-        (address) =>
-          typeof address === "string" &&
-          (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true)
+    queryKey: ["priorities"],
+    when: (data) =>
+      rowsOf<unknown>(field(data, "priorities")).some((row) =>
+        rowsOf<unknown>(field(row, "description_references")).some((member) =>
+          names(field(member, "ref"))
+        )
       ),
   };
 }
@@ -2613,14 +2646,14 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "message.edited":
     case "message.deleted":
     case "issue.closed":
-      return [namesReadsNaming(event)];
+      return namesReadsNaming(event);
     case "issue.updated": {
       const changes = issueChanges(event);
       return changes === undefined ||
         changes.has("title") ||
         changes.has("status") ||
         changes.has("closed_at")
-        ? [namesReadsNaming(event)]
+        ? namesReadsNaming(event)
         : [];
     }
     default:

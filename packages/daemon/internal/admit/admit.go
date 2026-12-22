@@ -3683,10 +3683,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						continue
 					}
 					// The operator opened a tree under this root's key: this root waits until
-					// that tree's cleanup confirms, and the candidates behind it go on.
+					// the operator's close of that tree confirms its cleanup, and the candidates
+					// behind it go on. Its own word says so (record.PassedOperatorTree), apart from
+					// the reserved cleanup above: the operator's close is its next move.
 					if errors.Is(err, treelifecycle.ErrAuthorityHeld) {
 						a.log.Warn("admission waits for its tree's other authority", "issue", issue.Key, "tree", issue.Tree, "error", err)
-						moves.pass(candidate, place, record.PassedTreeCleanup)
+						moves.pass(candidate, place, record.PassedOperatorTree)
 						continue
 					}
 					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
@@ -4097,7 +4099,8 @@ func (a *Admission) ReleaseCatchUp(key string) {
 }
 
 // TreeCleanupConfirmed is intake.CleanupWaiter's: it owes the pass that admits a root waiting for
-// its tree's cleanup (record.PassedTreeCleanup), as ReleaseCatchUp owes the pass that decides a
+// its tree's cleanup (record.PassedTreeCleanup) or for the operator's close of a tree the operator
+// opened under its key (record.PassedOperatorTree), as ReleaseCatchUp owes the pass that decides a
 // released root. The cleanup confirms outside any fact (store.CleanupReservedTree, at the outbox's
 // tree close or the operator's), so no fact's pass rule owes a pass for it, and without this owe
 // the root would wait for whatever pass came next, a controller tick or an entry sweep up to a

@@ -54,7 +54,7 @@ import { withIssuePage } from "./issue-page-option";
 import { isLiveSocket } from "./live-socket-watch";
 import { resetSession, sql } from "./psql";
 import type { ProxiedSocket } from "./round-robin-proxy";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 
 const execFileAsync = promisify(execFile);
 
@@ -69,9 +69,6 @@ const FIRST_FRAME_DRAW_LIMIT_MS = 1_000;
 // attempt the servers' block index reconciliation indexed first times nothing
 // (`writeEventlessCitation`).
 const EVENTLESS_ATTEMPTS = 3;
-// How long the page must have had no `/api/` request in flight before its first load is counted
-// finished.
-const FIRST_LOAD_QUIET_MS = 500;
 
 interface SentinelWindow extends Window {
   __dispatchNoReloadToken?: string;
@@ -1776,18 +1773,15 @@ for (const issue of LAG_ISSUES) {
       // Both watches start before the page opens, so the load's first read and its socket's first
       // frame are in them. No write is made.
       const firstFrame = await watchFirstCountFrame(page, issue);
-      const requests = watchApiRequests(page);
+      const requests = await watchLoad(page);
       const { control, sentinel } = await openIssuePinnedToB(page, issue, pageKind);
-      await expect
-        .poll(async () => (await firstFrame()) !== undefined, {
-          message: `the page's live socket received no first backlink_count frame of ${issue}`,
-          timeout: 15_000,
-        })
-        .toBe(true);
-      await expectLoadSettled(
-        requests,
-        FIRST_LOAD_QUIET_MS,
-        `the page never went quiet after the first frame of ${issue}`
+      await expectNothingLater(page, requests, () =>
+        expect
+          .poll(async () => (await firstFrame()) !== undefined, {
+            message: `the page's live socket received no first backlink_count frame of ${issue}`,
+            timeout: 15_000,
+          })
+          .toBe(true)
       );
 
       const frame = (await firstFrame()) as FirstCountFrame;

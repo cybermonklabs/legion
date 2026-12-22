@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
+import { processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 const makeDirectory = temporaryDirectories("multiprocess-run-");
@@ -40,7 +48,7 @@ test.each([
 });
 
 test.each([0, 1, 2])(
-  "dashboard shards run in separate concurrent stacks and shard $fail controls the exit",
+  "dashboard shards run in separate concurrent stacks and report failure of shard %i",
   (fail) => {
     const root = makeDirectory();
     const dispatch = join(root, "packages/dispatch");
@@ -68,7 +76,7 @@ for ((n=0; n<200; n++)); do
   sleep 0.05
 done
 [[ -e "$RECORD/ready-1" && -e "$RECORD/ready-2" ]] || exit 71
-[[ "$FAIL_SHARD" != "$shard" ]] || exit 72
+[[ "$FAIL_SHARD" != "$shard" ]] || exit "$((72 + shard))"
 `,
       { mode: 0o755 }
     );
@@ -85,6 +93,9 @@ done
       },
     });
     expect(result.exitCode).toBe(fail === 0 ? 0 : 1);
+    expect(result.stderr.toString()).toBe(
+      fail === 0 ? "" : `dashboard shard ${fail}/2 failed (status ${fail === 1 ? 73 : 74})\n`
+    );
     expect(readFileSync(join(root, "args-1"), "utf8")).toContain("--shard=1/2");
     expect(readFileSync(join(root, "args-2"), "utf8")).toContain("--shard=2/2");
     const first = readFileSync(join(root, "stall-1"), "utf8").trim();
@@ -99,3 +110,84 @@ done
     expect(first).not.toBe(second);
   }
 );
+
+test.each([
+  { when: "before registration", registered: "0" },
+  { when: "between launches", registered: "1" },
+  { when: "after registration", registered: "2" },
+])("terminating the launcher $when leaves no dashboard runner alive", ({ when, registered }) => {
+  const root = makeDirectory();
+  const bin = join(root, "bin");
+  const stall = join(root, "stall");
+  mkdirSync(bin);
+  mkdirSync(stall);
+  writeFileSync(
+    join(bin, "bun"),
+    `#!/bin/bash
+case " $* " in
+  *" --shard=1/2 "*) shard=1 ;;
+  *" --shard=2/2 "*) shard=2 ;;
+  *) exit 0 ;;
+esac
+exec >/dev/null 2>&1
+printf '%s\\n' "$$" > "$RECORD/pid-$shard"
+exec sleep 15
+`,
+    { mode: 0o755 }
+  );
+  const inject = join(root, "inject.sh");
+  writeFileSync(
+    inject,
+    `plant_term() {
+  [[ $BASHPID == "$$" ]] || return 0
+  case "$WHEN:$BASH_COMMAND" in
+    "before registration:pids"+=*) ;;
+    "between launches:shard_env=()") [[ $shard == 2 ]] || return 0 ;;
+    "between launches:pids"+=*)
+      if [[ $shard == 2 ]]; then printf '%s\\n' "$!" > "$RECORD/unwanted-launch"; fi
+      return 0 ;;
+    "after registration:wait "*) ;;
+    *) return 0 ;;
+  esac
+  if [[ $WHEN != "between launches" ]]; then trap - DEBUG; fi
+  for ((n=0; n<200; n++)); do
+    if [[ -s "$RECORD/pid-1" && ( $WHEN != "after registration" || -s "$RECORD/pid-2" ) ]]; then
+      printf '%s\\n' "\${#pids[@]}" > "$RECORD/registered"
+      kill -TERM "$$"
+      return
+    fi
+    sleep 0.02
+  done
+  exit 84
+}
+set -T
+trap plant_term DEBUG
+`
+  );
+
+  const result = Bun.spawnSync(["bash", join(import.meta.dir, "../multiprocess-run.sh")], {
+    cwd: root,
+    timeout: 6000,
+    env: {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      RUNNER_TEMP: root,
+      DISPATCH_E2E_PG_STALL_DIR: stall,
+      RECORD: root,
+      WHEN: when,
+      BASH_ENV: inject,
+    },
+  });
+  const survivors = [1, 2].flatMap((shard) => {
+    const record = join(root, `pid-${shard}`);
+    if (!existsSync(record)) return [];
+    const pid = Number(readFileSync(record, "utf8"));
+    if (!processRunning(pid)) return [];
+    process.kill(pid, "SIGKILL"); // Clean up only after observing the leak.
+    return [{ shard, pid }];
+  });
+  expect(readFileSync(join(root, "registered"), "utf8").trim()).toBe(registered);
+  expect(existsSync(join(root, "unwanted-launch"))).toBe(false);
+  expect(survivors).toEqual([]);
+  expect(result.exitCode ?? (result.signalCode === "SIGTERM" ? 143 : null)).toBe(143);
+  expect(readdirSync(stall)).toEqual([]);
+});

@@ -15,13 +15,15 @@ Needs:
 
 - `go`
 
-- `docker`
+- `docker` (only if `LEGION_E2E_PG_DSN` is unset)
 
 - `jq`
 
 - `curl`
 
 - `python3`
+
+- `psql` and libpq, the PostgreSQL client library
 
 - `tmux`
 
@@ -51,8 +53,12 @@ Each item below names an input and its default, then what it means.
   the Postgres to run against.
   Unset, the script starts its own PostgreSQL 18 container (`legion-e2e-pg-<pid>`) on an ephemeral loopback port and removes it on the way out — the devbox path.
   Set, it starts no container: that is how CI hands it the job's service.
-  Either way the run reads the DSN's host, port, user, password and database once, with Python's `urllib.parse`, and writes the DSNs of its first two steps from them;
-  the server must check passwords, as CI's service and the container do, because the first step's wrong password must be refused.
+  The script uses the supplied database only to connect with `psql` and create or drop a separate database.
+  Every daemon in that run uses the separate database, including its restart and the daemon behind the proxy.
+  The URL must name one loopback host (`127.0.0.1`, `localhost` or `::1`) and include a user and password.
+  The role must be able to create a database and drop it with `FORCE`; the server must enforce password authentication.
+  The [libpq reader](./lib/loopback-dsn.md#libloopback-dsnpy) resolves the URL parameters before the script creates a database.
+  If the URL omits the port, the proxy and daemons use `PGPORT` or, if unset, 5432.
 
 Everything the run takes is its own, so two runs on one box
 — a CI job and a devbox session, or two sessions — neither collide nor report each other as a leftover:
@@ -72,6 +78,8 @@ Everything the run takes is its own, so two runs on one box
   the proxied daemon and the second daemon of the project each have a port and a keeper of their own, and the proxy a port the kernel chose;
   and on the devbox path the container `legion-e2e-pg-<pid>`.
 
+- a database named `legion_e2e_stage1_<pid>_<six hex digits>` on the Postgres server
+
 After each of the main daemon's two healthy starts, the first and the restart, the run checks that the socket the daemon serves on is held by the daemon's and the keeper's processes alone (`held_only_by`:
 the socket's inode from the `LISTEN` row of `127.0.0.1:PORT` in `/proc/net/tcp`, its holders from `/proc/*/fd`):
 a copy that leaked into the daemon's tmux server, a pane or a `legion` CLI call would keep the port listening after the daemon stops.
@@ -87,9 +95,9 @@ It then runs `legion project set-p0-bound --bound 0 --reason …` and requires e
 Stage 1's daemon has no `dispatch_url`, so it runs no workflow and refuses every valid live change `P0_BOUND_UNAVAILABLE`, and an invalid bound `INVALID_P0_BOUND` first;
 this step proves the configured bound and the floor of 1 on the real binary, so it reads neither the counts the `P0:` line gives before the bound nor the words of the refusal.
 
-After any exit — pass, failure, or an interrupt
-— the `EXIT` trap removes the container and signals the daemons, the proxy and the keepers;
-`docker ps -a --filter name=legion-e2e-pg` comes back empty and nothing is left holding the run's ports.
+The script stops its daemons and proxy before it drops its database.
+A successful run leaves no database behind; if the drop fails, the proof fails.
+On any other exit, cleanup stops the run's processes, attempts the drop if the run created the database, and removes its container if it started one.
 A failed run prints each log of `<work>/logs` that holds anything: the three daemons' (`daemon.log`, `retry_daemon.log`, `second_daemon.log`), the proxy's and the keepers'.
 
 ## How it fails
@@ -112,3 +120,5 @@ Two notes on what the script had to learn about its own surface:
 
 In every merge group and train, a test leg of `.github/workflows/ci.yaml` runs `//packages/daemon:go_vet_e2e`, which runs `go vet -tags e2e ./...` (which also compiles the e2e-tagged Stage 4a harness) in `packages/daemon`, and its `test-x86_64` job runs this script as `//scripts:stage1_skeleton_test`, with `LEGION_E2E_PG_DSN` pointing at the job's Postgres service, so the script runs no docker of its own there.
 That job installs `tmux` (`.github/actions/install-tmux`), without which the daemon refuses to start, and the pinned `jj` (`.github/actions/install-jj`), which the daemon resolves at boot and refuses to start without.
+The test runner provides `psql` and libpq.
+The hosted proof in `.github/workflows/e2e.yaml` also uses the runner's PostgreSQL client and connects to that workflow's PostgreSQL service.

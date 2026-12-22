@@ -68,7 +68,7 @@ func (s *seeder) indexDocument(ctx context.Context, tx pgx.Tx, a writtenArtifact
 		return fmt.Errorf("read its newest Markdown version: %w", err)
 	}
 	located := text.ExtractAt(markdown, text.Origins{})
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, a.id, number, at, markdown, nil, located, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, s.form, a.id, number, at, markdown, nil, located, nil, text.Origins{}, refs.TypedFacts{})
 	switch {
 	case err != nil:
 		return err

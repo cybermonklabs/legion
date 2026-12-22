@@ -116,7 +116,7 @@ import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { verificationCard } from "./issue-page-v";
 import { expect, type Locator, type Page, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 
 /** Today's ten tabs, by the names and in the order `features/issue/issue-tab-list.ts` gives them
  *  after Dashboard; Artifacts carries its count where the issue holds one. */
@@ -171,17 +171,18 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
       chunks.push(path);
     }
   });
-  const reads = watchApiRequests(page);
+  const reads = await watchLoad(page);
 
   // The bare address still opens Spec, with Dashboard first and today's ten tabs after it.
   await page.goto(`/issues/${key}`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
   await expect(tabs).toHaveText(["Dashboard", ...TODAYS_TABS]);
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
-    "aria-selected",
-    "true"
+  await expectNothingLater(page, reads, () =>
+    expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
   );
-  await expectLoadSettled(reads);
   expect(chunks, "today's page fetched Dashboard's chunk before the tab opened").toEqual([]);
 
   // Opening the tab fetches its chunk and writes its address.
@@ -375,7 +376,7 @@ test("pressing a counted phase opens its newest handoff in Conversation", async 
   const key = await seedPhaseIssue(SEEDED_LEGION);
   const rounds = await writeRounds(key);
   await untilCountStored(key);
-  const reads = watchApiRequests(page);
+  const reads = await watchLoad(page);
   const panel = await openDashboard(page, key);
   const track = await trackBeforePress(panel, reads, key, rounds);
 
@@ -803,20 +804,23 @@ test("the agents at work are the roles that hold a claim, in the role words", as
 });
 
 // SLOW(>=2s): the whole Dashboard seed, two loads of today's page and a press of the tab, each
-// read until nothing has been in flight for 1.5 s.
+// read once the page has nothing left to do.
 test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   const seed = await seedDashboard(thisMain());
-  const reads = watchApiRequests(page);
+  const reads = await watchLoad(page);
   await page.goto(`/issues/${seed.key}`);
-  await expectLoadSettled(reads);
+  const tab = page.getByRole("tab", { exact: true, name: "Dashboard" });
+  await expectNothingLater(page, reads, () =>
+    expect(tab, "today's page draws no Dashboard tab").toBeVisible()
+  );
   // Today's page with no Dashboard, over the same time: what it sends is the shell's own.
   const control = await context.newPage();
-  const shell = watchApiRequests(control);
+  const shell = await watchLoad(control);
   await control.goto(`/issues/${seed.key}`);
-  await expectLoadSettled(shell);
+  await expectNothingLater(control, shell, () =>
+    expect(control.getByRole("tab", { exact: true, name: "Dashboard" })).toBeVisible()
+  );
 
-  const tab = page.getByRole("tab", { exact: true, name: "Dashboard" });
-  await expect(tab, "today's page draws no Dashboard tab").toBeVisible();
   // The shell's own polls repeat on their own clock, on either page (`shellPollsOf`).
   const shellPolls = shellPollsOf(shell);
   reads.reset();
@@ -824,8 +828,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await tab.click();
   const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
   await expect(waiting, "Dashboard draws no list of what waits").toBeVisible();
-  await expect(itemsOf(waiting)).toHaveCount(5);
-  await expectLoadSettled(reads);
+  await expectNothingLater(page, reads, () => expect(itemsOf(waiting)).toHaveCount(5));
   const shellRoutes = shellRoutesOf(shell);
   const dashboards = beyondShell(reads.requests, shellRoutes, shellPolls);
   expect(
@@ -850,7 +853,13 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await itemOf(waiting, { id: seed.threads.comment, kind: "thread" })
     .getByRole("textbox", { name: "Reply" })
     .focus();
-  await expectLoadSettled(reads);
+  await expectNothingLater(page, reads, () =>
+    expect(
+      itemOf(waiting, { id: seed.threads.comment, kind: "thread" }).getByRole("textbox", {
+        name: "Reply",
+      })
+    ).toBeFocused()
+  );
   expect(
     beyondShell(reads.requests, shellRoutes, shellPolls)
       .filter((sent) => {

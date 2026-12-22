@@ -21,7 +21,12 @@ import {
   type PageClockTimes,
   requireClockValues,
 } from "./backlink-count-awaited-clock";
-import { largeIssueArms, NOTHING, recordMoves } from "./backlink-count-awaited-helpers";
+import {
+  expectQuietFor,
+  largeIssueArms,
+  NOTHING,
+  recordMoves,
+} from "./backlink-count-awaited-helpers";
 import { failedRequestsSince, resetTurn } from "./backlink-count-awaited-reset";
 import {
   type AccessLine,
@@ -53,7 +58,7 @@ import { installFocusLog } from "./focus-log";
 import { withIssuePage } from "./issue-page-option";
 import { watchLiveSockets } from "./live-socket-watch";
 import { sql } from "./psql";
-import { expectLoadSettled, watchInFlight } from "./traffic";
+import { watchApiRequests } from "./traffic";
 
 /** How long the page must have had nothing in flight, with its API requests held, before a turn's
  *  reset leaves it. */
@@ -84,7 +89,7 @@ test.describe("awaited saves", () => {
         const liveSockets = watchLiveSockets(page);
         // What the page has in flight, from before it loads anything, so an act's `after` can wait
         // for the page to go quiet (`removeUpload`).
-        const traffic = { quietFor: watchInFlight(page) };
+        const traffic = watchApiRequests(page);
         await installFocusLog(page);
         const width = await assertProjectViewport(page, testInfo);
         const act = AWAITED_ACTS[row.id];
@@ -318,7 +323,7 @@ test.describe("awaited saves", () => {
               from: turnFrom,
               page,
               settled: () =>
-                expectLoadSettled(
+                expectQuietFor(
                   traffic,
                   RESET_QUIET_MS,
                   `${name}: the page never went quiet before its turn's reset`

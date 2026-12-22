@@ -604,9 +604,9 @@ type sessionAnswersQuery struct {
 	MaxChars int `query:"max_chars"`
 	// CommandOutcomes includes failed accepted commands only for readers that can mark commands.
 	CommandOutcomes bool `query:"command_outcomes"`
-	// After is the cursor of an earlier read of the present (model.SessionAnswersResponse.Cursor):
-	// the read answers what changed since it (model.SessionAnswersChanges), and takes no Since and
-	// no MaxChars.
+	// After is the cursor of an earlier read of the present
+	// (displaymodel.SessionAnswersResponse.Cursor): the read answers what changed since it
+	// (displaymodel.SessionAnswersChanges), and takes no Since and no MaxChars.
 	After string `query:"after"`
 	// AsOf is the cut the route answers as of (asOfQuery). At a cut the window counts from the
 	// cut: an absent Since is 72 hours before the cut, one more than 7 days before the cut is

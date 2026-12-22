@@ -59,7 +59,7 @@ import { expectHeaderDrawn, issueHeader } from "./issue-page-p";
 import { SELECTORS as THREAD_SELECTORS, THREADS } from "./issue-page-threads";
 import type { LiveSockets } from "./live-socket-watch";
 import { expandedState, settledState, settledValue } from "./settled";
-import { expectLoadSettled, type QuietWatch } from "./traffic";
+import type { ApiRequests } from "./traffic";
 
 const AWAITED_PROJECT = CORPUS_PROJECTS[0];
 /** How every saved item names the large issue. */
@@ -112,8 +112,8 @@ export interface AwaitedRun {
   readonly tag: string;
   /** The page's live sockets since the case began (`watchLiveSockets`). */
   readonly liveSockets: LiveSockets;
-  /** What the page has had in flight since the case began (`watchInFlight`). */
-  readonly traffic: QuietWatch;
+  /** What the page has had in flight since the case began (`watchApiRequests`). */
+  readonly traffic: Pick<ApiRequests, "quietFor">;
 }
 
 /** A run set up to the act's last input. */
@@ -342,6 +342,24 @@ export function watchUpload(page: Page, issue: string): () => Promise<IssueUploa
  *  run goes on (`removeUpload`). */
 const REMOVAL_QUIET_MS = 500;
 
+/** Fails unless the page has had nothing in flight for `quietMs` within 30 s, with `message` as
+ *  the failure's words: the spacing between one timed run and the next, which no run's verdict
+ *  reads, so a fixed quiet window paces it the same way on both servers. */
+export async function expectQuietFor(
+  traffic: AwaitedRun["traffic"],
+  quietMs: number,
+  message: string
+): Promise<void> {
+  await expect
+    .poll(() => traffic.quietFor(quietMs), {
+      message,
+      // The predicate reads only local state, so the default backoff would only add time.
+      intervals: [100],
+      timeout: 30_000,
+    })
+    .toBe(true);
+}
+
 /** Resolves once one of the page's open live sockets receives the `artifact.removed` event of the
  *  artifact `id` (`LiveEventFrame`), which is the page taking the removal in. Called before the
  *  removal, so the frame cannot come first. */
@@ -384,7 +402,7 @@ export async function removeUpload(
 ): Promise<void> {
   await Promise.all([removalFrame(liveSockets, artifact.id), removeTestArtifact(artifact.id)]);
   if (gone !== undefined) await expect(gone).toHaveCount(0);
-  await expectLoadSettled(
+  await expectQuietFor(
     traffic,
     REMOVAL_QUIET_MS,
     `the page never went quiet after it took in the removal of ${artifact.slug}`
