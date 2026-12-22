@@ -1612,10 +1612,9 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // suspends a merged child's pod where its production check closed while it stood in verifying. In
 // a lingering tree no transition runs, so the close writes the member's done directly, as a merge
 // in a lingering tree did before the wait. withdrawn is what judgeCloseNoting names once: the
-// withdrawal that left the close waiting for nothing. The closing row belongs to the task the
-// issue's verifying stands over (StoredPlan.VerifyingTask). The task keeps its place. An issue
-// whose work ended with no merge names no such task, and its row comes from its plan's one task no
-// task needs, done at its last step.
+// withdrawal that left the close waiting for nothing. A merge-backed close belongs to the task
+// the issue's verifying stands over (StoredPlan.VerifyingTask) and keeps its place. A plan that
+// finished with no merge closes the issue itself, not a task.
 // In the lingering close, the other tasks end where they stand too (closeLingeringMember).
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
@@ -1624,11 +1623,8 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	s := noPlanScope(issue)
-	if storedPlan != nil {
-		task, verifies := storedPlan.VerifyingTask()
-		if sinks := storedPlan.Sinks(); !verifies && len(sinks) == 1 {
-			task = sinks[0]
-		}
+	if storedPlan != nil && (issue.Merge.Merged() || slices.ContainsFunc(storedPlan.Tasks, storedPlan.TaskMerges)) {
+		task, _ := storedPlan.VerifyingTask()
 		var ok bool
 		if s, ok = scopeOn(issue, storedPlan, task); !ok {
 			return fmt.Errorf("close %s on its checks: its plan holds no recorded verifying task", issue.Key)
@@ -1649,9 +1645,8 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.publishWait(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	// A task whose line holds no merge is done where its last step left it, the issue standing in
-	// verifying over it (record.StandingOfTask); its table holds no row out of verifying, which is
-	// keyed by a merge, so its close is the checks-passed row at the task's own place.
+	// A merge-backed wait can outlast a change of plan that took the merge out of its task's
+	// line. The stored task then has no row out of verifying and keeps its own place on close.
 	at := s.at()
 	row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
 	if s.walk.Stored && !s.walk.Merges && s.issue.OwnState == record.IssueVerifying {

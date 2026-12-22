@@ -250,11 +250,9 @@ func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanT
 	return TaskScope{issue: issue, walk: walkOfTask(issue.Key, stored, row), plan: stored, taskID: row.ID}
 }
 
-// noPlanScope is the scope of a run with no plan rows: the issue itself, walking today's line as
-// the task default (todaysWalk). It is the one adapter of such a run, which reads no plan: a
-// generation not started, one parked at done, and one whose close waits with no plan rows of its
-// own. Such a run holds no task row, so it stands where the issue's own states put it
-// (TaskScope.standing): no step of it can run.
+// noPlanScope is the issue's own scope, not a task's. It serves a run with no plan rows and the
+// close of a plan that finished without a merge. It uses today's line for phase transitions
+// (todaysWalk); it gives no task a transition of its own.
 func noPlanScope(issue record.Issue) TaskScope {
 	return TaskScope{issue: issue, walk: todaysWalk()}
 }

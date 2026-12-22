@@ -66,6 +66,28 @@ func TestRegisteredAcceptanceOnlyPlanFinishesWithoutAPullRequest(t *testing.T) {
 	}
 }
 
+// Both independent tasks end at sign-off. With no merging task to own the wait, the issue
+// itself must still close on its checks after both are done.
+func TestIndependentNoWorkTasksCloseOnTheIssuesChecks(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{
+		order: []string{"a", "b"},
+		steps: map[string]string{"a": "acceptance:owner", "b": "acceptance:owner"},
+	})
+	r.openGate(phase.Accepting)
+	r.signOffMergeTask("a", 1, 1)
+	if got := r.d.state().Issues[r.key].Phase; got != phase.Accepting {
+		t.Fatalf("%s after signing off a is in %s, want accepting while b waits for sign-off", r.key, got)
+	}
+	r.signOffMergeTask("b", 1, 1)
+	r.waitPhase(phase.Done)
+	issue := recordOf(t, r.st.Pool(), r.records, r.key)
+	if issue.Merge.Merged() || issue.ClosedOnChecksAt == nil {
+		t.Fatalf("%s closed with the merge %+v, closed on its checks at %v; want no merge and a close on its checks", r.key, issue.Merge, issue.ClosedOnChecksAt)
+	}
+}
+
 // noWorkNeeded is a plan whose task b, which implements, needs task a, the owner's acceptance
 // alone: a has no work, so b, the task no task needs, is the one that merges.
 var noWorkNeeded = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"a": nil, "b": {"a"}},
