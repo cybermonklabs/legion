@@ -2355,16 +2355,17 @@ holding it (measured: 2.7 GB and 247 s for one release), while an action's outpu
 the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release` and `:dispatch_base_release` are
 the releases. `:dispatch_newest_release` is the newest-release scenario's: the release
-`NEWEST_RELEASE_COMMIT` of `@dispatch_build_pins` names, which no line of the pins file holds. A CI
-leg whose part holds a test that inherits `DISPATCH_NEWEST_RELEASE_COMMIT` resolves it with
-`dispatch-build-prepare.sh resolve previous` and passes it in
-`--repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=<sha>` (`.github/scripts/ci-leg.sh` prepare); with the
-variable unset it is the pinned previous release. Where the two commits are one,
-`:dispatch_newest_release` is an alias of `:dispatch_previous_release`, since an action's key holds
-its output path, which names its target, so the two scenarios read one cache entry. The
-newest-release scenario names the variable in `commits`, so its test fails before any row runs
-unless the release it holds is a build of the commit the variable holds: a leg that resolved one
-release and built another, or resolved none, cannot pass.
+`NEWEST_RELEASE_COMMIT` of `@dispatch_build_pins` names, which no line of the pins file holds.
+Where `DISPATCH_NEWEST_RELEASE=resolve`, as `.bazelrc`'s `ci` config sets it, the rule resolves it
+from the checkout's history: `bazel/dispatch-newest-release.sh` runs `dispatch-build-prepare.sh
+resolve previous` on a scratch repository that borrows the checkout's objects, so the fetch writes
+nothing of the checkout's, and refuses a commit that origin's main does not hold.
+`DISPATCH_NEWEST_RELEASE_COMMIT=<sha>` names it ahead of that; with neither it is the pinned previous
+release. Where the two commits are one, `:dispatch_newest_release` is an alias of
+`:dispatch_previous_release`, since an action's key holds its output path, which names its target,
+so the two scenarios read one cache entry. The newest-release scenario names
+`:dispatch_newest_release_commit`, a file of that commit, in `commits`, so its test fails before any
+row runs unless the release it holds is a build of that commit.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the

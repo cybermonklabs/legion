@@ -57,6 +57,11 @@ test --test_output=errors
 # lines, not test lines, so the config is defined for build as well, which test inherits: a failed
 # action prints its command line in the job's log.
 build:ci --verbose_failures
+# The newest release the newest-release two-build scenario runs beside is resolved from the
+# checkout's history by @dispatch_build_pins (bazel/dispatch_pins.bzl), which reads no git where
+# this is unset. A common line, so each command of a run reads one value, and the repository is
+# fetched once.
+common:ci --repo_env=DISPATCH_NEWEST_RELEASE=resolve
 # CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
 # one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is
 # `general`, which Bazel writes for an extension whose result depends on no OS or architecture),

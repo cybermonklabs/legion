@@ -27,8 +27,8 @@ held _main/build
 if held _main/absent >"$work/absent.out" 2>&1; then echo 'a missing declared runfile accepted' >&2; exit 1; fi
 grep -qF 'DISPATCH_PREVIOUS_BUILD names _main/absent, which the runfiles do not hold' "$work/absent.out"
 
-# --commit runs the inner only where the declared build is a build of the commit the named variable
-# holds; any other commit, no full sha, or no COMMIT stops the test before the inner runs.
+# --commit runs the inner only where the declared build is a build of the commit its runfile holds;
+# any other commit, no full sha, an absent runfile or no COMMIT stops the test before the inner runs.
 asked=0123456789abcdef0123456789abcdef01234567
 other=89abcdef0123456789abcdef0123456789abcdef
 mkdir -p "$work/held/_main/release" "$work/held/_main/uncommitted" "$work/commit-tmp"
@@ -39,24 +39,27 @@ set -euo pipefail
 touch "$TEST_TMPDIR/inner-ran"
 SCRIPT
 chmod +x "$work/commit-wrapper"
+# committed <commit the runfile holds, or - for no runfile>: the runner over the build $build.
 committed() {
-  rm -f "$work/commit-tmp/inner-ran"
-  env "$@" TEST_SRCDIR="$work/held" TEST_TMPDIR="$work/commit-tmp" bash "$runner" --declare "DISPATCH_PREVIOUS_BUILD=$build" \
-    --commit DISPATCH_PREVIOUS_BUILD=WANTED_COMMIT --wrapper "$work/commit-wrapper" --test TestExample inner
+  rm -f "$work/commit-tmp/inner-ran" "$work/held/_main/wanted"
+  [ "$1" = - ] || printf '%s\n' "$1" > "$work/held/_main/wanted"
+  TEST_SRCDIR="$work/held" TEST_TMPDIR="$work/commit-tmp" bash "$runner" --declare "DISPATCH_PREVIOUS_BUILD=$build" \
+    --commit DISPATCH_PREVIOUS_BUILD=_main/wanted --wrapper "$work/commit-wrapper" --test TestExample inner
 }
 refused() {
-  if committed "${@:2}" >"$work/commit.out" 2>&1; then echo "--commit accepted: $1" >&2; exit 1; fi
+  if committed "$2" >"$work/commit.out" 2>&1; then echo "--commit accepted: $1" >&2; exit 1; fi
   [ ! -e "$work/commit-tmp/inner-ran" ] || { echo "the inner ran: $1" >&2; exit 1; }
   grep -qF -- "$1" "$work/commit.out" || { cat "$work/commit.out" >&2; exit 1; }
 }
 build=_main/release
-committed WANTED_COMMIT="$asked"
+committed "$asked"
 [ -e "$work/commit-tmp/inner-ran" ]
-refused "DISPATCH_PREVIOUS_BUILD is a build of $asked, not of $other, the commit WANTED_COMMIT asks for" WANTED_COMMIT="$other"
-refused 'WANTED_COMMIT is "", not the full sha' -u WANTED_COMMIT
-refused 'WANTED_COMMIT is "legion-envoy-v40.7.0", not the full sha' WANTED_COMMIT=legion-envoy-v40.7.0
+refused "DISPATCH_PREVIOUS_BUILD is a build of $asked, not of $other, the commit _main/wanted holds" "$other"
+refused '_main/wanted reads "", not the full sha' ''
+refused '_main/wanted reads "legion-envoy-v40.7.0", not the full sha' legion-envoy-v40.7.0
+refused '--commit names _main/wanted for DISPATCH_PREVIOUS_BUILD, which the runfiles do not hold' -
 build=_main/uncommitted
-refused "DISPATCH_PREVIOUS_BUILD ($work/held/_main/uncommitted) holds no COMMIT" WANTED_COMMIT="$asked"
+refused "DISPATCH_PREVIOUS_BUILD ($work/held/_main/uncommitted) holds no COMMIT" "$asked"
 
 # A held base release reads no checkout either: --base-build links its server as base-dispatch in
 # the TMPDIR the inner gets, where baseRelease reads it.

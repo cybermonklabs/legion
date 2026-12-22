@@ -22,7 +22,7 @@ owner's is (service_runner_test, //bazel/sh:defs.bzl). With a deadline the whole
 start included, runs under //bazel/sh:deadline.sh, and the test is tagged deadline:<seconds>.
 
 The public test carries the target's tags (the class tag among them), data, size, timeout and
-deadline, and the runner's arguments. The servers' URLs, the target's env and its env_inherit are
+deadline, and the runner's arguments. The servers' URLs and the target's env are
 on the service_test: with a deadline, the manual `<name>_service` test, which the public timed test
 runs and whose environment it passes on through RunEnvironmentInfo; without one, the public test
 itself. No test depends on another having run, and no two write one directory, so the scenarios
@@ -112,10 +112,10 @@ def dispatch_build_test(
         scenario's build tag; several scenarios may share one.
       builds: each variable the tests read a build's directory from, mapped to the label of a
         build output the target holds (dispatch_release_build, dispatch_tree_build).
-      commits: each variable of builds mapped to the variable of the leg's environment that holds
-        the commit its build must be of; the runner fails the test before any row runs unless the
-        build's COMMIT is that commit, so a selection that drifted to another release cannot pass
-        unnoticed. The target inherits each such variable.
+      commits: each variable of builds mapped to the label of a file the target holds whose one
+        line is the full sha of the commit its build must be of; the runner fails the test before
+        any row runs unless the build's COMMIT is that commit, so a selection that drifted to
+        another release cannot pass unnoticed.
       base: the label of a base release the target holds (dispatch_release_build), whose server
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
         baseRelease reads it.
@@ -149,17 +149,19 @@ def dispatch_build_test(
         if not _is_label(build):
             fail("%s: %s names the build %s, which is no label of a build output the target holds" % (name, variable, build))
         held.append(build)
-    for variable in commits:
+    for variable, commit in commits.items():
         if variable not in builds:
             fail("%s: commits names %s, which is no variable of builds" % (name, variable))
-    env_inherit = [commits[v] for v in sorted(commits.keys())]
+        if not _is_label(commit):
+            fail("%s: commits gives %s %r, which is no label of a file that holds a commit" % (name, variable, commit))
 
     runner_args = []
     files = []
     for variable in sorted(builds.keys()):
         runner_args += ["--declare", "%s=$(rlocationpath %s)" % (variable, builds[variable])]
     for variable in sorted(commits.keys()):
-        runner_args += ["--commit", "%s=%s" % (variable, commits[variable])]
+        runner_args += ["--commit", "%s=$(rlocationpath %s)" % (variable, commits[variable])]
+        files.append(commits[variable])
     for variable in sorted(declare.keys()):
         file = declare[variable]
         label, path = (file, "") if type(file) == "string" else file
@@ -199,7 +201,6 @@ def dispatch_build_test(
         deadline = deadline,
         services = services,
         caller = "dispatch_build_test //%s:%s" % (native.package_name(), name),
-        env_inherit = env_inherit,
         **kwargs
     )
 

@@ -997,7 +997,8 @@ exports_files(
 # (dispatch-build-prepare.sh, the previous or the first-rollout build): the script, the build script
 # it runs, and the pins file, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads too
 # (dispatch-build-prepare.sh resolve). The cross-build target and the multiprocess target of
-# //packages/dispatch and the two builders below run it from the checkout.
+# //packages/dispatch and the two builders below run it from the checkout, and
+# //bazel:dispatch_newest_release_test runs its resolve over scratch repositories.
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
@@ -1007,6 +1008,7 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
         "//packages/dispatch:__pkg__",
     ],
 )
@@ -1093,7 +1095,7 @@ sh_binary(
 # release-pin, the first-rollout release, the keyed-write rollback build, the rank-first build and
 # the base release, which dispatch-build-pins.txt pins, and the newest release
 # (NEWEST_RELEASE_COMMIT: the newest release in main's history or the one a release dispatch names,
-# which a CI leg passes in --repo_env).
+# which @dispatch_build_pins resolves under .bazelrc's ci config).
 # Each commit is fetched first, with its install and its Go modules (dispatch_release_source, the
 # one action that reads the network), and refused there unless it is a commit of main at or after
 # the floor release (FLOOR_COMMIT), then built from that alone with no network
@@ -1137,6 +1139,16 @@ alias(
     name = "dispatch_newest_release",
     actual = ":dispatch_previous_release" if PINS["NEWEST_RELEASE_COMMIT"] == PINS["PREVIOUS_RELEASE_COMMIT"] else ":dispatch_newest_release_build",
     tags = ["manual"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# The commit dispatch_newest_release must be a build of, on its one line: the newest-release
+# scenario's runner checks the build's COMMIT against it before any row runs (dispatch_build_test's
+# commits).
+genrule(
+    name = "dispatch_newest_release_commit",
+    outs = ["dispatch_newest_release_commit.txt"],
+    cmd = "echo %s > $@" % PINS["NEWEST_RELEASE_COMMIT"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 

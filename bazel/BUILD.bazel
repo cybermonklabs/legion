@@ -107,6 +107,20 @@ harness_test(
     ],
 )
 
+# dispatch-newest-release.sh, the reader of dispatch_pins.bzl's newest release, over scratch
+# repositories: the newest release in the history of a branch's merge base with main from a whole,
+# a shallow and a partial clone, with nothing of the clone's written; the release
+# TWO_BUILDS_PREVIOUS names, and one that main does not hold refused by that name.
+harness_test(
+    name = "dispatch_newest_release_test",
+    src = "dispatch-newest-release.test.sh",
+    data = [
+        "dispatch-newest-release.sh",
+        "//.github/scripts:test-lib.sh",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+    ],
+)
+
 # Job test-arm64: staged_graph.py, the check a test that reads the build graph makes first, in
 # scratch repositories with the graphs and variables ci-graph.sh makes there over a stand-in Bazel:
 # the checkout's graph with its digests is read; an unset graph or digest, a digest other than

@@ -764,7 +764,7 @@ go_test_part(
 
 # The runner names each build and tool the target holds by its absolute runfile path, and refuses a
 # runfile the target does not hold, a base release with no server, and a build whose COMMIT is not
-# the commit its --commit variable holds.
+# the commit its --commit runfile holds.
 harness_test(
     name = "dispatch_build_runner_test",
     src = "dispatch-build-runner.test.sh",
@@ -774,7 +774,8 @@ harness_test(
 # The two-build scenarios: dispatch_test's tests of one build tag, each against earlier builds
 # (dispatch_build_test, packages/envoy/scripts/defs.bzl). The twobuild scenarios share one inner
 # test, the basebuild one has its own; both inners are ci-inner and manual, so only these public
-# tests run them. Their 1,800 s deadline covers the servers' start and the run.
+# tests run them. Each is large, whose timeout is 900 s, and its 900 s deadline covers the servers'
+# start and the run.
 #
 # The cacheable scenarios hold every build they run as a Bazel output and read nothing else of the
 # machine: the pinned releases (//packages/envoy/scripts:dispatch_*_release) and the newest one
@@ -782,20 +783,21 @@ harness_test(
 # CLI bundle and broker (_CURRENT), release N+1 for the next-release rows
 # (dispatch_next_release_builds), a Postgres server of their own and the pinned Bun. No row builds
 # anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change. The
-# newest-release scenario also inherits the commit of its release (DISPATCH_NEWEST_RELEASE_COMMIT),
-# which its key holds with the rest.
+# newest-release scenario also holds the file of the commit its release must be
+# (//packages/envoy/scripts:dispatch_newest_release_commit).
 #
 # release-comparison: the release route's population (a two-builds-previous dispatch runs these
 # with the previous build that dispatch names, TWO_BUILDS_PREVIOUS). A pull request leaves every
-# scenario out, as its timeout is eternal (deadline_timeout of the 1,800 s deadline); every other
-# run that reaches one runs it, and Bazel's cache answers a cacheable one whose inputs did not change.
+# scenario out, as each is large; every other run that reaches one runs it, and Bazel's cache
+# answers a cacheable one whose inputs did not change.
 
 # The tag sets of each scenario's inner and of this tree's servers it starts: the test hooks'
 # _SERVER_TAG, which every server a test starts carries, beside the scenario's own tag. rules_go makes
 # gotags part of the configuration, so a server built under another set than its inner compiles every
 # package of the server a second time. No non-test file of the server's or the broker's packages
-# carries a build constraint that names twobuild or basebuild, so the scenario's tag changes only
-# which configuration the compiles share, not what the binaries do.
+# carries a build constraint that names twobuild or basebuild (internal/textcheck's
+# scenario_tags_test.go refuses one), so the scenario's tag changes only which configuration the
+# compiles share, not what the binaries do.
 _TWOBUILD_GOTAGS = [
     _SERVER_TAG,
     "twobuild",
@@ -991,6 +993,7 @@ go_source_tree(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
+    size = "large",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
@@ -998,7 +1001,7 @@ dispatch_build_test(
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
     },
     data = _CURRENT_DATA,
-    deadline = 1800,
+    deadline = 900,
     declare = _CURRENT_DECLARE,
     env = _CURRENT_ENV,
     inner = ":dispatch_twobuild_inner",
@@ -1012,11 +1015,10 @@ dispatch_build_test(
 # of dispatch_twobuild_previous_test can trail until the release-pin pull request merges.
 # It holds that release as a Bazel output, as the cacheable scenarios hold theirs:
 # //packages/envoy/scripts:dispatch_newest_release, built for the commit @dispatch_build_pins gives
-# as NEWEST_RELEASE_COMMIT. Every CI leg whose part holds it resolves that commit from git history,
-# exports it as DISPATCH_NEWEST_RELEASE_COMMIT and passes it in --repo_env
-# (.github/scripts/ci-leg.sh prepare). commits makes the runner fail before any row runs unless the
-# previous build is a build of that commit, so a leg that resolved one release and built another,
-# or resolved none, cannot pass; a local run sets the variable and passes
+# as NEWEST_RELEASE_COMMIT, which it resolves from git history under .bazelrc's ci config
+# (bazel/dispatch_pins.bzl). commits makes the runner fail before any row runs unless the previous
+# build is a build of that commit, so a selection that drifted to another release cannot pass.
+# Outside the ci config it is the pinned previous release, unless a run names one in
 # --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT. Its current side is the one the cacheable scenarios
 # declare (_CURRENT), so it runs in the sandbox like them. A merge group leaves it out
 # (merge-group-excluded): the scheduled run and the release route run it.
@@ -1025,15 +1027,16 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
+    size = "large",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_newest_release",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
     },
-    commits = {"DISPATCH_PREVIOUS_BUILD": "DISPATCH_NEWEST_RELEASE_COMMIT"},
+    commits = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_newest_release_commit"},
     data = _CURRENT_DATA,
-    deadline = 1800,
+    deadline = 900,
     declare = _CURRENT_DECLARE,
     env = _CURRENT_ENV,
     inner = ":dispatch_twobuild_inner",
@@ -1073,9 +1076,10 @@ go_binary(
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
+    size = "large",
     base = "//packages/envoy/scripts:dispatch_base_release",
     data = [":dispatch_test_basebuild_head"],
-    deadline = 1800,
+    deadline = 900,
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "binaries": [{
@@ -1110,9 +1114,10 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
+    size = "large",
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
     data = _CURRENT_DATA,
-    deadline = 1800,
+    deadline = 900,
     declare = _CURRENT_DECLARE,
     env = _CURRENT_ENV,
     inner = ":dispatch_twobuild_inner",
