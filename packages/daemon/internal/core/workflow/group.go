@@ -308,13 +308,36 @@ func (st *stepping) startMemberWait(ti, i int) {
 // work the group reads, as a member started in the group's entry does, where the record holds that
 // step's completion (completedWork); a start after a group carries that group's reports instead.
 func (st *stepping) handGroup(ti int, start Owe) {
+	t := st.s.Tasks[ti]
+	places := groupOf(t)
+	// The engine already settles before handing off (workflow/run_end.go:331–340,368–376).
+	// Use the same run-over pass at the active group, without forcing an unhanded member to restart
+	// (settle.go:119–128,190–209). A standing sibling's open run still backs that member.
+	st.endOverRunsWhere(nil, func(r OpenRun) bool {
+		return r.Task == t.ID && slices.Contains(places, r.Place)
+	})
+	if t.Wait != "" {
+		// A matching old owe cannot stand in for a member's new start after the hold.
+		// Withdraw it only if nothing else will make memberStarted skip that member.
+		s := st.s
+		st.mootOwed(func(o Owed) bool {
+			if o.Task != t.ID || !slices.Contains(places, o.Place) {
+				return false
+			}
+			step, ok := stepAt(t, o.Place)
+			return ok && step.Role == o.Role && !memberHasOtherStart(s, t, o.Place) &&
+				!slices.ContainsFunc(s.Owed, func(other Owed) bool {
+					return other.Task == t.ID && other.Place == o.Place && other.Role != o.Role
+				})
+		}, core.EntrySuperseded)
+	}
 	from := len(st.effects)
 	st.carry = start.GroupReports
 	report := start.Report
 	if report == (Handoff{}) && len(start.GroupReports) == 0 {
-		report = completedWork(st.s, st.s.Tasks[ti])
+		report = completedWork(st.s, t)
 	}
-	for _, p := range groupOf(st.s.Tasks[ti]) {
+	for _, p := range places {
 		t := st.s.Tasks[ti]
 		if memberStarted(st.s, t, p) {
 			continue
@@ -388,7 +411,15 @@ func groupAgentRunning(s State, t Task, place int64, identity agentIdentity) boo
 // agent queue (waitMember). The record's running agents list a member waiting for its agent as
 // running, so they do not say it started.
 func memberStarted(s State, t Task, p int64) bool {
-	if tookReport(t, p) || slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == p }) {
+	return memberHasOtherStart(s, t, p) || slices.ContainsFunc(s.Owed, func(o Owed) bool {
+		return o.Task == t.ID && o.Place == p
+	})
+}
+
+// A taken report, a retained member wait or a current run still keeps a member from re-entering,
+// even after the hand-off withdraws a matching owe.
+func memberHasOtherStart(s State, t Task, p int64) bool {
+	if tookReport(t, p) {
 		return true
 	}
 	if slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool {

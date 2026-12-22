@@ -141,24 +141,22 @@ func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
 // Place, Role and Entry: the engine's startAgainAt): the new run carries that entry, so the task owed
 // for it stays owed; it opens and closes none.
 func (st *stepping) endOverRuns(starting *StartPlace) {
+	st.endOverRunsWhere(starting, nil)
+}
+
+// endOverRunsWhere restricts the settle's run-end pass to runs in scope (nil for every run).
+func (st *stepping) endOverRunsWhere(starting *StartPlace, inScope func(OpenRun) bool) {
 	// Effects already written before this pass: an end_step among them is a move's, so a run it
 	// names is one a move already ended. The end_steps this pass writes come after, and are not read
 	// here, so a second over run of the same task and place is still ended.
 	settled := len(st.effects)
-	var open []OpenRun
-	for _, r := range st.s.OpenRuns {
-		if !runOver(st.s, r, starting) {
-			open = append(open, r)
-			continue
+	st.endSelectedRuns(func(r OpenRun) bool {
+		return (inScope == nil || inScope(r)) && runOver(st.s, r, starting)
+	}, func(r OpenRun) {
+		if !st.endedInStep(r, settled) {
+			st.endRun(r, starting)
 		}
-		if st.endedInStep(r, settled) {
-			continue
-		}
-		st.endRun(r, starting)
-	}
-	if len(open) != len(st.s.OpenRuns) {
-		st.s.OpenRuns = open
-	}
+	})
 }
 
 // endRun ends r, a run that is over: it withdraws, as run end, the step obligation of the task still
