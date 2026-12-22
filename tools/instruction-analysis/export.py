@@ -128,19 +128,21 @@ def _grouped(rows):
 
 def _viewable(pairs):
     # Inspect's viewer groups the tool results that follow a message under that message, finds each
-    # result's call by ID among its calls, and takes the first call of an ID. A repeated call ID gets
-    # a numbered copy for each later call; results take their calls' IDs in call order, and a further
-    # result of an ID takes its last call's. A result whose call is not in the group's message is
-    # shown as text that names the call, after the group, so the group's other results keep their
-    # calls.
-    seen, waiting, last, open_calls, out, late = {}, {}, {}, set(), [], []
+    # call's result by ID among them, and takes the first call of an ID and the first result of a
+    # call. A repeated call ID gets a numbered copy for each later call; results take their calls'
+    # IDs in call order, and a further result of an ID takes its last call's. A result whose call is
+    # not in the group's message, or whose call already has a result in the group, is shown as text
+    # that names the call, after the group, so the group's other results keep their calls.
+    seen, waiting, last, open_calls, answered, out, late = {}, {}, {}, set(), set(), [], []
     for message, row in pairs:
         if message['role'] == 'tool':
             original = message['tool_call_id']
             queue = waiting.get(original, [])
-            pick = next((i for i, unique in enumerate(queue) if unique in open_calls), 0 if queue else None)
+            pick = next((i for i, unique in enumerate(queue) if unique in open_calls and unique not in answered),
+                        0 if queue else None)
             call_id = queue.pop(pick) if pick is not None else last.get(original, original)
-            if call_id in open_calls:
+            if call_id in open_calls and call_id not in answered:
+                answered.add(call_id)
                 out.append(({**message, 'tool_call_id': call_id}, row))
             else:
                 marker = 'Failed result' if 'error' in message else 'Result'
@@ -158,7 +160,7 @@ def _viewable(pairs):
                 last[call['id']] = unique
                 calls.append({**call, 'id': unique})
             message = {**message, 'tool_calls': calls}
-        open_calls = {call['id'] for call in message.get('tool_calls', [])}
+        open_calls, answered = {call['id'] for call in message.get('tool_calls', [])}, set()
         out.append((message, row))
     out.extend(late)
     return [_cited(message, row) for message, row in out]

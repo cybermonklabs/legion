@@ -93,17 +93,19 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual(answer['content'], '[Source line 4]\nI will fix the failed check.')
 
     def assertViewerShowsEveryResult(self, messages):
-        # Inspect's viewer (log-viewer 0.3.291) looks for a result's call among the calls of the last
-        # message before it that is not a tool result, takes the first call of an ID, and shows a
-        # failed call's error message in place of its output.
+        # Inspect's viewer (log-viewer 0.3.291) groups the tool results after a message under that
+        # message, takes the first call of an ID and the first result of a call, and shows a failed
+        # call's error message in place of its output.
         ids = [call['id'] for m in messages for call in m.get('tool_calls', [])]
         self.assertEqual(len(ids), len(set(ids)), 'a call ID repeats')
-        holder = None
+        holder, answered = None, set()
         for message in messages:
             if message['role'] != 'tool':
-                holder = message
+                holder, answered = message, set()
                 continue
             self.assertIn(message['tool_call_id'], [call['id'] for call in holder.get('tool_calls', [])])
+            self.assertNotIn(message['tool_call_id'], answered, 'a second result of one call is hidden')
+            answered.add(message['tool_call_id'])
             if 'error' in message:
                 self.assertIn(message['error']['message'], message['content'])
 
@@ -169,6 +171,7 @@ class PageDataTest(unittest.TestCase):
             {'kind': 'tool_result', 'raw_line': 12, 'text': 'y output', 'tool_call_id': 'dup'},
             {'kind': 'tool_call', 'role': 'bash', 'raw_line': 20, 'text': 'make check &', 'tool_call_id': 'bg'},
             {'kind': 'tool_result', 'raw_line': 21, 'text': 'started', 'tool_call_id': 'bg'},
+            {'kind': 'async_result', 'raw_line': 21, 'raw': {'content': 'finished', 'toolCallId': 'bg'}},
             {'kind': 'assistant', 'role': 'assistant', 'raw_line': 22, 'text': 'Meanwhile, the log.'},
             {'kind': 'tool_call', 'role': 'read', 'raw_line': 23, 'text': 'log.txt', 'tool_call_id': 'now'},
             {'kind': 'async_result', 'raw_line': 24, 'raw': {'content': 'check failed', 'toolCallId': 'bg'}},
@@ -189,6 +192,8 @@ class PageDataTest(unittest.TestCase):
                          {'x.txt': 'x output', 'y.txt': 'y output', 'make check &': 'started',
                           'log.txt': 'now output', 'cut.txt': 'second try'})
         contents = [m['content'] for m in messages]
+        started = contents.index('[Source line 21]\nstarted')
+        self.assertEqual(contents[started + 1], '[Source line 21]\n[Result of the earlier tool call bg]\nfinished')
         now = contents.index('[Source line 25]\nnow output')
         self.assertEqual(contents[now + 1], '[Source line 24]\n[Result of the earlier tool call bg]\ncheck failed')
 
