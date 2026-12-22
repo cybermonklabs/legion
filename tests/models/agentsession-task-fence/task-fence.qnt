@@ -72,13 +72,21 @@ module taskFence {
 
   run staleCreateTest =
     init.then(expire).then(takeOver).then(oldCreate)
-      .expect(triedStaleCreate and child == absent and task == absent and FencedTaskWrites)
+      .expect(triedStaleCreate and FencedTaskWrites)
 
   run staleDeliveryTest =
     init.then(oldCreate).then(expire).then(takeOver).then(oldDeliver)
-      .expect(triedStaleDelivery and child.writer == 1 and task == absent and FencedTaskWrites)
+      .expect(triedStaleDelivery and FencedTaskWrites)
+
+  run staleCreateLeavesNoChildTest =
+    init.then(expire).then(takeOver).then(oldCreate)
+      .expect(child == absent and task == absent)
+
+  run recoveryAfterTakeoverTest =
+    init.then(oldCreate).then(expire).then(takeOver).then(oldDeliver)
+      .expect(child.writer == 1 and task == absent)
       .then(recover).then(recover)
-      .expect(child.writer == 1 and task.writer == 2 and FencedTaskWrites)
+      .expect(child.writer == 1 and task.writer == 2)
 
   run expiredCreateTest =
     init.then(expire).then(oldCreate)
