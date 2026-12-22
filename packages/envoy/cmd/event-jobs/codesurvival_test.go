@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The store reads the kept tip with select_sequential_consistency and inserts a run's tip with a
@@ -972,7 +973,7 @@ func TestCodeSurvivalGivesGitOnlyItsOwnEnvironment(t *testing.T) {
 		"printf 'config %s %s %s\\n' \"$GIT_CONFIG_COUNT\" \"$GIT_CONFIG_KEY_0\" \"$GIT_CONFIG_VALUE_0\" >> '" + log + "'\n" +
 		"printf 'environ ' >> '" + log + "'; tr '\\000' '\\001' < /proc/$$/environ >> '" + log + "'; echo >> '" + log + "'\n" +
 		"exec '" + real + "' \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	job := survivalJobAt(t, store, h.remote, github, at(80))
