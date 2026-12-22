@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/me/asks/{id}/snooze",
 	Auth:        authAny,
+	Sight:       sightUntilPrivate,
 	Description: "Un-snooze an inbox row for the caller.",
 	Handler:     (*server).deleteAskSnooze,
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),

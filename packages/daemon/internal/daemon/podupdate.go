@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -24,6 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+const callerPodUpdate = "pod_update"
 
 // reconcilePodUpdates carries every update round of this project one step, over the claims the
 // orphan sweep already read this tick. A running issue pod whose configuration has drifted is
@@ -2217,6 +2220,7 @@ const roundWorkspaceReadMinimum = 30 * time.Minute
 // its bound fails. The sweep makes its reads one after another, so N reads can hold its later passes
 // for up to N times that bound; a launch reads under the pod's launch turn (roundPodEndsAtLaunch).
 func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string, process runtime.Known, by roundReplacer, at time.Time, allHeads bool) workspaceRead {
+	ctx = githubrate.WithCaller(ctx, callerPodUpdate)
 	read := workspaceRead{round: round, by: by, at: at, allHeads: allHeads}
 	budget := max(s.cfg.SlowCommandTimeout, roundWorkspaceReadMinimum)
 	limited, done := context.WithTimeout(runtime.WithWorkspaceReadBudget(ctx, budget), budget+s.plan.orphanSweep)

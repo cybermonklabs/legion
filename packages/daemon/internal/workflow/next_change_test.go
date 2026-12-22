@@ -1294,7 +1294,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		rig.noChange(waitRoot, waitGeneration)
 		if result := rig.fact(intake.RetroReport{Issue: waitRoot, Claim: claim.Token(treeRoleToken(t, waitRoot, claim.RoleImplementer)),
-			Generation: waitGeneration, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); result.Refusal != nil {
+			Generation: waitGeneration, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); result.Refusal != nil {
 			t.Fatalf("the report of the retro beside c's merge = %+v, want it taken", result.Refusal)
 		}
 		rig.started(waitRoot, changeGeneration, 1)

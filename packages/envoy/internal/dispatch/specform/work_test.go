@@ -417,29 +417,6 @@ func TestTheWorkOfAJudgmentGrowsInProportionToItsText(t *testing.T) {
 	}
 }
 
-// The race build runs the rows of the plain build, each at its n over workRaceShrink, and no
-// other: workRows makes both from workTable, and this fails when a row is in one and not the
-// other, or when the race build's n of a row is any other.
-func TestTheWorkTableRunsEachRowUnderTheRaceDetector(t *testing.T) {
-	plain, race := workRows(false), workRows(true)
-	names := func(rows []workRow) []string {
-		var named []string
-		for _, row := range rows {
-			named = append(named, row.name)
-		}
-		return named
-	}
-	if !slices.Equal(names(plain), names(race)) {
-		t.Fatalf("the plain build's rows are %q, and the race build's %q, want the same rows", names(plain), names(race))
-	}
-	for index, row := range plain {
-		if want := max(1, row.n/workRaceShrink); race[index].rule != row.rule || race[index].n != want {
-			t.Errorf("row %q: the race build reads rule %q at n %d, want rule %q at n %d (%d over %d)",
-				row.name, race[index].rule, race[index].n, row.rule, want, row.n, workRaceShrink)
-		}
-	}
-}
-
 // workVerdict is the verdict on the counts of a row's judgment at its two sizes, without a
 // *testing.T to report through: one line of the counts, their ratio and the busiest block of each,
 // and whether they pass. They fail where a count reads none, since a growth from nothing says

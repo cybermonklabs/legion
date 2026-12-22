@@ -147,7 +147,7 @@ A literal value that a later word extends, as in `p=DATABASE_URL=a; env "$p$t"`,
 A replacement that deletes characters, such as `${s/X/}` on `s="DATABASE_URLX=$t"`, is not read as making a secret-named name.
 An assigning default behind an indirect name, such as `${!n:=…}`, is not read as a write.
 A format string that supplies `NAME=`, as in `printf -v x 'DATABASE_URL=%s' "$t"` or `printf 'DATABASE_URL=%s\n' "$t" | { read -r x; …; }`, is not read, so the variable it fills carries no name.
-The password-formatting command at `claude-backend-tmux.sh:325` writes a private file, not an argument substitution; the environment-entry readers inspect process metadata rather than use those entries to start a service.
+The password-formatting command at `lib/tmux-deployment.sh:82` writes a private file, not an argument substitution; the environment-entry readers inspect process metadata rather than use those entries to start a service.
 These limits are not refusals and are not evidence that arbitrary shell forms are safe.
 
 A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` ([`lib/rig.sh`](./rig.md#librigsh)), or `exec_with_env` for a program that is no service of the rig.
@@ -161,7 +161,7 @@ The row that asks for no finding matches this table by file and finding, not by 
 
 | Site | Name | Why the value is no credential |
 | --- | --- | --- |
-| `scripts/e2e/claude-backend-tmux.sh:500` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:497`) holds that text, which `single_quoted` quotes for `:499`'s bare `printf`. |
+| `scripts/e2e/lib/tmux-deployment.sh:209` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:207`) holds that text, which `single_quoted` quotes for `:209`'s bare `printf`. |
 | `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
 | `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
 | `scripts/e2e/pack-memory-probe.sh:1512` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1481`, `:1503`). |
