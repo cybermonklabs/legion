@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -160,6 +161,11 @@ func newRoutedRig(t *testing.T, options proxyrulestest.GitHubOptions, names ...r
 // kind on the bound host and on github.com, its credential in Authorization.
 func newRoutedRigOn(t *testing.T, fake *fakeGrants, source GrantSource, options proxyrulestest.GitHubOptions, names ...routedName) *routedRig {
 	t.Helper()
+	return newRoutedRigWithProxy(t, fake, source, Options{}, options, names...)
+}
+
+func newRoutedRigWithProxy(t *testing.T, fake *fakeGrants, source GrantSource, proxy Options, options proxyrulestest.GitHubOptions, names ...routedName) *routedRig {
+	t.Helper()
 	bindings := make([]proxyrules.Binding, len(names))
 	for i, name := range names {
 		bindings[i] = swapBinding(name.name, "github")
@@ -169,7 +175,8 @@ func newRoutedRigOn(t *testing.T, fake *fakeGrants, source GrantSource, options 
 	if source == nil {
 		source = fake
 	}
-	r := newRuledRig(t, fake.rules, Options{GitHubAPIHost: boundHost, Grants: source})
+	proxy.GitHubAPIHost, proxy.Grants = boundHost, source
+	r := newRuledRig(t, fake.rules, proxy)
 	r.grants = fake
 	stand := proxyrulestest.NewGitHubStand(options)
 	r.answerWith(stand.Answer)
@@ -229,6 +236,149 @@ func (rr *routedRig) holder(name, account string) string {
 func (rr *routedRig) call(method, path, body, held string, headers ...string) (*http.Response, string) {
 	rr.t.Helper()
 	return rr.do(rr.client(rr.password), method, "https://"+boundHost+path, body, append([]string{"Authorization", "token " + held}, headers...)...)
+}
+
+func TestGitHubQuotaFollowsTheRoutedInstallationNotThePlaceholder(t *testing.T) {
+	quota := githubrate.NewQuotaObserver(nil, nil)
+	rr := newRoutedRigWithProxy(t, newFakeGrants(), nil, Options{GitHubQuota: quota}, routedStand(),
+		appGrant(routedApp, "acme", "beta"))
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	rr.answerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		w.Header().Set("X-RateLimit-Reset", fmt.Sprint(reset.Unix()))
+		return rr.stand.Answer(w, r, seen)
+	})
+	answer, body := rr.call(http.MethodGet, "/repos/beta/b", "", rr.holder(routedApp, "acme"))
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("the cross-account routed read answered %d %q", answer.StatusCode, body)
+	}
+	windows := quota.Snapshot().Windows
+	if len(windows) != 1 || windows[0].Installation != "7002" || !windows[0].Reset.Equal(reset) {
+		t.Fatalf("quota windows = %+v; want one for beta's selected installation 7002 and reset %v", windows, reset)
+	}
+	if windows[0].Used != 1 || windows[0].Remaining != 4999 || windows[0].Limit != 5000 {
+		t.Errorf("quota counts = %+v; want the stand's actual 1 used and 4999 remaining", windows[0])
+	}
+}
+
+func TestGitHubQuotaDoesNotAttributeHopByHopAuthorization(t *testing.T) {
+	quota := githubrate.NewQuotaObserver(nil, nil)
+	rr := newRoutedRigWithProxy(t, newFakeGrants(), nil, Options{GitHubQuota: quota}, routedStand(),
+		appGrant(routedApp, "acme", "beta"))
+	rr.protocol = protocolHTTP1
+	const path = "/repos/beta/b"
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	rr.answerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		if r.URL.Path != path {
+			return rr.stand.Answer(w, r, seen)
+		}
+		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-RateLimit-Limit", "100")
+		w.Header().Set("X-RateLimit-Used", "82")
+		w.Header().Set("X-RateLimit-Remaining", "18")
+		w.Header().Set("X-RateLimit-Reset", fmt.Sprint(reset.Unix()))
+		fmt.Fprint(w, `{"public":true}`)
+		return true
+	})
+	answer, body := rr.call(http.MethodGet, path, "", rr.holder(routedApp, "acme"), "Connection", "Authorization")
+	if answer.StatusCode != http.StatusOK || body != `{"public":true}` {
+		t.Fatalf("the real upstream replied %s %q, want its public response", answer.Status, body)
+	}
+	count := 0
+	for _, seen := range rr.requests() {
+		if seen.Path != path {
+			continue
+		}
+		count++
+		if seen.Header.Get("Authorization") != "" {
+			t.Error("the fixture's hop-by-hop Authorization reached the upstream")
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the actual upstream saw %d public budget replies, want one request", count)
+	}
+	if windows := quota.Snapshot().Windows; len(windows) != 0 {
+		t.Fatalf("assigned an unauthenticated response to an installation: %+v", windows)
+	}
+}
+
+func TestGitHubQuotaIncludesRepositoryOwnerLookups(t *testing.T) {
+	quota := githubrate.NewQuotaObserver(nil, nil)
+	rr := newRoutedRigWithProxy(t, newFakeGrants(), nil, Options{GitHubQuota: quota}, routedStand(),
+		appGrant(routedApp, "acme", "beta"))
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	rr.answerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		w.Header().Set("X-RateLimit-Reset", fmt.Sprint(reset.Unix()))
+		return rr.stand.Answer(w, r, seen)
+	})
+	enqueue := enqueueByID(proxyrulestest.GitHubNodeID("PR", 1900000202, 4))
+	answer, body := rr.call(http.MethodPost, "/graphql", enqueue, rr.holder(routedApp, "acme"))
+	if answer.StatusCode != http.StatusOK || !strings.Contains(body, `"mergeQueueEntry"`) {
+		t.Fatalf("enqueue = %d %q, want the upstream merge queue entry", answer.StatusCode, body)
+	}
+	calls := rr.standCalls(0)
+	if len(calls) != 3 || calls[0].Path != "/repositories/1900000202" || calls[0].Installation != 7001 ||
+		calls[1].Path != "/repositories/1900000202" || calls[1].Installation != 7002 {
+		t.Fatalf("the fixture did not make both real owner lookups: %+v", calls)
+	}
+	var installations []string
+	for _, window := range quota.Snapshot().Windows {
+		if window.Resource == "core" && window.Reset.Equal(reset) && window.Used == 1 && window.Limit == 5000 {
+			installations = append(installations, window.Installation)
+		}
+	}
+	slices.Sort(installations)
+	if !slices.Equal(installations, []string{"7001", "7002"}) {
+		t.Errorf("the wire owner lookups reported core quota for %q, want both installations 7001 and 7002", installations)
+	}
+}
+
+func TestGitHubQuotaCountsTypedGraphQLRepliesOnTheWire(t *testing.T) {
+	for _, row := range []struct {
+		name, body, class string
+		status            int
+	}{
+		{"served", `{"data":{"repository":{"name":"b"}}}`, "", http.StatusOK},
+		{"refused", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusOK},
+		{"typed forbidden", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusForbidden},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			quota := githubrate.NewQuotaObserver(nil, nil)
+			rr := newRoutedRigWithProxy(t, newFakeGrants(), nil, Options{GitHubQuota: quota}, routedStand(),
+				appGrant(routedApp, "acme", "beta"))
+			reset := time.Now().Add(time.Hour).Truncate(time.Second)
+			rr.answerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+				if r.URL.Path != "/graphql" {
+					return rr.stand.Answer(w, r, seen)
+				}
+				w.Header().Set("X-RateLimit-Resource", "graphql")
+				w.Header().Set("X-RateLimit-Limit", "100")
+				w.Header().Set("X-RateLimit-Used", "82")
+				w.Header().Set("X-RateLimit-Remaining", "18")
+				w.Header().Set("X-RateLimit-Reset", fmt.Sprint(reset.Unix()))
+				if row.status == http.StatusOK {
+					w.Header().Set("Retry-After", "25")
+				}
+				w.WriteHeader(row.status)
+				fmt.Fprint(w, row.body)
+				return true
+			})
+			answer, body := rr.call(http.MethodPost, "/graphql", graphQL(`{repository(owner:"beta",name:"b"){name}}`, `{}`), rr.holder(routedApp, "acme"))
+			if answer.StatusCode != row.status || body != row.body {
+				t.Fatalf("the caller did not receive GitHub's original GraphQL reply: %d %q", answer.StatusCode, body)
+			}
+			got := quota.Snapshot()
+			if len(got.Windows) != 1 || got.Windows[0].Installation != "7002" || got.Windows[0].Used != 82 {
+				t.Fatalf("the actual routed budget was not recorded: %+v", got.Windows)
+			}
+			if row.class == "" {
+				if len(got.Refusals) != 0 {
+					t.Errorf("a served GraphQL reply with Retry-After counted as refused: %+v", got.Refusals)
+				}
+			} else if len(got.Refusals) != 1 || got.Refusals[0].Class != row.class || got.Refusals[0].Installation != "7002" {
+				t.Errorf("the typed GraphQL refusal did not reach the selected installation: %+v", got.Refusals)
+			}
+		})
+	}
 }
 
 // standCalls is every call the stand answered from the from'th on.

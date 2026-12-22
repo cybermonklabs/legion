@@ -34,6 +34,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
@@ -87,6 +88,7 @@ go_test(
         "github_repository_id_test.go",
         "github_route_test.go",
         "github_variables_test.go",
+        "github_quota_test.go",
         "grant_read_bound_test.go",
         "h2_test.go",
         "held_test.go",
@@ -119,6 +121,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",
