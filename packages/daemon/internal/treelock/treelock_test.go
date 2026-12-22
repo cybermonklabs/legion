@@ -168,6 +168,11 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 					if takes, holds := obs.sample(t, takesFamily), obs.holds.Load(); takes != 0 || holds != 0 {
 						t.Fatalf("blocked: takes=%g ended holds=%d, want neither", takes, holds)
 					}
+					// Leave one interval for acquisition to account, without sampling it here.
+					time.Sleep(extraWait)
+					if pid := blockedPID(); pid != waiter {
+						t.Fatalf("before release, backend waiting on the key = %d, want %d", pid, waiter)
+					}
 					if err := holder.Commit(ctx); err != nil {
 						t.Fatal(err)
 					}
@@ -181,8 +186,8 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 					case <-ctx.Done():
 						t.Fatal(ctx.Err())
 					}
-					if wait, takes, holds := obs.sample(t, waitFamily), obs.sample(t, takesFamily), obs.holds.Load(); wait < second || takes != 1 || holds != 0 {
-						t.Fatalf("open: wait=%g takes=%g ended holds=%d, want wait >= %g, one take and no ended hold", wait, takes, holds, second)
+					if wait, takes, holds := obs.sample(t, waitFamily), obs.sample(t, takesFamily), obs.holds.Load(); wait-second < extraWait.Seconds() || takes != 1 || holds != 0 {
+						t.Fatalf("open: wait grew from %g to %g seconds after the last sample, takes=%g ended holds=%d; want at least %s of growth, one take and no ended hold", second, wait, takes, holds, extraWait)
 					}
 					close(finish)
 					select {
