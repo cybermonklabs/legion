@@ -7477,7 +7477,8 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		if withoutImpl {
 			s.Tasks[0].Line[0].Implements, s.Tasks[0].Line[2].Implements = false, false
 		}
-		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "In progress"}}
+		// Unbound children now take the child-wait route, not NoticeRetroHeld.
+		s.Resting = []workflow.RestingRoot{{Key: "LEG-8", Phase: workflow.Implementing}}
 		return s
 	}
 	heldAsImplementer := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
