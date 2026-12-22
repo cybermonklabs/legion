@@ -7,8 +7,8 @@ body: |-
   release reads or writes any of them. Dropping `issue_filings` removes its foreign key's triggers
   on `projects`, so the migration holds ACCESS EXCLUSIVE on `projects` for that catalog change, to
   its commit. Nothing writes `delivery_changes_pending` any longer; the table stays for now.
-  `legion_observations` and `GET /api/v1|v2/projects/{key}/legion/observations` stay for this
-  release, since the previous release still reads the table during the roll.
+  `legion_observations` and `GET /api/v1|v2/projects/{key}/legion/observations` stay: the intake
+  still appends the history its two readers read.
   The index `legion_current_tree_above` is retired: its one reader, the Legion metrics' scope
   walk, went in the previous release, and each server process now drops it concurrently once it
   serves.
