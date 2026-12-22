@@ -398,6 +398,8 @@ type Config struct {
 	// signed by a transport this client wraps around it, so a caller passing its own client
 	// keeps its timeout and its dialler.
 	HTTP *http.Client
+	// UserAgent identifies the caller's build in broker logs. Empty uses Go's default.
+	UserAgent string
 	// Log records each trade and each failed renewal: the identity, the session and the
 	// broker's refusal code, never a token. Nil logs nothing.
 	Log *slog.Logger
@@ -422,6 +424,7 @@ type Client struct {
 	asOf           string
 	approveRequest bool
 	http           *http.Client
+	userAgent      string
 	log            *slog.Logger
 	now            func() time.Time
 	after          func(time.Duration) <-chan time.Time
@@ -480,6 +483,7 @@ func New(cfg Config) (*Client, error) {
 		asOf:                 cfg.AsOf,
 		approveRequest:       cfg.ApproveRequest,
 		http:                 cfg.HTTP,
+		userAgent:            cfg.UserAgent,
 		log:                  cfg.Log,
 		now:                  cfg.Now,
 		after:                cfg.After,
@@ -1043,6 +1047,9 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		return nil, shown, c.brokerURL.Error(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
 	base := c.http.Transport
 	if base == nil {
 		base = http.DefaultTransport
