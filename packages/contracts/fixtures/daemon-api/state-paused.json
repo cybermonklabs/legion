@@ -685,9 +685,15 @@
           },
           "counts": {
             "pass": 3
-          }
+          },
+          "lastMovedAt": "2126-09-22T08:58:14Z",
+          "workerState": "working"
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -840,9 +846,15 @@
           "holdReason": "escalated",
           "counts": {
             "pass": 1
-          }
+          },
+          "lastMovedAt": "2126-09-22T06:00:00Z",
+          "workerState": "failed"
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-211": {
       "key": "LEGION-211",
@@ -943,9 +955,15 @@
           "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0
-          }
+          },
+          "lastMovedAt": "2126-09-21T09:18:00Z",
+          "workerState": "suspended"
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-212": {
       "key": "LEGION-212",
@@ -1333,9 +1351,15 @@
           },
           "counts": {
             "pass": 1
-          }
+          },
+          "lastMovedAt": "2126-09-22T08:58:40Z",
+          "workerState": "idle"
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-219": {
       "key": "LEGION-219",
@@ -1551,9 +1575,15 @@
           },
           "counts": {
             "pass": 2
-          }
+          },
+          "lastMovedAt": "2126-09-20T14:05:33Z",
+          "workerState": "idle"
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-220": {
       "key": "LEGION-220",
@@ -1703,9 +1733,15 @@
           "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0
-          }
+          },
+          "lastMovedAt": "2126-09-22T08:20:05Z",
+          "workerState": "working"
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-240": {
       "key": "LEGION-240",
@@ -1763,9 +1799,15 @@
           "phaseEntryRole": "checker",
           "counts": {
             "pass": 0
-          }
+          },
+          "lastMovedAt": "2126-09-22T08:36:09Z"
         }
-      ]
+      ],
+      "plan": {
+        "document": "5e7a9c12-3b4d-4f68-a0c2-9d1e3f5b7a84",
+        "version": 1,
+        "source": "owner"
+      }
     },
     "LEGION-241": {
       "key": "LEGION-241",
@@ -1863,9 +1905,16 @@
           "holdReason": "escalated",
           "counts": {
             "pass": 0
-          }
+          },
+          "lastMovedAt": "2126-09-22T07:58:30Z",
+          "workerState": "failed"
         }
-      ]
+      ],
+      "plan": {
+        "document": "b3d5f7a9-1c2e-4d46-8f80-6a2c4e6b8d03",
+        "version": 1,
+        "source": "owner"
+      }
     }
   },
   "pendingStatusWrites": [],

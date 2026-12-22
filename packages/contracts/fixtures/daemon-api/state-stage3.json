@@ -120,9 +120,14 @@
           "phaseEntryRole": "reviewer",
           "counts": {
             "pass": 0
-          }
+          },
+          "lastMovedAt": "2126-09-22T17:24:00Z"
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-209": {
       "key": "LEGION-209",

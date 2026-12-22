@@ -479,6 +479,36 @@ func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 	return runs, nil
 }
 
+func (s *Postgres) TaskRunMovements(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[string]time.Time, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select s.issue, s.task,
+			max(greatest(s.started_at, s.ended_at))
+		from step_starts s
+		join issues i on i.key = s.issue and i.generation = s.generation
+		where s.issue = any($1)
+		group by s.issue, s.task`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read task run movements: %w", err)
+	}
+	moves := make(map[string]map[string]time.Time)
+	var issue, task string
+	var at *time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &task, &at}, func() error {
+		if at != nil {
+			if moves[issue] == nil {
+				moves[issue] = make(map[string]time.Time)
+			}
+			moves[issue][task] = *at
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read task run movements: %w", err)
+	}
+	return moves, nil
+}
+
 func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -718,6 +748,16 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit
 		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), err)
 	}
 	return run, found, nil
+}
+
+func (s *Postgres) MarkRunEnded(ctx context.Context, tx pgx.Tx, ref StepRef, at time.Time) error {
+	if ref.zero() {
+		return fmt.Errorf("mark the end of %s: %w", ref.describe(), errNoRun)
+	}
+	if _, err := tx.Exec(ctx, `update step_starts set ended_at = $7 where `+runKey+` and run = 'ended'`, ref.keyArgs(at)...); err != nil {
+		return fmt.Errorf("mark the end of %s: %w", ref.describe(), err)
+	}
+	return nil
 }
 
 func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error) {

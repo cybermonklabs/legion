@@ -1,0 +1,30 @@
+package api
+
+import "slices"
+
+// 20261224084348 plan-moves: the state and an issue's record name the version of the plan the
+// daemon runs, and each task shows when it last moved and the state of its own worker's claim, so
+// a reader does not take a draft for the work in progress.
+const planMovesContract = 20261224084348
+
+func init() {
+	registerEntry(contractEntry{id: planMovesContract, slug: "plan-moves", bands: []stateNarrowing{
+		{contract: planMovesContract, issue: withoutPlanMoves, dropped: "the issues' plan and task movement and worker state"},
+	}})
+}
+
+func withoutPlanMoves(issue Issue) (Issue, bool) {
+	moved := issue.Plan != nil
+	issue.Plan = nil
+	if slices.ContainsFunc(issue.Tasks, func(task TaskView) bool {
+		return task.LastMovedAt != nil || task.WorkerState != ""
+	}) {
+		issue.Tasks = slices.Clone(issue.Tasks)
+		for i := range issue.Tasks {
+			issue.Tasks[i].LastMovedAt = nil
+			issue.Tasks[i].WorkerState = ""
+		}
+		moved = true
+	}
+	return issue, moved
+}

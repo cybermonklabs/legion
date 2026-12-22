@@ -140,6 +140,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			shownKeys = []string{in.Issue}
 		}
 	}
+	plans, err := in.Store.PlanVersionsInUse(ctx, in.Tx, shownKeys)
+	if err != nil {
+		return api.State{}, err
+	}
+	movements, err := in.Store.TaskRunMovements(ctx, in.Tx, shownKeys)
+	if err != nil {
+		return api.State{}, err
+	}
 	pullRequests, err := in.Store.ProjectionPullRequests(ctx, in.Tx, shownKeys)
 	if err != nil {
 		return api.State{}, err
@@ -235,6 +243,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		view.ClaimLeft = api.ClaimLeftViewOf(issue.ClaimLeft)
 		entry.putListed(&view, claimViews)
 		tasks := tasksOf[issue.Key]
+		if current, found := plans[issue.Key]; found {
+			view.Plan = &api.PlanView{Document: current.ArtifactID, Version: current.Version, Source: current.Source}
+		}
 		if shown, live := entry.workers[claim.RoleImplementer]; live && shown.row != nil {
 			if planned := countedTask(issue.Key, issue.Generation, tasks, shown); planned != nil {
 				worker := view.Workers[claim.RoleImplementer]
@@ -332,11 +343,20 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			var merging string
 			var merges, mergingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
+			taskMovements := movements[issue.Key]
+			taskActs := acts[issue.Key]
 			for i := range tasks {
 				task := &tasks[i]
-				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns, projectToken)
+				act, pr := taskActs[task.Task], prs.Tasks[task.Task]
+				shown := &view.Tasks[i]
+				*shown = taskView(&issue, task, act, pr, rows, entriesByIssue[issue.Key], issueRuns, projectToken)
+				putTaskMovement(shown, taskMovements[task.Task], pr)
+				if run, found := record.RunOfStep(issueRuns, issue.Key, act); found && run.Ref.Generation() == issue.Generation {
+					if token, ours := run.ClaimOf(projectToken); ours {
+						shown.WorkerState = claimViews[token].State
+					}
+				}
 				if task.State == record.TaskRunning {
-					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
 				if view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying) {
@@ -963,6 +983,15 @@ func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []
 		given = entryOf(held, role).given
 	}
 	return entry, given, role
+}
+
+func putTaskMovement(view *api.TaskView, runAt time.Time, pr *record.PullRequest) {
+	if pr != nil && pr.MergedAt.After(runAt) {
+		runAt = pr.MergedAt
+	}
+	if !runAt.IsZero() {
+		view.LastMovedAt = new(runAt.UTC())
+	}
 }
 
 func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {

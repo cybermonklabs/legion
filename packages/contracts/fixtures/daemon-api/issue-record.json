@@ -357,7 +357,13 @@
       },
       "counts": {
         "pass": 3
-      }
+      },
+      "lastMovedAt": "2126-09-22T08:58:14Z",
+      "workerState": "working"
     }
-  ]
+  ],
+  "plan": {
+    "version": 0,
+    "source": "default"
+  }
 }

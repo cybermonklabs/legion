@@ -477,9 +477,16 @@ type Issue struct {
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
 	startWaitsHidden      bool
 	Tasks                 []TaskView             `json:"tasks,omitempty"`
+	Plan                  *PlanView              `json:"plan,omitempty"`
 	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 
 	branchRefusedForCaller bool
+}
+
+type PlanView struct {
+	Document string `json:"document,omitempty"`
+	Version  int    `json:"version"`
+	Source   string `json:"source"`
 }
 
 type TaskView struct {
@@ -503,6 +510,8 @@ type TaskView struct {
 	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
 	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
 	Counts         TaskCountsView   `json:"counts"`
+	LastMovedAt    *time.Time       `json:"lastMovedAt,omitempty"`
+	WorkerState    string           `json:"workerState,omitempty"`
 }
 
 type AgentStepView struct {
