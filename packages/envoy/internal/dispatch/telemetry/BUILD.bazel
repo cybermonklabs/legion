@@ -46,6 +46,7 @@ CONTAINER_PARTS = {
         "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
     ],
     "telemetry_containers_check_attempts_test": [
+        "TestACheckResultIsItsRecordingIssuesOwn",
         "TestEveryCheckRunHasItsStageRecord",
     ],
     "telemetry_containers_timeline_volume_test": [

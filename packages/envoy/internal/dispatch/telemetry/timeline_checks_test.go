@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
@@ -174,17 +175,9 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 	}
 	restore()
 
-	// The one-time fill REFERENCE.md gives (its statements as an agent copies them), over an emptied
-	// events.check_results: the store's result events reach it again through events.issue_facts.
 	refill := func() {
 		t.Helper()
-		statements := append([]string{"TRUNCATE TABLE events.check_results"},
-			referenceSQL(t, "-- The result events stored before 20261222071502_check_attempts.")...)
-		for _, statement := range statements {
-			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
-				t.Fatalf("%s: %v", statement, err)
-			}
-		}
+		refillCheckResults(t, store)
 	}
 	// Keyed by the check's issue, the child's result is TL-33's, a check run there, and TL-32's
 	// visit holds none.
@@ -216,5 +209,104 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 	query := strings.NewReplacer("'ACME'", "'TL'", "2026-12-21 00:00:00", "2026-12-20 00:00:00", "2026-12-22 00:00:00", "2026-12-21 00:00:00").Replace(day[0])
 	if got, want := timelineRows(t, store, query), "check result\t10\t10\t6\nhand-off\t3\t3\t2"; got != want {
 		t.Errorf("TL's hand-offs and check results of 2026-12-20 (recorded, with a stage record, a visit of their own): got %q, want %q", got, want)
+	}
+}
+
+// refillCheckResults runs the one-time fill REFERENCE.md gives (its statements as an agent copies
+// them) over an emptied events.check_results, as the admin login: the store's result events reach
+// it again through events.issue_facts.
+func refillCheckResults(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	statements := append([]string{"TRUNCATE TABLE events.check_results"},
+		referenceSQL(t, "-- The result events stored before 20261222071502_check_attempts.")...)
+	for _, statement := range statements {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+// dispatchIn adds Dispatch's event kind of issue in project, as dispatch does in the fixture's.
+func (f *timelineFixture) dispatchIn(project, issue, kind, when string, actor model.Actor, payload map[string]any) {
+	f.t.Helper()
+	f.event++
+	data, err := json.Marshal(model.Event{ID: f.event, Project: project, IssueKey: &issue, Type: kind, Actor: actor, CreatedAt: f.at(when), Payload: payload})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.publish = append(f.publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
+}
+
+// A check result is a record of the issue it was recorded on, in that issue's own project, never
+// of its check's: a tester of private PRIV-3 records a result against the check of public PUB-1,
+// which Dispatch appends on PUB-1. legion_reader reads no visit of it through
+// events.stage_visits_public; PRIV-3's own visits hold it, a check run there; the change feed
+// marks (PRIV, PRIV-3) changed and never (PUB, PRIV-3); and the refresh stores PRIV-3's row with
+// that visit. The control is the materialized view that keys the result by its check's project
+// (the event's), which gives a public visit `PUB PRIV-3` holding the private issue's check, marks
+// (PUB, PRIV-3) changed and leaves PRIV-3's visits empty.
+func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
+		t.Fatal(err)
+	}
+	f := newTimelineFixture(t)
+	const when = "2026-12-20T10:00:00Z"
+	f.dispatchIn("PUB", "PUB-1", "issue.created", when, person, map[string]any{"key": "PUB-1", "title": "public", "status": "todo",
+		"labels": []string{"type:spec-change"}, "blocked_by": []string{}, "assignee": "", "created_at": when})
+	f.dispatchIn("PRIV", "PRIV-3", "issue.created", when, person, map[string]any{"key": "PRIV-3", "title": "private", "status": "todo",
+		"labels": []string{"type:spec-change"}, "blocked_by": []string{}, "assignee": "", "created_at": when})
+	f.dispatchIn("PUB", "PUB-1", "result.recorded", "2026-12-20T10:30:00Z", session("ses_priv3"), f.payload(model.CheckResultEventPayload{
+		ResultID: uuid.NewString(), Issue: "PRIV-3", CheckIssue: "PUB-1", CheckArtifactID: uuid.NewString(), CheckBlockID: "cross-private",
+		CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: "tester", CommitSHA: "aaaaaaaa"}))
+	f.send(store)
+	refreshTimeline(t, store)
+
+	const public = "SELECT project, issue_key, stage, arrayMap(c -> c.check, checks) FROM events.stage_visits_public WHERE project IN ('PUB', 'PRIV') ORDER BY project, issue_key"
+	const private = "SELECT stage, vid LIKE 'check/%', arrayMap(c -> (c.check_issue, c.check), checks) FROM events.stage_visits WHERE project = 'PRIV' AND issue_key = 'PRIV-3'"
+	const changes = "SELECT DISTINCT project, issue_key FROM events.timeline_changes WHERE issue_key = 'PRIV-3' ORDER BY project"
+	const stored = "SELECT project, issue_key, length(visits) FROM events.issue_timeline_rows FINAL WHERE issue_key = 'PRIV-3' ORDER BY project"
+	const wantPrivate = "tester\t1\t[('PUB-1','cross-private')]"
+	if got := store.Query(t, telemetrytest.Reader, public); got != "" {
+		t.Errorf("legion_reader reads public visits %q, want none", got)
+	}
+	if got := timelineRows(t, store, private); got != wantPrivate {
+		t.Errorf("PRIV-3's visits (stage, check run, checks): got %q, want %q", got, wantPrivate)
+	}
+	if got, want := store.Query(t, telemetrytest.Admin, changes), "PRIV\tPRIV-3"; got != want {
+		t.Errorf("the change feed's marks of PRIV-3: got %q, want %q", got, want)
+	}
+	if got, want := store.Query(t, telemetrytest.Admin, stored), "PRIV\tPRIV-3\t1"; got != want {
+		t.Errorf("the stored rows of PRIV-3 (project, issue, visits): got %q, want %q", got, want)
+	}
+
+	truncateChanges := func() {
+		t.Helper()
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore := changedFeed(t, store, "check_results_mv", "if(f.result_issue = '', f.project, splitByChar('-', f.result_issue)[1]) AS project", "f.project AS project")
+	truncateChanges()
+	refillCheckResults(t, store)
+	if got, want := store.Query(t, telemetrytest.Reader, public), "PUB\tPRIV-3\ttester\t['cross-private']"; got != want {
+		t.Errorf("control: with results keyed by their check's project, legion_reader reads public visits %q, want %q", got, want)
+	}
+	if got := timelineRows(t, store, private); got != "" {
+		t.Errorf("control: with results keyed by their check's project, PRIV-3's visits are %q, want none", got)
+	}
+	if got, want := store.Query(t, telemetrytest.Admin, changes), "PUB\tPRIV-3"; got != want {
+		t.Errorf("control: with results keyed by their check's project, the change feed marks PRIV-3 %q, want %q", got, want)
+	}
+	restore()
+	truncateChanges()
+	refillCheckResults(t, store)
+	if got := timelineRows(t, store, private); got != wantPrivate {
+		t.Errorf("PRIV-3's visits after the fill: got %q, want %q", got, wantPrivate)
+	}
+	if got, want := store.Query(t, telemetrytest.Admin, changes), "PRIV\tPRIV-3"; got != want {
+		t.Errorf("the change feed's marks of PRIV-3 after the fill: got %q, want %q", got, want)
 	}
 }

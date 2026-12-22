@@ -30,14 +30,18 @@ ALTER TABLE events.issue_facts
     ADD COLUMN IF NOT EXISTS result_role LowCardinality(String)
         DEFAULT if(type = 'result.recorded', JSONExtractString(payload, 'role'), '') AFTER verdict;
 
--- Each result recorded against a check, and each retraction of one, keyed by the issue it was
--- recorded on: Dispatch appends a result's events on the check's issue, and a child's run of its
--- parent's check is recorded on the child, whose session holds its role there (Dispatch's
--- resultRoleOf), so the child's stage visits read it. One row for each Dispatch event id, filled by
--- its materialized view from each insert into events.issue_facts: the live table's, the history
--- twin's and the superseding view's alike, so its version (source_rank, is_deleted) is
--- events.issue_facts', and FINAL keeps each event once as there. Its project is the event's. An
--- event that names no result id (no result Dispatch wrote) is not stored.
+-- Each result recorded against a check, and each retraction of one, keyed by the project and the
+-- issue it was recorded on: Dispatch appends a result's events on the check's issue, and a child's
+-- run of its parent's check is recorded on the child, whose session holds its role there
+-- (Dispatch's resultRoleOf), so the child's stage visits read it. The project is the recording
+-- issue's own, its key's prefix before the `-` (a project key holds no `-`), never the check's:
+-- so a result recorded on a private issue against a public issue's check stays the private
+-- issue's, and each view's public twin keeps or leaves it out by that project. The check's issue
+-- is an attribute (check_issue). One row for each Dispatch event id, filled by its materialized
+-- view from each insert into events.issue_facts: the live table's, the history twin's and the
+-- superseding view's alike, so its version (source_rank, is_deleted) is events.issue_facts', and
+-- FINAL keeps each event once as there. An event that names no result id (no result Dispatch
+-- wrote) is not stored.
 CREATE TABLE IF NOT EXISTS events.check_results (
     project LowCardinality(String),
     issue_key String,
@@ -61,7 +65,8 @@ SETTINGS index_granularity = 256, fsync_after_insert = 1, fsync_part_directory =
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.check_results_mv TO events.check_results
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT f.project AS project, if(f.result_issue = '', f.issue_key, f.result_issue) AS issue_key, f.event_id AS event_id, f.type AS type,
+SELECT if(f.result_issue = '', f.project, splitByChar('-', f.result_issue)[1]) AS project,
+    if(f.result_issue = '', f.issue_key, f.result_issue) AS issue_key, f.event_id AS event_id, f.type AS type,
     f.actor_kind AS actor_kind, f.actor_id AS actor_id, f.issued_at AS issued_at, f.result_id AS result_id, f.issue_key AS check_issue,
     f.check_id AS check_id, f.commit_sha AS commit_sha, f.verdict AS verdict, f.result_role AS role, f.written_at AS written_at,
     f.source_rank AS source_rank, f.is_deleted AS is_deleted

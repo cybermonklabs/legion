@@ -1076,11 +1076,11 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 
 ### events.check_results
 
-Each result recorded against a check (`result.recorded`, from `dispatch result`) and each retraction of one (`result.retracted`), one row for each Dispatch event id, keyed by the issue the result was recorded on: Dispatch appends a result's events on the check's issue, and a child's run of its parent's check is recorded on the child, where its session holds its role, so `events.stage_visits` reads it among the child's records. Filled by `events.check_results_mv` from each insert into `events.issue_facts`, the live view's, the history twin's and the superseding view's alike, so its version (`source_rank`, `is_deleted`) is `events.issue_facts`' and `FINAL` keeps each event once as there (INFRA-979 plan row 73, migration `20261222071502_check_attempts`). An event that names no result id is not stored. `legion_reader` does not read it.
+Each result recorded against a check (`result.recorded`, from `dispatch result`) and each retraction of one (`result.retracted`), one row for each Dispatch event id, keyed by the project and the issue the result was recorded on: Dispatch appends a result's events on the check's issue, and a child's run of its parent's check is recorded on the child, where its session holds its role, so `events.stage_visits` reads it among the child's records. The project is the recording issue's own (its key's prefix before the `-`), never the check's, so a result recorded on a private project's issue against a public project's check stays the private issue's, and `events.stage_visits_public` leaves it out. Filled by `events.check_results_mv` from each insert into `events.issue_facts`, the live view's, the history twin's and the superseding view's alike, so its version (`source_rank`, `is_deleted`) is `events.issue_facts`' and `FINAL` keeps each event once as there (INFRA-979 plan row 73, migration `20261222071502_check_attempts`). An event that names no result id is not stored. `legion_reader` does not read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
-| `project` | `LowCardinality(String)` | The event's project. |
+| `project` | `LowCardinality(String)` | The project of the issue the result was recorded on: that issue key's prefix before the `-`; the event's project where the payload names no issue. |
 | `issue_key` | `String` | The issue the result was recorded on; the event's issue where the payload names none. |
 | `event_id` | `UInt64` | The Dispatch event's id. |
 | `type` | `LowCardinality(String)` | `result.recorded` or `result.retracted`. |
