@@ -2743,6 +2743,12 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 		t.Fatalf("commit the windows' write: %v", err)
 	}
 	stop()
+	// The fill copies a window only into its project's attached partition (migration
+	// 20261216010614); a serving process's index pass attaches each project's
+	// (RunMeaningVectorIndexBuild), which this write does not wait for.
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("attach the projects' meaning vector partitions: %v", err)
+	}
 	fillMeaningVectors(t, ctx, database)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
