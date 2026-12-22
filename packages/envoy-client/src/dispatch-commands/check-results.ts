@@ -29,7 +29,8 @@ import { lengthOfFirst } from "./observed-text";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
-const NO_PULL_REQUEST_ON_BRANCHES = "no pull request matches the check's branches";
+const NO_PULL_REQUEST_ON_BRANCHES =
+  "no pull request of the issue is on a branch the check applies to";
 
 /** Escapes, in one printed line, each character `printable` escapes (`ESCAPED`: the control,
  *  format and separator characters and each lone surrogate): `\n` as `\n`, a point of the basic
@@ -61,8 +62,6 @@ const COMPARISON_REASONS: Readonly<
 > = {
   no_pull_request_or_branch: () => "the issue has no pull request and no branch to compare with",
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES,
-  not_yet_due: () =>
-    "the check names no branch and a part of the issue is open, so it is not yet due",
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
   read_failed: (repo) =>
     repo === undefined
@@ -282,10 +281,12 @@ function branchPassStandsText(
  *  place, at its commit. A check whose answer names no `pass_stands` gets no such words at all
  *  (`checkLines`). */
 function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: string): string {
-  if (check.when === "before_merge" && pass.answer === "no") {
-    if (pass.reason === "not_yet_due") return "A pass stands: no, as the check is not yet due";
-    if (pass.reason === "no_pull_request_on_branches")
-      return `A pass stands: no, as ${NO_PULL_REQUEST_ON_BRANCHES}`;
+  if (
+    check.when === "before_merge" &&
+    pass.answer === "no" &&
+    pass.reason === "no_pull_request_on_branches"
+  ) {
+    return `A pass stands: no, as ${NO_PULL_REQUEST_ON_BRANCHES}`;
   }
   const from = passFromWords(pass);
   const yes = `A pass stands: yes${from === "" ? "" : `, ${from}`}`;
