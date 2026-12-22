@@ -12,14 +12,15 @@ export const TEST_HOOKS: boolean =
 
 /** What the page still has to do before a load is done, as the browser rows read it
  *  (`expectQueriesSettled` in `e2e/traffic.ts`): reads in flight, writes in flight, refreshes owed
- *  and not started, and notifications the notify scheduler has queued and not yet told
- *  (`api/notify-scheduler.ts`), any of which can still start a read. */
+ *  and not yet paid by an answer, and notifications the notify scheduler has queued and not yet
+ *  told (`api/notify-scheduler.ts`), any of which can still start a read. */
 export interface QueryActivity {
   fetching: number;
   mutating: number;
   /** The refreshes the live feed holds for its window (`heldEventRefreshes`) and the reads the
-   *  refresh scheduler owes and holds back (`api/query-refresh.ts`): an event's reads stay owed,
-   *  with nothing in flight, until the scheduler's one-a-second rule lets them start. */
+   *  refresh scheduler owes (`api/query-refresh.ts`): an event's reads stay owed until the answer
+   *  of a fetch begun after the event lands, while the one-a-second rule holds that fetch back
+   *  with nothing in flight and while it is out. */
   owed: number;
   scheduled: number;
 }
