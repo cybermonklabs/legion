@@ -619,12 +619,12 @@ func TestAWalkCallStartedAtItsGateEndsBeforeTheDeadlineItsTransactionRecords(t *
 	}{
 		{"the related-item check", searchMeaningWalkOfTheCheck, nil, []measured{
 			{"meaning_issue", "first", 1114, 1}, {"meaning_issue", "resumed", 1513, 1.461},
-			{"meaning_ask", "first", 1380, 1}, {"meaning_ask", "resumed", 1177, 1.481},
+			{"meaning_ask", "first", 1430, 1}, {"meaning_ask", "resumed", 1230, 1.481},
 			{"meaning_message", "first", 980, 2.193}, {"meaning_message", "resumed", 1904, 1.400},
 		}},
 		{"a search of the present", searchMeaningWalkOfThePresent, searchMeaningWalkScan, []measured{
-			{"meaning_issue", "first", 346, 1.951}, {"meaning_issue", "resumed", 561, 1.446},
-			{"meaning_ask", "first", 249, 1.817}, {"meaning_ask", "resumed", 643, 1.056},
+			{"meaning_issue", "first", 363, 1.951}, {"meaning_issue", "resumed", 588, 1.446},
+			{"meaning_ask", "first", 292, 1.817}, {"meaning_ask", "resumed", 715, 1.056},
 			{"meaning_message", "first", 964, 1.882}, {"meaning_message", "resumed", 352, 1},
 		}},
 	} {

@@ -2165,30 +2165,32 @@ func (r searchWalkReaders) of(walk searchMeaningWalk) searchWalkCalls {
 // it to end; a walk starts no call once the time left to its transaction's deadline
 // (searchWalkDeadline) is less than the call's bound and searchWalkGateMargin (searchWalkLeft).
 //
-// Each wall is the longest call over the recipe's fixture's nine inputs, in milliseconds, each
-// input read cold (PostgreSQL stopped, the database's files dropped from the page cache, started
-// again with empty shared buffers): its query vector read from embeddings_cosine_issue (issue
-// walks), embeddings_cosine_ask_part (ask walks) or embeddings_cosine_message_block (message walks),
-// nearest first, one row a fetch, to 25,000 rows or the index's end, under the reader's settings, a
-// fetch during which the index's block reads grew timed as one call. The node read a block in
-// 0.837 ms, no faster than production's 0.687 ms, so no wall is corrected for it. The growth is the
-// largest such call's blocks on an index of a 2.4-times sample of the window kinds' vectors over
-// the largest on an index of a sample of the kind's own size, built with the same operator class
-// and defaults and read with the same nine vectors under the same reader's settings, and at least
-// 1: under the check's settings the first calls of the larger issue and ask indexes read fewer
-// blocks, and under a search of the present's the message walk made one call of the larger index,
-// so its resumed call has no growth measured.
+// Each wall is the longest call over the recipe's fixture's nine inputs, in milliseconds, the
+// longer of two runs of the measurement: at 57a0caa8, on a node that read a block in 0.837 ms, and
+// at 760e0e4e, on one that read a block in 0.7308 ms, neither faster than production's 0.687 ms,
+// so no wall is corrected for it. Each input was read cold (PostgreSQL stopped, the database's
+// files dropped from the page cache, started again with empty shared buffers): its query vector
+// read from embeddings_cosine_issue (issue walks), embeddings_cosine_ask_part (ask walks) or
+// embeddings_cosine_message_block (message walks), nearest first, one row a fetch, to 25,000 rows
+// or the index's end, under the reader's settings, a fetch during which the index's block reads
+// grew timed as one call. A call's time does not follow the node's read time alone: six of the
+// twelve took longer on the faster node. The growth is the largest such call's blocks on an index
+// of a 2.4-times sample of the window kinds' vectors over the largest on an index of a sample of
+// the kind's own size, built with the same operator class and defaults and read with the same nine
+// vectors under the same reader's settings, and at least 1: under the check's settings the first
+// calls of the larger issue and ask indexes read fewer blocks, and under a search of the present's
+// the message walk made one call of the larger index, so its resumed call has no growth measured.
 var searchMeaningWalkCalls = func() map[string]searchWalkReaders {
 	call := func(wallMS int, growth float64) searchWalkCall {
 		return searchWalkCall{wall: time.Duration(wallMS) * time.Millisecond, growth: growth}
 	}
 	issue := searchWalkReaders{
 		check:   searchWalkCalls{first: call(1114, 1), resumed: call(1513, 1.461)},
-		present: searchWalkCalls{first: call(346, 1.951), resumed: call(561, 1.446)},
+		present: searchWalkCalls{first: call(363, 1.951), resumed: call(588, 1.446)},
 	}
 	ask := searchWalkReaders{
-		check:   searchWalkCalls{first: call(1380, 1), resumed: call(1177, 1.481)},
-		present: searchWalkCalls{first: call(249, 1.817), resumed: call(643, 1.056)},
+		check:   searchWalkCalls{first: call(1430, 1), resumed: call(1230, 1.481)},
+		present: searchWalkCalls{first: call(292, 1.817), resumed: call(715, 1.056)},
 	}
 	return map[string]searchWalkReaders{
 		"meaning_issue":          issue,
