@@ -26,16 +26,13 @@ func (s *server) planVerificationBranches(w http.ResponseWriter, r *http.Request
 			s.refuseDispatchRead(w, r, "the approvals of "+artifact.ID, registerPlanRoute)
 			return nil, false
 		}
-		return s.verificationBranches(w, r, issue, artifact.ID, cmp.Or(approved, artifact.LatestVersion), registerPlanRoute)
+		version := cmp.Or(approved, artifact.LatestVersion)
+		checks, err := intake.ReadVerificationBranches(ctx, s.dispatch, issue, artifact.ID, version)
+		if err != nil {
+			s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifact.ID, version), registerPlanRoute)
+			return nil, false
+		}
+		return checks, true
 	}
 	return nil, true
-}
-
-func (s *server) verificationBranches(w http.ResponseWriter, r *http.Request, issue, artifact string, version int, operation string) ([]plan.CheckBranches, bool) {
-	checks, err := intake.ReadVerificationBranches(r.Context(), s.dispatch, issue, artifact, version)
-	if err != nil {
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifact, version), operation)
-		return nil, false
-	}
-	return checks, true
 }
