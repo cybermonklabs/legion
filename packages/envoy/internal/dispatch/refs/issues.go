@@ -64,6 +64,37 @@ func IssueAncestorsTerm(parent string) string {
 		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
+// IssueAuthorityAncestorsTerm includes the starting parent. Authority links can
+// cross physical subtrees: use the visited keys, not the physical depth limit.
+func IssueAuthorityAncestorsTerm(parent, project string) string {
+	startProject, stepProject := "", ""
+	if project != "" {
+		startProject = " and p.project_key = " + project
+		stepProject = " and n.project_key = " + project
+	}
+	return `(with recursive authority as (
+			select p.key, coalesce(m.authority_parent, p.parent_key) as next_key, array[p.key] as path, 1 as depth
+			from issues p left join issue_managers m on m.issue_key = p.key
+			where p.key = ` + parent + startProject + `
+			union all
+			select n.key, coalesce(m.authority_parent, n.parent_key), a.path || n.key, a.depth + 1
+			from authority a join issues n on n.key = a.next_key
+			left join issue_managers m on m.issue_key = n.key
+			where not n.key = any(a.path)` + stepProject + `
+		)
+		select coalesce(array_agg(key order by depth), '{}') from authority)`
+}
+
+func IssueAuthorityAncestors(ctx context.Context, q store.Queryer, parent string) ([]string, error) {
+	var keys []string
+	if err := q.QueryRow(ctx, issueAuthorityAncestorsStatement, parent).Scan(&keys); err != nil {
+		return nil, fmt.Errorf("read the authority chain from %s: %w", parent, err)
+	}
+	return keys, nil
+}
+
+var issueAuthorityAncestorsStatement = `select ` + IssueAuthorityAncestorsTerm("$1", "")
+
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
 // q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor walk
 // above, so the query terminates even if a raced reparent ever commits a cycle. The key itself is

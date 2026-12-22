@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const issueMoveRightsText = "An architect cannot detach or give away a Legion child, including with unlink_children. This includes children in another project. " +
@@ -16,16 +15,8 @@ const issueMoveRightsText = "An architect cannot detach or give away a Legion ch
 
 var issueMoveRefusal = apicode.Refusal{Condition: apicode.TreeMoveForbidden, Code: apicode.TreeMoveNotPermitted}
 
-// Tree membership follows every parent link. An architect role grants nothing across the first project boundary.
-var moveScopeSQL = `with subject as (` + statusScopeStart + `), chain as (
-	select s.key, s.labels collate "C" as labels, s.depth, true as in_project from subject s
-	union all
-	select p.key, p.labels collate "C", a.depth,
-		bool_and(p.project_key = s.project_key) over (order by a.depth rows unbounded preceding)
-	from subject s
-	cross join lateral unnest(` + refs.IssueAncestorsTerm("s.parent_key") + `) with ordinality a(key, depth)
-	join issues p on p.key = a.key
-)` + treeScopeResult(" and c.in_project")
+// A foreign tree protects its children without granting architects cross-project rights.
+var moveScopeSQL = issueAuthorityScopeChain + treeScopeResult("")
 
 func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, knownController bool) (controller bool, err error) {
 	if !step.changesParent() || personOrStatusRepair(writer) || writer.provesProjectDaemon(step.project) {
@@ -35,11 +26,11 @@ func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step
 	if writer.callerProject == "" || writer.callerProject == step.project {
 		session = provenIssueWriterSession(writer)
 	}
-	before, err := readIssueTreeScope(ctx, q, moveScopeSQL, step.key, step.parentBefore, nil, session)
+	before, err := readIssueTreeScope(ctx, q, moveScopeSQL, step.key, step.parentBefore, nil, session, true)
 	if err != nil {
 		return false, err
 	}
-	after, err := readIssueTreeScope(ctx, q, moveScopeSQL, step.key, step.parentAfter, labels, session)
+	after, err := readIssueTreeScope(ctx, q, moveScopeSQL, step.key, step.parentAfter, labels, session, false)
 	if err != nil {
 		return false, err
 	}
@@ -94,7 +85,7 @@ func authorizeUnlistedLegionStatus(ctx context.Context, q queryer, writer issueW
 		return statusAuthorization{}, err
 	}
 	if !before.managed() && (step.changesParent() || labels != nil) {
-		before, err = readChildStatusScope(ctx, q, step.key, step.writtenParent(), labels, "")
+		before, err = readIssueTreeScope(ctx, q, childStatusScopeSQL, step.key, step.writtenParent(), labels, "", !step.changesParent())
 		if err != nil {
 			return statusAuthorization{}, err
 		}

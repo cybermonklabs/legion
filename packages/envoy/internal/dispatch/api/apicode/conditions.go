@@ -504,8 +504,8 @@ var (
 	StatusChangeOptionsInvalid     = Condition{"status change options or fields invalid"}
 	TreeMoveForbidden              = Condition{"Legion tree move exceeds the writer's authority"}
 	TakeInForbidden                = Condition{"take-in lacks the issue project's daemon or the receiving tree's current architect"}
-	TakeInParentMoved              = Condition{"issue parent moved since the take-in read"}
-	TakeInHasHolder                = Condition{"issue, old tree or open descendant has a holder"}
+	TakeInParentMoved              = Condition{"the issue parent or management revision changed since the take-in read"}
+	TakeInHasHolder                = Condition{"a claim, a take-in role holder, or an unacknowledged takeover architect holds the issue, its old authority chain or an open descendant"}
 	TakeInHasChildren              = Condition{"take-in omitted include_children for open descendants"}
 	LegionStatusForbidden          = Condition{"Legion status move exceeds the writer's authority"}
 	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of

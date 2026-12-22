@@ -78,8 +78,9 @@ func (route childStatusRoute) write(t *testing.T, rig *legionStatusRig, as legio
 }
 
 type childStatusSnapshot struct {
-	row    string
-	events int
+	row     string
+	manager *string
+	events  int
 }
 
 func childStatusSnapshotOf(t *testing.T, rig *legionStatusRig, keys ...string) []childStatusSnapshot {
@@ -88,7 +89,8 @@ func childStatusSnapshotOf(t *testing.T, rig *legionStatusRig, keys ...string) [
 	for _, key := range keys {
 		var snap childStatusSnapshot
 		if err := rig.database.Pool.QueryRow(t.Context(), `select to_jsonb(i)::text,
-			(select count(*) from events e where e.issue_key = i.key) from issues i where i.key = $1`, key).Scan(&snap.row, &snap.events); err != nil {
+			(select to_jsonb(m)::text from issue_managers m where m.issue_key = i.key),
+			(select count(*) from events e where e.issue_key = i.key) from issues i where i.key = $1`, key).Scan(&snap.row, &snap.manager, &snap.events); err != nil {
 			t.Fatalf("read issue and event count for %s: %v", key, err)
 		}
 		snapshots = append(snapshots, snap)
@@ -99,7 +101,7 @@ func childStatusSnapshotOf(t *testing.T, rig *legionStatusRig, keys ...string) [
 func requireChildStatusUnchanged(t *testing.T, rig *legionStatusRig, before []childStatusSnapshot, keys ...string) {
 	t.Helper()
 	if after := childStatusSnapshotOf(t, rig, keys...); !reflect.DeepEqual(before, after) {
-		t.Fatalf("the status request changed issues or events on %v: before %+v, after %+v", keys, before, after)
+		t.Fatalf("the request changed issues, managers or events on %v: before %+v, after %+v", keys, before, after)
 	}
 }
 
@@ -111,6 +113,52 @@ func requireChildStatusRefusal(t *testing.T, response *httptest.ResponseRecorder
 	}
 	if challenge := response.Header().Get("WWW-Authenticate"); challenge != "" {
 		t.Errorf("%s is not a scope refusal; got WWW-Authenticate: %s", code, challenge)
+	}
+}
+
+func TestIssueTakeoverTransfersChildStatusAndMoveRights(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	oldRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	oldBranch := rig.issue(t, nil, oldRoot, "in_progress")
+	newRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	issue := rig.issue(t, nil, oldRoot, "in_progress")
+	child := rig.issue(t, nil, issue, "triage")
+	rig.publishRoles(t, oldRoot, architectOf(oldTakeInArchitect))
+	rig.publishRoles(t, newRoot, architectOf(childStatusArchitect))
+	rig.publishRoles(t, issue, architectOf(foreignTakeInArchitect))
+	old := rig.provenSession(t, oldTakeInArchitect)
+	issueArchitect := rig.provenSession(t, foreignTakeInArchitect)
+	current := rig.provenSession(t, childStatusArchitect)
+	body := issueTakeoverTestBody(nil, oldRoot, newRoot, childStatusArchitect, true, 0, oldTakeInArchitect, foreignTakeInArchitect)
+	send := issueTakeInKeyedDaemon(t, rig)
+	requireTaken(t, "take over without moving the issue", send(t, "/api/v2/issues/"+issue+"/take-in", body), http.StatusOK)
+	laterChild := rig.issue(t, nil, issue, "triage")
+	keys := []string{oldRoot, oldBranch, newRoot, issue, child, laterChild}
+	before := childStatusSnapshotOf(t, rig, keys...)
+
+	for _, route := range childStatusRoutes {
+		t.Run(route.name, func(t *testing.T) {
+			for _, who := range []legionCredential{old, issueArchitect} {
+				for _, key := range []string{child, laterChild} {
+					requireChildStatusRefusal(t, route.write(t, rig, who, key, "todo", false),
+						"STATUS_WRITE_NOT_PERMITTED", "architect")
+					requireChildStatusUnchanged(t, rig, before, keys...)
+				}
+			}
+		})
+	}
+	for _, version := range []string{"v1", "v2"} {
+		for _, key := range []string{issue, child, laterChild} {
+			requireChildStatusRefusal(t, old.send(t, http.MethodPatch, "/api/"+version+"/issues/"+key,
+				map[string]any{"parent": oldBranch}), "TREE_MOVE_NOT_PERMITTED", "parent")
+			requireChildStatusUnchanged(t, rig, before, keys...)
+		}
+	}
+	for _, key := range []string{child, laterChild} {
+		requireTaken(t, "the new managing architect can set its child to todo",
+			childStatusRoutes[1].write(t, rig, current, key, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, key, "todo", issue)
 	}
 }
 

@@ -376,7 +376,7 @@ func statusPlanOwnerLocks(ctx context.Context, q queryer, steps []statusChangeSt
 	}
 	var ancestors []string
 	err := q.QueryRow(ctx, `
-		select array(select distinct a.key from issues i
+		select array(select distinct a.key from `+issueWithManager+`
 			cross join lateral unnest(`+ancestorTerm+`) a(key)
 			where i.key = any($1))
 	`, keys).Scan(&ancestors)
@@ -457,9 +457,9 @@ func (s *server) planStatusChangeUnderLocks(
 	var ancestorTerm string
 	if !personOrStatusRepair(writer) {
 		if change.unlinkChildren {
-			ancestorTerm = refs.IssueAncestorsTerm("i.parent_key")
-		} else if needsUnlistedStatusCheck(writer, change.status) {
-			ancestorTerm = sameProjectAncestorsTerm("i.parent_key", "i.project_key")
+			ancestorTerm = refs.IssueAncestorsTerm("i.parent_key") + " || " + refs.IssueAuthorityAncestorsTerm(issueAuthorityParent, "")
+		} else if s.deps.ParentStatusRule.On() || needsUnlistedStatusCheck(writer, change.status) {
+			ancestorTerm = refs.IssueAuthorityAncestorsTerm(issueAuthorityParent, "i.project_key")
 		}
 	}
 	held, err := statusPlanOwnerLocks(ctx, tx, read.steps(change), ancestorTerm)

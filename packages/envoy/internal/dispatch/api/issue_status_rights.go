@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
@@ -73,23 +74,34 @@ type statusAuthorization struct {
 	marked, controller, controllerGranted bool
 }
 
-const statusScopeStart = `
-	select i.key, $2::text as parent_key, coalesce($3::text[], i.labels) as labels, i.project_key, 0 as depth
-	from issues i where i.key = $1
-`
+var issueAuthorityScopeChain = `with subject as (
+	select i.key, coalesce(m.authority_parent, $2::text) as parent_key,
+		coalesce($3::text[], i.labels) as labels, i.project_key
+	from issues i left join issue_managers m on m.issue_key = i.key and $6::boolean
+	where i.key = $1
+), chain as (
+	select s.key, s.labels collate "C" as labels, 0::bigint as depth, true as in_project from subject s
+	union all
+	select p.key, p.labels collate "C", a.depth,
+		bool_and(p.project_key = s.project_key) over (order by a.depth rows unbounded preceding)
+	from subject s
+	cross join lateral unnest(` + refs.IssueAuthorityAncestorsTerm("s.parent_key", "") + `) with ordinality a(key, depth)
+	join issues p on p.key = a.key
+)`
 
-func treeScopeResult(roleScope string) string {
+func treeScopeResult(rootScope string) string {
 	return `, root as (
-	select c.key, c.depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
+	select c.key, c.depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + rootScope + `
 	order by c.depth desc limit 1
 )
 select coalesce((select key from root), ''), exists (
 	select from chain c join issue_role_session_holders h on h.issue_key = c.key
-	where c.depth between 1 and (select depth from root) and h.session = $4 and h.role = $5` + roleScope + `
+	where c.depth between 1 and (select depth from root) and h.session = $4 and h.role = $5 and c.in_project
+		and not exists (select from issue_managers m where m.issue_key = c.key)
 )`
 }
 
-var childStatusScopeSQL = `with recursive ` + issueChainSQL(statusScopeStart) + treeScopeResult("")
+var childStatusScopeSQL = issueAuthorityScopeChain + treeScopeResult(" and c.in_project")
 
 type childStatusScope struct {
 	root      string
@@ -101,12 +113,12 @@ func (s childStatusScope) managed() bool {
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
-	return readIssueTreeScope(ctx, q, childStatusScopeSQL, key, parent, labels, session)
+	return readIssueTreeScope(ctx, q, childStatusScopeSQL, key, parent, labels, session, true)
 }
 
-func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
+func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, parent *string, labels *[]string, session string, current bool) (childStatusScope, error) {
 	var scope childStatusScope
-	if err := q.QueryRow(ctx, statement, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
+	if err := q.QueryRow(ctx, statement, key, parent, labels, session, specWriterArchitectRole, current).Scan(&scope.root, &scope.architect); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion tree authority on %s: %w", key, err)
 	}
 	return scope, nil
@@ -124,26 +136,23 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	var authorization statusAuthorization
 	status := *step.statusAfter
 	parent := step.writtenParent()
-	var before, after childStatusScope
-	var err error
-	if step.parentBefore != nil || parent != nil || status == "backlog" {
-		var session string
-		if writer.credential != nil && (writer.callerProject == "" || writer.callerProject == step.project) {
-			session = writer.credential.Session
-		}
-		before, err = readChildStatusScope(ctx, q, step.key, step.parentBefore, nil, session)
+	var session string
+	if writer.credential != nil && (writer.callerProject == "" || writer.callerProject == step.project) {
+		session = writer.credential.Session
+	}
+	before, err := readChildStatusScope(ctx, q, step.key, step.parentBefore, nil, session)
+	if err != nil {
+		return authorization, err
+	}
+	after := before
+	if step.changesParent() || labels != nil {
+		after, err = readIssueTreeScope(ctx, q, childStatusScopeSQL, step.key, parent, labels, session, !step.changesParent())
 		if err != nil {
 			return authorization, err
 		}
-		after = before
-		if step.changesParent() || labels != nil {
-			after, err = readChildStatusScope(ctx, q, step.key, parent, labels, session)
-			if err != nil {
-				return authorization, err
-			}
-		}
 	}
-	child := (step.parentBefore != nil && before.managed()) || (parent != nil && after.managed())
+	child := (before.managed() && (step.parentBefore != nil || before.root != step.key)) ||
+		(after.managed() && (parent != nil || after.root != step.key))
 	protected := child || (status == "backlog" && (before.managed() || after.managed()))
 	// A reopen of a closed child is the parent-status rule's reopen gate's to judge: its writer is
 	// named as the controller from that gate's own check (decidePatchReopen), not read here again.
