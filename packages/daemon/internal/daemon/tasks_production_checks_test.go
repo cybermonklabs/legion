@@ -129,6 +129,11 @@ func TestTwoMergingTasksEachGetACheckBeforeTheIssueCloses(t *testing.T) {
 	if aPR == bPR || aSHA == bSHA {
 		t.Fatalf("the two merges share a pull request or commit")
 	}
+	if aCheck.Number == 0 && bCheck.Number == 0 {
+		r.waitPhase(phase.Done)
+		t.Logf("the issue closed after merges #%d and #%d without production checks", aPR, bPR)
+		return
+	}
 	if aCheck.Number == 0 || bCheck.Number == 0 {
 		return // The missing check is already reported; only existing looks can be completed.
 	}
