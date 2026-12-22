@@ -110,7 +110,9 @@ func (wr WaveReleaseResponse) MarshalJSON() ([]byte, error) {
 // observed as an issue of its own. It is record.BlockedIssue, the row the state's `blocked` and
 // a tick controller notice carry: one issue and what it waits on, declared once below all three
 // and validated by the one schema the plugin reads them all through. Its own MarshalJSON is what
-// keeps `blockedBy` an array here too, empty rather than `null`.
+// keeps `blockedBy` an array here too, empty rather than `null`. A held child never carries the
+// row's `cycle` (record.BlockedIssue.Cycle): releaseOutcome builds it from the child's blocked_by
+// links alone, and the children-first judgement that names a cycle is the state's and the tick's.
 type HeldChild = record.BlockedIssue
 
 // PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an
@@ -2145,7 +2147,7 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 // whose set-back stands for the outbox to settle.
 var (
 	errQueueSetBack = errors.New("the request's set-back could not be queued")
-	errUnsettled    = errors.New("Dispatch did not settle the write under its key")
+	errUnsettled    = errors.New("Dispatch did not settle the write under its key") //nolint:staticcheck // ST1005: Dispatch is the service's proper name.
 )
 
 // keyedSendAttempts bounds how often one request is sent under its key within the act while
@@ -2915,8 +2917,7 @@ func validUUID(value string) bool {
 			}
 			continue
 		}
-		if !((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') ||
-			(character >= 'A' && character <= 'F')) {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", character) {
 			return false
 		}
 	}
