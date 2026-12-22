@@ -176,8 +176,10 @@ type liveWrite struct {
 	creditedBy map[string]persistence.Version
 	actor      *model.Actor
 	// creditSeq is the room's credit sequence this write's latest content operation took
-	// (roomState.creditSeq), 0 while it has made none: the one ordering that compares its own
-	// edits with the browser edits the room observed beside them (latestEditSource).
+	// (roomState.creditSeq), 0 while it has made none. A capture reads only whether it is set: the
+	// write's version stores the write after every update of the write's read, so the order the
+	// room stores the edits in, not this number, makes the write that version's newest edit
+	// (latestEditSource). The read's cutoff of the room's credits is forkSeq.
 	creditSeq          uint64
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
@@ -963,9 +965,10 @@ func (s *Service) reuseRendering(write *liveWrite, fork *crdt.Doc, at string) (r
 // (creditContentChange). A browser connected to the room made none of it, and no version the
 // transaction wrote before holds it.
 //
-// It also takes the room's next credit sequence, so this operation is ordered against the browser
-// edits the room observes while the transaction is open: a browser edit that lands after it is
-// the later one, and names the person the notice carries (latestEditSource).
+// It also takes the room's next credit sequence (creditSeq), which marks the write as one that
+// made a content change and orders nothing: whom the version's notice names follows the order the
+// room stores the edits in, the write's after every update of its read, and a browser edit
+// committed after that read is in none of the version (latestEditSource).
 func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 	if write.credits == nil {
 		write.credits = make(map[string]model.Actor)
@@ -976,8 +979,7 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 	write.creditedBy[key] = write.versions[len(write.versions)-1]
 	write.actor = new(actor)
 	if write.state != nil {
-		// creditSeq is atomic, so taking this operation's number needs no room lock; the capture
-		// that compares it with the in-flight credits holds state.mu (captureAuthors).
+		// creditSeq is atomic, so taking this operation's number needs no room lock.
 		write.creditSeq = write.state.creditSeq.Add(1)
 	}
 }

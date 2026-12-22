@@ -358,11 +358,13 @@ type Service struct {
 	// the in-flight credits a version of the write lists (liveWrite.forkSeq) and before it reads
 	// the room. Nil outside tests; tests use it to edit the room in that window.
 	afterForkAuthorsTake func(room string)
-	// beforeCaptureMeasure runs once a version's capture has copied the room's shadow window and
-	// the updates its transaction stores itself under the state's lock and released that lock, and
-	// before it measures them on the shadow (readCreditBound, storedClasses), as beforeFlushMeasure
-	// does for a flush. Nil outside tests; tests use it to commit an update to the room in that
-	// window.
+	// beforeCaptureMeasure runs in every read of a credit bound (readCreditBound) that finds
+	// updates the reader's transaction stores itself - a version's capture, a write's read of the
+	// room's pending authors for its removals (pendingRoomAuthors), and each credit a settlement
+	// takes, up to three - once it has copied those updates and the room's shadow window under the
+	// state's lock and released that lock, and before it measures them on the shadow
+	// (measureUnstored), as beforeFlushMeasure does for a flush. Nil outside tests; tests use it to
+	// commit an update to the room in that window.
 	beforeCaptureMeasure func(room string)
 	// afterCaptureFork runs once a version's capture of the calling transaction's own write
 	// (captureWrite) has taken its authors and checked the write against what the room committed
@@ -470,7 +472,7 @@ type Service struct {
 	afterLiveCommit func(room string)
 	// beforeFlushMeasure runs once a flush has copied the room's shadow window and the classes it
 	// is to store under the state's lock and released that lock, and before it measures them on
-	// the shadow (Service.flushThrough, storedClasses). Nil outside tests; tests use it to drop
+	// the shadow (Service.flushThrough, measureUnstored). Nil outside tests; tests use it to drop
 	// and release the shadow in that window.
 	beforeFlushMeasure func(room string)
 	// afterBackfillRead runs after the block-id backfill has read a document that needs stamping
@@ -2126,10 +2128,16 @@ func ArtifactVersionEventPayload(
 // id it changed. Its caller decides from a read of its own whether any id needs repair, so a
 // document that needs none opens no transaction, and records the stamped asks
 // (recordStampedAskBlocks) once it holds the room's state lock, which no Yjs transaction takes.
-func stampBlockIDs(doc *crdt.Doc, origin any) (*pmdoc.Node, int, []stampedAsk, error) {
+// at, when it is not nil, runs inside the stamp's transaction, which holds doc's write lock, so
+// what it reads of the room is of the tree the stamp read: a settlement reads the room's commit
+// position there (applyStamp).
+func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
 	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
+		if at != nil {
+			at()
+		}
 		before := askBlockOrder(live)
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {
@@ -2213,11 +2221,13 @@ func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room strin
 // room's credits that the read reaches (captureAuthors, readCreditBound): the in-flight credits no
 // committed version has listed that were observed before the read, and for each update of the
 // read the settlement stores itself, whose append, queued in its transaction, leaves the row read
-// here as it was, the credit it stores the update with. Those name whom they would name had the
-// room stored their updates first, both when the settlement takes its credit before it stores
-// anything, for the reconciliation of its ask and check blocks, and when it takes it again once it
-// has stored the room's updates through the read (Ledger.flushThrough), whose pending authors then
-// hold the authors those appends wrote, the ones its queue has yet to write among them
+// here as it was, the credit it stores the update with, and a missing row read as the one those
+// appends insert. Those name whom they would name had the room stored their updates first, both
+// when the settlement takes its credit before it stores anything, for the reconciliation of its
+// ask and check blocks - over its first read, or over its stamp's own read where it stamped ids
+// (applyStamp) - and when it takes it again once it has stored the room's updates through
+// the read its version is rendered from (Ledger.flushThrough), whose pending authors then hold the
+// authors those appends wrote, the ones its queue has yet to write among them
 // (transactionPendingAuthors). A credit whose update the read lacks stays pending for the next
 // version.
 func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room string, read settlementRead) (settlementVersionCredit, error) {
@@ -2225,7 +2235,8 @@ func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomSt
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
-	recorded, recordedKept, err := readSettlementEditSource(ctx, tx, room)
+	bound := s.readCreditBound(room, read.through, read.point)
+	recorded, recordedKept, err := readSettlementEditSource(ctx, tx, room, len(bound.stored) > 0)
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
@@ -2233,7 +2244,6 @@ func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomSt
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
-	bound := s.readCreditBound(room, read.through, read.point)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	return settlementAuthors(state, owed, recorded, recordedKept, durableLatest, bound), nil
@@ -2876,7 +2886,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin)
+		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err

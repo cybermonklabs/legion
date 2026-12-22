@@ -231,53 +231,45 @@ type uploadHold struct {
 
 // creditBound is how far a version's read of a room reaches into the room's credits
 // (captureAuthors): through, the credit sequence (inflightCredit.seq) loaded before the read, and
-// stored, every update of the read that the version's transaction stores itself, with the class
-// it stores the update with. readCreditBound makes one from the read; everyCredit is the one
-// bound made without a read.
+// the updates of the read that the version's transaction stores itself - stored, the credit each
+// is stored with (storedClasses), in commit order, nil for one stored with none, and storedHere,
+// the in-flight credit of each, which that stored credit stands in for. readCreditBound makes one
+// from the read; everyCredit is the one bound made without a read.
 type creditBound struct {
-	through uint64
-	stored  []storedUpdate
-}
-
-// storedUpdate is one update a version's transaction stores itself, and the class and credit it
-// stores the update with (storedClasses).
-type storedUpdate struct {
-	class  *queuedClass
-	stored storedClass
+	through    uint64
+	stored     []*UpdateCredit
+	storedHere map[*inflightCredit]struct{}
 }
 
 // readCreditBound is the credit bound of a version's read of room at point, through being the
 // credit sequence loaded before that read: with every update of point's room instance through
-// point.seq that no writer has stored (unstoredClassesLocked), which the version's transaction
-// stores through the read (Ledger.flushThrough), each with the class the room's own append would
-// store it with (storedClasses). It reads them under the room's state lock and measures them
-// holding none, as a flush does (flushRun). Letting the lock go loses none of them and adds none:
-// the read drained every update through point.seq before it returned (atPoint), every store and
-// every landing of a credit commits under the document's advisory lock, which the caller holds,
-// and an update the room commits after the read is past point.seq. The caller holds no state
-// lock. A point of no room instance has nothing unstored.
+// point.seq that no writer has stored, which the version's transaction stores through the read
+// (Ledger.flushThrough), each with the credit the room's own append would store it with, read and
+// measured as a flush reads and measures its run (measureUnstored). Letting the state lock go
+// between the two loses none of them and adds none: every update through point.seq was drained
+// once the read was made (atPoint; for a settlement's stamp, stampRead), every store of an update
+// commits under the document's advisory lock, which the caller holds, and an update the room
+// commits after the read is past point.seq. The caller holds no state lock. A point of no room
+// instance has nothing unstored.
 func (s *Service) readCreditBound(room string, through uint64, point roomPoint) creditBound {
 	bound := creditBound{through: through}
 	if point.cursor == nil {
 		return bound
 	}
-	state := s.lockExistingState(room)
-	if state == nil {
-		return bound
-	}
-	classes := state.unstoredClassesLocked(point.cursor, 0, point.seq)
-	window := state.shadowWindowLocked()
-	s.unlockState(room, state)
+	_, classes, stored := s.measureUnstored(room, point.cursor, 0, point.seq, s.beforeCaptureMeasure)
 	if len(classes) == 0 {
 		return bound
 	}
-	if s.beforeCaptureMeasure != nil {
-		s.beforeCaptureMeasure(room)
-	}
-	stored := storedClasses(room, window, classes)
-	bound.stored = make([]storedUpdate, len(classes))
+	bound.stored = make([]*UpdateCredit, len(classes))
 	for index, class := range classes {
-		bound.stored[index] = storedUpdate{class: class, stored: stored[index]}
+		bound.stored[index] = stored[index].credit
+		if class.credit == nil {
+			continue
+		}
+		if bound.storedHere == nil {
+			bound.storedHere = make(map[*inflightCredit]struct{})
+		}
+		bound.storedHere[class.credit.record] = struct{}{}
 	}
 	return bound
 }
@@ -317,23 +309,23 @@ var everyCredit = creditBound{through: math.MaxUint64}
 // them and stays pending for the next version. The caller holds state.mu.
 //
 // It also names who made the document's latest change (authorCapture.latest), which is the sender
-// of the latest edit and never a name taken out of the credited set. Every edit this room
-// observed carries one sequence (roomState.creditSeq): an in-flight browser credit takes one when
-// the room observes the update (creditContentChange), the calling transaction's own write takes
-// one as each of its operations applies (creditLiveWrite). The newest of those wins, by the order
-// the room stores the credited updates in, the calling transaction's own write after all of them,
-// and its sender is the one it recorded: for a browser edit the sole connected peer, nil when
-// several were connected and ygo does not say which of them sent it; for the write its own actor.
-// A nil there is an unknown sender, not a reason to look further back: the latest edit is still
-// that one. A credit the version takes for an update its transaction stores itself decides as it
-// does once the room has stored that update first, whose append names its sender on the
-// document's pending row. With no edit of either kind that decides, durableLatest is the
-// document's latest person sender as its stored updates and commits recorded it
-// (doc_settlements_pending.last_person, latestPersonOf). That is the case once a browser edit's
-// append has landed, which takes it out of the in-flight credits within milliseconds, so the
-// process that holds the room reads it as one that never loaded the document does. actor, the
-// version's writer, names nobody by itself: an agent writing a named version over someone's edit
-// did not make that edit.
+// of the latest edit and never a name taken out of the credited set. The edits are ordered as the
+// room stores them: the credits taken, in the order takenCreditsLocked gives them, then the
+// calling transaction's own write, which its version stores after every update of its read. The
+// room's credit sequence (roomState.creditSeq) orders none of them: it is only the read's cutoff
+// of which in-flight credits are taken (creditBound.through), and a room credit for the shadow
+// takes no number of it (unchangedCredit). The newest edit wins, and its sender is the one it
+// recorded: for a browser edit the sole connected peer, nil when several were connected and ygo
+// does not say which of them sent it; for the write its own actor. A nil there is an unknown
+// sender, not a reason to look further back: the latest edit is still that one. A credit the
+// version takes for an update its transaction stores itself decides as it does once the room has
+// stored that update first, whose append names its sender on the document's pending row. With no
+// edit of either kind that decides, durableLatest is the document's latest person sender as its
+// stored updates and commits recorded it (doc_settlements_pending.last_person, latestPersonOf).
+// That is the case once a browser edit's append has landed, which takes it out of the in-flight
+// credits within milliseconds, so the process that holds the room reads it as one that never
+// loaded the document does. actor, the version's writer, names nobody by itself: an agent writing
+// a named version over someone's edit did not make that edit.
 func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest *model.Actor, write *liveWrite, actor *model.Actor, bound creditBound) authorCapture {
 	capture := authorCapture{
 		state:    state,
@@ -521,41 +513,28 @@ func (state *roomState) unconsumedInflightLocked(through uint64) []*inflightCred
 
 // takenCreditsLocked is the credits a capture through bound takes, in the order the room stores
 // their updates. First, ordered by sequence, state's F credits no committed version has listed
-// observed through bound.through whose update no update of bound.stored is: those stored already,
-// whose appends have yet to land them. Then, for each update of bound.stored in commit order, the
-// version's transaction storing it itself, the credit it is stored with (storedClasses), as the
-// room's own append would store it first, whether its F credit was observed within the bound or
-// after it: that F credit where the room's shadow measures the update as the room did - one
-// observed after the bound the read credited itself, its drain reaching the update before the
-// update's observer did, or that observer gave between the bound and the read; none for an update
-// the shadow measures as no change, whose F credit lands with it writing no author (markStored);
-// and the credit the room recorded for the shadow (documentUpdateClass.roomCredit), outside F, for
-// one the room measured as no change and the shadow as a change. A credit a committed version
-// listed, or an F credit that has landed, writes nothing and is not taken. An update committed
+// observed through bound.through whose update the version's transaction does not store itself
+// (bound.storedHere): those stored already, whose appends have yet to land them. Then, for each
+// update the transaction stores itself, in commit order, the credit it stores the update with
+// (bound.stored, storedClasses), as the room's own append would store it first, whether its F
+// credit was observed within the bound or after it. The transaction's own append writes each of
+// those but one a committed version listed (UpdateCredit.take), so each other is taken, an F
+// credit that landed without its update being stored included: a room append that fails before it
+// stores lands its credits all the same (PgVersioned.appendRoomTx's land). An update committed
 // after the read is past the read's position, and no credit of it is taken. The caller holds
 // state.mu.
 func (state *roomState) takenCreditsLocked(bound creditBound) []*inflightCredit {
 	var taken []*inflightCredit
 	for _, record := range state.unconsumedInflightLocked(bound.through) {
-		storedHere := slices.ContainsFunc(bound.stored, func(update storedUpdate) bool {
-			return update.class.credit != nil && update.class.credit.record == record
-		})
-		if !storedHere {
+		if _, storedHere := bound.storedHere[record]; !storedHere {
 			taken = append(taken, record)
 		}
 	}
 	slices.SortFunc(taken, func(a, b *inflightCredit) int { return cmp.Compare(a.seq, b.seq) })
-	for _, update := range bound.stored {
-		credit := update.stored.credit
-		if credit == nil {
-			continue
+	for _, credit := range bound.stored {
+		if credit != nil && !credit.record.consumed {
+			taken = append(taken, credit.record)
 		}
-		record := credit.record
-		landed := credit == update.class.credit && state.inflight[record.seq] != record
-		if record.consumed || landed {
-			continue
-		}
-		taken = append(taken, record)
 	}
 	return taken
 }
@@ -773,21 +752,31 @@ func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed
 
 // readSettlementEditSource reads, for a settlement in its own transaction under the document's
 // advisory lock, the latest edit source the document's pending-settlement row names, nil when the
-// row is gone or names none, and whether that source is the very editor doc_closed_edit_sources
-// keeps for the document, the value a write that named no edit source of its own copied into the
-// row it inserted (settlementPendingStatement). The settlement credits that editor with the text
-// they wrote and names them on no version that adds none of it (settlementAuthors).
-func readSettlementEditSource(ctx context.Context, q store.Queryer, room string) (recorded *model.Actor, kept bool, err error) {
+// row names none, and whether that source is the very editor doc_closed_edit_sources keeps for the
+// document, the value a write that named no edit source of its own copied into the row it inserted
+// (settlementPendingStatement). The settlement credits that editor with the text they wrote and
+// names them on no version that adds none of it (settlementAuthors).
+//
+// storesUpdates says the settlement's transaction stores updates of the room itself
+// (creditBound.stored), whose appends write the row only in its write phase
+// (updateOwedStatement), so no row stands yet where the room's own appends of those updates would
+// have inserted one. That row would name the document's closed edit source where none of the
+// updates is credited, and the source of the last credited one otherwise, so a missing row reads
+// as the closed edit source: the settlement reads what it would have read had the room stored the
+// updates first, and a credited update names its own source through the credit the settlement
+// takes for it (settlementAuthors). Without storesUpdates a missing row names none.
+func readSettlementEditSource(ctx context.Context, q store.Queryer, room string, storesUpdates bool) (recorded *model.Actor, kept bool, err error) {
 	var encoded []byte
 	err = q.QueryRow(ctx, `
-		select p.last_actor, coalesce(p.last_actor = kept.last_actor, false)
-		from doc_settlements_pending p
-			left join doc_closed_edit_sources kept on kept.artifact_id = p.artifact_id
-		where p.artifact_id = $1
-	`, room).Scan(&encoded, &kept)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
-	}
+		select source, coalesce(source = kept, false)
+		from (
+			select case when p.artifact_id is not null then p.last_actor when $2 then k.last_actor end as source,
+				k.last_actor as kept
+			from (select $1::uuid as artifact_id) owed
+				left join doc_settlements_pending p on p.artifact_id = owed.artifact_id
+				left join doc_closed_edit_sources k on k.artifact_id = owed.artifact_id
+		) edit_source
+	`, room, storesUpdates).Scan(&encoded, &kept)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the document's latest edit source: %w", err)
 	}

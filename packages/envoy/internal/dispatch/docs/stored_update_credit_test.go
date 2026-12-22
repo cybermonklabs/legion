@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -61,28 +62,30 @@ func settleObserverCredited(t *testing.T, service *Service, artifactID string, e
 // aboveBoundAsk is an open ask block that a settlement indexes.
 const aboveBoundAsk = ":::ask{#ship urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n"
 
-// aboveBoundEditFixture is a settled document holding markdown, whose first paragraph reads
-// "First.", then edited by alice's committed write, which leaves the document's pending row
-// naming her, with bob's browser connected to its room.
-func aboveBoundEditFixture(t *testing.T, markdown string) (*Service, string) {
+// aliceEditFixture is a settled document holding markdown, whose first paragraph reads "First.",
+// then edited by alice's committed write of that paragraph as "First, alice.", which leaves the
+// document's pending row and latest person sender naming her, with bob's browser connected to its
+// room. It answers alice and bob.
+func aliceEditFixture(t *testing.T, markdown string) (service *Service, artifactID string, alice, bob model.Actor) {
 	t.Helper()
-	service, artifactID := newTestService(t)
+	service, artifactID = newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, markdown)
 	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "First, alice."}}, alice, nil); err != nil {
+	alice = model.Actor{Kind: "user", ID: "alice"}
+	if _, err := joinedReplaceText(service, artifactID, strings.Replace(markdown, "First.", "First, alice.", 1), alice); err != nil {
 		t.Fatalf("alice's edit: %v", err)
 	}
-	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
-	return service, artifactID
+	bob = model.Actor{Kind: "user", ID: "bob"}
+	service.addConnection(artifactID, 1, bob)
+	return service, artifactID, alice, bob
 }
 
 // requireAskEditNamesBob has bob's browser change the question of an ask a settlement indexed,
-// over aboveBoundEditFixture, and settles that edit with settle: the settlement reconciles the
-// ask with one ask.edited, which names bob.
+// over aliceEditFixture, and settles that edit with settle: the settlement reconciles the ask with
+// one ask.edited, which names bob.
 func requireAskEditNamesBob(t *testing.T, settle func(*testing.T, *Service, string, func(*pmdoc.Node) *pmdoc.Node) func()) {
-	service, artifactID := aboveBoundEditFixture(t, "First.\n\n"+aboveBoundAsk)
+	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\n"+aboveBoundAsk)
 	ask := blockAskOn(t, service, artifactID, "ship")
 	before := latestEventID(t, service.store)
 	release := settle(t, service, artifactID, replaceRun("Should we ship?", "Should we ship on Monday?"))
@@ -90,24 +93,23 @@ func requireAskEditNamesBob(t *testing.T, settle func(*testing.T, *Service, stri
 	if len(edits) != 1 {
 		t.Fatalf("the settlement appended the ask.edited events %+v, want one, taking bob's question", edits)
 	}
-	if bob := (model.Actor{Kind: "user", ID: "bob"}); !edits[0].actor.SameAs(bob) {
+	if !edits[0].actor.SameAs(bob) {
 		t.Errorf("the settlement's ask.edited names %+v, want bob, whose edit it stored", edits[0].actor)
 	}
 	release()
 }
 
 // requireCheckRefusalNamesBob has bob's browser add a check block carrying ci_check with no
-// negative_control, over aboveBoundEditFixture, and settles that edit with settle: the settlement
+// negative_control, over aliceEditFixture, and settles that edit with settle: the settlement
 // takes the ci_check off with one block.invalid, whose actor and DisturbedBy name bob.
 func requireCheckRefusalNamesBob(t *testing.T, settle func(*testing.T, *Service, string, func(*pmdoc.Node) *pmdoc.Node) func()) {
-	service, artifactID := aboveBoundEditFixture(t, "First.\n\nSecond.\n")
+	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	before := latestEventID(t, service.store)
 	release := settle(t, service, artifactID, appendBlocks(t, ciCheckOf("c1", `ci_check="go-test"`)))
 	refused := blockInvalidEventsAfter(t, service.store, before, "c1")
 	if len(refused) != 1 {
 		t.Fatalf("the settlement appended the block.invalid events %+v of c1, want one", refused)
 	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
 	if !refused[0].actor.SameAs(bob) {
 		t.Errorf("the settlement's block.invalid names %+v, want bob, whose edit it stored", refused[0].actor)
 	}
@@ -156,23 +158,31 @@ func blockInvalidEventsAfter(t *testing.T, database *store.Store, after int64, b
 	return refused
 }
 
+// versionEventActor is the actor of the artifact.version event of version number of artifactID.
+func versionEventActor(t *testing.T, database *store.Store, artifactID string, number int) model.Actor {
+	t.Helper()
+	var raw []byte
+	if err := database.Pool.QueryRow(context.Background(), `
+		select actor from events
+		where type = 'artifact.version' and payload->>'artifact_id' = $1 and (payload->'version'->>'number')::int = $2
+	`, artifactID, number).Scan(&raw); err != nil {
+		t.Fatalf("read the artifact.version event of version %d: %v", number, err)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(raw, &actor); err != nil {
+		t.Fatalf("decode the actor of version %d's artifact.version event: %v", number, err)
+	}
+	return actor
+}
+
 // An open issue's approval request moves to the version of a settlement in the name of the
 // person whose edit that settlement stored, as it moves when the room stored the edit first: here
 // bob's edit, read by the settlement before its update observer ran, over a pending row that
 // names alice, whose committed write is in the same version.
 func TestASettlementMovesAnApprovalRequestInTheNameOfTheEditItStores(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
+	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	approval := openStoredApprovalAsk(t, service.store, artifactID, latestVersionNumber(t, service, artifactID))
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
 
 	before := latestEventID(t, service.store)
 	release := settleReadCredited(t, service, artifactID, replaceRun("Second.", "Second, bob."))
@@ -213,34 +223,93 @@ func TestASettlementWithNoPendingRowKeepsTheEditorOfTheUpdateItStores(t *testing
 	release()
 }
 
+// A closed issue's settlement that finds no pending row, and stores itself a browser's update
+// credited to no one - bob deletes the paragraph's text and types it again as it was, which the
+// room renders as no change - keeps the editor the settlement before it kept, as it keeps her when
+// the room stored the update first: the update's own append, queued in the settlement's
+// transaction, inserts the row naming the document's closed edit source
+// (settlementPendingStatement), which the settlement then deletes. alice's edit inside the close
+// margin was settled already, which kept her and deleted the row; bob's update is held before its
+// update observer runs, so the settlement's read meets it first. The reopen then moves the
+// document's approval request, opened over the version before the closed issue's, in alice's
+// name (FollowClosedIssueVersions).
+func TestASettlementWithNoPendingRowKeepsTheKeptEditorOverAnUpdateCreditedToNoOne(t *testing.T) {
+	t.Parallel()
+	service, artifactID, alice := settleEditWhileClosed(t)
+	ctx := context.Background()
+	if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || owed {
+		t.Fatalf("the document owes a settlement = %t (%v), want none: this test is for a settlement that finds no pending row", owed, err)
+	}
+	version, _, _ := latestDocumentVersion(t, service.store, artifactID)
+	approval := openStoredApprovalAsk(t, service.store, artifactID, version-1)
+	head := storedHead(t, service.store, artifactID)
+	service.addConnection(artifactID, 2, model.Actor{Kind: "user", ID: "bob@example.com"})
+	room := service.srv.GetDoc(artifactID)
+	if room == nil {
+		t.Fatal("document room is not resident")
+	}
+	retyped := retypeRunAsPeer(t, room, "Context, typed by alice inside the close margin.")
+	release := holdObserver(t, service, artifactID, &service.beforeObserveUpdate, func() error {
+		return crdt.ApplyUpdateV1(room, retyped, "peer")
+	})
+	settleNow(service, artifactID)
+	if now := storedHead(t, service.store, artifactID); now != head+1 {
+		t.Fatalf("the settlement left the stored head at %d, want %d: this test is for a settlement that stores bob's update itself", now, head+1)
+	}
+	if now, _, _ := latestDocumentVersion(t, service.store, artifactID); now != version {
+		t.Fatalf("the settlement left the latest version %d, want %d: bob's update changes nothing", now, version)
+	}
+	if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || owed {
+		t.Fatalf("after the settlement the document owes a settlement = %t (%v), want none", owed, err)
+	}
+	if kept := keptClosedEditSource(t, service, artifactID); kept == nil || !kept.SameAs(alice) {
+		t.Errorf("the settlement kept %+v as the document's closed edit source, want alice: the update it stored is credited to no one", kept)
+	}
+	release()
+	lastEvent := latestEventID(t, service.store)
+	reopenTestIssue(t, service)
+	moves := askEventsOf(t, eventsAfter(t, service.store, lastEvent), "ask.edited", approval)
+	if len(moves) != 1 || !moves[0].actor.SameAs(alice) {
+		t.Errorf("the reopen moved the approval request with the ask.edited events %+v, want one in alice's name, whose text the closed issue's version holds", moves)
+	}
+}
+
 // A settlement that stores a browser's update itself, with a credit numbered above its bound that
 // names no single editor - bob and carol were both connected as the room took it - names the
 // editor the room-stored case names: nobody. Over a pending row that names alice, whose edit came
 // before, the version, its edit notice and the settlement's derived events on an open issue name
 // no person: the version and the events are SettlementActor's, and the notice keeps the last
-// editor its window had. A closed issue's settlement keeps no editor for the reopen. An edit that
-// adds a check block the settlement repairs is read again for the version, whose read holds its
-// credit within the bound, so the check block's case checks the refusal's event alone.
+// editor its window had - none where no window was open, alice where her version opened one. A
+// closed issue's settlement keeps no editor for the reopen. An edit that adds a check block the
+// settlement repairs is read again for the version, whose read holds its credit within the bound,
+// so the check block's case checks the refusal's event alone.
 func TestAStoredEditNoOnePersonCanBeCreditedWithNamesNoEditor(t *testing.T) {
 	t.Parallel()
-	twoEditors := func(t *testing.T) (*Service, string) {
+	twoEditors := func(t *testing.T) (*Service, string, model.Actor) {
 		t.Helper()
-		service, artifactID := aboveBoundEditFixture(t, "First.\n\n"+aboveBoundAsk)
+		service, artifactID, alice, _ := aliceEditFixture(t, "First.\n\n"+aboveBoundAsk)
 		service.addConnection(artifactID, 2, model.Actor{Kind: "user", ID: "carol"})
-		return service, artifactID
+		return service, artifactID, alice
 	}
-	t.Run("on an open issue, an indexed ask's changed question", func(t *testing.T) {
-		t.Parallel()
-		service, artifactID := twoEditors(t)
+	// noOneChangesTheQuestion settles the change of the indexed ask's question that bob's or
+	// carol's browser made, read by the settlement before its update observer ran, and requires
+	// the settlement's version and its ask.edited to name SettlementActor, and its edit notice the
+	// last editor the window had before it.
+	noOneChangesTheQuestion := func(t *testing.T, service *Service, artifactID string) {
+		t.Helper()
 		ask := blockAskOn(t, service, artifactID, "ship")
 		window, windowNamed := readEditNotice(t, service, artifactID)
 		before := latestEventID(t, service.store)
+		versions := latestVersionNumber(t, service, artifactID)
 		release := settleReadCredited(t, service, artifactID, replaceRun("Should we ship?", "Should we ship on Monday?"))
 		edits := askEventsOf(t, eventsAfter(t, service.store, before), "ask.edited", ask.ID)
 		if len(edits) != 1 {
 			t.Fatalf("the settlement appended the ask.edited events %+v, want one", edits)
 		}
-		if actor := latestVersionEventActor(t, service.store, artifactID); actor != SettlementActor {
+		if latest := latestVersionNumber(t, service, artifactID); latest != versions+1 {
+			t.Fatalf("latest version = %d, want the settlement's version %d", latest, versions+1)
+		}
+		if actor := versionEventActor(t, service.store, artifactID, versions+1); actor != SettlementActor {
 			t.Errorf("the settlement's version names %+v, want %+v: no one person can be credited with the edit it stored last", actor, SettlementActor)
 		}
 		if !edits[0].actor.SameAs(SettlementActor) {
@@ -250,10 +319,24 @@ func TestAStoredEditNoOnePersonCanBeCreditedWithNamesNoEditor(t *testing.T) {
 			t.Errorf("the edit notice names %+v as its last editor (named %t), want its window's %+v (named %t)", notice.lastEditor, named, window.lastEditor, windowNamed)
 		}
 		release()
+	}
+	t.Run("on an open issue, an indexed ask's changed question", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID, _ := twoEditors(t)
+		noOneChangesTheQuestion(t, service, artifactID)
+	})
+	t.Run("on an open issue, an indexed ask's changed question in a notice window naming an earlier editor", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID, alice := twoEditors(t)
+		settleCurrentGeneration(t, service, artifactID)
+		if window, named := readEditNotice(t, service, artifactID); !named || window.lastEditor != alice {
+			t.Fatalf("after the settlement of alice's write the edit notice names %+v as its last editor (named %t), want alice: this case is for a window naming an earlier editor", window.lastEditor, named)
+		}
+		noOneChangesTheQuestion(t, service, artifactID)
 	})
 	t.Run("on an open issue, a check block with ci_check and no negative_control", func(t *testing.T) {
 		t.Parallel()
-		service, artifactID := twoEditors(t)
+		service, artifactID, _ := twoEditors(t)
 		before := latestEventID(t, service.store)
 		release := settleReadCredited(t, service, artifactID, appendBlocks(t, ciCheckOf("c1", `ci_check="go-test"`)))
 		refused := blockInvalidEventsAfter(t, service.store, before, "c1")
@@ -292,6 +375,113 @@ func TestAStoredEditNoOnePersonCanBeCreditedWithNamesNoEditor(t *testing.T) {
 		}
 		release()
 	})
+}
+
+// stampFixture is a settled document holding "First." and aboveBoundAsk, whose ask the settlement
+// indexed, to which alice's browser, alone connected, then added a paragraph without a block id,
+// whose append has landed, so the pending row names her; bob's browser is connected after her. It
+// answers the ask and bob.
+func stampFixture(t *testing.T) (*Service, string, model.Ask, model.Actor) {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\n"+aboveBoundAsk)
+	settleCurrentGeneration(t, service, artifactID)
+	ask := blockAskOn(t, service, artifactID, "ship")
+	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "alice"})
+	editAsPeer(t, service, artifactID, appendUnidentifiedBlocks(t, "Added by alice.\n"))
+	service.removeConnection(artifactID, 1)
+	waitForLandedAppends(t, service, artifactID)
+	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs == 0 {
+		t.Fatal("the room has no block to stamp, so nothing here is tested")
+	}
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	service.addConnection(artifactID, 2, bob)
+	return service, artifactID, ask, bob
+}
+
+// settleWithAnEditAfterTheFirstRead settles stampFixture's document with edit, bob's browser's,
+// made once the settlement has read the room and taken its first credit and before its stamp
+// (afterSettleRead), its update observer held once it has credited him (afterCreditUpdate), so it
+// arms no settlement, which would leave the running one no version to write. edit changes the
+// ask's question. It requires the settlement's version to hold alice's paragraph and bob's
+// question and the room to hold no block left to stamp, and it requires the one ask.edited the
+// settlement appends, taking bob's question, and the version itself to name bob. It answers the
+// version's number and the release of the held observer.
+func settleWithAnEditAfterTheFirstRead(t *testing.T, service *Service, artifactID string, ask model.Ask, bob model.Actor, edit func(*pmdoc.Node) *pmdoc.Node) (version int, release func()) {
+	t.Helper()
+	service.afterSettleRead = func(room string) {
+		if room == artifactID && release == nil {
+			release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, edit)
+		}
+	}
+	before := latestEventID(t, service.store)
+	version = latestVersionNumber(t, service, artifactID) + 1
+	settleCurrentGeneration(t, service, artifactID)
+	service.afterSettleRead = nil
+	if release == nil {
+		t.Fatal("settlement never reached the window between its read and its stamp")
+	}
+	if latest := latestVersionNumber(t, service, artifactID); latest != version {
+		t.Fatalf("latest version = %d, want the settlement's version %d", latest, version)
+	}
+	if _, markdown, _ := latestDocumentVersion(t, service.store, artifactID); !strings.Contains(markdown, "Should we ship on Monday?") || !strings.Contains(markdown, "Added by alice.") {
+		t.Fatalf("the settlement's version reads:\n%s\nwant it holding alice's paragraph and bob's question", markdown)
+	}
+	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
+		t.Fatalf("the room has %d blocks left to stamp, want none", repairs)
+	}
+	edits := askEventsOf(t, eventsAfter(t, service.store, before), "ask.edited", ask.ID)
+	if len(edits) != 1 {
+		t.Fatalf("the settlement appended the ask.edited events %+v, want one, taking bob's question", edits)
+	}
+	if !edits[0].actor.SameAs(bob) {
+		t.Errorf("the settlement's ask.edited names %+v, want bob, whose edit its stamp's read holds", edits[0].actor)
+	}
+	if actor := versionEventActor(t, service.store, artifactID, version); actor != bob {
+		t.Errorf("the settlement's version names %+v, want bob, whose edit it holds last", actor)
+	}
+	return version, release
+}
+
+// A settlement whose read lacks a block id stamps one into the room, and its stamp reads the room
+// again inside its own transaction: the ask blocks are reconciled on that read, which can hold a
+// browser's edit made since the settlement's first read. The ask.edited taking that edit names
+// its editor, as the version that stores the edit does, and not the editor the first read named:
+// over stampFixture, bob changes the indexed ask's question after the first read, and the
+// settlement's stamp writes the id of alice's paragraph.
+func TestAStampsReadNamesTheEditorOfAnEditMadeAfterTheSettlementsFirstRead(t *testing.T) {
+	t.Parallel()
+	service, artifactID, ask, bob := stampFixture(t)
+	_, release := settleWithAnEditAfterTheFirstRead(t, service, artifactID, ask, bob, replaceRun("Should we ship?", "Should we ship on Monday?"))
+	release()
+}
+
+// As above, for a stamp that writes nothing: bob's edit after the settlement's first read changes
+// the indexed ask's question and stamps every id the document lacks, as a browser editor stamps
+// the blocks it touches, so the settlement's stamp mints none, and the tree its stamp read is the
+// one it reconciles and versions. The settlement stores the room's updates through that read and
+// credits it, as it does any read it versions: the ask.edited and the version name bob, and the
+// version records a head that holds his update.
+func TestAStampThatWritesNothingNamesTheEditorOfAnEditMadeAfterTheSettlementsFirstRead(t *testing.T) {
+	t.Parallel()
+	service, artifactID, ask, bob := stampFixture(t)
+	head := storedHead(t, service.store, artifactID)
+	var stamped atomic.Value
+	version, release := settleWithAnEditAfterTheFirstRead(t, service, artifactID, ask, bob, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree = replaceRun("Should we ship?", "Should we ship on Monday?")(tree)
+		pmdoc.EnsureBlockIDs(tree)
+		stamped.Store(tree.Children[len(tree.Children)-1].ID())
+		return tree
+	})
+	tree := liveTree(t, service, artifactID)
+	if id, _ := stamped.Load().(string); id == "" || tree.Children[len(tree.Children)-1].ID() != id {
+		t.Fatalf("alice's paragraph carries id %q, want %q, bob's: this test is for a settlement whose stamp mints nothing", tree.Children[len(tree.Children)-1].ID(), id)
+	}
+	if cursor := settlementCursor(t, service.store, artifactID); cursor <= head {
+		t.Errorf("version %d records the stored head %d, want one past %d: the version holds bob's update, which the settlement did not store", version, cursor, head)
+	}
+	release()
 }
 
 // A settlement that runs at the room's current generation while a live write is open, as an
@@ -373,7 +563,7 @@ func TestASettlementNamesNoEditorOfAnUpdateItStoresAsNoChange(t *testing.T) {
 	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{storedOrderAgent}) {
 		t.Errorf("the settlement's version lists %+v, want the agent alone: bob's stored update changes nothing", authors)
 	}
-	if actor := latestVersionEventActor(t, service.store, artifactID); actor != storedOrderAgent {
+	if actor := versionEventActor(t, service.store, artifactID, before+1); actor != storedOrderAgent {
 		t.Errorf("the settlement's version names %+v, want the agent: bob's stored update changes nothing", actor)
 	}
 	letTyped()
@@ -390,7 +580,7 @@ func TestASettlementNamesNoEditorOfAnUpdateItStoresAsNoChange(t *testing.T) {
 // settlement, which would leave the running one no version to write.
 func TestAnEditCommittedAfterASettlementsReadIsInNoneOfItsVersion(t *testing.T) {
 	t.Parallel()
-	service, artifactID, bob := agentVersionFixture(t)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	var landing atomic.Bool
 	landing.Store(true)
 	var release func()
@@ -408,48 +598,26 @@ func TestAnEditCommittedAfterASettlementsReadIsInNoneOfItsVersion(t *testing.T) 
 	if latest := latestVersionNumber(t, service, artifactID); latest != before+1 {
 		t.Fatalf("latest version = %d, want the settlement's version %d", latest, before+1)
 	}
-	requireNoneOfBob(t, service, artifactID, bob, "First, alice.\n\nSecond.\n")
+	requireNoneOfBob(t, service, artifactID, alice, bob, "First, alice.\n\nSecond.\n")
+	if actor := versionEventActor(t, service.store, artifactID, before+1); actor != alice {
+		t.Errorf("the settlement's version names %+v on its artifact.version event, want alice, whose write it holds last", actor)
+	}
 	release()
 }
 
 // agentVersionActor is the session whose versions the tests below take.
 var agentVersionActor = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 
-// agentVersionFixture is a settled document "First.\n\nSecond.\n" then edited by alice's committed
-// write, which leaves the document's latest person sender alice, with bob's browser connected to
-// its room. It answers bob.
-func agentVersionFixture(t *testing.T) (*Service, string, model.Actor) {
-	t.Helper()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
-	return service, artifactID, bob
-}
-
 // agentSnapshot is agentVersionActor's snapshot of artifactID with no write of its own in its
 // transaction (captureLiveTextAndAuthors), committed.
 func agentSnapshot(t *testing.T, service *Service, artifactID string) VersionResult {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin snapshot transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	snapshot, err := service.SnapshotVersion(joined, artifactID, agentVersionActor)
-	if err != nil {
-		t.Fatalf("snapshot document: %v", err)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit snapshot: %v", err)
+	var snapshot VersionResult
+	if err := joinedWrite(service, func(ctx context.Context) (err error) {
+		snapshot, err = service.SnapshotVersion(ctx, artifactID, agentVersionActor)
+		return err
+	}); err != nil {
+		t.Fatalf("the agent's snapshot: %v", err)
 	}
 	return snapshot
 }
@@ -458,23 +626,16 @@ func agentSnapshot(t *testing.T, service *Service, artifactID string) VersionRes
 // write, in one transaction (captureWrite), committed.
 func agentWriteVersion(t *testing.T, service *Service, artifactID string) model.Version {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin edit transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "First, alice.", With: "First, alice and the agent."}}, agentVersionActor, nil); err != nil {
-		t.Fatalf("apply the agent's edit: %v", err)
-	}
-	named, err := service.NamedVersion(joined, artifactID, "checkpoint", agentVersionActor)
-	if err != nil {
-		t.Fatalf("name the version: %v", err)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit edit transaction: %v", err)
+	var named VersionResult
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "First, alice.", With: "First, alice and the agent."}}, agentVersionActor, nil); err != nil {
+			return fmt.Errorf("apply the agent's edit: %w", err)
+		}
+		var err error
+		named, err = service.NamedVersion(ctx, artifactID, "checkpoint", agentVersionActor)
+		return err
+	}); err != nil {
+		t.Fatalf("the agent's edit and named version: %v", err)
 	}
 	return named.Version
 }
@@ -486,7 +647,7 @@ func agentWriteVersion(t *testing.T, service *Service, artifactID string) model.
 // alice, whose write came before his edit.
 func TestASnapshotsNoticeNamesTheEditorOfAnEditItsReadCredits(t *testing.T) {
 	t.Parallel()
-	service, artifactID, bob := agentVersionFixture(t)
+	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	release := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
 	snapshot := agentSnapshot(t, service, artifactID)
 	if !snapshot.Wrote || !slices.Contains(snapshot.Version.Authors, bob) {
@@ -505,7 +666,7 @@ func TestASnapshotsNoticeNamesTheEditorOfAnEditItsReadCredits(t *testing.T) {
 // person, and alice's write came before his edit.
 func TestAWritesVersionNoticeNamesTheEditorOfAnEditItsForkReadCredits(t *testing.T) {
 	t.Parallel()
-	service, artifactID, bob := agentVersionFixture(t)
+	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	release := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
 	version := agentWriteVersion(t, service, artifactID)
 	if !slices.Contains(version.Authors, bob) {
@@ -523,7 +684,7 @@ func TestAWritesVersionNoticeNamesTheEditorOfAnEditItsForkReadCredits(t *testing
 // the version's edit notice names bob as the last editor.
 func TestAWritesVersionNoticeNamesTheEditorOfAnEditMadeBetweenItsCreditBoundAndForkRead(t *testing.T) {
 	t.Parallel()
-	service, artifactID, bob := agentVersionFixture(t)
+	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	var release func()
 	service.afterForkAuthorsTake = func(room string) {
 		if room == artifactID && release == nil {
@@ -561,19 +722,19 @@ func landOnReadDrain(t *testing.T, service *Service, artifactID string, edit fun
 }
 
 // requireNoneOfBob requires the latest version to read want, without bob's edit, which landed past
-// the read that version holds, and to name bob neither among its authors, nor on its
-// artifact.version event, nor on its edit notice.
-func requireNoneOfBob(t *testing.T, service *Service, artifactID string, bob model.Actor, want string) {
+// the read that version holds, to name bob neither among its authors nor on its edit notice, and
+// to name alice, whose write it holds last, as its notice's last editor: the editor its capture
+// took (authorCapture.latest). A settlement's version names that editor on its artifact.version
+// event too, which its test checks; an agent's version writes none in this package (the API
+// appends it), so its notice is where the editor it took shows.
+func requireNoneOfBob(t *testing.T, service *Service, artifactID string, alice, bob model.Actor, want string) {
 	t.Helper()
 	requireLatestVersionMarkdown(t, service, artifactID, want)
 	if authors := latestVersionAuthors(t, service, artifactID); slices.Contains(authors, bob) {
 		t.Errorf("the version lists %+v, want no bob: his edit is not in it", authors)
 	}
-	if actor := latestVersionEventActor(t, service.store, artifactID); actor == bob {
-		t.Errorf("the version names bob on its artifact.version event, whose edit is not in it")
-	}
-	if notice, named := readEditNotice(t, service, artifactID); named && (notice.lastEditor == bob || slices.Contains(notice.editors, bob.ID)) {
-		t.Errorf("the edit notice names %v with %+v last, want no bob: his edit is not in the version", notice.editors, notice.lastEditor)
+	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != alice || slices.Contains(notice.editors, bob.ID) {
+		t.Errorf("the edit notice names %v with %+v last (named %t), want alice last and no bob: his edit is not in the version", notice.editors, notice.lastEditor, named)
 	}
 }
 
@@ -584,26 +745,26 @@ func requireNoneOfBob(t *testing.T, service *Service, artifactID string, bob mod
 // authors it lists.
 func TestAnEditCommittedAfterAWritesForkReadIsInNoneOfItsVersion(t *testing.T) {
 	t.Parallel()
-	service, artifactID, bob := agentVersionFixture(t)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	landed := landOnReadDrain(t, service, artifactID, replaceRun("Second.", "Second, bob."))
 	agentWriteVersion(t, service, artifactID)
 	if !landed() {
 		t.Fatal("the write's fork read never reached its drain")
 	}
-	requireNoneOfBob(t, service, artifactID, bob, "First, alice and the agent.\n\nSecond.\n")
+	requireNoneOfBob(t, service, artifactID, alice, bob, "First, alice and the agent.\n\nSecond.\n")
 }
 
 // As above, for an agent's snapshot with no write of its own: an edit a browser commits after the
 // snapshot's read and before that read's drain is in none of the snapshot.
 func TestAnEditCommittedAfterASnapshotsReadIsInNoneOfItsVersion(t *testing.T) {
 	t.Parallel()
-	service, artifactID, bob := agentVersionFixture(t)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	landed := landOnReadDrain(t, service, artifactID, replaceRun("Second.", "Second, bob."))
 	snapshot := agentSnapshot(t, service, artifactID)
 	if !landed() || !snapshot.Wrote {
 		t.Fatalf("the snapshot's read reached its drain = %t, snapshot = %#v, want both", landed(), snapshot)
 	}
-	requireNoneOfBob(t, service, artifactID, bob, "First, alice.\n\nSecond.\n")
+	requireNoneOfBob(t, service, artifactID, alice, bob, "First, alice.\n\nSecond.\n")
 }
 
 // retypeRunAsPeer is the update a browser synced from room sends when it deletes the text run
@@ -744,7 +905,7 @@ func TestAVersionOfAnUpdateTheShadowMeasuresAsAChangeNamesItsEditor(t *testing.T
 		if latest := latestVersionNumber(t, service, artifactID); latest != before+1 || !slices.Contains(latestVersionAuthors(t, service, artifactID), bob) {
 			t.Fatalf("latest version = %d listing %+v, want the settlement's version %d listing bob: it stored his update as a change", latest, latestVersionAuthors(t, service, artifactID), before+1)
 		}
-		if actor := latestVersionEventActor(t, service.store, artifactID); actor != bob {
+		if actor := versionEventActor(t, service.store, artifactID, before+1); actor != bob {
 			t.Errorf("the settlement's version names %+v, want bob, whose update it stored last", actor)
 		}
 		if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
@@ -782,7 +943,7 @@ func TestAVersionTakesNoCreditWithinItsBoundForAnUpdateItStoresAsNoChange(t *tes
 			t.Fatalf("latest version = %d, want the settlement's version %d", latest, before+1)
 		}
 		requireAVersionOfAnUpdateStoredAsNoChange(t, service, artifactID)
-		if actor := latestVersionEventActor(t, service.store, artifactID); actor != agentVersionActor {
+		if actor := versionEventActor(t, service.store, artifactID, before+1); actor != agentVersionActor {
 			t.Errorf("the settlement's version names %+v on its artifact.version event, want the agent: bob's stored update changes nothing", actor)
 		}
 	})
@@ -851,7 +1012,7 @@ func TestAnUpdateCommittedBeforeACaptureMeasuresIsInNoneOfItsVersion(t *testing.
 	if authors, want := latestVersionAuthors(t, service, artifactID), []model.Actor{agentVersionActor, alice, bob}; !slices.Equal(authors, want) {
 		t.Errorf("the version lists %+v, want %+v: carol's update is past its read", authors, want)
 	}
-	if actor := latestVersionEventActor(t, service.store, artifactID); actor != bob {
+	if actor := versionEventActor(t, service.store, artifactID, before+1); actor != bob {
 		t.Errorf("the version names %+v on its artifact.version event, want bob, whose update it stored last", actor)
 	}
 	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob || slices.Contains(notice.editors, carol.ID) {

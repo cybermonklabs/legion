@@ -333,31 +333,24 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 	return nil
 }
 
-// flushRun is the run a flush of flush's room instance through `through` stores, read under the
-// room's state lock: the classes its update observer recorded at a commit position through that
+// flushRun is the run a flush of flush's room instance through `through` stores
+// (measureUnstored): the classes its update observer recorded at a commit position through that
 // one which no writer has stored yet and this flush has not stored already, in commit order, and
 // the updates they are stored as - each class's bytes with the content class and credit its
-// append takes (storedClasses). It records on flush the record it read the queue from and how far
-// the flush has stored, whether or not it took anything. It judges nothing: the gate, which the
-// run's append meets under the document's lock, refuses the run of an instance that holds an
-// update the store never will (gateAppend, roomCursor.refusalDropped).
+// append takes. It records on flush the record it read the queue from and how far the flush has
+// stored, whether or not it took anything. It judges nothing: the gate, which the run's append
+// meets under the document's lock, refuses the run of an instance that holds an update the store
+// never will (gateAppend, roomCursor.refusalDropped).
 func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, []*queuedClass) {
-	state := s.lockExistingState(flush.room)
+	state, taking, stored := s.measureUnstored(flush.room, flush.cursor, flush.through, through, s.beforeFlushMeasure)
 	if state == nil {
 		return nil, nil
 	}
-	taking := state.unstoredClassesLocked(flush.cursor, flush.through, through)
-	window := state.shadowWindowLocked()
-	s.unlockState(flush.room, state)
 	flush.state = state
 	flush.through = max(flush.through, through)
 	if len(taking) == 0 {
 		return nil, nil
 	}
-	if s.beforeFlushMeasure != nil {
-		s.beforeFlushMeasure(flush.room)
-	}
-	stored := storedClasses(flush.room, window, taking)
 	updates := make([]BrowserUpdate, len(taking))
 	for index, class := range taking {
 		updates[index] = BrowserUpdate{
@@ -371,13 +364,20 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	return updates, taking
 }
 
-// unstoredClassesLocked is the durable classes of cursor's room instance at commit positions after
-// `after` and through `through` that no writer has stored, in commit order: what a flush through
-// `through` stores, `after` being how far its transaction has stored already (flushRun), and,
-// after 0, every update a transaction that reads the room at `through` stores through that read
-// (readCreditBound). A durable class takes a position from 1 on (roomRendering.note), so 0 leaves
-// none out. The caller holds state.mu.
-func (state *roomState) unstoredClassesLocked(cursor *roomCursor, after, through uint64) []*queuedClass {
+// measureUnstored reads, under room's state lock, the durable classes of cursor's room instance at
+// commit positions after `after` and through `through` that no writer has stored, in commit order,
+// with the room's shadow window, and measures them holding no state lock, measure running between
+// the two: each class with the content class and credit its append takes (storedClasses). That is
+// what a flush through `through` stores, `after` being how far its transaction has stored already
+// (flushRun), and, after 0, every update a transaction that reads the room at `through` stores
+// through that read (readCreditBound): a durable class takes a position from 1 on
+// (roomRendering.note), so 0 leaves none out. It answers the record the classes were read from,
+// nil where room has none.
+func (s *Service) measureUnstored(room string, cursor *roomCursor, after, through uint64, measure func(room string)) (*roomState, []*queuedClass, []storedClass) {
+	state := s.lockExistingState(room)
+	if state == nil {
+		return nil, nil, nil
+	}
 	var classes []*queuedClass
 	for _, class := range state.updateClasses {
 		if class.cursor != cursor || !class.durable || class.seq <= after || class.seq > through || class.stored.Load() {
@@ -385,7 +385,15 @@ func (state *roomState) unstoredClassesLocked(cursor *roomCursor, after, through
 		}
 		classes = append(classes, class)
 	}
-	return classes
+	window := state.shadowWindowLocked()
+	s.unlockState(room, state)
+	if len(classes) == 0 {
+		return state, nil, nil
+	}
+	if measure != nil {
+		measure(room)
+	}
+	return state, classes, storedClasses(room, window, classes)
 }
 
 // appendedRun records on f the run its transaction appended, taking's classes stored as updates at

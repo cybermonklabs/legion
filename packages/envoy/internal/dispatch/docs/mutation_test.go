@@ -839,16 +839,7 @@ func TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead(t *testing.T) {
 // followed the bound, and no later version credits them again.
 func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)

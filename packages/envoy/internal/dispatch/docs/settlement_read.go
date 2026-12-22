@@ -141,18 +141,18 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	}
 	// The settlement reads the document three times, and each read has its own name: read is this
 	// one, before the database work; reconciled is the tree the ask blocks are reconciled on, the
-	// stamp's when it stamped ids; versioned is the one the version is rendered from, read again
-	// after the repairs when the settlement wrote any. A browser's edit made in between is in a
-	// later one and not an earlier one. read and versioned are each the room at an exact commit
-	// position (readSettlementTree), every update through which this transaction stores before it
-	// versions, and the stamp reads inside its own transaction: the room's peers and the service
-	// can write it while a walk of the live tree, which takes no lock, reads it, and a torn read
-	// would be versioned as the document. Each bounds the in-flight credits its authors take before
-	// it reads, so a normal credit, which follows its room update, is for a change the read holds.
-	// The one change a read can lack whose author it takes is a committed transaction's write,
-	// credited at its commit and published after the read; the supersession check in applyStamp
-	// then writes no version, since the write still holds its slot or its publish moved the
-	// generation.
+	// stamp's own read when it stamped ids; versioned is the one the version is rendered from, read
+	// again after the repairs when the settlement wrote any. A browser's edit made in between is in
+	// a later one and not an earlier one. Each is the room at an exact commit position, every
+	// update through which this transaction stores before it versions: read and versioned through
+	// readSettlementTree, and the stamp inside its own transaction (applyStamp). The room's peers
+	// and the service can write it while a walk of the live tree, which takes no lock, reads it,
+	// and a torn read would be versioned as the document. Each bounds the in-flight credits its
+	// authors take before it reads, so a normal credit, which follows its room update, is for a
+	// change the read holds. The one change a read can lack whose author it takes is a committed
+	// transaction's write, credited at its commit and published after the read; the supersession
+	// check in applyStamp then writes no version, since the write still holds its slot or its
+	// publish moved the generation.
 	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
 	if err != nil {
 		if skipUnreadableSettlement(s.logger, room, err) {
@@ -168,8 +168,9 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// this settlement stores anything. It stores nothing until it has reconciled them: the copy
 	// lock that reconciliation can take (copiedAskSources, owedCopiesOf) comes before any
 	// pending-settlement row, which each append writes (updateOwedStatement), in every transaction
-	// (lockProjectCopies). Its version's authors are taken again once it has stored the room's
-	// updates it holds (settlementCredit).
+	// (lockProjectCopies). A stamp takes it again over its own read (applyStamp), and the version's
+	// authors are taken again once the settlement has stored the room's updates it holds
+	// (settlementCredit).
 	credit, err := s.settlementCredit(ctx, tx, state, room, first)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
