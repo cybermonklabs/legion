@@ -407,7 +407,7 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 	t.Run("a fresh grant whose exchange answers a token of 3601 seconds", func(t *testing.T) {
 		// The first grant ends, so the request after it is a grant of its own, which the proxy
 		// has read nothing of.
-		if err := k.machine.RevokeGrant(t.Context(), narrowedGrant, k.enrollmentID); err != nil {
+		if err := k.machine.RevokeGrant(t.Context(), narrowedGrant, k.enrollmentID, nil); err != nil {
 			t.Fatalf("RevokeGrant(%s): %v", narrowedGrant, err)
 		}
 		_, released, placeholder := k.grant(t, secretN.name)

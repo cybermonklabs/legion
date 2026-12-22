@@ -1,16 +1,8 @@
 // packages/envoy/cmd/cipher/pending_join.go
 //
-// The use form's ask beside a request already pending for one of its names. The broker keeps at
-// most one pending request for each name of an enrollment, and every session of one person's
-// sign-in on a machine signs with that sign-in's one enrollment. The use form asks the broker
-// before it waits on any request, and the broker answers in this order (requests.Machine.Create):
-// a live grant of the same names and target that answers the lifetime (the --ttl given, or with
-// none one covering the default); else the pending request of the same names, target and lifetime,
-// which it joins the ask to; else, while a pending request holds one of the names, a
-// REQUEST_PENDING refusal naming it. So a live grant serves the command before any pending request
-// does, and a request of another lifetime never decides the command. On that refusal the use form
-// asks nothing more until the request it names is decided, and then asks for its own. Every run
-// asks the broker first: no run holds back an ask because an earlier one was refused.
+// The use form asks the broker before it waits. The broker can reuse a live grant, join a pending
+// request with the same names, target and lifetime, or refuse an overlap. Only requests of the
+// same session can serve or block the ask.
 package main
 
 import (
@@ -84,7 +76,7 @@ func askAndWait(ctx context.Context, c *client, signer Signer, names, locations 
 		got := waited{requestID: result.RequestID, shownID: idWords(c.baseURL, result.RequestID), state: result.State, grantID: result.GrantID, detail: result.Detail}
 		if got.state == "pending" {
 			if joined {
-				fmt.Fprintf(stderr, "agent-secrets: request %s to %s, made earlier under this broker identity, asks for the same secrets, --target and --ttl, so the broker joined this command to it\n", got.shownID, src())
+				fmt.Fprintf(stderr, "agent-secrets: the broker joined this command to pending request %s to %s\n", got.shownID, src())
 			}
 			reportPending(stderr, c.baseURL, got.shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, wait, src())
 			keepPending(signer, got.requestID, stderr)
