@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // AccountSessionConfig is one AccountSession.
@@ -45,7 +46,7 @@ type AccountSessionConfig struct {
 	IAMCredentialsURL string
 	// HTTP is the client the broker and IAM calls go out on; nil is http.DefaultClient.
 	HTTP *http.Client
-	// Log says each session registered and each failed renewal; nil is slog.Default().
+	// Log reports registration, failed renewal, and stale-policy retries. Nil is slog.Default().
 	Log *slog.Logger
 }
 
@@ -356,15 +357,18 @@ type requestAnswer struct {
 
 // request asks for name alone on session, for as long as the session lives.
 func (s *AccountSession) request(ctx context.Context, session *accountSession, name string) (requestAnswer, error) {
-	object, err := record.Sign(session.key, s.cfg.Broker.Raw(), record.SecretDetails([]string{name}, nil), s.cfg.Reason, "", nil, s.now())
-	if err != nil {
-		return requestAnswer{}, fmt.Errorf("sign the request: %w", err)
-	}
-	body, err := json.Marshal(map[string]string{"request": object})
-	if err != nil {
-		return requestAnswer{}, err
-	}
-	raw, err := s.sessionCall(ctx, session, http.MethodPost, "/v1/requests", body)
+	details := record.SecretDetails([]string{name}, nil)
+	raw, err := RetryPolicyStale(ctx, s.log, "request a grant", func(ctx context.Context) ([]byte, error) {
+		object, err := record.Sign(session.key, s.cfg.Broker.Raw(), details, s.cfg.Reason, "", nil, s.now())
+		if err != nil {
+			return nil, fmt.Errorf("sign the request: %w", err)
+		}
+		body, err := json.Marshal(map[string]string{"request": object})
+		if err != nil {
+			return nil, err
+		}
+		return s.sessionCall(ctx, session, http.MethodPost, "/v1/requests", body)
+	})
 	if err != nil {
 		return requestAnswer{}, err
 	}
@@ -403,7 +407,10 @@ func (s *AccountSession) release(ctx context.Context, session *accountSession, n
 	if url.PathEscape(id) != id {
 		return AirlockRelease{}, errors.New("the broker named no usable grant id")
 	}
-	raw, err := s.sessionCall(ctx, session, http.MethodPost, "/v1/grants/"+id+"/values", nil)
+	path := "/v1/grants/" + id + "/values"
+	raw, err := RetryPolicyStale(ctx, s.log, "release a grant", func(ctx context.Context) ([]byte, error) {
+		return s.sessionCall(ctx, session, http.MethodPost, path, nil)
+	})
 	if err != nil {
 		return AirlockRelease{}, fmt.Errorf("release the grant: %w", err)
 	}
@@ -436,10 +443,11 @@ func (s *AccountSession) sessionCall(ctx context.Context, session *accountSessio
 // the broker's address lets them print, since whoever answers at an address that carries a
 // credential can repeat it.
 type SessionRefusal struct {
-	Status int
-	Code   string
-	said   string
-	shown  string
+	Status     int
+	Code       string
+	said       string
+	shown      string
+	retryAfter time.Duration
 }
 
 func (r *SessionRefusal) Error() string {
@@ -447,6 +455,11 @@ func (r *SessionRefusal) Error() string {
 		return fmt.Sprintf("the broker answered HTTP %d", r.Status)
 	}
 	return fmt.Sprintf("the broker answered HTTP %d %s", r.Status, r.shown)
+}
+
+// PolicyStaleRetryAfter reads the wait from a stale-policy refusal alone.
+func (r *SessionRefusal) PolicyStaleRetryAfter() (time.Duration, bool) {
+	return r.retryAfter, IsPolicyStale(r.Status, r.Code)
 }
 
 // notLive reports whether err is the broker's refusal of a session it no longer holds: the renew
@@ -499,8 +512,13 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 		Error string `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &envelope)
+	var retryAfter time.Duration
+	if IsPolicyStale(resp.StatusCode, envelope.Code) {
+		retryAfter, _ = serverwait.Read(resp.Header, time.Now())
+	}
 	return nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), &SessionRefusal{
 		Status: resp.StatusCode, Code: envelope.Code, said: envelope.Error,
-		shown: broker.Words(envelope.Code + ": " + envelope.Error),
+		shown:      broker.Words(envelope.Code + ": " + envelope.Error),
+		retryAfter: retryAfter,
 	})
 }

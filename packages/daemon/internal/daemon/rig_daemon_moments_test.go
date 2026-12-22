@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -301,7 +303,7 @@ func (r *rigDaemon) closeMergedForRetro() {
 	r.mergeAtMoment()
 	// A merge before merging records the merge but does not close the issue. A person's
 	// subsequent done closes the merged child, which still owes its retro.
-	r.moveMomentIssue(r.key, "done", phase.Done)
+	r.moveMomentIssue(r.key, "done", "done", phase.Done)
 	r.releaseRetroStart()
 }
 
@@ -313,14 +315,16 @@ func (r *rigDaemon) enterMomentChild(file rigWorldFile, person func(method, path
 		testwait.Eventually(r.t, "Dispatch shows the root's retro status", func() bool {
 			return r.dispatchIssue(r.key).Status == "retro"
 		})
-		r.moveMomentIssue(file.Child.Issue, "todo", phase.Admitted)
+		first := stepPhase(r.t, file.Steps[0])
+		r.moveMomentIssue(file.Child.Issue, "todo", "in_progress", first)
+		r.childStarted = true
 		if file.Child.Comment != "" {
 			person(http.MethodPost, "/api/v1/issues/"+file.Child.Issue+"/comments", map[string]string{"body": file.Child.Comment}, http.StatusCreated, nil)
 		}
 	}
 }
 
-func (r *rigDaemon) moveMomentIssue(issue, status string, want phase.Phase) {
+func (r *rigDaemon) moveMomentIssue(issue, status, wantStatus string, want phase.Phase) {
 	r.t.Helper()
 	var changed createdIssue
 	if r.personStatus != nil {
@@ -329,9 +333,9 @@ func (r *rigDaemon) moveMomentIssue(issue, status string, want phase.Phase) {
 		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, http.StatusOK, &changed)
 	}
 	// Wait for Dispatch's event to be consumed; writing the board alone does not move Legion.
-	testwait.Eventually(r.t, fmt.Sprintf("Dispatch %s seq %d applied to %s", status, changed.LastSeq, issue), func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("Dispatch %s seq %d applied to %s", status, changed.LastSeq, issue), func() bool {
 		row := r.issueRow(issue)
-		return row.LastDispatchSeq >= changed.LastSeq && row.Status == status && row.Phase == want
+		return row.LastDispatchSeq >= changed.LastSeq && row.Status == wantStatus && row.Phase == want
 	})
 }
 
@@ -543,19 +547,33 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 		})
 	case "child-status":
 		child := r.issueRow(file.Child.Issue)
-		if child.Phase != phase.Admitted || child.Status != "todo" || child.Title != file.Child.Title ||
+		first := stepPhase(r.t, file.Steps[0])
+		if child.Phase != first || child.Status != "in_progress" || child.Title != file.Child.Title ||
 			child.Tree != r.key || child.Parent == nil || *child.Parent != r.key {
-			r.t.Fatalf("the child record %+v, want %s at admitted/todo under %s", child, file.Child.Title, r.key)
+			r.t.Fatalf("the child record %+v, want %s in %s under %s", child, file.Child.Title, first, r.key)
 		}
 		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, true)
 		var root api.Issue
 		if status != http.StatusOK || json.Unmarshal(answer, &root) != nil || root.Key != r.key || root.Phase != at {
 			r.t.Fatalf("read_record of %s = %d %s, want 200 in %s", r.key, status, answer, at)
 		}
-		r.wantMomentNotice(pane.token, "the accepted root's child-status notice", func(n record.Notice) bool {
-			return n.Kind == "child-status" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, file.Child.Issue) &&
-				strings.Contains(n.Reason, r.key) && strings.Contains(n.Reason, string(phase.Admitted))
+		r.wantMomentNotice(pane.token, "the child's start notice", func(n record.Notice) bool {
+			return n.Kind == "child-status" && n.Role == claim.RoleArchitect &&
+				strings.HasPrefix(n.Reason, fmt.Sprintf("%s starts %s under %s", file.Child.Issue, first, r.key))
 		})
+		path := filepath.Join(r.t.TempDir(), "record.json")
+		writeRigFile(r.t, path, r.rigRecord())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		var evidence map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &evidence); err != nil {
+			r.t.Fatal(err)
+		}
+		if string(evidence["childStarted"]) != "true" {
+			r.t.Fatal("the saved run record omits childStarted: true")
+		}
 	default:
 		var want []string
 		switch file.Moment {
