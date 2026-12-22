@@ -3,7 +3,6 @@ package storeaudit_test
 import (
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -403,12 +402,11 @@ func lessAbsentGrants(t *testing.T, list storesites.List, release storesites.Rel
 
 // ownHubWatch is what an own-hub run reads while it runs: when each start began, its output and the
 // durables bound in it, and the messages of Dispatch's issue subjects, which its outbox publishes.
-// conn and js are the account admin's, whose consumer requests read the durables.
+// conn is the account admin's, whose consumer lists read the durables.
 type ownHubWatch struct {
 	acc  *runAccount
 	held []string
 	conn *nats.Conn
-	js   nats.JetStreamContext
 	// pulled are the durables a pull subscriber's request waited on at a sample of the current
 	// start's window.
 	pulled map[string]bool
@@ -439,11 +437,7 @@ const outboxSubjects = "notifications.dispatch.>"
 func (c *cluster) watch(t *testing.T, acc *runAccount, held []string) *ownHubWatch {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := &ownHubWatch{acc: acc, held: held, conn: conn, js: js, pulled: map[string]bool{}}
+	w := &ownHubWatch{acc: acc, held: held, conn: conn, pulled: map[string]bool{}}
 	if _, err := conn.Subscribe(outboxSubjects, func(msg *nats.Msg) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -468,11 +462,11 @@ const sampleEvery = 2 * time.Second
 
 // sample reads, at one time of a start's window, each durable a pull subscriber's request waits on
 // (num_waiting), which during counts as bound in the start.
-func (w *ownHubWatch) sample(t *testing.T, start int) {
+func (w *ownHubWatch) sample(t *testing.T) {
 	t.Helper()
-	for _, info := range w.durables(t, start) {
+	for name, info := range w.durables(t) {
 		if info.NumWaiting > 0 {
-			w.pulled[info.Stream+"/"+info.Name] = true
+			w.pulled[name] = true
 		}
 	}
 }
@@ -480,36 +474,38 @@ func (w *ownHubWatch) sample(t *testing.T, start int) {
 // during reads, at the end of a start's window while the process runs, each durable consumer of a
 // store the hub holds that a subscriber holds: one a push subscriber is bound to (push_bound), or
 // one a pull subscriber's request waits on (num_waiting) at this read or at a sample of the window.
-func (w *ownHubWatch) during(t *testing.T, start int, s *started) {
+func (w *ownHubWatch) during(t *testing.T, _ int, s *started) {
 	t.Helper()
 	bound := w.pulled
 	w.pulled = map[string]bool{}
-	for _, info := range w.durables(t, start) {
+	for name, info := range w.durables(t) {
 		if info.PushBound || info.NumWaiting > 0 {
-			bound[info.Stream+"/"+info.Name] = true
+			bound[name] = true
 		}
 	}
 	w.starts = append(w.starts, watchedStart{began: s.began, bound: slices.Sorted(maps.Keys(bound)), output: s.Output.String()})
 }
 
-// durables reads each durable consumer of each store the hub holds. A consumer the read answers
-// not found was deleted after the list, so no subscriber holds it.
-func (w *ownHubWatch) durables(t *testing.T, start int) []*nats.ConsumerInfo {
+// durables lists each durable consumer of each store the hub holds, by "<stream>/<name>". A
+// cluster's consumer list names as missing each consumer whose leader did not answer the server in
+// time, such as one being made or deleted, so a store's list is made again until it names none.
+func (w *ownHubWatch) durables(t *testing.T) map[string]nats.ConsumerInfo {
 	t.Helper()
-	var infos []*nats.ConsumerInfo
+	durables := map[string]nats.ConsumerInfo{}
 	for _, stream := range w.held {
-		for _, name := range listNames(t, w.conn, "$JS.API.CONSUMER.NAMES."+stream, 10*time.Second) {
-			info, err := w.js.ConsumerInfo(stream, name)
-			switch {
-			case errors.Is(err, nats.ErrConsumerNotFound):
-			case err != nil:
-				t.Errorf("read consumer %s of %s in %s at start %d: %v", name, stream, w.acc.name, start+1, err)
-			case info.Config.Durable != "":
-				infos = append(infos, info)
+		var infos []nats.ConsumerInfo
+		testwait.Until(t, "a consumer list of "+stream+" in "+w.acc.name+" that names no consumer missing", func() ([]string, bool) {
+			var missing []string
+			infos, missing = listAll[nats.ConsumerInfo](t, w.conn, "$JS.API.CONSUMER.LIST."+stream, 10*time.Second)
+			return missing, len(missing) == 0
+		})
+		for _, info := range infos {
+			if info.Config.Durable != "" {
+				durables[stream+"/"+info.Name] = info
 			}
 		}
 	}
-	return infos
+	return durables
 }
 
 // servedAt is when start i of res served its point, or false where it served none.

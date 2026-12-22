@@ -354,8 +354,8 @@ func (c *cluster) consumersOf(t *testing.T, acc *runAccount) []string {
 }
 
 // listPage is one answer of a JetStream API names or list request: its paging, its error, the
-// streams or consumers it holds, and, of a stream list, each stream whose leader did not answer
-// the server in time, which the page leaves out or holds with no state.
+// streams or consumers it holds, and, of a stream or consumer list, each one whose leader did not
+// answer the server in time, which the page leaves out or holds with no state.
 type listPage[T any] struct {
 	Total     int            `json:"total"`
 	Limit     int            `json:"limit"`
@@ -367,9 +367,9 @@ type listPage[T any] struct {
 
 // listAll pages through subject, a JetStream API names or list request, over conn, an admin's
 // connection (cluster.admin), whose requests the run's sources leave out (readWrites). It answers
-// the items of every page, and each stream a page of a stream list names as missing. It fails t on
-// an error the server answers, an answer that does not come within wait, and a short page: one
-// whose items and missing streams are fewer than the rest of the total, up to the page's limit.
+// the items of every page, and each stream or consumer a page of a list names as missing. It fails
+// t on an error the server answers, an answer that does not come within wait, and a short page:
+// one whose items and missing ones are fewer than the rest of the total, up to the page's limit.
 // nats.go's channel listers end a list at a failed page with no error, so a failed list reads as a
 // shorter one.
 func listAll[T any](t *testing.T, conn *nats.Conn, subject string, wait time.Duration) ([]T, []string) {
@@ -405,7 +405,7 @@ func listAll[T any](t *testing.T, conn *nats.Conn, subject string, wait time.Dur
 	}
 }
 
-// listNames is listAll of a names request, whose answer names no stream missing.
+// listNames is listAll of a names request, whose answer names none missing.
 func listNames(t *testing.T, conn *nats.Conn, subject string, wait time.Duration) []string {
 	t.Helper()
 	names, _ := listAll[string](t, conn, subject, wait)

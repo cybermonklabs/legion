@@ -51,7 +51,7 @@ type run struct {
 	during func(t *testing.T, start int, s *started)
 	// sample, where set, is called every sampleEvery through each start's window, while the process
 	// runs.
-	sample func(t *testing.T, start int)
+	sample func(t *testing.T)
 	// starts is how many times the run starts the process, 0 for a start and its one restart.
 	starts int
 	// withoutAdded leaves the register's added settings out of the launch, but for the rig's
@@ -247,7 +247,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 					break window
 				case <-samples.C:
 					if r.sample != nil {
-						r.sample(t, i)
+						r.sample(t)
 					}
 				}
 			}
