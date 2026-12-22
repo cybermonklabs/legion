@@ -343,7 +343,7 @@ export function replayLedgerReducer(
 ): SessionReducer<ReplayLedgerState, ReplayRead, ReplayQuery> {
   return {
     id: "pi-envoy.replay-ledger",
-    version: 3,
+    version: 4,
     scope: "file",
     retains: `the replay ledger's newest ${KEPT_ENTRIES} records and written cards of every branch younger than 72 hours before the record, within ${KEPT_ENTRY_BYTES} JSON bytes, the newest replay state, whether any record or card was dropped, and the frame identities of the dropped ones in ${DROPPED_SLICES_FORMAT}`,
     init: () => ({ records: [], cards: [], state: null, slices: [], forgot: false }),

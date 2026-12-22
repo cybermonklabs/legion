@@ -1,4 +1,4 @@
-import { beforeEach, expect, spyOn, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { PiApi } from "@legion/pi-shared/pi-types";
@@ -8,9 +8,9 @@ import {
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
+import { cleanupRegistrations } from "@legion/pi-shared/test/exit-cleanups";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { until } from "@legion/test-fixtures/wait";
-import { postmortem } from "@oh-my-pi/pi-utils";
 import type legionExtension from "../../pi-legion/extensions/legion";
 import {
   createPi,
@@ -46,29 +46,6 @@ async function skillPath(fixture: PiFixture): Promise<string> {
   const directory = result.skillPaths[0];
   if (directory === undefined) throw new Error("The plugin returned no skill directory");
   return directory;
-}
-
-function cleanupRegistrations() {
-  const registrations: {
-    readonly callback: Parameters<typeof postmortem.register>[1];
-    readonly cancel: () => void;
-  }[] = [];
-  const register = postmortem.register;
-  const observation = spyOn(postmortem, "register").mockImplementation((id, callback, options) => {
-    const cancel = register(id, callback, options);
-    registrations.push({ callback, cancel });
-    return cancel;
-  });
-  return {
-    registrations,
-    async close() {
-      observation.mockRestore();
-      for (const { callback, cancel } of registrations) {
-        await callback("exit" as Parameters<typeof callback>[0]);
-        cancel();
-      }
-    },
-  };
 }
 
 for (const plugin of ["Legion", "Envoy"] as const) {

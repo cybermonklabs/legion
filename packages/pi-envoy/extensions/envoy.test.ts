@@ -110,6 +110,7 @@ import {
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
+import { cleanupRegistrations, processResource } from "@legion/pi-shared/test/exit-cleanups";
 import {
   TestSessionHistoryNotLoadedError,
   testAgentRoster,
@@ -139,6 +140,7 @@ import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-s
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
+import { COMMAND_GUARD_MS } from "../test/command-guard";
 import { contextTimeout } from "../test/context-timer";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -3033,23 +3035,28 @@ describe("envoy OMP extension", () => {
   test("discovers the bundled envoy skill from the repository root", async () => {
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?resources-discover");
     const fixture = createPi();
+    // The checkout's skill directory is an exit-owned process resource.
+    const cleanups = cleanupRegistrations(processResource);
+    try {
+      await envoyExtension(fixture.pi);
+      const resourcesDiscover = fixture.handlers.get("resources_discover");
+      if (resourcesDiscover === undefined) throw new Error("resources_discover was not registered");
 
-    await envoyExtension(fixture.pi);
-    const resourcesDiscover = fixture.handlers.get("resources_discover");
-    if (resourcesDiscover === undefined) throw new Error("resources_discover was not registered");
+      const result = await resourcesDiscover({}, sessionContext());
+      if (
+        typeof result !== "object" ||
+        result === null ||
+        !("skillPaths" in result) ||
+        !Array.isArray(result.skillPaths) ||
+        typeof result.skillPaths[0] !== "string"
+      ) {
+        throw new Error("resources_discover did not return a skill path");
+      }
 
-    const result = await resourcesDiscover({}, sessionContext());
-    if (
-      typeof result !== "object" ||
-      result === null ||
-      !("skillPaths" in result) ||
-      !Array.isArray(result.skillPaths) ||
-      typeof result.skillPaths[0] !== "string"
-    ) {
-      throw new Error("resources_discover did not return a skill path");
+      expect(existsSync(join(result.skillPaths[0], "envoy", "SKILL.md"))).toBe(true);
+    } finally {
+      await cleanups.close();
     }
-
-    expect(existsSync(join(result.skillPaths[0], "envoy", "SKILL.md"))).toBe(true);
   });
 
   test("injects nothing at turn start and reads open asks only to arm the run-end nudge", async () => {
@@ -7561,6 +7568,119 @@ describe("envoy OMP extension", () => {
       }
     }
   );
+
+  // A host with session reducers resumes a session from its newest compaction: the replay state
+  // written before the cut is in the compaction's record alone, and a raw read of the entries
+  // throws the host's fence (`resumedHost`). The resume pass reads that state through the replay
+  // reducer, so it follows the same canonical topics and releases the same short registry keys as
+  // an open that holds every entry.
+  test("a session resumed from its newest compaction restores the topics and short keys a full open restores", async () => {
+    const sessionID = "ses_short_compacted";
+    const inbox = `notifications.agent.${sessionID}`;
+    const short = "github.acme.widgets.pr.7";
+    const prior: HostEntry[] = [
+      {
+        type: "custom",
+        id: "e1",
+        parentId: null,
+        customType: "envoy-replay-state",
+        data: { topics: ["team.deploys"], unreleasedShortKeys: [short, `${short}.>`] },
+      },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        message: { role: "assistant", content: [{ type: "text", text: "Seen." }] },
+      },
+      {
+        type: "compaction",
+        id: "e3",
+        parentId: "e2",
+        summary: "The session so far.",
+        firstKeptEntryId: "e2",
+        tokensBefore: 150_000,
+      },
+    ];
+    const open = async (compacted: boolean) => {
+      const held = new Set([inbox, "team.deploys", short, `${short}.>`]);
+      const releases: string[][] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const path = new URL(input.toString()).pathname;
+        if (path === `/v1/interests/${sessionID}`) {
+          return response({
+            session_id: sessionID,
+            machine_id: "test",
+            dir: "/tmp",
+            topics: [...held],
+          });
+        }
+        if (path === "/v1/interests/unsubscribe") {
+          const body = JSON.parse(init?.body?.toString() ?? "") as { topics: string[] };
+          releases.push(body.topics);
+          for (const topic of body.topics) held.delete(topic);
+          return response({ removed: body.topics });
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const appended: HostEntry[] = [];
+      const file = () => [...prior, ...appended];
+      const host = resumedHost({ cut: "e2", bodies: () => undefined }, file, file);
+      const context = sessionContext(sessionID);
+      const resumed = {
+        ...context,
+        sessionManager: {
+          ...context.sessionManager,
+          getBranch: file,
+          getEntries: file,
+          ...(compacted && {
+            ...host,
+            getEntries: () => {
+              if (!host.isHistoryLoaded()) {
+                throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
+              }
+              return file();
+            },
+          }),
+        },
+      };
+      // A fresh module per open: the entry keeps its state in module scope.
+      const { default: envoyExtension }: EnvoyModule = await import(
+        `./envoy.ts?short-compacted-${compacted}`
+      );
+      const fixture = createPi();
+      await envoyExtension({
+        ...fixture.pi,
+        appendEntry: (customType, data) => {
+          appended.push({ type: "custom", id: `a${appended.length + 1}`, customType, data });
+        },
+      });
+      await fixture.handlers.get("session_start")?.({}, resumed);
+      try {
+        return {
+          restored: {
+            followed: await followedTopics(fixture.tools, resumed),
+            releases: [...releases],
+            held: [...held],
+            saved: newestReplayState(appended),
+          },
+          loaded: host.isHistoryLoaded(),
+        };
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, resumed);
+      }
+    };
+
+    const full = await open(false);
+    expect(full.restored).toEqual({
+      followed: [inbox, "notifications.team.deploys"],
+      releases: [[short, `${short}.>`]],
+      held: [inbox, "team.deploys"],
+      saved: { topics: ["notifications.team.deploys"] },
+    });
+    const compacted = await open(true);
+    expect(compacted.loaded).toBe(false);
+    expect(compacted.restored).toEqual(full.restored);
+  });
 
   test("rejects malformed wildcard bases before opening subscriptions", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>
@@ -15625,42 +15745,50 @@ describe("envoy OMP extension", () => {
   // is, or by a `Bun.spawn` that names no `env`, which hands it the environment the process
   // started with. Its session is another, so it claims nothing either way. Each process here is
   // `test/session-pod-process.ts`, with the host package stood in by the role takeover smoke's
-  // preload: the first is the pod's session, which claims, and it starts the two others.
-  test("a process the session starts gets the variables and claims nothing, since its session is another", async () => {
-    const report = await runSessionPod({
-      session: "ses_pod_parent",
-      spawn: true,
-      cwd: import.meta.dir,
-      env: {
-        ...process.env,
-        ENVOY_SESSION_ROLE: "fan-cloud",
-        ENVOY_SESSION_ROLE_SESSION: "ses_pod_parent",
-      },
-      // No bound of the row's own: the wait for the process is the shared one, which kills it at
-      // the row's deadline, so a hung run leaves no process and names what it waited for.
-    });
-    const refusal = (session: string) =>
-      `envoy: ENVOY_SESSION_ROLE fan-cloud belongs to session ses_pod_parent; this session ${session} claims nothing`;
-    expect(report).toEqual({
-      session: "ses_pod_parent",
-      claims: [{ role: "fan-cloud", session_id: "ses_pod_parent" }],
-      lines: [],
-      children: [
-        {
-          spawn: "no env",
-          session: "ses_pod_parent_no_env",
-          claims: [],
-          lines: [refusal("ses_pod_parent_no_env")],
+  // preload: the first is the pod's session, which claims, and it starts the two others. Three cold
+  // Bun processes, the first holding half of what is left of the row's deadline for itself and the
+  // two it starts (`runSessionPod`), outlast that half of Bun's 5000 ms default on a loaded box, so
+  // the row takes its command's guard in a bare `bun test` too (`test/command-guard.ts`).
+  test(
+    "a process the session starts gets the variables and claims nothing, since its session is another",
+    async () => {
+      useRowGuard(COMMAND_GUARD_MS);
+      const report = await runSessionPod({
+        session: "ses_pod_parent",
+        spawn: true,
+        cwd: import.meta.dir,
+        env: {
+          ...process.env,
+          ENVOY_SESSION_ROLE: "fan-cloud",
+          ENVOY_SESSION_ROLE_SESSION: "ses_pod_parent",
         },
-        {
-          spawn: "process.env",
-          session: "ses_pod_parent_process_env",
-          claims: [],
-          lines: [refusal("ses_pod_parent_process_env")],
-        },
-      ],
-    });
-  });
+        // No bound of the row's own: the wait for the process is the shared one, which kills it at
+        // the row's deadline, so a hung run leaves no process and names what it waited for.
+      });
+      const refusal = (session: string) =>
+        `envoy: ENVOY_SESSION_ROLE fan-cloud belongs to session ses_pod_parent; this session ${session} claims nothing`;
+      expect(report).toEqual({
+        session: "ses_pod_parent",
+        claims: [{ role: "fan-cloud", session_id: "ses_pod_parent" }],
+        lines: [],
+        children: [
+          {
+            spawn: "no env",
+            session: "ses_pod_parent_no_env",
+            claims: [],
+            lines: [refusal("ses_pod_parent_no_env")],
+          },
+          {
+            spawn: "process.env",
+            session: "ses_pod_parent_process_env",
+            claims: [],
+            lines: [refusal("ses_pod_parent_process_env")],
+          },
+        ],
+      });
+    },
+    COMMAND_GUARD_MS
+  );
 
   test("unsubscribing all topics preserves a held role for heartbeat re-assertion", async () => {
     const role = "librarian";
