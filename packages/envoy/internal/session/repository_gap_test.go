@@ -42,12 +42,8 @@ func (kv losingUpdateKV) Update(string, []byte, uint64) (uint64, error) {
 // a thousand updates in, and the row fails.
 func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the registry: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
+	client := givenUpClient(t)
+	registry := givenUpRegistry(t, client)
 	const sessionID = "ses_lost_writes"
 	if err := registry.Put(sessionID, SessionEntry{MachineID: "listener-a"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -103,12 +99,8 @@ func (kv staleGetKV) Get(key string) (nats.KeyValueEntry, error) {
 // again until it has lost 32 writes, and the row fails.
 func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the registry: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
+	client := givenUpClient(t)
+	registry := givenUpRegistry(t, client)
 	const sessionID = "ses_stale_copy"
 	if err := registry.Put(sessionID, SessionEntry{MachineID: "listener-a"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -119,7 +111,11 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	}
 	rebuildWatcher(t, registry, wrappedHandle(registry, staleGetKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, stale: stale}), sessionCache{registry})
 	registry.StopWatch()
-	bucket, err := client.JS().KeyValue(bus.SessionBucket)
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	bucket, err := js.KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}

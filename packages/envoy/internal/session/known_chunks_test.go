@@ -327,23 +327,22 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 	}
 }
 
-// openKnownOn opens the known-session store on conn with the clock now, the waits of
-// givenUpKnownOptions and any extra options, and waits for its cache. The serving open's one
-// request those waits do not bound, the jetstream handle's STREAM.INFO, no option of the store's
-// reaches: it waits the bucket-read timeout of the bus client owning conn, bus.RequestTimeout's 10 s
-// unless that client set bus.WithBucketReadTimeout, on that client's clock, and on the wall clock
-// where no client owns conn; so conn should be a held client's (bustest.HeldClient), whose clock
-// nothing moves before the test's give-up. A missing bucket's create (bus.EnsureKeyValue) first
+// openKnownOn opens the known-session store on conn with the waits of givenUpKnownOptions, the
+// clock now and any extra options, and waits for its cache. The serving open's one request those
+// waits do not bound, the jetstream handle's STREAM.INFO, no option of the store's reaches: it waits
+// the bucket-read timeout of the bus client owning conn, on that client's clock, and on the wall
+// clock where no client owns conn; so conn should be the client fixture's (givenUpClient), whose
+// clock ends that read at the test's give-up. A missing bucket's create (bus.EnsureKeyValue) first
 // opens a handle of its own: each send of its STREAM.INFO is cut at its read limit, 630 ms at first
 // and doubled after each send that draws no answer, up to bus.RequestTimeout, and then sent again
 // (bus.readAgain); the read is made again while the member answering reports the bucket missing
 // (bus.awaitBucketApplied); and the whole create runs under the client's start hang guard
-// (bus.WithStartHangGuard, 36 s unless set; a held client's is the time left to the give-up). The
-// read limits and the guard run on that client's clock, so on a held client neither ends before the
-// give-up. An extra option can set other waits.
+// (bus.WithStartHangGuard, 36 s unless set). The read limits run on that client's clock, so on the
+// fixture's client none ends before the give-up; the guard is armed otherwise and keeps its 36 s
+// (givenUpOptions). An extra option can set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	options := append(append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now)}, givenUpKnownOptions(t)...), extra...)
+	options := append(append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionClock(now)), extra...)
 	known, err := OpenKnownSessions(testwait.Context(t), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
