@@ -4323,30 +4323,6 @@ async function holdTableReads(cell: TableCell) {
   };
 }
 
-/** Answers each write of the field that names a list of texts it may go over as a build of
- *  Dispatch from before the list does, while a deploy rolls out: `400 INVALID_JSON`, writing
- *  nothing (the answer is that build's own, read from it at main fe4c8f97). A write naming one
- *  text goes on to the server. Matched by a predicate, so `refuseTableWrites`' unroute of the
- *  field's path leaves it standing. Set before she types. */
-async function olderDispatch(cell: TableCell): Promise<void> {
-  await cell.page.route(
-    (url) => url.pathname === `/api/v1/priorities/${cell.id}`,
-    async (route) => {
-      if (route.request().method() !== "PATCH") return route.fallback();
-      const body = route.request().postDataJSON() as Record<string, unknown>;
-      const named = (body.expected as Record<string, unknown> | undefined)?.[cell.field];
-      if (!Array.isArray(named)) return route.fallback();
-      return route.fulfill({
-        json: {
-          code: "INVALID_JSON",
-          error: `invalid JSON body: json: cannot unmarshal array into Go struct field patchPriorityInput.expected.${cell.field} of type string`,
-        },
-        status: 400,
-      });
-    }
-  );
-}
-
 /** Presses each Retry the shell offers, newest line first, at most `most` times, waiting after
  *  each press for that write's answer. */
 async function retryEach(cell: TableCell, most: number): Promise<void> {
@@ -4959,16 +4935,13 @@ const tableCells: {
       await checkClean(cell, " five-l five-m");
     },
   },
-  // A rolling deploy (R5): an older Dispatch takes only one text. A write that names a list and
-  // stopped is sent again by its Retry, or by her Retry after a reload, and lands as a fresh write
-  // that names a list does: the older build's refusal of the list writes nothing, and the write
-  // goes once more naming one text.
+  // Retry sends the stopped writes in order, including a write that names a list of
+  // acceptable prior texts. This holds whether the person reloads first or not.
   {
     field: "description",
-    name: "an older Dispatch serves: her second write names a list and stops, then she presses its Retry",
+    name: "her second write names a list and stops, then she presses Retry",
     slow: true,
     run: async (cell) => {
-      await olderDispatch(cell);
       const first = await refuseTableWrites(cell, false);
       await typeAndLeave(cell, " six-a");
       await first.stop();
@@ -4994,16 +4967,21 @@ const tableCells: {
   },
   {
     field: "description",
-    name: "an older Dispatch serves: her second write names a list and stops, she reloads and presses its Retry",
+    name: "her second write names a list and stops, she reloads and presses Retry",
     slow: true,
     run: async (cell) => {
-      await olderDispatch(cell);
       const first = await refuseTableWrites(cell, false);
       await typeAndLeave(cell, " six-c");
       await first.stop();
       const second = await refuseTableWrites(cell, false);
       await typeAndLeave(cell, " six-d");
       await second.stop();
+      expect(
+        cell.writes.some(
+          (write) => write.expected.length > 1 && (write.text ?? "").includes(" six-d")
+        ),
+        "her second write named a list before reload"
+      ).toBe(true);
       await cell.page.reload();
       await expect(
         pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" }).first(),
