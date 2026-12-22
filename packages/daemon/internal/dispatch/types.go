@@ -1348,8 +1348,8 @@ func Contended(err error) bool {
 // the two spellings change together.
 const ParentContended = "PARENT_CONTENDED"
 
-// IssueChecksNotPassing uses Dispatch's apicode.IssueChecksNotPassing spelling. The two
-// spellings change together (dispatch://INFRA-4843/artifact/plan-md#b-t-done-gate@v317).
+// IssueChecksNotPassing uses Dispatch's apicode.IssueChecksNotPassing spelling
+// (packages/envoy/internal/dispatch/api/apicode/codes.go). The two spellings change together.
 const IssueChecksNotPassing = "ISSUE_CHECKS_NOT_PASSING"
 
 // WriteIDTaken is Dispatch's 409 to a marked status write (HTTPClient.SetStatusMarked) whose UUID
