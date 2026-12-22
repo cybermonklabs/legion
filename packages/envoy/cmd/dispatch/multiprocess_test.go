@@ -4957,6 +4957,9 @@ func TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesi
 	pair := newPair(t)
 	frozen := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, OwnProcessGroup: true})
 	frozen.waitHealthy(t)
+	// This pass briefly takes the migration lock even on a fully migrated database.
+	// Do not freeze its holder and test a blocked migration instead of peer admission.
+	frozen.awaitLog(t, deferredIndexBuildDoneLine)
 	if err := frozen.Cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("freeze the first process: %v", err)
 	}
