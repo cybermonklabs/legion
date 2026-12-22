@@ -304,8 +304,6 @@ def _postgres_impl(module_ctx):
             postgresql_strip_prefix = "postgresql-18.7.0-%s-unknown-linux-gnu" % cpu,
             pgvector_url = _PGVECTOR.format(arch = archive.deb_arch),
             pgvector_sha256 = archive.pgvector_sha256,
-            pg_textsearch_url = _PGTEXTSEARCH.format(arch = archive.deb_arch),
-            pg_textsearch_sha256 = archive.pg_textsearch_sha256,
             libc_bin_url = _LIBC_BIN.format(ubuntu = archive.ubuntu.replace("http://", "https://"), arch = archive.deb_arch),
             libc_bin_sha256 = archive.libc_bin_sha256,
             locales_url = _LOCALES.format(ubuntu = archive.ubuntu.replace("http://", "https://"), arch = archive.deb_arch),
