@@ -3728,17 +3728,21 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 }
 
 // versionInsert is a document version's row as its insert leaves it - its size is its markdown's
-// (model.VersionSize), its authors what they decode to - and the step that inserts it. stamp is
-// what the markdown was rendered from, stored with the head this insert meets, so a text read of
-// a document still standing there serves the stored markdown rather than rendering the document
-// again (storedText): the head and the transaction standing at it are read in the insert itself,
-// which the write phase runs after the appends this transaction queued before it.
+// (versions.SizeOf), its authors what they decode to - and the step that inserts it, whose
+// statement the accessor writes (versions.Insert). stamp is what the markdown was rendered from,
+// stored with the head this insert meets, so a text read of a document still standing there serves
+// the stored markdown rather than rendering the document again (storedText): the head and the
+// transaction standing at it are read in the insert itself, which the write phase runs after the
+// appends this transaction queued before it. schemaVersion is the schema version that reads the
+// markdown, pmdoc.DocumentSince of the tree it is the rendering of, which the row records; one
+// below 1, a caller's that holds no tree, is refused (versions.ErrInvalidSchemaVersion), so no
+// row records 0.
 //
 // The insert runs under versionInsertStatementTimeout, set by a statement the step queues before
 // it and given back by one it queues after it (store.WriteBatch.QueueStatementTimeout), so the
 // transaction's other statements keep the bound they had. Every version write passes here
 // (queueVersionInsert).
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp) (model.Version, WriteStep, error) {
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -3748,12 +3752,20 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err := json.Unmarshal(encodedAuthors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode document version authors: %w", err)
 	}
+	statement, args, err := versions.Insert(versions.InsertParams{
+		With:          RenderStampHead,
+		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, ` + RenderStampColumns,
+		Values:        `$1, $2, $3, $4, $5, $6, $7, ` + RenderStampValues + `, $8, $9`,
+		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
+		Markdown:      markdown,
+		SchemaVersion: schemaVersion,
+	})
+	if err != nil {
+		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
+	}
 	return version, func(b *store.WriteBatch) error {
 		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
-		b.Queue("write document version", RenderStampHead+`
-		insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, `+RenderStampColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, `+RenderStampValues+`, $9, $10)
-	`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer)
+		b.Queue("write document version", statement, args...)
 		restore()
 		return nil
 	}, nil

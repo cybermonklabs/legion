@@ -230,7 +230,7 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 	}
 	for i, p := range processes {
-		stopFixBoot(t, p)
+		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
 		}
@@ -613,7 +613,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 					return missing, len(missing) == 0
 				})
 			}
-			stopFixBoot(t, p)
+			stopRepairBoot(t, p)
 		})
 	}
 }
@@ -702,7 +702,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		})
 		ctx := testwait.Context(t)
 		testwait.Until(t, "the worker to publish, index and embed the SQL-seeded issues", func() (string, bool) {
-			requireBooting(t, p)
+			requireRepairBootRunning(t, p)
 			var published, indexed, embedded int
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from events where id = any($1) and published_at is not null),
@@ -714,7 +714,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 			return fmt.Sprintf("published=%d indexed=%d embedded=%d", published, indexed, embedded),
 				published == issues && indexed == issues && embedded == issues
 		})
-		stopFixBoot(t, p)
+		stopRepairBoot(t, p)
 	})
 	for _, test := range []struct{ role, key, value string }{
 		{"worker", "DISPATCH_POOL_SIZE_LEASES", strconv.Itoa(store.LeaseCallersFor(workerRole) - 1)},
@@ -762,7 +762,7 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 	const metric = "dispatch_db_pool_max_conns"
 	// Startup jobs open some pools on their first pass, which can follow /healthz.
 	testwait.Until(t, "the worker to expose its pool sizes", func() (string, bool) {
-		requireBooting(t, p)
+		requireRepairBootRunning(t, p)
 		got := make(map[string]int, len(want))
 		for line := range strings.SplitSeq(scrapeMetrics(t, p), "\n") {
 			if !strings.HasPrefix(line, metric+"{") && !strings.HasPrefix(line, metric+" ") {

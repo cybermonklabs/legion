@@ -264,8 +264,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
-	"internal/dispatch/api/issue_create.go": {
-		"createIssueFrom": {{"select title, status from issues where key = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/message_delivery.go": {
 		"answerMessageDelivery": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"recordPendingMessageDelivery": {
@@ -273,8 +271,9 @@ var Exemptions = map[string]map[string][]exemption{
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
 			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/p0_scope.go": {
-		"recheckPatchP0": {{"select 1 from project_controllers where project_key = $1 and session = $2 for share", rowLockReadsWhetherARowAnswered}}},
+	"internal/dispatch/api/project_controller.go": {
+		"lockProjectP0ControllerMatch":     {{"select 1 from project_controllers where project_key = $1 and session = $2 for share", rowLockReadsWhetherARowAnswered}},
+		"lockProjectStatusControllerMatch": {{"select 1 from project_controllers where project_key = $1 and status_session = $2 for share", rowLockReadsWhetherARowAnswered}}},
 	"internal/dispatch/api/related_terms.go": {
 		"refreshSearchTermStats": {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}},
 		"searchTermTotalsMode":   {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}}},
@@ -370,7 +369,6 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/store/cursor_fill.go": {
 		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/document_search_fill.go": {
-		"fillDocumentSearchBatch":      {{"with progress as ( select artifact_id from document_search_backfill for update )", lockInsideALargerStatement}},
 		"fillDocumentSearchBatchQuery": {{"with progress as ( select artifact_id from document_search_backfill for update )", lockInsideALargerStatement}}},
 	"internal/dispatch/store/embedding_project_key_fill.go": {
 		"fillEmbeddingProjectKeysBatch":       {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}},
