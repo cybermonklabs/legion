@@ -403,7 +403,7 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{ID: plan, Issue: key, Project: &project, Source: &source, Generation: &generation,
+		if _, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{ID: plan, Issue: key, Project: &project, Source: &source, Generation: &generation,
 			Tasks: []workflowstore.PlanTask{{ID: task, Steps: []string{role}}}}, daemon, time.Now()); err != nil {
 			t.Fatal(err)
 		}
@@ -411,7 +411,7 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 			id, kind string
 			place    int
 		}{{step, workflowstore.StepKindStep, 1}, {retro, workflowstore.StepKindRetro, 0}} {
-			if _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{ID: run.id, Issue: key, Project: &project, Task: &task, Kind: &run.kind,
+			if _, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{ID: run.id, Issue: key, Project: &project, Task: &task, Kind: &run.kind,
 				Role: &role, Place: &run.place, Generation: &generation}, daemon, time.Now()); err != nil {
 				t.Fatal(err)
 			}

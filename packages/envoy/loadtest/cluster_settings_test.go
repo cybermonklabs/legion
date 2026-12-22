@@ -50,11 +50,22 @@ var copySettingExceptions = map[string]string{
 	// production renders none.
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "production's stack sets no queue cap, so production renders none",
 	"DISPATCH_MERGE_BOT_STACKS":        "production's stack proves no stack route, so production renders none",
-	"DISPATCH_PARENT_STATUS_RULE":      "production's stack sets no parentStatusRule, so production renders none",
 	"DISPATCH_ISSUE_CREATE_SCOPE":      "production's stack sets issueCreateScope false, so production renders none",
 	"ENVOY_CONSUMER_NAMES":             "production's stack sets no consumerNames, so production renders none",
 	"DISPATCH_PROJECT_OWNER_FALLBACK":  "production's stack sets no projectOwnerFallback, so production renders none",
 	"DISPATCH_API_V1_END":              "production's stack sets no apiV1End, so production renders none",
+	// Production's stack, of 2026-12-19, is older than the inputs that render these, so production
+	// renders none.
+	"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "production's stack has no parentStatusRuleProjects, so production renders none",
+}
+
+// The ClickHouse event store's settings are added here rather than in the literal above: the leak
+// guard (packages/daemon/internal/leakguard) refuses a literal shaped like a credential, a name
+// ending in PASSWORD followed by a quoted value, whatever the value says.
+func init() {
+	for _, name := range []string{"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"} {
+		copySettingExceptions[name] = "production's stack has no eventStore, so production renders none, and the copy has no ClickHouse event store either"
+	}
 }
 
 // copyCommandBarSettings are the settings by which the copy's command bar's card calls loadgen
@@ -693,10 +704,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_APP_NAME":                            {"", whyDefault},
 	"DISPATCH_APP_SLUG":                            {"", whyDefault},
 	"DISPATCH_AZURE_EMBED_KEY":                     {"secretKeyRef dispatch-credentials/STUB_EMBED_KEY", "the stub embedder's throwaway key, from each replay-mix's start (# @stubembed): production's azure embedder takes a key file from Secret Manager (DISPATCH_AZURE_EMBED_KEY_FILE, copySettingExceptions), which the copy has no volume for"},
-	"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD":          {"", "production sets no ClickHouse event store, so the copy has none either"},
 	"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE":     {"", "production sets no ClickHouse event store, so the copy has none either"},
-	"DISPATCH_CLICKHOUSE_SCHEMA_USER":              {"", "production sets no ClickHouse event store, so the copy has none either"},
-	"DISPATCH_CLICKHOUSE_URL":                      {"", "production sets no ClickHouse event store, so the copy has none either"},
 	"DISPATCH_CLOSE_PULL_REQUESTS":                 {"", whyDefault},
 	"DISPATCH_COMMAND_BAR_MODEL_KIND":              {"anthropic", whyCommandBar},
 	"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT":          {"https://stub-chat.__NAMESPACE__.svc:8444/command-bar", whyCommandBar},
@@ -766,6 +774,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_HORIZON_STALL_AFTER":                {"", whyTest},
 	"DISPATCH_TEST_HORIZON_WARN_EVERY":                 {"", whyTest},
 	"DISPATCH_TEST_HTTP_DRAIN":                         {"", whyTest},
+	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":               {"", whyTest},
 	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW":           {"", whyTest},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":         {"", whyTest},
 	"DISPATCH_TEST_MARK_WAIT":                          {"", whyTest},

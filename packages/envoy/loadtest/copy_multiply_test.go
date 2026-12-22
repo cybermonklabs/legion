@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // copyTestMultiple is the multiple of the plan's Part B tests.
@@ -1090,7 +1091,7 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 	writeSmallCopySource(t, database, "STV", 3)
 
 	// Populate search_text_versions from the real server writes.
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("FillToHorizon before copy: %v", err)
 	}
 	before := countTable(t, ctx, database.Pool, "search_text_versions")

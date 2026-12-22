@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/poolguard"
@@ -322,10 +323,9 @@ type Deps struct {
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
-	// event feed head's waits and the bound they run to (eventFeedHead), the delivery hub's waits
-	// before it reads its change cursor or takes its feed again (intake, seedEvents), and a boot's
-	// wait for the parent status fix's record, with the moments its log line is throttled by
-	// (RunParentStatusFixAtBoot). The event stream relay's waits run on the relay's own clock
+	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
+	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
+	// event stream relay's waits run on the relay's own clock
 	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
@@ -432,9 +432,10 @@ type Deps struct {
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
-	// a parent's status out of line with its children's (R24) is refused 409
-	// PARENT_STATUS_CONFLICT. The zero value is off.
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects R24 holds in, where a
+	// write that would leave a closed issue with an open issue below it is refused 409
+	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
+	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
@@ -621,7 +622,7 @@ type DepsInput struct {
 	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
 	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE; see Deps.ParentStatusRule.
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
@@ -1228,6 +1229,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.mentions = s.startMentionSender()
 	s.registerHeldGauges(deps.Metrics)
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
+	s.documentRepairs = registerDocumentRepairs(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
@@ -3306,18 +3308,15 @@ func (s *server) namedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.L
 
 // transactionVersionMarkdown is the markdown of version number of artifactID as tx sees it once its
 // queue has run: the ledger's, when it is the version this transaction queued
-// (docs.Ledger.PendingVersionMarkdown), else the stored row's, the empty text for a stored file
-// version, which holds no markdown. False when neither holds it.
+// (docs.Ledger.PendingVersionMarkdown), else the stored row's text (versions.Text), the empty text
+// for a stored file version, which holds no markdown. False when neither holds it.
 func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, number int) (string, bool, error) {
 	if markdown, pending := ledger.PendingVersionMarkdown(artifactID, number); pending {
 		return markdown, true, nil
 	}
-	var markdown *string
-	err := tx.QueryRow(ctx, `
-		select markdown from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
+	stored, err := versions.Text(ctx, tx, artifactID, number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
-	return deref(markdown), err == nil, err
+	return stored.Text, err == nil, err
 }

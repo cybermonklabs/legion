@@ -132,7 +132,7 @@ func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
 	for r, repo := range repos {
 		for p, program := range programs {
 			order := r*len(programs) + p
-			if _, created, err := delivery.RecordDeploy(ctx, pool, displaymodel.Deploy{
+			if _, created, err := delivery.RecordDeploy(ctx, pool, events.NewBroker(), displaymodel.Deploy{
 				Repo: repo, Program: program, Commit: fmt.Sprintf("%040d", order),
 				DeployedAt: base.Add(time.Duration(order) * time.Minute), Source: "route",
 				RecordedBy: model.Actor{Kind: "system", ID: "open-checks-test"},

@@ -356,7 +356,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workflowstore.PutStep(ctx, retro, workflowstore.StepWrite{
+	if _, _, err := workflowstore.PutStep(ctx, retro, workflowstore.StepWrite{
 		ID: "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f", Issue: privDBIssue.Key, Project: new("PRIVDB"), Task: new("default"),
 		Kind: new(workflowstore.StepKindRetro), Place: new(0), Role: new("retro"), Generation: new(int64(1)),
 		Rating: &workflowstore.StepRating{Rating: 3, Reason: planted + " held the plan back."},

@@ -532,10 +532,8 @@ The cluster and VM tests run one part at a time; `--parts` lists them.
 ```bash
 cd packages/envoy
 go test ./loadtest/...
-bash loadtest/run-step.test.sh
 bash loadtest/cluster/cluster.test.sh --parts
 bash loadtest/cluster/cluster.test.sh <part>
 bash loadtest/vm/vm.test.sh --parts
 bash loadtest/vm/vm.test.sh <part>
-bash loadtest/vm/sample.test.sh
 ```

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -355,8 +356,8 @@ func TestStubIdentityAnswersAtTheSamplesTimesOrTheStatedFallback(t *testing.T) {
 		return path
 	}
 	callback := func(at string, status, ms, dbMS, dbWaitMS int) string {
-		return "time=" + at + ` msg="dispatch: request" method=GET route=/auth/callback status=` + itoa(status) +
-			" elapsed_ms=" + itoa(ms) + " db_ms=" + itoa(dbMS) + " db_wait_ms=" + itoa(dbWaitMS) + " roster_wait_ms=0"
+		return "time=" + at + ` msg="dispatch: request" method=GET route=/auth/callback status=` + strconv.Itoa(status) +
+			" elapsed_ms=" + strconv.Itoa(ms) + " db_ms=" + strconv.Itoa(dbMS) + " db_wait_ms=" + strconv.Itoa(dbWaitMS) + " roster_wait_ms=0"
 	}
 	sample := write("sample.json", callback("2026-12-01T10:00:00Z", 302, 300, 100, 0), callback("2026-12-01T11:00:00Z", 302, 900, 0, 300))
 	opts, err = stubIdentityArgs([]string{"-sample", sample, "-describe"})

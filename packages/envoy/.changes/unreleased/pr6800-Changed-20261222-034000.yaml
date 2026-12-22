@@ -36,7 +36,13 @@ body: |-
   the image each Dispatch pod ran, as the cluster reports it, and `loadgen judge` names the run's
   Dispatch image and its commit from it and the step's images.json, so `-named-changes` judges the
   run; where the pods ran different images or images.json names none of them, it says so and
-  refuses.
+  refuses. The copy replicates each version's delta form with its version, replacing each string
+  insert of a private document's delta with generated text of the same length and computing its
+  hash again so the version still reads; it omits the merge bot's runner-event positions, applied
+  keys, parked messages and failures and the server processes' version forms, and takes a project
+  controller's status sessions as the identities its sessions are. After the multiply the copy
+  reads each replica's delta versions as the server does and refuses the run, naming each, where
+  one does not read.
 time: 2026-12-22T03:40:00Z
 custom:
     Issue: pr6800

@@ -11,8 +11,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // staleBacklog is how far below the event log's max(id) a stale socket (-live-stale) resumes: an
@@ -258,11 +256,6 @@ type liveSockets struct {
 	recs     []reconnectRec
 	// socks are the sockets stand and replace started, by socket.
 	socks []*liveSocket
-	// clock is what a socket's wait before its next attempt runs on (nextDelay). Nil, unless a
-	// test sets it, is clock.Real(); a test hands a clocktest.Fake and moves it past each wait once
-	// the socket has armed it. A reconnect's times (reconnectRec) stay on the wall clock: they time
-	// real sockets.
-	clock clock.Clock
 }
 
 // liveSocket is one socket stand or replace started: its life, the function that ends it, and what
@@ -387,10 +380,6 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 	opened, staleDue := false, i < s.stale
 	attempt, failed := 0, 0
 	jitter := s.jitter(i)
-	clk := s.clock
-	if clk == nil {
-		clk = clock.Real()
-	}
 	sock := s.socket(i)
 	// once is a replacement's first connection, dialed once and told to the caller of replace;
 	// a dial ctx ended is the run's own doing, told to no one.
@@ -403,7 +392,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			head, err := s.head(ctx)
 			if err != nil {
 				failed++
-				sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+				sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 				continue
 			}
 			rec.Head = head
@@ -426,7 +415,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 				return
 			}
 			failed++
-			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
 		start := time.Now()
@@ -446,7 +435,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 				return
 			}
 			failed++
-			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
 		var refetched chan *refetchRec
@@ -499,7 +488,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 				return
 			}
 			failed++
-			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
 		once = false
@@ -517,7 +506,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			s.mu.Unlock()
 		}
 		opened = true
-		sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+		sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 	}
 }
 

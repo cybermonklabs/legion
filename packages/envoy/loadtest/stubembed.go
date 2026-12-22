@@ -287,11 +287,10 @@ type stubEmbedDescription struct {
 	Documents standIn `json:"embed_documents"`
 }
 
-// stubEmbed is a stub that is listening: the server, its listener, and the certificate it wrote.
+// stubEmbed is a stub that is listening: the server and its listener.
 type stubEmbed struct {
-	server  *http.Server
-	ln      net.Listener
-	certPEM []byte
+	server *http.Server
+	ln     net.Listener
 }
 
 // newStubEmbed takes the port and then writes the certificate (listenStandInTLS), so a port
@@ -301,7 +300,7 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 	if opts.key == "" {
 		return nil, errors.New("the stub needs the api-key it is to require")
 	}
-	ln, config, certPEM, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut)
+	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +311,7 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 		TLSConfig:         config,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return &stubEmbed{server: server, ln: ln, certPEM: certPEM}, nil
+	return &stubEmbed{server: server, ln: ln}, nil
 }
 
 // addr is the address the stub listens on, with the port the kernel gave a :0 listen.

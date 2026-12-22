@@ -37,14 +37,14 @@ func TestEachReplicaReadsItsOwnWorkflowPlanAndRatedRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+	if _, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: planID, Issue: "WFC-1", Project: new("WFC"), Source: new(workflowstore.PlanSourceOwner), Generation: new(int64(1)),
 		Document: workflowstore.PlanDocument{ArtifactID: artifactID, Version: 1},
 		Tasks:    []workflowstore.PlanTask{{ID: "default", Steps: []string{"tester"}}},
 	}, actor, at); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+	if _, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
 		ID: stepID, Issue: "WFC-1", Project: new("WFC"), Task: new("default"), Kind: new(workflowstore.StepKindRetro),
 		Place: new(0), Role: new("retro"), Generation: new(int64(1)), Report: new(reportID),
 		Rating: &workflowstore.StepRating{Rating: 4, Reason: "Verified dispatch://WFC-1"},
@@ -144,7 +144,7 @@ func TestEachReplicaReadsItsOwnWorkflowPlanAndRatedRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, wrong := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{ID: idOf(stepID, replica), Issue: "WFC-1"}, actor, at)
+		_, _, wrong := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{ID: idOf(stepID, replica), Issue: "WFC-1"}, actor, at)
 		_ = tx.Rollback(ctx)
 		if !errors.Is(wrong, workflowstore.ErrStepOtherIssue) {
 			t.Errorf("replica %d's existing run under the source issue returned %v, want ErrStepOtherIssue", replica, wrong)

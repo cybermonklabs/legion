@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +32,8 @@ var (
 	mixTestFrom   = time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
 	mixTestPeakAt = time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)
 )
+
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 // mixTestFixtures are the fixtures of testdata/requestlines, one entry each.
 var mixTestFixtures = []string{

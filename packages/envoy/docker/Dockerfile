@@ -89,7 +89,12 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
 RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
-RUN bun run build:web
+# The test build's switch (packages/dispatch/web/vite.config.ts#__DISPATCH_TEST_HOOKS__): only the
+# acceptance image (deploy/compose/dispatch.acceptance.compose.yml) is built with
+# DISPATCH_TEST_HOOKS=1, so it carries the browser suite's test hooks; every other image is built
+# without it and drops them.
+ARG DISPATCH_TEST_HOOKS=
+RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
 # gosrc: the Go module source with the freshly generated contracts, shared by the build stage (the
 # listener binaries and the image notices) and loadgen-build (the loadtest image's loadgen), so
@@ -129,7 +134,7 @@ RUN go mod download
 COPY packages/envoy ./
 # A module-mode build of infra applies none of the Envoy module's replaces, and its `go list -m`
 # names only infra, so the notices step would treat the Envoy module as third-party code. This
-# workspace of the two, in infra alone, leaves the four Envoy binaries on packages/envoy's go.mod.
+# workspace of the two, in infra alone, leaves the other five binaries on packages/envoy's go.mod.
 RUN cd infra && go work init . ..
 # The Go contracts files are generated from packages/contracts/schemas; never
 # trust the copy checked into the tree over a fresh regeneration.
@@ -149,7 +154,7 @@ RUN mkdir -p /out \
 FROM gosrc AS build
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
-# the Go modules the five binaries below compile in (with the build's CGO_ENABLED and the image's
+# the Go modules the six binaries below compile in (with the build's CGO_ENABLED and the image's
 # own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
 # and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
 # (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
@@ -157,11 +162,11 @@ FROM gosrc AS build
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
-      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher \
+      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs \
     && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
-      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets" /tmp/go-notices \
+      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker, agent-secrets and event-jobs" /tmp/go-notices \
       "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
       "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
@@ -188,6 +193,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -ldflags "$build" -o /out/event-jobs ./cmd/event-jobs \
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
 
@@ -277,7 +284,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dca
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \
     && mkdir -p /home/envoy/.local/share/dispatch \
     && chown -R envoy:envoy /home/envoy
@@ -289,6 +296,7 @@ COPY --from=build /out/agent-secrets /usr/local/bin/agent-secrets
 # envoy-infra, the operator's command (`envoy-infra buckets create` among it), at a fixed path, so
 # a Job runs it from this image with `command: [envoy-infra, ...]` in place of the ENTRYPOINT.
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
+COPY --from=build /out/event-jobs /usr/local/bin/event-jobs
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 # The Amazon RDS CA bundle, for a secrets broker that signs in to an RDS database by IAM token to

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -94,7 +95,9 @@ func copyFill(fill func(*store.Store) func(context.Context) (int64, error)) copy
 // copyBootWork is, for each Work of bootwork.Works, the server code TestTheServersFillsRunOnTheCopy
 // runs on the copy, or why it runs none; the test fails naming a Work with neither.
 var copyBootWork = map[string]copyBootWorkRun{
-	"document_search_backfill":        copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillDocumentSearch }),
+	"document_search_backfill": copyFill(func(s *store.Store) func(context.Context) (int64, error) {
+		return func(ctx context.Context) (int64, error) { return s.FillDocumentSearch(ctx, versions.HeadForm) }
+	}),
 	"session_titles_backfill":         copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillSessionTitles }),
 	"issue_sessions_fill":             copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillIssueSessions }),
 	"embeddings_project_key_backfill": copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillEmbeddingProjectKeys }),
@@ -134,7 +137,7 @@ var copyBootWork = map[string]copyBootWorkRun{
 	}},
 	"search_items_queue": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		for {
-			n, err := database.DrainSearchItemsQueue(ctx)
+			n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			if err != nil || n == 0 {
 				return err
 			}

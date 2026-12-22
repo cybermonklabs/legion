@@ -14,8 +14,9 @@ import (
 // envExpansions are the entries of production's app env that name no setting where they stand,
 // each by the functions whose settings it holds.
 var envExpansions = map[string][]string{
-	"nats.env":  {"natsTokenCredential", "natsSeedEnv"},
-	"brokerEnv": {"dispatchBroker.pod"},
+	"nats.env":                   {"natsTokenCredential", "natsSeedEnv"},
+	"brokerEnv":                  {"dispatchBroker.pod"},
+	"dispatchEventStoreEnv(...)": {"dispatchEventStoreEnv"},
 }
 
 // infraCode is the parsed non-test Go of infra/gcp and of the packages its constants come from.
@@ -101,7 +102,7 @@ func (c *infraCode) names(expr ast.Expr, file *ast.File, dir string, into map[st
 			into[c.str(e.Args[0], file, dir)] = true
 			return
 		}
-		c.t.Errorf("production's app env takes %s at %s, whose setting this test does not read", types(e), c.fset.Position(e.Pos()))
+		c.expand(types(e), e.Pos(), dir, into)
 	case *ast.CompositeLit:
 		for _, elt := range e.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
@@ -115,30 +116,35 @@ func (c *infraCode) names(expr ast.Expr, file *ast.File, dir string, into map[st
 		}
 		c.t.Errorf("production's app env takes an EnvVarArgs at %s whose Name this test does not read", c.fset.Position(e.Pos()))
 	default:
-		text := types(expr)
-		funcs, ok := envExpansions[text]
-		if !ok {
-			c.t.Errorf("production's app env takes %s at %s, whose settings this test does not read: name the functions that make it in envExpansions", text, c.fset.Position(expr.Pos()))
-			return
-		}
-		for _, name := range funcs {
-			fn, fnFile := c.function(dir, name)
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.CallExpr:
-					if id, ok := n.Fun.(*ast.Ident); ok && (id.Name == "valueEnv" || id.Name == "secretEnv") {
-						c.names(n, fnFile, dir, into)
-						return false
-					}
-				case *ast.CompositeLit:
-					if sel, ok := n.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "EnvVarArgs" {
-						c.names(n, fnFile, dir, into)
-						return false
-					}
+		c.expand(types(expr), expr.Pos(), dir, into)
+	}
+}
+
+// expand adds to into the settings of each function envExpansions names for the app env's entry
+// text at pos.
+func (c *infraCode) expand(text string, pos token.Pos, dir string, into map[string]bool) {
+	funcs, ok := envExpansions[text]
+	if !ok {
+		c.t.Errorf("production's app env takes %s at %s, whose settings this test does not read: name the functions that make it in envExpansions", text, c.fset.Position(pos))
+		return
+	}
+	for _, name := range funcs {
+		fn, fnFile := c.function(dir, name)
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if id, ok := n.Fun.(*ast.Ident); ok && (id.Name == "valueEnv" || id.Name == "secretEnv") {
+					c.names(n, fnFile, dir, into)
+					return false
 				}
-				return true
-			})
-		}
+			case *ast.CompositeLit:
+				if sel, ok := n.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "EnvVarArgs" {
+					c.names(n, fnFile, dir, into)
+					return false
+				}
+			}
+			return true
+		})
 	}
 }
 

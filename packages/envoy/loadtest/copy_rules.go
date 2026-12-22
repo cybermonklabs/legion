@@ -86,7 +86,7 @@ type copyTableRule struct {
 // TestEveryPayloadKeyThatHoldsAnEventIDIsMapped reads from the server's code each key that may
 // hold one, and fails naming each that is neither here nor in copyPayloadKeysNotEventIDs.
 var copyPayloadEventIDKeys = []string{
-	"AnswerEventID", "Event", "EventID", "LegacySourceSeq", "PublicationSeq", "SourceEvent",
+	"Event", "EventID", "LegacySourceSeq", "PublicationSeq", "SourceEvent",
 	"answer_event_id", "event", "event_id", "event_ids", "events", "opened_event_id",
 	"request_event_id", "source_seq", "text_changed_event", "version_event_id",
 }
@@ -790,7 +790,7 @@ var copyRules = map[string]copyTableRule{
 	"project_controllers": {
 		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project_key",
-		IDCols:        []string{"session", "published_session"},
+		IDCols:        []string{"session", "published_session", "status_session", "published_status_session"},
 		Why:           "one controller record per project, read by the Legion status routes",
 	},
 	"search_records": {
@@ -1210,6 +1210,24 @@ var copyRules = map[string]copyTableRule{
 			"doc_update_version": "the version of the document room's own update log (doc_updates.version) the version was written at",
 			"head_version":       "the head of the document room's own update log the markdown was rendered at (docs' render stamp)",
 		},
+	},
+	"artifact_version_forms": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"version_id"},
+		TextCols:     []string{"delta"},
+		MetaTextCols: []string{"text_sha256"},
+		PKCols:       []string{"version_id"},
+		PrivateScrubWhere: `exists (
+			select 1 from artifact_versions v join artifacts a on a.id = v.artifact_id left join issues i on i.key = a.issue_key
+			where v.id = t.version_id and (
+				coalesce(a.project_key, i.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
+			)
+		)`,
+		Why: "the stored form of each version, keyed by the id of its artifact_versions row, which the copy maps as it maps artifact_versions.id; " +
+			"a delta row's inserted strings are its version's text, replaced in a private document's versions as their markdown is, " +
+			"and the scrub then records the SHA-256 of the text each replaced delta builds (rehashPrivateVersionForms), which a read of the version checks",
 	},
 	"artifact_reviews": {
 		Table:        copyRuleReplicate,
@@ -2243,9 +2261,21 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "the merge bot's merges of each staging, by repo, which goes with merge_bot_stagings; a replica holds no pull request of its own",
 	},
-	"merge_bot_person_order_journal": {
-		Table: copyRuleGlobal,
-		Why:   "the merge bot's journal of each person's merge-order answer by ask and answer event (mergebotstore/person_orders.go), kept once with the clone's asks; its reasons are the bot's own words",
+	"merge_bot_runner_event_failures": {
+		Table: copyRuleOmit,
+		Why:   "the failed applies of the runner-event message production's durable holds in flight, counted per durable (mergebotstore/runner_events.go); the copy's NATS holds no message of production's",
+	},
+	"merge_bot_runner_event_positions": {
+		Table: copyRuleOmit,
+		Why:   "stream positions: each runner-event durable's sequence in a stream of production's NATS, named by that stream's identity (mergebotstore/runner_events.go); the copy's NATS holds none of production's streams",
+	},
+	"merge_bot_runner_events": {
+		Table: copyRuleOmit,
+		Why:   "request keys: the run and event of each of production's runner events whose effects Dispatch applied; the copy receives no production runner event",
+	},
+	"merge_bot_runner_events_parked": {
+		Table: copyRuleOmit,
+		Why:   "production's runner-event messages whose apply failed, each with its subject, its payload as production's bus carried it and its last error; the copy replays no message of production's, and a payload is production's data",
 	},
 	"merge_bot_tells": {
 		Table: copyRuleGlobal,
@@ -2272,6 +2302,10 @@ var copyRules = map[string]copyTableRule{
 	"server_process_rank_lock_order": {
 		Table: copyRuleOmit,
 		Why:   "process rows: each live server process's rank lock order",
+	},
+	"server_process_version_forms": {
+		Table: copyRuleOmit,
+		Why:   "process rows: the highest version form each live server process reads (processes.VersionForms)",
 	},
 	// The ask's kept inbound count (migration 20261221015400). The tables' guards refuse a TRUNCATE
 	// but the worker's, and the copy empties an omit table by a TRUNCATE as that worker

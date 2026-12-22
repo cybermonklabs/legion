@@ -252,8 +252,9 @@ func resolvePrivateProjects(ctx context.Context, pool *store.Pool, explicit []st
 // scrubPrivateData executes Part B step 3 using copyRules:
 //  1. Resolves private projects (projects.visibility = 'private' union -private-projects).
 //  2. Replaces every TextCols column of private-project and author-visibility rows with synthetic
-//     text of the same byte length, line count, and dispatch:// link count, and the prose of each
-//     value tuple and each node row of a private node (scrubPrivateValueTuples).
+//     text of the same byte length, line count, and dispatch:// link count, records the SHA-256 of
+//     the text each replaced delta version builds (rehashPrivateVersionForms), and replaces the
+//     prose of each value tuple and each node row of a private node (scrubPrivateValueTuples).
 //  3. Gives each private project's repository a made-up name in every column that holds it
 //     (scrubPrivateRepositories).
 //  4. Replaces each private word of the private rows' id, key and meta-text columns, and renames
@@ -291,6 +292,9 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 		if err := scrubTableTextCols(ctx, database.Pool, table, rule, colTypes[table], privateProjects, seedBase); err != nil {
 			return nil, nil, fmt.Errorf("scrub table %s: %w", table, err)
 		}
+	}
+	if err := rehashPrivateVersionForms(ctx, database.Pool, privateProjects); err != nil {
+		return nil, nil, err
 	}
 	if err := scrubPrivateValueTuples(ctx, database.Pool, colTypes, privateProjects, seedBase); err != nil {
 		return nil, nil, err

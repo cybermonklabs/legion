@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestTheProbeProjectsHoldTheirCountsForEachReader writes PROBEA and PROBEB through a server built
@@ -85,7 +86,7 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		t.Fatalf("fill search_items over the copy: %v", err)
 	}
 	for {
-		n, err := database.DrainSearchItemsQueue(ctx)
+		n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain search_items_queue: %v", err)
 		}

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The listener's GitHub envelope carries a review's or a comment's `body` (a pull request review, a
+  comment on an issue or pull request, a comment on a line of a diff) up to 49,152 runes, in place
+  of 2,048, and sets `body_truncated` only past that. The event store, the daemon and a session's
+  card receive such a body whole. A pull request's and an issue's body, which every event of the
+  pull request or issue repeats, and every other text keep the 2,048-rune cap. The largest review
+  envelope stays under half the hub's 1 MiB maximum payload.
+time: 2026-12-22T06:19:00Z
+custom:
+  Issue: pr11891

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -429,7 +430,7 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 	})
 	// Populate search_text_versions (and its fill cursor) from the server writes, as the running
 	// server would, so the copy has source rows to replicate.
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("FillToHorizon before copy: %v", err)
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
@@ -478,7 +479,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 	// it was written, and the worker drains the queue into search_items. The migration recorded the
 	// fill done on the empty database, so a production clone holds search_items full with done true.
 	for {
-		n, err := database.DrainSearchItemsQueue(ctx)
+		n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain search_items_queue for the source: %v", err)
 		}

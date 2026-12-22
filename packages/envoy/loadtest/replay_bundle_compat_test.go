@@ -121,6 +121,11 @@ func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
 	}
 }
 
+func rpOptions() replayOptions {
+	mix, _ := parseReadMix(defaultReplayReadMix)
+	return replayOptions{rate: 1, reads: 0, mix: mix, uploads: 0, from: 0, to: 39 * time.Minute, roster: 5, rngSeed: 1}
+}
+
 // bundleFileNames is every key of the maps, each once.
 func bundleFileNames(maps ...map[string]string) func(func(string) bool) {
 	return func(yield func(string) bool) {

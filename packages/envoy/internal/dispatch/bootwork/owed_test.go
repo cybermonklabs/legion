@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,7 +26,8 @@ func settle(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	for _, fill := range []func(context.Context) (int64, error){
-		database.FillDocumentSearch, database.FillSessionTitles, database.FillIssueSessions,
+		func(ctx context.Context) (int64, error) { return database.FillDocumentSearch(ctx, versions.HeadForm) },
+		database.FillSessionTitles, database.FillIssueSessions,
 		database.FillEmbeddingProjectKeys, database.FillSearchItems, database.FillPriorityMembers,
 		database.FillIssueResolved, database.FillPriorityMembersFields, database.FillPriorityMembersOrder,
 	} {

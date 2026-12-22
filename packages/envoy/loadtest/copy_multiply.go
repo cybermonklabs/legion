@@ -1344,12 +1344,17 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 	return err
 }
 
-// rebuild empties again every omit, derived and cache table that the copy's own writes filled
-// (owed re-reads of rows the copy already carries, queues), names in doc_compaction_owed each
-// document whose doc_updates a compaction could fold, and drops the copy's maps.
+// rebuild refuses a replica's delta version the multiply left unreadable
+// (checkReplicaDeltaVersions), while the maps it reads the replicas by are there, then empties
+// again every omit, derived and cache table that the copy's own writes filled (owed re-reads of
+// rows the copy already carries, queues), names in doc_compaction_owed each document whose
+// doc_updates a compaction could fold, and drops the copy's maps.
 func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	done, err := mp.progress.done(ctx, copyStepRebuild, "", 0)
 	if err != nil || done {
+		return err
+	}
+	if err := checkReplicaDeltaVersions(ctx, mp.db.Pool, mp.rec.Multiple); err != nil {
 		return err
 	}
 	if err := truncateNonKeptTables(ctx, mp.db.Pool); err != nil {

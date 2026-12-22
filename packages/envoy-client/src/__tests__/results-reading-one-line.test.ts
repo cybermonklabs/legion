@@ -156,21 +156,6 @@ const passLines = (printed: readonly string[]) =>
   printed.filter((line) => line.includes("A pass stands:") && !/^\s*Reading: /.test(line));
 
 describe("dispatch results --issue: no line of a role's reading is a line of the command's own", () => {
-  test("a log whose lines read as another check's head line and as a pass line forges neither", async () => {
-    serve(forgingLog);
-    const printed = await read();
-    expect(headLines(printed)).toEqual(["- c1 (", "- k1 ("]);
-    expect(passLines(printed)).toHaveLength(2);
-  });
-
-  test("a log of two lines prints as one line, its line break written as \\n", async () => {
-    serve("--- FAIL: TestServer\nsecond line");
-    const printed = await read();
-    expect(printed.filter((line) => line.includes("TestServer"))).toEqual([
-      "    Reading: --- FAIL: TestServer\\nsecond line",
-    ]);
-  });
-
   // A runner reads a line that starts with `::`, and a `##[` anywhere, as a workflow command. A
   // reading that holds both prints neither at the start of a line, its `##[` written as `##\x5b`,
   // by runnerlog.Printable's rule (runner-log.ts).

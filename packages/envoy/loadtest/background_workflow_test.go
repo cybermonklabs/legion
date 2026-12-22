@@ -29,7 +29,7 @@ func TestBackgroundCountsAndDrainsWorkflowFactsWithoutAnEvent(t *testing.T) {
 		write := workflowstore.PlanWrite{ID: uuid.NewString(), Issue: issue, Project: new("WF"), Generation: new(int64(1)),
 			Source: new(workflowstore.PlanSourceDefault), Tasks: []workflowstore.PlanTask{{ID: "work", Steps: []string{"implementer", "reviewer"}}}}
 		if err := pgx.BeginFunc(ctx, c.database.Pool, func(tx pgx.Tx) error {
-			_, err := workflowstore.PutPlan(ctx, tx, write, model.Actor{Kind: "session", ID: "legion-daemon:WF"}, time.Now())
+			_, _, err := workflowstore.PutPlan(ctx, tx, write, model.Actor{Kind: "session", ID: "legion-daemon:WF"}, time.Now())
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -40,7 +40,7 @@ func TestBackgroundCountsAndDrainsWorkflowFactsWithoutAnEvent(t *testing.T) {
 		write := workflowstore.StepWrite{ID: uuid.NewString(), Issue: issue, Project: new("WF"), Task: new("work"), Place: new(1),
 			Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(int64(1))}
 		if err := pgx.BeginFunc(ctx, c.database.Pool, func(tx pgx.Tx) error {
-			_, err := workflowstore.PutStep(ctx, tx, write, model.Actor{Kind: "session", ID: "legion-daemon:WF"}, time.Now())
+			_, _, err := workflowstore.PutStep(ctx, tx, write, model.Actor{Kind: "session", ID: "legion-daemon:WF"}, time.Now())
 			return err
 		}); err != nil {
 			t.Fatal(err)

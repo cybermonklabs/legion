@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In projects that enforce the parent status rule, the registered Legion controller can
+  reopen a closed child even when it cannot make work priority zero. Dispatch checks
+  the separate status binding and rejects a stale publication of either grant.
+time: 2026-12-21T12:12:34Z
+custom:
+    Issue: controller-status-binding

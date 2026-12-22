@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -102,7 +103,7 @@ func decodeRecords() map[string]decodeRecord {
 		"main.servedAskEventPayload":        {servedAskEventPayload{}, "an ask.* event's payload", goType(model.AskEventPayload{})},
 		"main.refsAnswer":                   {refsAnswer{}, "GET /api/v1/issues/{key}/references", goType(model.IssueReferences{})},
 		"main.servedIssue":                  {servedIssue{}, "an issue (POST /api/v1/issues, GET /api/v1/issues/{key})", goType(model.Issue{})},
-		"main.servedIssueSummary":           {servedIssueSummary{}, "a row of GET /api/v1/issues", goType(model.IssueSummary{})},
+		"main.servedIssueSummary":           {servedIssueSummary{}, "a row of GET /api/v1/issues", goType(displaymodel.IssueSummary{})},
 		"main.servedArtifact":               {servedArtifact{}, "a row of an issue's artifact listing", goType(model.Artifact{})},
 		"main.servedArtifactBlock":          {servedArtifactBlock{}, "a block of GET /api/v1/artifacts/{id}/blocks", goType(model.ArtifactBlock{})},
 		"main.servedAsk":                    {servedAsk{}, "an ask", goType(model.Ask{})},
