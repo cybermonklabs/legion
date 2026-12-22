@@ -17,6 +17,7 @@ import {
 } from "../dispatch-config";
 import type { DispatchHost } from "../dispatch-cwd";
 import { sessionDirectory } from "../dispatch-session-directory";
+import { formatDispatchWarning } from "../dispatch-warning";
 import type { EnvoyConfig, SectionOff } from "../envoy-config";
 import { messageFor } from "../errors";
 import {
@@ -122,8 +123,9 @@ export function hostSessionDirectory(
 }
 
 /** Dispatch as a command under a host reads it, or the usage error the command refuses with;
- *  either way with the lines the read prints first, each `dispatch: ` and a file the read found
- *  and did not read (a checkout's OpenCode-era file). */
+ *  either way with the warnings the read prints first, each physical line prefixed
+ *  `dispatch: warning: `, naming a file the read found and did not read (a checkout's
+ *  OpenCode-era file). */
 export type HostedDispatch = { readonly warnings: readonly string[] } & (
   | { readonly config: ActiveDispatchConfig }
   | { readonly problem: string }
@@ -147,7 +149,7 @@ export async function hostedDispatch(
     ...options,
     tokenFiles: true,
   });
-  const lines = warnings.map((warning) => `dispatch: ${warning}`);
+  const lines = warnings.map(formatDispatchWarning);
   if (!resolution.enabled) {
     return {
       problem:
@@ -246,9 +248,10 @@ function dispatchOffText(off: SectionOff): string {
 }
 
 /** Dispatch as a dry run's step asks it, where `session` runs the call: its configuration, or
- *  why it is off, with the lines its read prints first, each `dispatch: ` and a file the read found
- *  and did not read. `command` is the name the command is called by, which the refusal of a
- *  missing Dispatch or credential names where no host runs it (`unhostedDispatch`). */
+ *  why it is off, with the warnings its read prints first, each physical line prefixed
+ *  `dispatch: warning: `, naming a file the read found and did not read. `command` is the name the
+ *  command is called by, which the refusal of a missing Dispatch or credential names where no host
+ *  runs it (`unhostedDispatch`). */
 export async function dryRunDispatch(
   session: CallSession,
   env: DispatchEnvironment,
@@ -272,7 +275,7 @@ export async function dryRunDispatch(
     tokenFiles: true,
   });
   const settings = resolved.dispatch;
-  const warnings = resolved.warnings.map((warning) => `dispatch: ${warning}`);
+  const warnings = resolved.warnings.map(formatDispatchWarning);
   return settings.enabled
     ? { warnings, config: settings }
     : { warnings, off: file.path === null ? file.error : dispatchOffText(settings) };

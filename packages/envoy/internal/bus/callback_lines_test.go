@@ -7,7 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -74,29 +73,24 @@ func (h *heldConnectionLines) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *heldConnectionLines) WithGroup(string) slog.Handler { return h }
 
 // A KV read waited for through BoundedOn, lost with its connection, fails with
-// ErrRequestLostWithConnection at the drop, and so no later than lostRequestAfterReconnect after
-// the reconnect, while every line the client writes from the read on is held in its logger's
-// handler (heldConnectionLines): the disconnect's, the reconnect's and any other. nats.go runs every
-// callback of a connection on one goroutine, one after another, so a line any callback wrote
-// there would hold every callback behind it, the reconnect's among them, for as long as the write
-// waited on its sink. The row's setup writes its lines as they come, since it waits on them itself.
+// ErrRequestLostWithConnection at the drop, before any reconnect (relay.RequireLost),
+// while every line the client writes from the read on is held in its logger's handler
+// (heldConnectionLines) until the row ends: the disconnect's, the reconnect's and any other. The
+// loss is reported from nats.go's status listener, not from a callback (connWatch, lifeOf), so
+// the read fails at the drop whatever the callbacks do. The held lines are for the callbacks:
+// nats.go runs every callback of a connection on one goroutine, one after another, so a line any
+// callback wrote there would hold every callback behind it until the row's end. So the row then
+// requires the callbacks to run behind the held lines (requireCallbacksPastAHeldLine). The row's
+// setup writes its lines as they come, since it waits on them itself.
 func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) {
-	// Not parallel: the read must fail within 500 ms of the reconnect it times.
+	t.Parallel()
 	const (
 		bucket = "envoy_read_lost_under_every_held_line"
 		key    = "ses_read_lost_under_every_held_line"
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
 	h := &heldConnectionLines{entered: make(chan struct{}), release: make(chan struct{})}
-	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(h)))
-	if err != nil {
-		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
-	if err != nil {
-		t.Fatalf("open JetStream through the relay: %v", err)
-	}
+	client, js := lostRelayedJetStream(t, relay, WithLogger(slog.New(h)))
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 	// Cleanups run last-registered first, so the held lines are let go before the bucket's delete
 	// and the client's Close, and no write the row held outlives it.
@@ -110,18 +104,15 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 	}
 
 	h.holding.Store(true)
-	requireLostWithTheConnection(t, relay, client.Connection(), "a KV read whose connection's every line is held", func(ctx context.Context) error {
+	relay.RequireLost(t, client.Conn, "a KV read whose connection's every line is held", ErrRequestLostWithConnection, func(ctx context.Context) error {
 		_, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
 		return err
 	})
 
 	// The client wrote a line through this handler, which holds it until the row's cleanup, so the
 	// read failed while the line was not yet written.
-	select {
-	case <-h.entered:
-	case <-time.After(lostRequestWait):
-		t.Fatalf("the client wrote no line through its logger within %s of the read's failure", lostRequestWait)
-	}
+	testwait.Receive(t, "the client to write a line through its logger after the read's failure", h.entered)
+	requireCallbacksPastAHeldLine(t, relay, client)
 }
 
 // firstLineHeld is a log handler that keeps every record it is handed, in order, and holds the

@@ -3,6 +3,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -173,4 +176,58 @@ func (b *bootInfrastructure) sampler(t *testing.T, i int, owner *bootDockerOwner
 		t.Fatalf("setup: start sidecar %d sampler: %v", i, err)
 	}
 	b.samplers = append(b.samplers, sampler)
+}
+
+// bootOriginGuard keeps the origin's port bound, but no measured caller should reach it.
+// Each accepted connection is evidence that a caller bypassed the direct sidecar dialer.
+type bootOriginGuard struct {
+	front       net.Listener
+	diagnostics *bootDiagnostics
+	closing     atomic.Bool
+	closeOnce   sync.Once
+	drained     chan struct{}
+}
+
+func newBootOriginGuard(front net.Listener, diagnostics *bootDiagnostics) *bootOriginGuard {
+	g := &bootOriginGuard{front: front, diagnostics: diagnostics, drained: make(chan struct{})}
+	go func() {
+		defer close(g.drained)
+		g.accept()
+	}()
+	return g
+}
+
+func (g *bootOriginGuard) accept() {
+	for {
+		connection, err := g.front.Accept()
+		if err != nil {
+			intentional := g.closing.Load() && errors.Is(err, net.ErrClosed)
+			g.diagnostics.record(bootDiagnostic{Component: "origin-guard", Operation: "accept", Side: "harness",
+				Direction: "caller-to-origin", Intentional: intentional}, err)
+			if !intentional {
+				g.diagnostics.drainFailed()
+			}
+			return
+		}
+		g.diagnostics.bypassed()
+		g.diagnostics.record(bootDiagnostic{Component: "origin-guard", Operation: "bypass", Side: "harness",
+			Direction: "caller-to-origin", RemoteTCPPort: bootTCPPort(connection.RemoteAddr())}, nil)
+		_ = connection.Close()
+	}
+}
+
+func (g *bootOriginGuard) closeAndWait(ctx context.Context) bool {
+	g.closeOnce.Do(func() {
+		g.closing.Store(true)
+		if err := g.front.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			g.diagnostics.drainFailed()
+		}
+	})
+	select {
+	case <-g.drained:
+		return true
+	case <-ctx.Done():
+		g.diagnostics.drainFailed()
+		return false
+	}
 }
