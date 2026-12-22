@@ -1683,7 +1683,8 @@ func newestOwnerPlanVersion(inForce []PlanVersion, ownersGave func(PlanVersion) 
 // FirstPlanVersion selects a stored version for the first step from the current
 // generation's newest version and the plans in force in giving order. A zero
 // result means the step must write the project's default plan.
-// Admission uses this selection to decide whether open children hold the first start.
+// Both admission and the first step use it before checking whether passing over an earlier plan
+// would discard work (KeepFirstPlan).
 func FirstPlanVersion(issue Issue, usesDefault bool, current PlanVersion, inForce []PlanVersion,
 	ownersGave func(PlanVersion) (bool, error),
 ) (PlanVersion, error) {
@@ -1708,18 +1709,6 @@ func FirstPlanVersion(issue Issue, usesDefault bool, current PlanVersion, inForc
 		return PlanVersion{}, nil
 	}
 	return newestOwnerPlanVersion(inForce, ownersGave)
-}
-
-// FirstPlanOf reads one issue's inputs to FirstPlanVersion. The version rows
-// must be closed before GivenByOwner can read the tree on the same transaction.
-func FirstPlanOf(ctx context.Context, store Store, tx pgx.Tx, issue Issue, usesDefault bool) (PlanVersion, error) {
-	current, inForce, err := firstPlanInputs(ctx, store, tx, issue.Key)
-	if err != nil {
-		return PlanVersion{}, err
-	}
-	return FirstPlanVersion(issue, usesDefault, current, inForce, func(version PlanVersion) (bool, error) {
-		return GivenByOwner(ctx, store, tx, version, issue)
-	})
 }
 
 // FirstStepPlans holds the selected version and the two groups of plans the
@@ -1756,33 +1745,6 @@ func FirstStepPlansOf(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	plans.Selected, err = FirstPlanVersion(issue, usesDefault, current, plans.Owners,
 		func(PlanVersion) (bool, error) { return true, nil })
 	return plans, err
-}
-
-func PlansOfEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, issue Issue) ([]PlanVersion, error) {
-	return plansInForceWhere(ctx, store, tx, issue, GivenByEarlierOwners)
-}
-
-func PlansOfOwners(ctx context.Context, store Store, tx pgx.Tx, issue Issue) ([]PlanVersion, error) {
-	return plansInForceWhere(ctx, store, tx, issue, GivenByOwner)
-}
-
-func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
-	keep func(context.Context, Store, pgx.Tx, PlanVersion, Issue) (bool, error)) ([]PlanVersion, error) {
-	versions, err := store.PlansInForce(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	var plans []PlanVersion
-	for _, version := range versions {
-		kept, err := keep(ctx, store, tx, version, issue)
-		if err != nil {
-			return nil, fmt.Errorf("judge the giver of %s's plan at generation %d: %w", issue.Key, version.Generation, err)
-		}
-		if kept {
-			plans = append(plans, version)
-		}
-	}
-	return plans, nil
 }
 
 func firstPlanInputs(ctx context.Context, store Store, tx pgx.Tx, issue string) (PlanVersion, []PlanVersion, error) {

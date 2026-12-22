@@ -115,7 +115,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 			reasons = append(reasons, reason.Reason)
 		}
 		why := "Legion did not pass over the earlier owner's plan."
-		if takesNoPlan(choice.group) && choice.plan.Version.Source == record.PlanSourceOwner {
+		if choice.group.UsesDefaultPlan() && choice.plan.Version.Source == record.PlanSourceOwner {
 			if err := e.store.MarkOwnerPlanSelected(ctx, tx, issue.Key, issue.Generation); err != nil {
 				return err
 			}
@@ -127,24 +127,13 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: why + " " + strings.Join(reasons, " ")})
 	}
-	if takesNoPlan(choice.group) {
+	if choice.group.UsesDefaultPlan() {
 		if err := e.takeFirstPlan(ctx, tx, issue, version, nil); err != nil {
 			return err
 		}
 		return e.tellNotTaken(ctx, tx, issue, choice.group, choice.passed)
 	}
 	return e.takeFirstPlan(ctx, tx, issue, version, choice.passed)
-}
-
-func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
-	if record.OnNextChange(issue) {
-		return nil, nil
-	}
-	return record.OwnersNewestPlan(ctx, e.store, tx, issue)
-}
-
-func takesNoPlan(group record.Assignment) bool {
-	return group.UsesDefaultPlan()
 }
 
 // takeFirstPlan writes selected, the plan the first step of issue's run walks, at the run's

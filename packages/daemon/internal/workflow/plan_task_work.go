@@ -27,30 +27,32 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	if choice.group, err = e.groupOf(ctx, tx, issue.Key); err != nil {
 		return firstPlanChoice{}, err
 	}
-	if choice.passed, err = record.PlansOfEarlierOwners(ctx, e.store, tx, *issue); err != nil {
+	defaultGroup := choice.group.UsesDefaultPlan()
+	// One read of the current version and the plans in force, each giver judged once, so the
+	// selection, the deletions and the notices use the same ownership facts (record.FirstStepPlansOf).
+	plans, err := record.FirstStepPlansOf(ctx, e.store, tx, *issue, defaultGroup)
+	if err != nil {
 		return firstPlanChoice{}, err
 	}
-	if !pending {
-		if choice.current, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return firstPlanChoice{}, err
-		}
-		choice.plan = choice.current
-	}
-	if choice.plan != nil && slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation == choice.plan.Version.Generation }) {
-		choice.plan = nil
-	}
-	defaultGroup := takesNoPlan(choice.group)
+	choice.passed = plans.EarlierOwners
 	if defaultGroup {
-		owners, err := record.PlansOfOwners(ctx, e.store, tx, *issue)
-		if err != nil {
+		choice.passed = append(choice.passed, plans.Owners...)
+	}
+	selected := plans.Selected
+	if pending {
+		// The generation that will run a waiting plan holds none of its rows yet, so that
+		// generation's current version takes no part in the choice.
+		if selected, err = record.FirstPlanVersion(*issue, defaultGroup, record.PlanVersion{}, plans.Owners,
+			func(record.PlanVersion) (bool, error) { return true, nil }); err != nil {
 			return firstPlanChoice{}, err
 		}
-		choice.passed = append(choice.passed, owners...)
-		if choice.plan != nil && choice.plan.Version.Source == record.PlanSourceOwner {
-			choice.plan = nil
-		}
-	} else if choice.plan == nil {
-		if choice.plan, err = e.ownersPlanForFirstStep(ctx, tx, *issue); err != nil {
+	} else if choice.current, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+		return firstPlanChoice{}, err
+	}
+	if selected.Source != "" {
+		if choice.current != nil && choice.current.Version.Generation == selected.Generation {
+			choice.plan = choice.current
+		} else if choice.plan, err = e.store.Plan(ctx, tx, issue.Key, selected.Generation); err != nil {
 			return firstPlanChoice{}, err
 		}
 	}
