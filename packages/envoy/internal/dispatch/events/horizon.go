@@ -445,7 +445,7 @@ type Horizon struct {
 	// return while that write was still held.
 	afterObservationStarted func()
 	// beforeOwnRunAwaited runs, outside the lock, each time a caller about to return finds that an
-	// observation it started was recorded and its run has not ended, before it waits for that run
+	// observation it started stood as h.ended and its run has not ended, before it waits for that run
 	// (finished). Nothing in production sets it; the package's tests wait on it to know the caller
 	// holds its return for a persist write they hold.
 	beforeOwnRunAwaited func()
@@ -624,9 +624,14 @@ func (h *Horizon) Persisted(ctx context.Context) (int64, error) {
 // answers its error, whichever generation it started in. Once ctx ends, Safe returns ctx's error
 // at once, and the observation it waited on runs on to its end for the other callers (observe).
 func (h *Horizon) Safe(ctx context.Context) (int64, error) {
+	return h.safeOf(ctx, &ownRuns{})
+}
+
+// safeOf is Safe, with own holding the observations it starts.
+func (h *Horizon) safeOf(ctx context.Context, own *ownRuns) (int64, error) {
 	after := h.observationBoundary()
 	for {
-		number, generation, err := h.observe(ctx, after)
+		number, generation, err := h.observe(ctx, after, own)
 		if err != nil {
 			return 0, err
 		}
@@ -665,13 +670,33 @@ func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 // because ctx ended: the error observe returns then is ctx's own, which counts for neither, and the
 // observation it waited on runs on to its end (observe).
 func (h *Horizon) Await(ctx context.Context) (int64, error) {
+	return h.awaitOf(ctx, &ownRuns{})
+}
+
+// AwaitWithin is Await that waits for H only until wait, a context of ctx that ends sooner, ends:
+// where wait ends first with ctx live, it answers H as Safe does, from an observation that starts
+// after that. On ctx alone, it answers only once the persist write of each observation it started
+// has ended, the one its wait on wait started included, since that write is the call's own as
+// Safe's and Await's are (observe): a request that answers leaves no write of its own running
+// after it. Once ctx ends, it answers ctx's error at once.
+func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, error) {
+	own := &ownRuns{}
+	safe, err := h.awaitOf(wait, own)
+	if err == nil || ctx.Err() != nil {
+		return safe, err
+	}
+	return h.safeOf(ctx, own)
+}
+
+// awaitOf is Await, with own holding the observations it starts.
+func (h *Horizon) awaitOf(ctx context.Context, own *ownRuns) (int64, error) {
 	after := h.observationBoundary()
 	taken := after
 	var wait time.Duration
 	var failed error
 	var failingSince time.Time
 	for {
-		number, _, err := h.observe(ctx, taken)
+		number, _, err := h.observe(ctx, taken, own)
 		taken = max(taken, number)
 		again := false
 		if err == nil {
@@ -1097,7 +1122,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	flight.err, flight.abandoned, flight.passedOver = err, abandoned, passedOver
 	current := !passedOver && flight.generation == h.generation
 	if current && !abandoned {
-		h.ended, flight.recorded = flight, true
+		h.ended, flight.stoodEnded = flight, true
 	}
 	var stalled *horizonObservation
 	var safe, toPersist int64

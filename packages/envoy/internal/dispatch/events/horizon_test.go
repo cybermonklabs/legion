@@ -897,9 +897,10 @@ type observeAnswer struct {
 	err    error
 }
 
-// observeInto runs horizon.observe(ctx, after) and sends its answer on answers.
+// observeInto runs horizon.observe for an observation numbered above after and sends its answer on
+// answers.
 func observeInto(ctx context.Context, horizon *Horizon, after uint64, answers chan<- observeAnswer) {
-	number, _, err := horizon.observe(ctx, after)
+	number, _, err := horizon.observe(ctx, after, &ownRuns{})
 	answers <- observeAnswer{number, err}
 }
 
@@ -1544,7 +1545,7 @@ func TestHorizonCallersShareTheObservationACallerLeft(t *testing.T) {
 	db := newRecordingHorizonDB(scripted, 1)
 	horizon := newHeldHorizon(db)
 	leave := startLeaving(ctx, t, "the observe of the caller that left while its observation ran", func(ctx context.Context) error {
-		_, _, err := horizon.observe(ctx, 0)
+		_, _, err := horizon.observe(ctx, 0, &ownRuns{})
 		return err
 	})
 	sent := testwait.Receive(t, "the leaving caller's observation to be sent", db.sent)
@@ -1606,7 +1607,7 @@ func TestHorizonACallerWhoseObservationsStarterLeftBeforeItHadAConnectionStartsA
 	parked := make(chan struct{}, 1)
 	horizon.afterObservationParked = func() { parked <- struct{}{} }
 	leave := startLeaving(ctx, t, "the observe of the starter that left", func(ctx context.Context) error {
-		_, _, err := horizon.observe(ctx, 0)
+		_, _, err := horizon.observe(ctx, 0, &ownRuns{})
 		return err
 	})
 	testwait.Receive(t, "the starter's observation to wait for a connection", waiting)
@@ -1829,7 +1830,7 @@ func TestHorizonACallerAfterAResetTakesNoObservationTheResetDiscarded(t *testing
 			}
 			first := make(chan answer, 1)
 			go func() {
-				number, generation, err := horizon.observe(ctx, 0)
+				number, generation, err := horizon.observe(ctx, 0, &ownRuns{})
 				first <- answer{number, generation, err}
 			}()
 			if c.inFlight {
@@ -1845,7 +1846,7 @@ func TestHorizonACallerAfterAResetTakesNoObservationTheResetDiscarded(t *testing
 			if c.reset && !c.inFlight {
 				horizon.Reset()
 			}
-			number, generation, err := horizon.observe(ctx, 0)
+			number, generation, err := horizon.observe(ctx, 0, &ownRuns{})
 			if err != nil || number != c.number || generation != c.generation {
 				t.Errorf("observe after the first observation ended = observation %d of generation %d, %v; want observation %d of generation %d", number, generation, err, c.number, c.generation)
 			}
@@ -2270,7 +2271,7 @@ func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *test
 	parked := make(chan struct{}, 1)
 	horizon.afterObservationParked = func() { parked <- struct{}{} }
 	leave := startLeaving(ctx, t, "the observe of the caller that left while its observation waited on the database", func(ctx context.Context) error {
-		_, _, err := horizon.observe(ctx, 0)
+		_, _, err := horizon.observe(ctx, 0, &ownRuns{})
 		return err
 	})
 	awaitObservationAtGate(ctx, t, database, "between its two reads")
@@ -2989,6 +2990,9 @@ func (db *persistHeldScriptedDB) SendBatch(ctx context.Context, batch *pgx.Batch
 // overdueStarter is a caller that started observation 1 of a Horizon that persists, held in
 // afterObservationStarted before it waits on it, while that observation went past its bound and
 // then ended: run recorded it, since no caller had passed it over, and holds its persist write.
+// The hook holds only the first caller to enter it, and the starter enters it only after it has
+// started observation 1's run, so the rig waits for the starter there before it returns: a caller
+// that the test starts later would otherwise be first in, and wait on the hold itself.
 // answers receives the caller's answer, release lets the caller go on to wait, which wakes it on
 // the observation's overdue, and releasePersist lets the write end. awaited receives each time a
 // caller about to return waits for the run of an observation it started (beforeOwnRunAwaited).
@@ -3013,20 +3017,23 @@ func startOverdueStarter(ctx context.Context, t *testing.T, script ...scriptedOb
 	horizon.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	held := make(chan struct{})
 	rig := overdueStarter{
-		horizon: horizon, answers: make(chan observeAnswer, 1), awaited: make(chan struct{}, 2),
+		horizon: horizon, answers: make(chan observeAnswer, 1), awaited: make(chan struct{}, 1),
 		release: sync.OnceFunc(func() { close(held) }), releasePersist: sync.OnceFunc(func() { close(db.release) }),
 	}
 	t.Cleanup(rig.release)
 	t.Cleanup(rig.releasePersist)
 	var starts atomic.Int32
+	entered := make(chan struct{})
 	horizon.afterObservationStarted = func() {
 		if starts.Add(1) == 1 {
+			close(entered)
 			<-held
 		}
 	}
 	horizon.beforeOwnRunAwaited = func() { rig.awaited <- struct{}{} }
 	go observeInto(ctx, horizon, 0, rig.answers)
 	testwait.Receive(t, "observation 1's statement to reach the database", hold.entered)
+	testwait.Receive(t, "the caller that started observation 1 to enter afterObservationStarted", entered)
 	horizon.mu.Lock()
 	first := horizon.inFlight
 	horizon.mu.Unlock()
@@ -3067,7 +3074,7 @@ func (rig overdueStarter) waitsForTheRun(t *testing.T, what string) {
 // reached its persist write, which the test holds, and then lets it go.
 //
 // Control: the caller returning an ended observation without waiting for the run of the one it
-// started returns observation 1 while its persist write is held, and the row fails there.
+// started returns observation 1 while its persist write is held, and the test fails there.
 func TestHorizonAStarterWokenByItsObservationsBoundReturnsOnlyAfterItsPersistWrite(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3104,6 +3111,63 @@ func TestHorizonAStarterWokenByItsObservationsBoundWaitsForItsPersistWriteWhenAN
 	rig.releasePersist()
 	if got := testwait.Receive(t, "the caller that started observation 1 to return once its run has ended", rig.answers); got.err != nil || got.number != 2 {
 		t.Fatalf("observe of the caller that started observation 1 = observation %d, %v; want observation 2, the newest ended", got.number, got.err)
+	}
+}
+
+// A call that bounds its wait for H with a context of its own (AwaitWithin, as a since read
+// bounds it by referencesSinceWait) answers only once the persist write of the observation that
+// its bounded wait started has ended, though that wait ended first and the call then took H from
+// an observation started after it. Observation 1 proves itself and holds its persist write. The
+// bounded wait ends while the write is held, with the call's own context live, so the call starts
+// observation 2, which persists nothing while observation 1's write runs and ends, and the call
+// waits for observation 1's run before it answers H from observation 2.
+//
+// Control: the call made of two calls, Await on the bounded context and then Safe on its own, as a
+// since read was, answers H while observation 1's write is held.
+func TestHorizonAwaitWithinAnswersOnlyAfterThePersistWriteItsBoundedWaitStarted(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	scripted, _ := holdingScriptedHorizonDB(nil,
+		scriptedObservation{newest: 8, xid: 102, selfProves: true},
+		scriptedObservation{newest: 9, xid: 103, selfProves: true},
+	)
+	db := &persistHeldScriptedDB{scriptedHorizonDB: scripted, entered: make(chan struct{}), release: make(chan struct{})}
+	horizon := newHeldHorizon(db)
+	horizon.PersistProven()
+	horizon.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	releasePersist := sync.OnceFunc(func() { close(db.release) })
+	t.Cleanup(releasePersist)
+	awaited := make(chan struct{}, 1)
+	horizon.beforeOwnRunAwaited = func() { awaited <- struct{}{} }
+	wait, endWait := context.WithCancel(ctx)
+	t.Cleanup(endWait)
+	type answer struct {
+		safe int64
+		err  error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		safe, err := horizon.AwaitWithin(ctx, wait)
+		answers <- answer{safe, err}
+	}()
+	testwait.Receive(t, "observation 1's run to reach its persist write", db.entered)
+	endWait()
+	early := testwait.Until(t, "the call to wait for the run of observation 1, or to answer", func() (string, bool) {
+		select {
+		case got := <-answers:
+			return fmt.Sprintf("H %d (%v)", got.safe, got.err), true
+		case <-awaited:
+			return "", true
+		default:
+			return "", false
+		}
+	})
+	if early != "" {
+		t.Fatalf("the call whose bounded wait ended answered %s while the persist write of observation 1, which that wait started, was held: it answered before the run of an observation it started had ended", early)
+	}
+	releasePersist()
+	if got := testwait.Receive(t, "the call to answer once observation 1's run has ended", answers); got.err != nil || got.safe != 9 {
+		t.Fatalf("AwaitWithin = H %d, %v; want H 9, from observation 2", got.safe, got.err)
 	}
 }
 

@@ -28,10 +28,11 @@ type horizonFlight struct {
 	// abandoned is an observation whose starter left before its connection was acquired, so it
 	// sent nothing, and passedOver one a caller passed over before it ended, whose observation run
 	// drops: each caller that waited on either looks again, rather than take a cancellation not
-	// its own or an answer no record holds. recorded is one run made the newest ended (h.ended),
-	// whose run can go on to a persist write: the caller that started it waits for finished before
-	// it returns, whichever observation it returns (observe).
-	abandoned, passedOver, recorded bool
+	// its own or an answer no record holds. stoodEnded is one that stood as the newest ended
+	// observation (h.ended), failed or not: only its run can go on to a persist write, which the
+	// caller that started it waits for before it answers, whichever observation it answers
+	// (ownRunsEnded).
+	abandoned, passedOver, stoodEnded bool
 	// sentAt is when its statements were sent, on the Horizon's clock, which the warning of a
 	// caller that passes over it measures their run from.
 	sentAt time.Time
@@ -86,7 +87,7 @@ func (h *Horizon) observationBoundary() uint64 {
 // rather than landing after it, outside the call. That holds for a starter that the observation's
 // bound woke too: when it looks again, run may have taken h.mu first and recorded its observation,
 // which it then finds ended, or a newer one may have ended since; whichever it returns, it first
-// waits for the run of each observation it started that was recorded. A caller whose ctx ends
+// waits for the run of each observation it started that stood as h.ended. A caller whose ctx ends
 // returns ctx's error at once, whichever it waits for. A starter that leaves before the connection
 // is acquired ends that wait, and the observation is abandoned with nothing sent: each caller still
 // waiting on it looks again. Once its statements are sent, the run goes on to its own end: the
@@ -108,20 +109,15 @@ func (h *Horizon) observationBoundary() uint64 {
 // runs past its bound, however the scheduler wakes them: the first back at h.mu starts it, and
 // each of the others joins it in flight or, once it has ended, takes it. Each that found it
 // already ended would otherwise run one of its own.
-func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, error) {
-	// started holds the observations this call started, whose recorded runs it waits for before
-	// it returns (ownRunsEnded).
-	var started []*horizonFlight
+func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint64, uint64, error) {
+	var number, generation uint64
+	var answered error
 	for {
 		h.mu.Lock()
 		if ended := h.ended; ended != nil && ended.number > after {
-			number, generation, err := ended.number, ended.generation, ended.err
-			owed := recordedOf(started)
+			number, generation, answered = ended.number, ended.generation, ended.err
 			h.mu.Unlock()
-			if waited := h.ownRunsEnded(ctx, owed); waited != nil {
-				return 0, 0, waited
-			}
-			return number, generation, err
+			break
 		}
 		flight := h.inFlight
 		joined := flight != nil && !flight.isOverdue()
@@ -159,7 +155,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 				done: make(chan struct{}), finished: make(chan struct{}), overdue: make(chan struct{}),
 			}
 			h.inFlight = flight
-			started = append(started, flight)
+			own.started = append(own.started, flight)
 		}
 		h.mu.Unlock()
 		end := flight.done
@@ -193,33 +189,40 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 		if flight.abandoned || flight.passedOver || flight.number <= after {
 			continue
 		}
-		h.mu.Lock()
-		owed := recordedOf(started)
-		h.mu.Unlock()
-		if waited := h.ownRunsEnded(ctx, owed); waited != nil {
-			return 0, 0, waited
-		}
-		return flight.number, flight.generation, flight.err
+		number, generation, answered = flight.number, flight.generation, flight.err
+		break
 	}
+	if err := h.ownRunsEnded(ctx, own); err != nil {
+		return 0, 0, err
+	}
+	return number, generation, answered
 }
 
-// recordedOf answers the observations of started that run has recorded (horizonFlight.recorded),
-// read under h.mu. One a caller passed over records nothing and can hang past its bound, so a
-// starter never waits for it; one still in flight and not passed over is never among them where
-// a caller returns, since that caller would have joined it.
-func recordedOf(started []*horizonFlight) []*horizonFlight {
-	var recorded []*horizonFlight
-	for _, flight := range started {
-		if flight.recorded {
-			recorded = append(recorded, flight)
-		}
-	}
-	return recorded
+// ownRuns is the observations that one call of the Horizon started (observe), whose runs it waits
+// for before it answers (ownRunsEnded). Safe and Await each hold one of their own; AwaitWithin
+// hands one to both of its waits, so the observation that its bounded wait started stays its own
+// after that wait has ended.
+type ownRuns struct {
+	started []*horizonFlight
 }
 
-// ownRunsEnded waits for the run of each observation of owed to end (finished), its persist write
-// included, or for ctx to end, whose error it then answers.
-func (h *Horizon) ownRunsEnded(ctx context.Context, owed []*horizonFlight) error {
+// ownRunsEnded waits for the run of each observation of own that stood as the newest ended
+// (horizonFlight.stoodEnded) to end (finished), its persist write included, or for ctx to end,
+// whose error it then answers. Where a caller answers, each observation it started has ended or
+// been passed over: the one it answers is the newest it started, or newer than each it started,
+// and a newer observation starts only once the one in flight has ended or a caller has passed it
+// over, as a starter passes its own over once it is overdue. So stoodEnded, which run sets under
+// h.mu before done closes, is read here as it stays. One passed over never stands as h.ended,
+// makes no persist write and can hang past its bound, so no caller waits for it.
+func (h *Horizon) ownRunsEnded(ctx context.Context, own *ownRuns) error {
+	var owed []*horizonFlight
+	h.mu.Lock()
+	for _, flight := range own.started {
+		if flight.stoodEnded {
+			owed = append(owed, flight)
+		}
+	}
+	h.mu.Unlock()
 	for _, flight := range owed {
 		select {
 		case <-flight.finished:
