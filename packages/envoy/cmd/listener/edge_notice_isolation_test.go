@@ -291,7 +291,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 		}
 	}
 	directMessage := func(t *testing.T, session string) contracts.Envelope {
-		return decoded(t, sentTo(t, session, apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
+		return decoded(t, edgeDispatchPayloadTo(t, session, apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
 			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""))
 	}
 	type original struct {
