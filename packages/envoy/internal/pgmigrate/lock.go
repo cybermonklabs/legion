@@ -294,6 +294,9 @@ type Locking struct {
 	// one that conflicts with a plain write, as the control of the rule that no plain write waits
 	// for the first lock (TestAUserWriteIsNeverCancelledByTheFirstLock).
 	firstLockMode string
+	// watchOptions are what a test gives each lock watch that the Locking starts (watchExec), such
+	// as withRewrittenReadings; production sets none.
+	watchOptions []watchOption
 	// run is the state every copy of a run's Locking shares (ForRun): what the run has spent of
 	// its RetryBudget, and the cut of the attempt or step it makes now. It is nil where ForRun
 	// was not called: each RetryLockTimeouts or RetryVersionTableLockTimeouts call then spends a
@@ -608,8 +611,9 @@ const LockTimeoutRetryBudget = 3 * time.Minute
 
 // deadlineCancelTimeout bounds each of the lock watch's readings from an attempt's cut on
 // (budgetCut, cancelWaitQuery), the dial of the watch's connection included where it has none
-// yet, on the wall clock, as the watch's close is (watchCloseTimeout). A reading that cannot be
-// had then must not hold the start past the cut; a second is far longer than one round trip on a
+// yet, and the query of each reading under Locking.GiveWayTo before the cut, on the wall clock, as
+// the watch's close is (watchCloseTimeout). A reading that cannot be had then must not hold the
+// start past the cut, or the watch's stop; a second is far longer than one round trip on a
 // connection open to the database.
 const deadlineCancelTimeout = 1 * time.Second
 
@@ -1151,6 +1155,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	if l.GiveWayTo != "" {
 		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo))
 	}
+	opts = append(opts, l.watchOptions...)
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop()
@@ -1690,7 +1695,8 @@ const watchCloseTimeout = 1 * time.Second
 // min(watchInterval, deadlineInterval), each bounded by deadlineCancelTimeout; once one's row has
 // said it signalled the backend, the stop ends those after it too. Under Locking.GiveWayTo every
 // reading also takes giveWayColumn, which cancels the sessions of that application that block a
-// relation lock the backend waits for (giveWay).
+// relation lock the backend waits for (giveWay), and the stop ends no query of a reading before the
+// cut: it runs to its row, within deadlineCancelTimeout, so the watch logs each session it cancels.
 type watch struct {
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -1715,6 +1721,10 @@ type watch struct {
 	// giveWayColumn and log the sessions it cancels; where it is nil, no reading cancels a session
 	// but the runner's own.
 	giveWay *giveWay
+	// rewrite, where a test sets it (withRewrittenReadings), is what each reading sends in place of
+	// its query, given that query: a test holds a reading's row on the server after the reading's
+	// cancels have run.
+	rewrite func(query string) string
 }
 
 // watchOption sets a field of a watch before its goroutine starts.
@@ -1727,6 +1737,11 @@ type watchOption func(*watch)
 // never has its row, must end on it, with an error, before the test's give-up.
 func withSignallingBound(bound func() time.Duration) watchOption {
 	return func(w *watch) { w.signallingBound = bound }
+}
+
+// withRewrittenReadings gives a watch its rewrite.
+func withRewrittenReadings(rewrite func(query string) string) watchOption {
+	return func(w *watch) { w.rewrite = rewrite }
 }
 
 // startWatch starts a watch of backend pid, reading every interval on c, which from cut on cancels
@@ -1779,6 +1794,15 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 	// the runner's statement has returned, when nothing is left to signal, so such a reading runs
 	// on the watch's own context: the stop ends it, rather than wait its bound out past what
 	// deadlineCleanup counts, and the watch records no error for it.
+	//
+	// Under Locking.GiveWayTo a reading before the cut is detached from the watch's own cancel
+	// too, once its connection is open, and bounded by deadlineCancelTimeout from then: it may
+	// cancel a session of that application, which lets the runner's statement through, and the
+	// stop that follows at once must not abort the Scan of the row that names that session, the
+	// only source giveWay.log writes its line from. The stop then waits for that reading, within
+	// its bound. Such a reading still ends at the cut, which every reading before it does, so that
+	// the cutting readings begin there and deadlineCleanup counts nothing before them: one that the
+	// cut ends in flight may have cancelled a session it does not log.
 	read := func(dialCtx, queryCtx context.Context, cancels bool) {
 		if conn == nil {
 			dialed, given, err := dial(dialCtx)
@@ -1802,6 +1826,16 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 			}
 			return
 		}
+		if w.giveWay != nil && !cancels {
+			var endBound context.CancelFunc
+			queryCtx, endBound = context.WithTimeout(context.WithoutCancel(ctx), deadlineCancelTimeout)
+			defer endBound()
+			if cuts {
+				var endAtCut context.CancelFunc
+				queryCtx, endAtCut = c.WithDeadline(queryCtx, cut)
+				defer endAtCut()
+			}
+		}
 		var wait LockWait
 		var signals bool
 		var signalled []gaveWay
@@ -1813,6 +1847,9 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 			columns = append(columns, &signalled)
 		}
 		query, args := w.reading(pid, cancels)
+		if w.rewrite != nil {
+			query = w.rewrite(query)
+		}
 		err := conn.QueryRow(queryCtx, query, args...).Scan(columns...)
 		switch {
 		case err == nil:
@@ -1833,8 +1870,9 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 			w.err = err
 			closeConn()
 		case queryCtx.Err() != nil:
-			// The watch stopped or the pre-cut reading's own bound, the cut, ended the read: drop
-			// the broken connection without recording a watch failure.
+			// The watch stopped, the pre-cut reading's own bound, the cut, or a give-way reading's
+			// deadlineCancelTimeout ended the read: drop the broken connection without recording a
+			// watch failure.
 			closeConn()
 		case ctx.Err() == nil:
 			// A failed read says nothing about the wait, so it is not observed at all: it neither

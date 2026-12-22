@@ -173,6 +173,41 @@ func TestTheWatchCancelsABuildThatHoldsTheTableAMigrationWaitsFor(t *testing.T) 
 	requireOneGiveWayLine(t, records, "s_c", "t", pid)
 }
 
+// holdRowAfterCancels is query with its row held half a second on the server once the query has
+// made it, its cancels with it: Postgres evaluates the outer qual, and its pg_sleep, only on a row
+// that the limited subquery has already made.
+func holdRowAfterCancels(query string) string {
+	return "select * from (" + query + ") q where q.locktype::text || pg_sleep(0.5)::text is not null"
+}
+
+// The reading that cancels S lets Exec's first lock through, and watchExec stops the watch once
+// that lock is granted, which can be before the reading's row has come back: the watch must still
+// read the row and write S's WARN line. Here each reading's row waits half a second on the server
+// after its cancels (holdRowAfterCancels), so the stop comes first.
+func TestTheWatchLogsACancelWhoseRowComesAfterItsStop(t *testing.T) {
+	// Not parallel: it swaps the default logger to read the watch's WARN line.
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	url := testpg.URL(t)
+	pid, ended := buildHoldingT(t, ctx, url, giveWayApplication)
+	runner := connect(t, ctx, url)
+	tx, err := runner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	held := Locking{GiveWayTo: giveWayApplication, watchOptions: []watchOption{withRewrittenReadings(holdRowAfterCancels)}}
+	if err := held.Exec(ctx, tx, alterT(), nil); err != nil {
+		t.Fatalf("Exec = %v, want nil: the lock watch cancels the build that holds t", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireCancelled(t, ended)
+	requireOneGiveWayLine(t, records, "s_c", "t", pid)
+}
+
 // A concurrent drop holds its table too: S's drop index concurrently t_x holds SHARE UPDATE
 // EXCLUSIVE on t and waits on the virtualxid of H, whose transaction read t inside savepoint a.
 // Once S waits, H rolls back to the savepoint, so it holds no lock on t and stays open, and S
@@ -268,6 +303,33 @@ func TestTheWatchCancelsNoSessionOfAnotherApplication(t *testing.T) {
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) {
 		t.Fatalf("Exec = %v, want a *LockTimeoutError", err)
+	}
+	requireStillBuilding(t, ctx, connect(t, ctx, url), pid, ended)
+}
+
+// The watch cancels only a session that blocks the wait it reads. S, of GiveWayTo's application,
+// builds on t, and the migration alters u, whose ACCESS EXCLUSIVE waits for H's read of u alone: a
+// relation wait that S does not block. Exec under a Timeout of 1 s gives up with a
+// *LockTimeoutError naming that wait, and S still builds.
+func TestTheWatchCancelsNoBuildThatDoesNotBlockTheWait(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	pid, ended := buildHoldingT(t, ctx, url, giveWayApplication)
+	runner := connect(t, ctx, url)
+	tx, err := runner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	alterU := Migration{Version: 2, Name: "0002_alter_u.up.sql", SQL: "alter table u add column d int"}
+	err = (Locking{GiveWayTo: giveWayApplication, Timeout: time.Second}).Exec(ctx, tx, alterU, nil)
+	var timedOut *LockTimeoutError
+	if !errors.As(err, &timedOut) {
+		t.Fatalf("Exec = %v, want a *LockTimeoutError: u's ACCESS EXCLUSIVE waits for H, not for S", err)
+	}
+	if wait := timedOut.Wait; wait == nil || wait.LockType != "relation" || wait.Object != "u" || wait.Mode != "AccessExclusiveLock" {
+		t.Fatalf("the error's wait is %+v, want the relation lock AccessExclusiveLock on u, which the watch read", wait)
 	}
 	requireStillBuilding(t, ctx, connect(t, ctx, url), pid, ended)
 }
