@@ -15,8 +15,7 @@
 // than the whole expression, because a read that reintroduced the two-step spelling, under any
 // alias, is what the count exists to catch, and the whole expression would count it zero times.
 // A test spells the rule on purpose, so test files are outside it. The module's .sql files are no
-// Go, and the test TestNoMigrationSpellsWhoWaits
-// (internal/dispatch/api/one_expression_guard_test.go) reads them.
+// Go, so the rule does not read them.
 package askedofexpr
 
 import (
