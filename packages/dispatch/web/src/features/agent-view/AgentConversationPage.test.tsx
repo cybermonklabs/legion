@@ -927,6 +927,80 @@ describe("Stop", () => {
     }
   });
 
+  // Send agains of two turns go out in press order on the session's queue, the second as the first
+  // lands, so the second lands while the read the first's landing starts is out. That read draws
+  // the first's new attempt only when it answers, and the first's Send again stays held until then.
+  test("Send again stays held through its own landing's read while another turn's Send again lands", async () => {
+    const withdrawn = [
+      withdrawnRead("m1", "Queued for the session"),
+      withdrawnRead("m2", "Queued after it"),
+    ];
+    const firstAnswer = Promise.withResolvers<Message>();
+    const secondAnswer = Promise.withResolvers<Message>();
+    const send = spyOn(api, "createAgentMessage")
+      .mockReturnValueOnce(firstAnswer.promise)
+      .mockReturnValueOnce(secondAnswer.promise);
+    spies.push(send);
+    const user = userEvent.setup();
+    openStopView({ inMain: true, messages: withdrawn });
+    const fixup = emulateChromiumFocusFixup();
+    try {
+      const [firstAgain, secondAgain] = await waitFor(() => {
+        const buttons = screen.getAllByRole("button", { name: "Send again" });
+        expect(buttons).toHaveLength(2);
+        return buttons as HTMLButtonElement[];
+      });
+      if (firstAgain === undefined || secondAgain === undefined) {
+        throw new Error("Expected two Send again buttons");
+      }
+      act(() => firstAgain.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      act(() => secondAgain.focus());
+      await user.keyboard("{Enter}");
+      expect(heldNotDisabled(secondAgain, "the second Send again")).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      // The second's landing reads again in place of the first's read, which answers as it does.
+      const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+      const firstRead = Promise.withResolvers<AgentConversationRead[]>();
+      read.mockReturnValue(firstRead.promise);
+      await act(async () => firstAnswer.resolve(message("sent-again-1", "Queued for the session")));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(heldNotDisabled(firstAgain, "the first Send again")).toBe(true);
+      const reread = Promise.withResolvers<AgentConversationRead[]>();
+      read.mockReturnValue(reread.promise);
+      await act(async () => secondAnswer.resolve(message("sent-again-2", "Queued after it")));
+      await afterFrameAndTasks();
+      expect(heldNotDisabled(firstAgain, "the first Send again")).toBe(true);
+      expect(heldNotDisabled(secondAgain, "the second Send again")).toBe(true);
+
+      await act(async () =>
+        reread.resolve(
+          withdrawn.map((turn) => {
+            const [prior] = turn.message.deliveries ?? [];
+            if (prior === undefined) throw new Error("Expected a withdrawn delivery attempt");
+            const { withdrawn_at: _withdrawnAt, ...attempt } = prior;
+            const retry = {
+              ...attempt,
+              accepted_at: "2026-09-27T21:16:19Z",
+              attempt: 2,
+              created_at: "2026-09-27T21:16:18Z",
+              envelope_id: `${prior.envelope_id}-retry`,
+            };
+            return { ...turn, message: { ...turn.message, deliveries: [prior, retry] } };
+          })
+        )
+      );
+      await afterFrameAndTasks();
+      expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+    } finally {
+      disarm();
+      fixup();
+    }
+  });
+
   test("15: nothing to stop is shown", async () => {
     mockInterrupt().mockResolvedValue({ outcome: "nothing_to_stop", turn_id: "turn-1" });
     openStopView({ replay: [RUNNING_TURN] });

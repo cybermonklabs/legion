@@ -477,27 +477,33 @@ export function AgentConversationPage({
   // session's Agents row shows and acts on the same writes.
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
   // A Send again stays held, with the press it went out under kept live (`HeldSend.focus`),
-  // through the read of the conversation its landing starts (`HeldSendOutcome.readBack`): that
-  // read draws the new attempt, which takes Not run and Send again away. The hold is the read's,
-  // shared by every caller of it (`useReadBound`), so the turn it holds is the one whose landing
-  // began it last.
-  const [, holdThroughRead, readingAgain] = useReadBound(agentMessagesQuery(sessionId).queryKey);
-  const [heldAgain, setHeldAgain] = useState<string | null>(null);
+  // through the read of the conversation its own landing starts (`HeldSendOutcome.readBack`):
+  // that read draws the new attempt, which takes Not run and Send again away. Each turn waits on
+  // its own hold, not on the read's shared one (`useReadBound`'s `holding`), which follows only
+  // the latest landing: the session's queue sends a Send again of another turn as this one lands,
+  // so that one can land while this one's read is out.
+  const [, holdThroughRead] = useReadBound(agentMessagesQuery(sessionId).queryKey);
+  const [againReads, setAgainReads] = useState<ReadonlySet<string>>(() => new Set());
   useSessionSendLandings(sessionId, (send, _answer, readBack) => {
     const turn = sentAgainTurn(send.mutationKey);
     if (turn === undefined || readBack === undefined) return;
-    setHeldAgain(turn);
-    void holdThroughRead(readBack, send.focus ?? null);
+    setAgainReads((turns) => new Set(turns).add(turn));
+    void holdThroughRead(readBack, send.focus ?? null).then(() =>
+      setAgainReads((turns) => {
+        const rest = new Set(turns);
+        rest.delete(turn);
+        return rest;
+      })
+    );
   });
   const sendingAgain = useMemo(() => {
-    const turns = new Set<string>();
-    if (readingAgain && heldAgain !== null) turns.add(heldAgain);
+    const turns = new Set(againReads);
     for (const { mutationKey, status } of sends.pending) {
       const turn = sentAgainTurn(mutationKey);
       if (turn !== undefined && status !== "refused") turns.add(turn);
     }
     return turns;
-  }, [heldAgain, readingAgain, sends.pending]);
+  }, [againReads, sends.pending]);
   // Each press names its send beneath the live view's own name, not the Agents row's, so a message
   // out from here holds nothing of the row's - its issue picker, its Reply - which addresses its
   // own sends; both surfaces still show every message to the session (`useSessionSends`).
