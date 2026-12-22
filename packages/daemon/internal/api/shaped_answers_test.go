@@ -1658,7 +1658,7 @@ func staleWith(t *testing.T, h *harness, token claim.Token, with func(*supervise
 	t.Helper()
 	c := h.stored(token)
 	with(&c)
-	if err := h.store.PutClaim(t.Context(), c); err != nil {
+	if _, err := h.store.PutClaim(t.Context(), c); err != nil {
 		t.Fatalf("seed the stale window of %s: %v", token, err)
 	}
 	h.supervisor.restart(t, token)

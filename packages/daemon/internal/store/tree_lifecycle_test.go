@@ -257,7 +257,7 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 		t.Fatalf("first claim = %+v, err %v", first, err)
 	}
 	first.State, first.Generation = supervise.StateLaunching, 1
-	if err := store.PutClaim(ctx, first); err != nil {
+	if _, err := store.PutClaim(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
@@ -270,7 +270,7 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 		t.Fatalf("cleanup with a launching claim = %v after %d releases; want a wait naming it and no release", err, releaser.calls)
 	}
 	first.State = supervise.StateQueued
-	if err := store.PutClaim(ctx, first); err != nil {
+	if _, err := store.PutClaim(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); err != nil || releaser.calls != 1 {

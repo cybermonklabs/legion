@@ -52,7 +52,7 @@ func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 		Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
 		ServingGeneration: 1, State: supervise.StateQueued,
 		Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
-	if err := rig.st.PutClaim(ctx, implementer); err != nil {
+	if _, err := rig.st.PutClaim(ctx, implementer); err != nil {
 		t.Fatalf("seed the child's suspended implementer: %v", err)
 	}
 	quietPod(t, rig)

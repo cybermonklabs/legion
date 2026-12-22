@@ -1894,7 +1894,7 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 					implementer, worker, ours, task.Task)
 			}
 			st := openStore(t, rig)
-			if err := st.PutClaim(t.Context(), supervise.Claim{Token: worker, Project: "legion", Tree: waitRoot, Issue: waitRoot,
+			if _, err := st.PutClaim(t.Context(), supervise.Claim{Token: worker, Project: "legion", Tree: waitRoot, Issue: waitRoot,
 				Role: claim.RoleImplementer, TreeEpoch: waitGeneration, Generation: changeGeneration, ServingGeneration: changeGeneration,
 				State: supervise.StateWorking, Session: "change-implementer"}); err != nil {
 				t.Fatalf("record the implementing claim: %v", err)
@@ -2327,7 +2327,7 @@ func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: waitRoot, Issue: key, Role: claim.RoleArchitect,
+	if _, err := st.PutClaim(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: waitRoot, Issue: key, Role: claim.RoleArchitect,
 		TreeEpoch: waitGeneration, Generation: waitGeneration, State: state}); err != nil {
 		t.Fatalf("record the claim of %s: %v", key, err)
 	}

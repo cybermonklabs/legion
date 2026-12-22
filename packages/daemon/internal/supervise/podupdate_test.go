@@ -63,7 +63,7 @@ func updateHarness(t *testing.T, contract int) *harness {
 	h := newBareHarness(t)
 	h.deps.PluginContract = contract
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -1166,7 +1166,7 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	c := queuedClaim()
 	c.Token, c.Role, c.Issue, c.Tree = claim.ControllerToken("legion"), claim.RoleController, "", ""
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -1240,7 +1240,7 @@ func TestReregistrationEndingAPluginRoundCanRecordAStreamingAgentWorking(t *test
 	restored.Pending = &Delivery{ID: "outbox:47", Task: "continue the work",
 		QueuedAt: epoch, DeliveredAt: epoch, Prompted: true}
 	h := newBareHarness(t)
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {

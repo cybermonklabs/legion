@@ -69,7 +69,7 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	authorize := authorizeClose(st, store.IssueClose{Issue: testTree, Tree: testTree, IssueGeneration: 1, TreeGeneration: 1, Row: 1})
 	stored := supervise.Claim{Token: rootToken, Project: testProject, Tree: testTree, TreeEpoch: 1, Issue: testTree, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateWorking, Locator: &old, Session: "retained-session", SessionFile: resumeSession}
-	if err := st.PutClaim(g.ctx, stored); err != nil {
+	if _, err := st.PutClaim(g.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	// A stored role still working keeps the close a wait, independently of runtime membership.
@@ -83,7 +83,7 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored.State, stored.Locator = supervise.StateQueued, nil
-	if err := st.PutClaim(g.ctx, stored); err != nil {
+	if _, err := st.PutClaim(g.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorize); err != nil {
@@ -175,7 +175,7 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			if tc.session {
 				stored.Session, stored.SessionFile = "child-session", resumeSession
 			}
-			if err := st.PutClaim(g.ctx, stored); err != nil {
+			if _, err := st.PutClaim(g.ctx, stored); err != nil {
 				t.Fatal(err)
 			}
 			name := SandboxName(childToken)

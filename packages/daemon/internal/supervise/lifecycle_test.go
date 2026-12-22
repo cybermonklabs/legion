@@ -33,7 +33,9 @@ func (s *epochStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 		return Claim{}, treelifecycle.ErrCleanupReserved
 	}
 	c.TreeEpoch = s.epoch
-	return c, s.memStore.PutClaim(ctx, c)
+	over, err := s.memStore.PutClaim(ctx, c)
+	c.Over = over
+	return c, err
 }
 
 func (s *epochStore) CheckLaunch(_ context.Context, c Claim) error {
@@ -56,7 +58,7 @@ func lifecycleHarness(t *testing.T, store *epochStore, c Claim) *harness {
 	store.memStore = h.store
 	h.deps.Store = store
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

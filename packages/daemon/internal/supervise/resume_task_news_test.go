@@ -58,7 +58,7 @@ func TestAResumeTaskIsSentWithItsTextAndTheNewsItCarriesAfterIt(t *testing.T) {
 				}
 				return renderFakeNews(t, news), d.Kept, news, nil
 			}
-			if err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, rootClaim()); err != nil {
 				t.Fatal(err)
 			}
 			h.start(rootClaim())

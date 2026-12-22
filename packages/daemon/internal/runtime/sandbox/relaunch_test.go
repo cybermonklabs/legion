@@ -2504,17 +2504,17 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 	return nil
 }
 
-func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
+func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	held := s.claim.PodReplacement
 	c.PodReplacement = supervise.PodReplacementHold{}
 	if held.Matches(c.Locator) {
 		c.PodReplacement = held
 	}
 	s.claim = c
-	return nil
+	return c.Over, nil
 }
 
-func (s *supervisedSandboxStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *supervisedSandboxStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
@@ -2522,11 +2522,11 @@ func (*supervisedSandboxStore) PutDelivery(context.Context, claim.Token, supervi
 	return nil
 }
 
-func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) error {
+func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
 	return s.PutClaim(context.Background(), c)
 }
 
-func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) error {
+func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) (bool, error) {
 	return s.PutClaim(context.Background(), c)
 }
 

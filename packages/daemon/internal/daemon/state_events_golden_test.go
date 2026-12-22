@@ -480,14 +480,14 @@ func TestStateEventsGolden(t *testing.T) {
 			// The daemon dates the turn as it stores the claim working (supervise's beginTurn and
 			// startTurn: Claim.LastTurnStart).
 			architect.State, architect.Session, architect.LastTurnStart = supervise.StateWorking, "ses_legion_1_architect", r.now
-			if err := r.claims.PutClaim(ctx, architect); err != nil {
+			if _, err := r.claims.PutClaim(ctx, architect); err != nil {
 				t.Fatalf("write the architect's claim: %v", err)
 			}
 		}},
 		{"the root's architect claim is idle", func(t *testing.T) {
 			// The daemon ends the turn as the claim goes idle (supervise's turnEnded: Claim.LastTurnEnd).
 			architect.State, architect.LastTurnEnd = supervise.StateIdle, r.now
-			if err := r.claims.PutClaim(ctx, architect); err != nil {
+			if _, err := r.claims.PutClaim(ctx, architect); err != nil {
 				t.Fatalf("write the architect's claim: %v", err)
 			}
 		}},
@@ -529,7 +529,7 @@ func TestStateEventsGolden(t *testing.T) {
 		// An operator's claim on an issue the workflow does not record lists the issue at
 		// unrecorded (projection/project.go), so its first claim write names that phase too.
 		{"a claim is launching on an issue the daemon does not record", func(t *testing.T) {
-			if err := r.claims.PutClaim(ctx, r.architect(t, "LEGION-7", supervise.StateLaunching, "")); err != nil {
+			if _, err := r.claims.PutClaim(ctx, r.architect(t, "LEGION-7", supervise.StateLaunching, "")); err != nil {
 				t.Fatalf("write the claim of LEGION-7: %v", err)
 			}
 		}},

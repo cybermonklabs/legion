@@ -62,6 +62,10 @@ func must(t *testing.T, err error) {
 	}
 }
 
+// claimWritten is the error of a claim write (store.Store.PutClaim), for a test that reads its
+// error alone and not the over mark it answers.
+func claimWritten(_ bool, err error) error { return err }
+
 func issueFixture(key string) Issue {
 	parent := "LEGION-200"
 	return Issue{

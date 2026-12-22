@@ -39,7 +39,7 @@ func TestAnOlderClaudeCodeSessionPinsItsProfileBeforeResume(t *testing.T) {
 	deliveredAfterARestart.bring(r)
 	stored := r.store.load(r.token)
 	stored.SessionRun.Profile = ""
-	if err := r.store.PutClaim(r.ctx, stored); err != nil {
+	if _, err := r.store.PutClaim(r.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	r.restart()
@@ -70,7 +70,7 @@ func TestAClaudeCodeSessionWithAnUnknownLatestLaunchUsesItsOwnProfile(t *testing
 	// memStore represents claimSelect's latest launch-row result in this field. The real
 	// KeepFinal insert and its unchanged transcript metadata are covered by the store test.
 	stored.LaunchProfile = ""
-	if err := r.store.PutClaim(r.ctx, stored); err != nil {
+	if _, err := r.store.PutClaim(r.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	r.profiles.set("legacy")

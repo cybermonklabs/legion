@@ -153,14 +153,14 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		store := migratedStore(t)
 		retired := tmuxClaim(first)
 		retired.Session = "ses_retired"
-		if err := store.PutClaim(ctx, retired); err != nil {
+		if _, err := store.PutClaim(ctx, retired); err != nil {
 			t.Fatalf("put the claim: %v", err)
 		}
 		if holder := holdOne(ctx, t, store, project, first, sessionHold("ses_retired")); holder != first {
 			t.Fatalf("the claim holding its session answers %q", holder)
 		}
 		retired.State, retired.Locator, retired.CapabilityHash = supervise.StateQueued, nil, nil
-		if err := store.PutClaim(ctx, retired); err != nil {
+		if _, err := store.PutClaim(ctx, retired); err != nil {
 			t.Fatalf("write the session's end: %v", err)
 		}
 		if holder := holdOne(ctx, t, store, project, second, sessionHold("ses_retired")); holder != first {
@@ -483,7 +483,7 @@ func TestReleaseHoldsFreesOnlyItsOwnClaimsNames(t *testing.T) {
 		t.Fatalf("ClaimHolds = %v, %v; want %v", got, err, sorted)
 	}
 
-	freed, err := store.ReleaseHolds(ctx, onlyClaim(t, store), append(slices.Clone(theirs), mine...))
+	freed, _, err := store.ReleaseHolds(ctx, onlyClaim(t, store), append(slices.Clone(theirs), mine...))
 	if err != nil {
 		t.Fatalf("ReleaseHolds: %v", err)
 	}
@@ -547,7 +547,7 @@ func TestAReleaseWhoseClaimWriteIsRefusedFreesNoName(t *testing.T) {
 			t.Fatalf("refuse the claim's write: %v", err)
 		}
 	}
-	if freed, err := store.ReleaseHolds(ctx, c, old); err == nil || !strings.Contains(err.Error(), "the test refuses this claim write") {
+	if freed, _, err := store.ReleaseHolds(ctx, c, old); err == nil || !strings.Contains(err.Error(), "the test refuses this claim write") {
 		t.Fatalf("the release with its claim write refused = %v, %v; want the database's refusal", freed, err)
 	}
 	held, released := reread()
@@ -565,7 +565,7 @@ func TestAReleaseWhoseClaimWriteIsRefusedFreesNoName(t *testing.T) {
 	if _, err := store.Pool().Exec(ctx, `drop trigger refuse_claim_write on claims`); err != nil {
 		t.Fatalf("let the claim's write through: %v", err)
 	}
-	freed, err := store.ReleaseHolds(ctx, c, old)
+	freed, _, err := store.ReleaseHolds(ctx, c, old)
 	if err != nil || len(freed) != len(old) {
 		t.Fatalf("the release once the claim write goes through = %v, %v; want the %d names of ses_old freed", freed, err, len(old))
 	}

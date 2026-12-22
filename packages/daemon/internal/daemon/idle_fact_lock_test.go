@@ -169,7 +169,7 @@ func putUnownedChild(t *testing.T, rig *idleRig, key string) {
 	putOutboxIssue(t, rig.pool, rig.issues, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: rig.issue.Tree, Parent: &parent, Title: "child",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
-	if err := rig.st.PutClaim(context.Background(), supervise.Claim{Token: mustClaimToken(t, key, claim.RoleImplementer),
+	if _, err := rig.st.PutClaim(context.Background(), supervise.Claim{Token: mustClaimToken(t, key, claim.RoleImplementer),
 		Project: "legion", Tree: rig.issue.Tree, Issue: key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
 		ServingGeneration: 1, State: supervise.StateFailed, Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl",
 		PluginContract: api.DaemonAPIVersion()}); err != nil {
@@ -273,7 +273,7 @@ func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
 	putOutboxIssue(t, rig.pool, rig.issues, record.Issue{Key: standing, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: rig.issue.Tree, Parent: &parent, Title: "child",
 		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "W", LastDispatchSeq: 1})
-	if err := rig.st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, standing, claim.RolePlanner), Project: "legion",
+	if _, err := rig.st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, standing, claim.RolePlanner), Project: "legion",
 		Tree: rig.issue.Tree, Issue: standing, Role: claim.RolePlanner, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateQueued, Session: "ses-standing",
 		SessionFile: "/tmp/standing.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {

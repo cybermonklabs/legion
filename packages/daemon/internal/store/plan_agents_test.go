@@ -152,7 +152,7 @@ func TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved(t *tes
 				t.Fatalf("replace the original place: %v", err)
 			}
 			if delivered {
-				if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
+				if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 					Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle, SessionAgent: "key:k"}); err != nil {
 					t.Fatalf("record the delivered start's claim: %v", err)
 				}

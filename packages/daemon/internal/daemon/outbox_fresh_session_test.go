@@ -481,7 +481,7 @@ func TestAQueuedClaimOfALeftIssueStartsOnlyOnceItsIssueIsBack(t *testing.T) {
 	if !ok {
 		t.Fatalf("the rig's tree store is %T, want *store.Store", r.runner.trees)
 	}
-	if err := st.PutClaim(r.ctx, r.machine.Claim()); err != nil {
+	if _, err := st.PutClaim(r.ctx, r.machine.Claim()); err != nil {
 		t.Fatalf("write the claim's row: %v", err)
 	}
 	over := func() bool {

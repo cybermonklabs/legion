@@ -45,7 +45,7 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 	legacy := supervise.StartWork{Phase: phase.Testing, Generation: 2}
 	c := assertStart(legacy)
 	c.Start.PlanTask = "b"
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("save the task of the parked launch: %v", err)
 	}
 	assertStart(c.Start)

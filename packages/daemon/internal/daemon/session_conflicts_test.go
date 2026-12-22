@@ -49,7 +49,7 @@ func seedConflicts(t *testing.T, dsn, project string, rows []conflictRow, holds 
 			c.Generation = 0 // This claim has not launched, rather than having been released for relaunch.
 			c.Locator = nil
 		}
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("record %s: %v", row.token, err)
 		}
 	}

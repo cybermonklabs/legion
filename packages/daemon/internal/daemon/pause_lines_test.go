@@ -46,7 +46,7 @@ func pauseLines() []pauseLine {
 				r := newPauseRig(t)
 				held := r.pauseLegion()
 				// A role an earlier daemon launched before the pause reached it.
-				if err := r.st.PutClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateIdle)); err != nil {
+				if _, err := r.st.PutClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateIdle)); err != nil {
 					t.Fatalf("seed the implementer's claim: %v", err)
 				}
 				return r, func(st *store.Store) error {

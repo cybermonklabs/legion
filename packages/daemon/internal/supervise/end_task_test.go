@@ -124,7 +124,7 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			c := queuedClaim()
 			c.Generation, c.Session, c.SessionFile = 1, session, sessionFile
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)

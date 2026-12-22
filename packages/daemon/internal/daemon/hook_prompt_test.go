@@ -398,7 +398,7 @@ func recordedQueuedClaim(t *testing.T, runner *outbox, role claim.Role) *supervi
 	if !ok {
 		t.Fatalf("the runner's trees are a %T, want the store that reads the claim's row", runner.trees)
 	}
-	if err := st.PutClaim(context.Background(), machine.Claim()); err != nil {
+	if _, err := st.PutClaim(context.Background(), machine.Claim()); err != nil {
 		t.Fatalf("record the queued %s's claim: %v", role, err)
 	}
 	return machine

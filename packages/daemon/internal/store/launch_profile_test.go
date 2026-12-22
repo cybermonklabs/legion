@@ -60,18 +60,18 @@ func TestALaunchRowTakesTheProfileOfItsOwnLaunch(t *testing.T) {
 	c.LaunchProfile = "legacy"
 	launching := c
 	launching.Locator, launching.Generation, launching.State = nil, c.Generation-1, supervise.StateLaunching
-	if err := store.PutClaim(ctx, launching); err != nil {
+	if _, err := store.PutClaim(ctx, launching); err != nil {
 		t.Fatal(err)
 	}
 	if got := launchRows(t, store, c.Token); len(got) != 0 {
 		t.Fatalf("a write with no locator records the launches %v, want none", got)
 	}
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	later := c
 	later.LaunchProfile = "rebuilt"
-	if err := store.PutClaim(ctx, later); err != nil {
+	if _, err := store.PutClaim(ctx, later); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := launchRows(t, store, c.Token), []string{"(4,legacy,f)"}; !slices.Equal(got, want) {
@@ -88,7 +88,7 @@ func TestALaunchRowTakesTheProfileOfItsOwnLaunch(t *testing.T) {
 	next.Generation++
 	next.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: c.Token, Incarnation: "31002:900002",
 		Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%42"}}
-	if err := store.PutClaim(ctx, next); err != nil {
+	if _, err := store.PutClaim(ctx, next); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := launchRows(t, store, c.Token), []string{"(4,legacy,f)", "(5,rebuilt,f)"}; !slices.Equal(got, want) {
@@ -114,7 +114,7 @@ func TestALaunchRowOfTheReleaseBeforeNamesNoProfile(t *testing.T) {
 		t.Fatalf("add the launch's row as the release before adds it: %v", err)
 	}
 	c.LaunchProfile = "rebuilt"
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if got := readBackClaim(t, store, c.Token).LaunchProfile; got != "" {
@@ -143,12 +143,12 @@ func TestAClaimReadsTheProfileOfItsLatestLaunch(t *testing.T) {
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	c.LaunchProfile = "rebuilt"
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	cut := c
 	cut.Generation, cut.Locator, cut.State, cut.LaunchProfile = c.Generation+1, nil, supervise.StateLaunching, "legacy"
-	if err := store.PutClaim(ctx, cut); err != nil {
+	if _, err := store.PutClaim(ctx, cut); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := launchRows(t, store, c.Token), []string{"(4,rebuilt,f)"}; !slices.Equal(got, want) {
@@ -163,7 +163,7 @@ func TestAClaimReadsTheProfileOfItsLatestLaunch(t *testing.T) {
 	}
 
 	none := migratedStore(t)
-	if err := none.PutClaim(ctx, cut); err != nil {
+	if _, err := none.PutClaim(ctx, cut); err != nil {
 		t.Fatal(err)
 	}
 	if got := readBackClaim(t, none, cut.Token).LaunchProfile; got != "" {
@@ -184,13 +184,13 @@ func TestAnUnknownLaunchKeepsItsFinalAndTheTranscriptsProfile(t *testing.T) {
 	c := tmuxClaim("legion-LEGION-210-implementer")
 	c.Session, c.SessionFile, c.LaunchProfile = "rebuilt-session", "/sessions/rebuilt-session.jsonl", "rebuilt"
 	c.SessionRun.Profile = "rebuilt"
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	before := c.Generation
 	c.Generation++
 	c.Locator, c.State = nil, supervise.StateLaunching
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	final := record.LaunchRead{Totals: shimwire.Totals{Read: 1, SetModel: "anthropic/claude-opus-5",
@@ -291,7 +291,7 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 				before.Generation, before.LaunchProfile = 3, tc.earlier
 				before.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: c.Token, Incarnation: "31001:900001",
 					Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%40"}}
-				if err := store.PutClaim(ctx, before); err != nil {
+				if _, err := store.PutClaim(ctx, before); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -302,7 +302,7 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 			if !tc.releaseBefore {
 				stood.Locator, stood.State = nil, supervise.StateLaunching
 			}
-			if err := store.PutClaim(ctx, stood); err != nil {
+			if _, err := store.PutClaim(ctx, stood); err != nil {
 				t.Fatal(err)
 			}
 			if tc.releaseBefore {
@@ -320,7 +320,7 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 					t.Fatal(err)
 				}
 				c.LaunchProfile = "rebuilt"
-				if err := store.PutClaim(ctx, c); err == nil || fault.Postgres(fault.ClaimWrite, err).Class != fault.Permanent {
+				if _, err := store.PutClaim(ctx, c); err == nil || fault.Postgres(fault.ClaimWrite, err).Class != fault.Permanent {
 					t.Fatalf("the success locator write = %v, want a refused claim write", err)
 				}
 			}
@@ -333,7 +333,7 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 				}
 				for _, profile := range []string{"rebuilt", "legacy"} {
 					c.LaunchProfile = profile
-					if err := store.PutClaim(ctx, c); err != nil {
+					if _, err := store.PutClaim(ctx, c); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -360,14 +360,14 @@ func TestConfirmLaunchWritesOnlyItsOwnGenerationsRowOnce(t *testing.T) {
 	store := migratedStore(t)
 	c := tmuxClaim(claim.ControllerToken("legion"))
 	c.Issue, c.Tree, c.Role, c.LaunchProfile = "", "", claim.RoleController, "legacy"
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	next := c
 	next.Generation, next.LaunchProfile = c.Generation+1, "rebuilt"
 	next.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: c.Token, Incarnation: "31002:900002",
 		Tmux: &runtime.TmuxLocator{Window: "@4", Pane: "%50"}}
-	if err := store.PutClaim(ctx, next); err != nil {
+	if _, err := store.PutClaim(ctx, next); err != nil {
 		t.Fatal(err)
 	}
 

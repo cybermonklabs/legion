@@ -105,7 +105,7 @@ func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) 
 	if m, ok := s.machines[c.Token]; ok {
 		return m, func() {}, false, nil
 	}
-	if err := s.deps.Store.PutClaim(ctx, c); err != nil {
+	if _, err := s.deps.Store.PutClaim(ctx, c); err != nil {
 		return nil, nil, false, err
 	}
 	m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -186,7 +186,7 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 	return s.rows[token].Step, nil
 }
 
-func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
+func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
 	held := s.rows[c.Token].PodReplacement
@@ -196,15 +196,16 @@ func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
 	}
 	c.BootTokenHash = slices.Clone(c.BootTokenHash)
 	s.rows[c.Token] = c
-	return nil
+	return c.Over, nil
 }
 
-func (s *memoryClaims) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *memoryClaims) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
 func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	_, err := s.PutClaim(ctx, c)
+	return c, err
 }
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -238,11 +239,13 @@ func (s *memoryClaims) PutDelivery(context.Context, legionclaim.Token, supervise
 	return nil
 }
 
-func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, supervise.Delivery) error {
-	return nil
+func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
+	return false, nil
 }
 
-func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) error { return nil }
+func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) (bool, error) {
+	return false, nil
+}
 
 // MarkDeliveryRan marks nothing: these rows keep no delivery.
 func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }

@@ -565,10 +565,12 @@ func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	if pending := c.Pending; pending != nil {
 		c.Pending = nil
-		s.must("the claim "+string(c.Token)+" and its task", s.st.PutClaimAndDelivery(s.ctx, c, *pending))
+		_, err := s.st.PutClaimAndDelivery(s.ctx, c, *pending)
+		s.must("the claim "+string(c.Token)+" and its task", err)
 		c.Pending = pending
 	} else {
-		s.must("the claim "+string(c.Token), s.st.PutClaim(s.ctx, c))
+		_, err := s.st.PutClaim(s.ctx, c)
+		s.must("the claim "+string(c.Token), err)
 	}
 	if !c.Step.At.IsZero() {
 		known, err := s.st.PutClaimStep(s.ctx, c.Token, c.Step)

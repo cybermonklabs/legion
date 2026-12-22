@@ -873,15 +873,16 @@ type pauseOnLaunchWriteStore struct {
 	armed   bool
 }
 
-func (s *pauseOnLaunchWriteStore) PutClaim(ctx context.Context, c Claim) error {
-	if err := s.memStore.PutClaim(ctx, c); err != nil {
-		return err
+func (s *pauseOnLaunchWriteStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
+	over, err := s.memStore.PutClaim(ctx, c)
+	if err != nil {
+		return false, err
 	}
 	if s.armed && c.Token == s.token && c.State == StateLaunching {
 		s.armed = false
 		s.pause.set(s.pauseID)
 	}
-	return nil
+	return over, nil
 }
 
 // Every road by which a WakePluginRefresh wake enters the daemon's wake pacing (rows A1 to A14

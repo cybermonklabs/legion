@@ -71,9 +71,10 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	t.Cleanup(sup.stop)
-	stored, err := sup.EveryClaimOfProject(ctx)
+	// The restore is handed what the boot reads: the project's live claims (openSupervision).
+	stored, err := sup.LiveClaims(ctx)
 	if err != nil {
-		t.Fatalf("read the stored claims: %v", err)
+		t.Fatalf("read the live claims: %v", err)
 	}
 	restored, err := sup.restore(ctx, stored)
 	if err != nil || len(restored) != 1 || restored[0] != relaunched {

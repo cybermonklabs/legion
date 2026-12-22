@@ -96,7 +96,7 @@ func TestAMessageMarkThatWaitsOnTheEndOfTheClaimsSessionMarksTheQueuedClaim(t *t
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	turn := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 	c.LastTurnStart = turn
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	standing := turn.Add(2 * time.Minute)
@@ -108,7 +108,8 @@ func TestAMessageMarkThatWaitsOnTheEndOfTheClaimsSessionMarksTheQueuedClaim(t *t
 	waited := turn.Add(time.Minute)
 	var mark time.Time
 	err := markWhileAWriteHolds(t, st, "the earlier mark", nil, func(ctx context.Context, tx pgx.Tx) error {
-		return st.putClaim(ctx, tx, c)
+		_, err := st.putClaim(ctx, tx, c)
+		return err
 	}, func(pool *Pool) error {
 		var err error
 		mark, err = MarkClaimMessage(ctx, pool, c.Token, waited)
@@ -139,7 +140,7 @@ func TestASignOffMarkThatWaitsOnANewerMarkAnswersTheNewerMark(t *testing.T) {
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-merger")
 	c.Role = claim.RoleMerger
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
@@ -181,11 +182,14 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 	// each mark waits on.
 	aMachinesWriteOf := func(c supervise.Claim) func(context.Context, pgx.Tx) error {
 		t.Helper()
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		c.LastTurnStart = at.Add(-time.Hour)
-		return func(ctx context.Context, tx pgx.Tx) error { return st.putClaim(ctx, tx, c) }
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := st.putClaim(ctx, tx, c)
+			return err
+		}
 	}
 	// atRepeatableRead answers an error where pool's transactions do not default to repeatable
 	// read, which would leave this test proving nothing.

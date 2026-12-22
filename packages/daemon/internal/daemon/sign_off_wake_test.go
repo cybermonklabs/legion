@@ -401,9 +401,9 @@ type owingStore struct {
 	owe atomic.Bool
 }
 
-func (s *owingStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *owingStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	if s.owe.CompareAndSwap(true, false) {
-		return errors.New("the database did not answer the claim's write")
+		return false, errors.New("the database did not answer the claim's write")
 	}
 	return s.Store.PutClaim(ctx, c)
 }

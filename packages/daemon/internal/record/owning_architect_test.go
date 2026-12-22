@@ -64,11 +64,11 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 		if tc.session != "" {
 			c.SessionFile = "/sessions/" + tc.session + ".jsonl"
 		}
-		must(t, st.PutClaim(ctx, c))
+		must(t, claimWritten(st.PutClaim(ctx, c)))
 	}
 	outside := "LEGION-50"
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, outside), Project: "legion", Tree: outside,
-		Issue: outside, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking}))
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, outside), Project: "legion", Tree: outside,
+		Issue: outside, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking})))
 
 	inTx(t, st, func(tx pgx.Tx) {
 		runs, err := ArchitectRuns(ctx, records, tx, "legion", tree)
