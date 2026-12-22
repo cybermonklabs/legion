@@ -8,7 +8,7 @@
 -- answer is read when the results are read, never written by a push, so this is the cache that
 -- keeps those reads off GitHub.
 --   repo         the repository, lowercased ("acme/widgets"). It is the one key this table has,
---                because two spellings of a repository meet here: a merge seeds a row under
+--                because two spellings of a repository meet here: a merge's seed carries
 --                GitHub's own spelling, and the results read asks under the lowercased name an
 --                issue's own repository and a project's default repository are stored under
 --                (refs.ExternalRepo). Every writer and reader lowercases (delivery/branch.go,
@@ -42,6 +42,7 @@
 -- replaces: 20261107234701_branch_commits.up.sql sha256:544e5f82281b023a0e83a098416fdb9d3792761eb6752868ef1c6a0ee4934440
 -- replaces: 20261107234701_branch_commits.up.sql sha256:5358f3b7d63ed3472227290e393d54fdd3992ed60cd6515620686153af4d78b2
 -- replaces: 20261107234701_branch_commits.up.sql sha256:bf4d90e688e88295ca9eb38dd7a95895ff8595c43b680c86ef62ad1c0f87b407
+-- replaces: 20261107234701_branch_commits.up.sql sha256:31c0a9045a9c5731e8d5dbad8df396cc904365ba329643bacdd45addc9266d2a
 --
 -- The primary key is `(repo, branch, sha)`. If an integration base is deleted after a squash
 -- merge to the default branch, a later

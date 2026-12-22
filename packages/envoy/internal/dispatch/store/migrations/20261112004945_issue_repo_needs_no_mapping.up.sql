@@ -7,8 +7,11 @@
 -- its own project mapped, and a mapping an issue named could be neither deleted nor moved to
 -- another project (23503, which the API answered REPO_PROJECT_IN_USE). The release carrying this
 -- migration refuses none of the three: it drops the mapping check the two issue writes made
--- (api/issue_repo.go) and the refusal that stood on this key, and the mapping is left deciding
--- the project's default repository and what the Legion daemon prepares, which is all it is for.
+-- (api/issue_repo.go) and the refusal that stood on this key. In that release the mapping still
+-- decided the project's default repository, what the Legion daemon prepares and the project of an
+-- issue created from an external reference (api/issue_create.go), and it held the rename pairs
+-- (20261105075455's renamed_to). No Dispatch code reads or writes repo_projects now
+-- (cmd/dispatch/startup_event_store.go).
 --
 -- The second drop goes with the first. 0113 added repo_projects_repo_project_key, unique on
 -- (repo, project), only because a referenced column list needs a unique constraint over it;
@@ -43,5 +46,6 @@
 -- statement names that table anyway, so the locks this migration takes are the tables it names.
 -- Both statements change only the catalog and drop no table.
 -- replaces: 20261112004945_issue_repo_needs_no_mapping.up.sql sha256:bbf41fd85e341a100388448c87ed46a289b6cfa52c59cd96e34ad05cae9cc750
+-- replaces: 20261112004945_issue_repo_needs_no_mapping.up.sql sha256:ca65723248820c2fce258c4f3e538737f1b090c56cb7e74b56ae8e5606f7f349
 alter table issues drop constraint issues_repo_mapped_to_project restrict;
 alter table repo_projects drop constraint repo_projects_repo_project_key restrict;

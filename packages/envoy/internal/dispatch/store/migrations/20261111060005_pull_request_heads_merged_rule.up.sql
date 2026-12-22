@@ -1,16 +1,19 @@
 -- 20261111060005_pull_request_heads_merged_rule.up.sql
 -- replaces: 20261111060005_pull_request_heads_merged_rule.up.sql sha256:19f0e0b996f4133757653e7bb64f4d1574da9401c43971293fa8c5000a8e5a0d
 --
--- The indexes behind the reconcile's merged arm, which R8 of INFRA-1522 widened. The arm now
--- takes a merged row an older attribution rule judged, whether or not that rule credited it, and
--- not the rows credited to nobody alone (ListStalePullRequestHeads,
--- delivery.AttributionRuleVersion is 2). Rule 2 ranks the head branch and the two links above the
--- title and the body, so a child's pull request that rule 1 credited to the parent its title
--- named belongs to the child, and only a read that judges the row again moves it.
+-- The indexes behind the reconcile's merged arm, which R8 of INFRA-1522 widened. From this release
+-- the arm takes a merged row an older attribution rule judged, whether or not that rule credited
+-- it, and not the rows credited to nobody alone (ListStalePullRequestHeads). This migration
+-- shipped with delivery.AttributionRuleVersion at 2, and later builds raised it. Rule 2 ranks the
+-- head branch and the two links above the title and the body, so a child's pull request that rule
+-- 1 credited to the parent its title named belongs to the child, and only a read that judges the
+-- row again moves it.
 --
--- The arm is two terms, so it is two indexes, and the statement is written as their disjunction
--- (`(issue_key is null and checked_at is null) or attribution_rule < $3`) so the planner can take
--- a bitmap of each and or them:
+-- The arm is two terms, so it is two indexes. When this migration shipped, the statement was
+-- written as their disjunction so the planner could take a bitmap of each and or them:
+-- `(issue_key is null and checked_at is null) or attribution_rule < $3`.
+-- ListStalePullRequestHeads now reads the unread term and the rule term in two selects, each a
+-- bitmap of the partial indexes its own terms name:
 --
 --   pull_request_heads_merged_unread  the merged rows credited to nobody that no read has
 --                                     reached, which one read settles. Partial on all three
@@ -18,7 +21,9 @@
 --                                     20261105070440 widened: that release's arm took such a row
 --                                     whatever its checked_at said, and this one holds it to the
 --                                     unread rows again, since a row this rule has already judged
---                                     is the other term's business or nobody's.
+--                                     is the other term's business or nobody's. 20261128191029
+--                                     rebuilt it on `state = 'merged' and checked_at is null`, so
+--                                     it now holds every unread merged row, whatever its issue.
 --   pull_request_heads_merged_rule    every merged row, keyed by the rule that judged it, which
 --                                     serves `attribution_rule < $3`: the rows a raised rule
 --                                     re-judges, of which there are none between two deploys that
@@ -45,6 +50,7 @@
 -- refuses and rewrites no row.
 -- replaces: 20261111060005_pull_request_heads_merged_rule.up.sql sha256:27bccd1f94e4a292755582165e50add74714b5bb9adc249b87af767337eafdfb
 -- replaces: 20261111060005_pull_request_heads_merged_rule.up.sql sha256:9ce75f69bad91b5357145192244f2b90f5502e6d9e11b4e79f42eae90425d7a0
+-- replaces: 20261111060005_pull_request_heads_merged_rule.up.sql sha256:5bbf3dda83b1a7df0180afb66ebc1d5b38de0ffd62d8ee16799017098f544f6e
 drop index pull_request_heads_merged_unread;
 create index pull_request_heads_merged_unread on pull_request_heads (repo, number)
   where state = 'merged' and issue_key is null and checked_at is null;

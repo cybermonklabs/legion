@@ -48,9 +48,9 @@
 -- this one, which found that row through the owner each meaning arm joins. So a project-scoped
 -- meaning search takes that older, joined predicate unless it reads the done below as true, and
 -- the statement that tests the column when it does (api/search.go, meaningStatementFor,
--- meaningStatementForSeveral and meaningStatementAtACut). One of the present that narrows by
--- status, author or a date window takes the joined predicate without reading done. done is the
--- one column of this row a search reads.
+-- meaningStatementForSeveral and meaningStatementAtACut). A project-scoped meaning search of the
+-- present that narrows by any of the filters searchParameters.filtered tests takes the joined
+-- predicate without reading done. done is the one column of this row a search reads.
 --
 -- Two things that switch has to survive, both found when this change was measured (INFRA-988):
 --
@@ -72,6 +72,7 @@
 -- lock that grows with any table.
 -- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:c8e12a0103520cd6f4d2e5b77b6219e3faaf89471e5edf60ae55fe6636b813a1
 -- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:a268845c29b04c35fecfa024f14fe8cf2921931c0101c4805aaf6315a19151ad
+-- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:878b67e8301c0213a4e0e7524f7546d442b4a3556e7f7d31a37897b3ed1e239b
 create table embeddings_project_key_backfill (
   singleton boolean primary key default true check (singleton),
   kind text not null default '',

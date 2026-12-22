@@ -38,11 +38,14 @@
 -- UTC moment it was written, as `migrationid` requires of every migration past the numbered
 -- series, which closed at 0161.
 --
--- Dispatch compares repository names without case. Until a later release removed the rename pass,
--- the canonical name was the new name of a repository's pair, else the name itself, over the pairs
--- the server read once at boot. Pull request attribution, results reads, writers of
--- `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile
--- read those pairs.
+-- Dispatch compares repository names without case. From the release that added the column until
+-- a later release removed the rename pass, the canonical name was the new name of a repository's
+-- pair, else the name itself. In the release that added the column, each reader read the pairs
+-- from repo_projects itself: pull request attribution, results reads, the three writers of
+-- `pull_request_heads`, the settings route's refusal of a rename chain and the CI reconcile. From
+-- the release of `20261119000230_projects_default_repo`, attribution, results reads, those
+-- writers, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile read the
+-- pairs the server read once at boot.
 --
 -- The listener publishes each GitHub envelope for a configured repository a second time under its
 -- former name (`ENVOY_GITHUB_REPOSITORY_RENAMES`, `cmd/listener/main.go`, `internal/ghrename`).
@@ -54,6 +57,7 @@
 -- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:ce73196de02cd3b41c0f57ab1a89c9d03b80145ce7d39b617df9c040faa7fc24
 -- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:575309776e727e9b35e8991025c3de96cf2914f4a67d7ea0d1820f0a9383450d
 -- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:9bc0d7b08e6532862f013e0b38c7950b84cd4940846c881fca776d92c7812ab3
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:cd20a6de65d35b156e94b1996f1364a29067bf3cd86f51f9aa8de3dd7cc145ab
 alter table repo_projects
   add column renamed_to text
   check (renamed_to is null or renamed_to <> repo);

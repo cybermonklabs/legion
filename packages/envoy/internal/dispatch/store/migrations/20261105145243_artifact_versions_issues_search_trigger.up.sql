@@ -27,8 +27,10 @@
 -- nothing.
 --
 -- Writing search fires 20261101182522's issues_search_term_queue, which is what should happen: the
--- issue's vector changed, and the related-terms refresh must count it again. It fires no other
--- trigger of issues, since 0057's and 0073's each read an update of the key or the title.
+-- issue's vector changed, and the related-terms refresh must count it again. Since 20261201082432
+-- it also fires issues_search_items_queue, which reads an update of search too and queues the
+-- issue for a write of its search_items row. No other trigger of issues reads an update of search:
+-- 0057's reads an update of the key or the title, and 0073's an update of the title.
 --
 -- Together with `20261105145242_issues_search_spec`, this migration puts the primary document in
 -- the issue's keyword vector (`internal/dispatch/api/search.go`), as `0140` did for the embedding.
@@ -39,6 +41,7 @@
 -- The trigger runs only on versions written after it.
 -- replaces: 20261105145243_artifact_versions_issues_search_trigger.up.sql sha256:5e968714153006d090fc3c3f6dfc8aa596bd0a9a21e2d106279d74e74bbb9b16
 -- replaces: 20261105145243_artifact_versions_issues_search_trigger.up.sql sha256:2baf01f4827ff4cbd38726ec79c546799836958e26fd2763d19a826d0c54b69b
+-- replaces: 20261105145243_artifact_versions_issues_search_trigger.up.sql sha256:205041653a31de68a515bfbd721030de3ecdbd10f7ac04e62f44e21f85c6701d
 create function artifact_versions_issues_search() returns trigger language plpgsql as $$
 declare
   v_key text;

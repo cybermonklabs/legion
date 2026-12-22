@@ -2,20 +2,24 @@
 -- replaces: 20261109215947_graph_edges_tuples.up.sql sha256:cd4e8feb49b4ceff428b2ebf44dbf82ed234c9cd7d5284fd9114622f11c97443
 -- replaces: 20261109215947_graph_edges_tuples.up.sql sha256:478c7fb6f739b7b07a43587a048fb284c5792ec80baafbaf6ce07b8b893f8ddc
 -- replaces: 20261109215947_graph_edges_tuples.up.sql sha256:cdf626dbfffe3c6f06ea9f2daa85e44ffb7778c79433485f7cb688d3dfd53ef9
+-- replaces: 20261109215947_graph_edges_tuples.up.sql sha256:bcab6144a74e3204d2ab99dc00650a13895ee64d49a0bfc09faab0b9e372dc6b
 --
 -- The view reads the store. `graph_edges` gains one arm over the current tuples, and each row of
 -- the four arms whose relations the node and tuple store now writes decides which arm answers it.
 --
--- One arm answers every kind the store writes that is an edge today: for each
+-- One arm answers the store's tuples of the kinds the stated list below names: for each
 -- (from_kind, from_id, kind, to_kind, to_id) the newest tuple, which is an edge only while that
 -- newest one asserts. `to_kind <> 'value'` keeps an attribute's value out, since a value is no
 -- node and is the far end of no edge, and it is also the predicate the store's two read indexes
 -- that carry the far end are partial on. The `distinct on` names those five columns far end
 -- first - the far end, the kind, then the near end - and the `order by` repeats that order and
--- ends at `seq desc`. The set of columns is what the newest tuple of a relation is picked by. A
--- read keyed on the far end - the edges into one node - walks `graph_tuples_as_of_in`, which
--- leads with the far end and the kind, and sorts that node's inbound tuples; a read keyed on the
--- near end walks `graph_tuples_as_of_out` and sorts what that leaves.
+-- ends at `seq desc`. The set of columns is what the newest tuple of a relation is picked by. At
+-- this release a read keyed on the far end - the edges into one node - walked
+-- `graph_tuples_as_of_in`, which leads with the far end and the kind, and sorted that node's
+-- inbound tuples; a read keyed on the near end walked `graph_tuples_as_of_out` and sorted what
+-- that left. Since 20261220000107_graph_tuples_current_in, a read into one node walks
+-- `graph_tuples_current_in` where the planner proves that index's predicate: it is keyed in the
+-- `distinct on`'s order, so that read sorts nothing.
 --
 -- It renders a stated list and nothing else: a block's `in_document`, rendered as the `part_of`
 -- to its document the view has always answered; a block's `mentions` and its pointer kinds, the
@@ -27,9 +31,11 @@
 -- `delivered_to`, `held_by`, the alias tuples, `attribute_of`, and a session's or a page's
 -- `part_of` - was no arm of this view yet, and adding one would add edges and backlink counts
 -- to every reader of a comment; the child that owns each of those kinds decides when it joins
--- the view. A `part_of` whose `from_kind` is `block` is left out for the same reason: the view
--- has no block-to-block row today, and a top-level block, whose parent is the document itself,
--- would otherwise be rendered twice, once from that tuple and once from `in_document`.
+-- the view. A `part_of` whose `from_kind` is `block` is left out for the same reason: at this
+-- release the view had no `part_of` row from a block to a block (its rows from one block to
+-- another were the links `block_refs` holds), and a top-level block, whose parent is the
+-- document itself, would otherwise be rendered twice, once from that tuple and once from
+-- `in_document`.
 --
 -- Each row decides which arm answers it. Each of the four old arms answers only the rows of its
 -- own table whose `node_kind` is null, which is a row no store writer marked. The tuple arm
@@ -42,9 +48,9 @@
 -- and the backfill), and a row this release writes with no node has no tuple behind it. So a row
 -- this release wrote goes to the tuple arm; a row the release before it wrote, during a roll or
 -- after a rollback, goes to its old arm; and a row either release deleted goes to neither. The
--- four `comments` arms that thread a reply are untouched: a later child writes those relations,
--- and `comments.node_kind` is no marker of theirs, since this release names a comment's node
--- before its reply relations are tuples.
+-- five `comments` arms that thread a reply or an answer (`replies_to` and `answers`) are
+-- untouched: a later child writes those relations, and `comments.node_kind` is no marker of
+-- theirs, since this release names a comment's node before those relations are tuples.
 --
 -- Per row and not per kind, because a row that names no node outlives the backfill of its kind
 -- in three ways, and a test over one row per kind would hide every one of them while it read
@@ -59,8 +65,8 @@
 -- and write it again with no node; the row then names none, so its old arm answers it once and
 -- the tuple arm not at all. While two releases write the projections and only one writes the
 -- store, the projection row is the one record both keep, so it alone can say an edge still
--- stands. This is the one read of the tuples that consults a projection row, and the join lasts
--- as long as an old arm over its kind does.
+-- stands. The arm consults that row, as refs.BacklinkCounts does through refs'
+-- projectionCarries, and the join lasts as long as an old arm over its kind does.
 --
 -- The tests cost little. Each old arm's is a null test on a column of the row the arm has already
 -- read, so no table, index or subquery is added to any of the four. The tuple arm's join is one
@@ -137,12 +143,14 @@
 -- declares, and the attribute's own node holds what it points at. The tuple is followed rather
 -- than the attribute id read, since the id's spelling is no reader's business.
 --
--- It reads the schema as `pmdoc/schemanodes.Read` installs it: an `attribute_of` counts only
+-- It reads the schema much as `pmdoc/schemanodes.Read` installs it: an `attribute_of` counts only
 -- while the newest tuple of its (from, kind, to) asserts, and only from an attribute node whose
--- state is `live`. Read otherwise, an attribute a schema change retracted from a type, or ended,
--- would still limit the type's links, which the installed schema no longer does. A valid schema
--- declares one attribute of a name on a type (pmdoc's validateBlockSchema refuses a second), so
--- the order only makes the answer one where the store breaks that.
+-- state is `live`, where Read keeps an attribute node at any state but `gone`;
+-- 20261116081010_block_pointer_targets_present replaces this function with Read's test. Without
+-- these tests, an attribute a schema change retracted from a type, or ended, would still limit
+-- the type's links, which the installed schema no longer does. A valid schema declares one
+-- attribute of a name on a type (pmdoc's validateBlockSchema refuses a second), so the order only
+-- makes the answer one where the store breaks that.
 create function block_pointer_targets(from_node text, attribute_name text) returns text[] language sql stable as $$
   select case when attribute.attributes ? 'targets'
               then array(select jsonb_array_elements_text(attribute.attributes->'targets')) end

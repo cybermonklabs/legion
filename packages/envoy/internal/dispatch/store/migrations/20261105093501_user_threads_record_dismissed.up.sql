@@ -14,16 +14,17 @@
 -- Both assignments are unconditional, and the increment has to be: every row this statement
 -- reaches is one somebody else is writing in (login is distinct from v_writer), so every one of
 -- them has gained a write the person may not have drawn, whatever that write's time or id. Two
--- writes have neither a new time nor a new id - an answer changed through 0096, which passes the
--- ask's own id as p_write, so last_reply_id is already that id, and a write stamped older than
--- the row's replied_at, which moves neither column since both take the newer of the two - and a
--- version read off either column would stand still across them and let a dismissal that never
--- drew the write bury it.
+-- writes can leave a column where it stood. An answer changed through 0096 carries a new time,
+-- but passes the ask's own id as p_write, which last_reply_id already holds when the earlier
+-- answer was the thread's newest write. A write stamped older than the row's replied_at moves
+-- neither column, since both take the newer of the two. A version read off last_reply_id would
+-- stand still across both, one read off replied_at across the second, and either would let a
+-- dismissal that never drew the write bury it.
 --
--- A write is stamped at its transaction's start, before anybody else can see it: p_at is the
--- write's own time - now(), which is transaction_timestamp(), for a message, the moment the
--- insert ran for a comment (0065) and the answer's own time for an answer - and every one of
--- those is fixed before the writing transaction commits. This is the one statement of that
+-- A write is stamped before its transaction commits, so before anybody else can see it. p_at is
+-- the write's own time: now(), which is transaction_timestamp(), for a message; the clock at its
+-- insert, under its owner lock, for a comment (0065), which can be later than its transaction's
+-- start; and the answer's own time for an answer. This is the one statement of that
 -- fact, which the Inbox's dismissal is built on: a dismiss that began later - and that
 -- therefore cannot have seen this write - may carry a mark newer than it, so no comparison of
 -- the two times can tell a person who had seen this write from one who could not have. The
@@ -33,14 +34,15 @@
 --
 -- Nor is there anything for the clear to protect: a trigger runs once, inside the writing
 -- transaction, so every mark this statement can reach was written before this write committed,
--- by a dismiss that had not seen it. A dismiss that had seen it is turned away by the version
--- instead - its update writes only rows whose version is still the one the list answered - and
--- the increment below moves that version under the row lock that dismissal holds.
+-- by a dismiss that had not seen it. A dismiss that runs after this write but whose page did not
+-- draw it is turned away by the version instead - its update writes only rows whose version is
+-- still the one the list answered. The increment below and that update take the same row lock,
+-- so whichever takes it second waits for the other to commit and then sees its write.
 --
--- Its own migration, as each trigger of 0095-0097 is: `create or replace function` takes ACCESS
--- EXCLUSIVE on the function's own catalogue row and no lock at all on user_threads, comments, asks
--- or messages, so the window is one catalogue write and the triggers that call it pick up the new
--- body on their next statement. No row is read or rewritten.
+-- Its own migration, as each trigger of 0095-0097 is: `create or replace function` rewrites the
+-- function's own pg_proc row. It takes no lock on user_threads, comments, asks or messages and
+-- reads or rewrites none of their rows, so the window is one catalogue write and the triggers that
+-- call it pick up the new body on their next statement.
 --
 -- Measured on this pod's test database: user_threads held 24 rows after the api suite's Inbox
 -- seeds, the largest any one test's database held while
@@ -54,6 +56,7 @@
 --
 -- Each up-file names the lock it takes and the measured row count.
 -- replaces: 20261105093501_user_threads_record_dismissed.up.sql sha256:937db1f169749956b0fceffdd344e3da34e3be11d634b7a1e1352e9e84f18cd4
+-- replaces: 20261105093501_user_threads_record_dismissed.up.sql sha256:3874e0b78e822c096e027814eb7f8ca71a0db1a857883db10d83643ca9257678
 create or replace function user_threads_record(
   p_thread uuid, p_kind text, p_author_kind text, p_author_id text, p_at timestamptz,
   p_write uuid, p_reply boolean, p_issue text, p_artifact uuid

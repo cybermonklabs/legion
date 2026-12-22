@@ -1,11 +1,14 @@
 -- 20261109051232_graph_supertags.up.sql
 -- replaces: 20261109051232_graph_supertags.up.sql sha256:343caf256b3771cbcbb09056f16a9011692fd7d08a5c24ba903d150d487ca151
+-- replaces: 20261109051232_graph_supertags.up.sql sha256:46a171b9076552dd67bd1b778e3611e76d6fe8d52756f622749fe1aedf96c6c6
 --
 -- A type becomes data. Every supertag of the closed list is a node of the store, and every
 -- attribute a supertag holds is a node of its own, tied to its supertag by an `attribute_of`
 -- tuple. The server reads these nodes at start and installs the block schema it builds from
--- them (internal/dispatch/pmdoc/schemanodes), so `pmdoc/schema/blocks.json` is the seed of these
--- rows and nothing more: the file is no longer the only place a type exists. No route and no
+-- them (internal/dispatch/pmdoc/schemanodes), so the typed blocks of `pmdoc/schema/blocks.json`
+-- are the seed of these rows, and the file is no longer the only place a type exists. The file
+-- stays the build's embedded manifest: the process installs it before it reads the store, and
+-- pmdoc.Install takes the Proof schema's nodes and marks from it. No route and no
 -- command writes one of these nodes; a type changes by a migration, in the release of the binary
 -- that handles its version.
 --
@@ -28,11 +31,20 @@
 --
 -- Each later change to a type is a migration of its own. The store applies pending migrations
 -- in version order, and each type migration names the earlier type migration it requires.
+--
+-- The body's comment above the seed's insert into graph_nodes (`with seed as`) is out of date in
+-- two places. It cites "pmdoc/schemanodes/schemanodestest.StoreName": the function is
+-- pmdoc/schemanodes.StoreName, and no package schemanodestest exists. It names "the two base
+-- attributes every node carries, `visibility` and `state` (graphstore.IsBaseAttribute)":
+-- graphstore.IsBaseAttribute names every base attribute (graphstore's baseAttributes), not only
+-- those two, and StoreName keeps a store name off each of them. `block_attributes` renames only
+-- `visibility` and `state`, and no attribute this seed declares has another base attribute's
+-- name, so the store names it writes are the ones StoreName answers for these types.
 
 -- The channel a change to these nodes announces itself on at commit, which each server's
 -- reinstall waits on (pmdoc/schemanodes.Channel). A notification carries no payload: the reader
 -- reads the whole schema back, and Postgres delivers one notification per channel and payload
--- however many rows a transaction changed, so a seed of 48 rows wakes each process once.
+-- however many rows a transaction changed, so the seed's 46 node rows wake each process once.
 create or replace function block_schema_changed() returns trigger language plpgsql as $$
 begin
   perform pg_notify('dispatch_block_schema', '');

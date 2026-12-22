@@ -32,11 +32,11 @@
 -- have written, which already fit, so the loop ends.
 --
 -- The re-index writes search directly rather than `update issues set title = title`, 0062's form.
--- The trigger that fills search reads an update of key or title (0057), and so does 0073's
--- embedding enqueue, so a no-op write of the title would queue every issue in the database for
--- re-embedding, which this change has no reason to pay for. A direct write of search is seen by
--- 20261101182522's issues_search_term_queue, the one trigger that must see it: those vectors did
--- change, and the related-terms refresh has to count them again.
+-- The trigger that fills search reads an update of key or title (0057), and 0073's embedding
+-- enqueue reads an update of the title, so a no-op write of the title would queue every issue in
+-- the database for re-embedding, which this change has no reason to pay for. A direct write of
+-- search is seen by 20261101182522's issues_search_term_queue, the one trigger that must see it:
+-- those vectors did change, and the related-terms refresh has to count them again.
 --
 -- Only the issues whose primary document holds text are written. For every other issue the new
 -- expression returns the vector the row already holds, so the where clause is what keeps the
@@ -58,6 +58,7 @@
 -- every key and title lexeme at weight `A`, and the update leaves issues without document text
 -- alone.
 -- replaces: 20261105145242_issues_search_spec.up.sql sha256:b7cf0e2650f93ce0769f39a686e5ce624763a2247fdca913b545f5625520f5d7
+-- replaces: 20261105145242_issues_search_spec.up.sql sha256:b8e1d297d46fac783982c7b0dd786b2b97e6cdea4e09696a6d63a6e16b6d1a1d
 create function issue_search_vector(p_key text, p_title text, p_spec text) returns tsvector
 language plpgsql immutable as $$
 declare
