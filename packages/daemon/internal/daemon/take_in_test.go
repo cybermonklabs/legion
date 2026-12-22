@@ -109,7 +109,7 @@ func TestArchitectTakesUnplannedChildAndRunsOnlyItsSelectedPlan(t *testing.T) {
 	t.Parallel()
 	r := newTakeInRig(t, 1, nil)
 	root := r.key
-	if status, body := r.registerPlan(r.document("plan.md", strings.Replace(planOf("implementer"), "#a ", "#parent ", 1)), 1); status != http.StatusOK {
+	if status, body := r.registerPlan(r.document("plan.md", strings.Replace(planOf("implementer", "tester"), "#a ", "#parent ", 1)), 1); status != http.StatusOK {
 		t.Fatalf("register parent's plan = %d %s", status, body)
 	}
 	r.openGate(phase.Implementing)
@@ -156,7 +156,7 @@ func TestArchitectTakesUnplannedChildAndRunsOnlyItsSelectedPlan(t *testing.T) {
 	if launches := r.issueLaunches(child); len(launches) != 0 {
 		t.Fatalf("the superseded generation launched work before the new plan: %v", launches)
 	}
-	artifact := r.documentOf(child, "plan.md", planOf("implementer"))
+	artifact := r.documentOf(child, "plan.md", planOf("implementer", "tester"))
 	if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
 		t.Fatalf("register_plan = %d %s, want 200", status, body)
 	}
