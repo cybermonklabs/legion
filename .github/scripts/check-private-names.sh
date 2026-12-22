@@ -33,11 +33,9 @@
 #      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
 #      a namespace share, so a host written that way passes with it. So does Lean's own option
 #      `internal.cmdlineSnapshots` under its `Lean` namespace, and no near name.
-#      A run with PRIVATE_NAME_BARE_HOSTS=yes, which check-pr-text.sh asks for over a pull
-#      request's own text, also refuses a host that ends in `.internal`, as Dispatch's results
-#      line refuses it, since that text is pasted where no reader stands between. Each label of
-#      such a host starts with a letter or a digit, and `.internal` ends it when what follows is
-#      any character but a letter, a digit, a `.` or a `_` (a port's `:`, a path's `/`, a blank,
+#      A run with PRIVATE_NAME_BARE_HOSTS=yes also refuses a host that ends in `.internal`.
+#      Each label of such a host starts with a letter or a digit. `.internal` ends it if the
+#      next character is not a letter, a digit, a `.` or a `_` (a port's `:`, a path's `/`, a blank,
 #      a quote, a bracket, a hyphen), a full stop with no letter or digit after it, one `_` with
 #      no letter or digit after it or two or more `_` whatever follows, or the end of the line. So
 #      `nats.internal_url` passes and `db.internal__url` is refused. The namespace above passes
