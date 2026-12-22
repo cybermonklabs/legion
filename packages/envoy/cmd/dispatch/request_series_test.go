@@ -46,8 +46,9 @@ func baseOf(s *http.Server) context.Context {
 // request for each request. The answer carries the Content-Type of an API answer, a reply, or of
 // an event stream, timed at its first byte: the observer reads it to decide which. The control
 // measures that wrapper on the server with no observer and sees the comparison count what it adds.
+//
+//nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process.
 func TestObservingARequestAddsNoAllocation(t *testing.T) {
-	// Not parallel: testing.AllocsPerRun counts every allocation of the process.
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{"ok":true}`)

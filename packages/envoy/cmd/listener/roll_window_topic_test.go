@@ -305,8 +305,9 @@ func pullOnce(t *testing.T, js natsgo.JetStreamContext, sessionID string) []stri
 // consumer past the message (nats-server v2.15.1 consumer.go:5066-5073), and the next
 // registration's wider filter kept that position (consumer.go:2695-2754): the message was never
 // delivered.
+//
+//nolint:paralleltest // its pull waits 300 ms (rollPull) for a message handed it at once.
 func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAnEmptyPull(t *testing.T) {
-	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
 	const sessionID = "ses_roll_empty_pull"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
@@ -331,8 +332,9 @@ func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAnEmptyPull(t *testing.
 // Before the filter kept such a topic, the pull delivered the agent subject's message alone, which
 // moved the consumer past the message on the topic, and the next registration's wider filter kept
 // that position: the message on the topic was never delivered.
+//
+//nolint:paralleltest // its pull waits 300 ms (rollPull) for a message handed it at once.
 func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAMessageDeliveredBeforeTheNextRegistration(t *testing.T) {
-	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
 	const sessionID = "ses_roll_delivered_between"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
@@ -450,8 +452,9 @@ func TestAStoppedRowKeepsAnUncapturedTopicAndWakesOnceASubjectCapturesIt(t *test
 // would leave the new form out at the registration, and the consumer, which moves past a message
 // its filter does not match, would skip what the stream stores on that form after the newer
 // build's start until a later write of the filter took the form in.
+//
+//nolint:paralleltest // its pull waits 300 ms (rollPull) for a message handed it at once.
 func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInTheFilter(t *testing.T) {
-	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
 	const (
 		sessionID   = "ses_roll_second_form"
 		olderIssues = "notifications.dispatch.issue.INFRA-12.>"
