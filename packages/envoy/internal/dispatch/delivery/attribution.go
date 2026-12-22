@@ -110,8 +110,7 @@ import (
 // 16 is the rule of 14 with one answer for a key that names no issue and a key of an issue of
 // another repository: a branch's or a mention's key of such an issue is no candidate, so the walk
 // goes on past it, and a trailer's key that names no issue is one, so the walk stops there and
-// credits nobody. Under 14 each source told the two keys apart, and so did the merge window's
-// check. It is 16, not 15, because cybermonklabs/legion#4230 numbers its own rules odd.
+// credits nobody. It is 16, not 15, because cybermonklabs/legion#4230 numbers its own rules odd.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
@@ -908,11 +907,11 @@ type ResolvedCandidate struct {
 // one whose inputs are not stored, or that no row holds, is not in the answer.
 // AttributePullRequests picks an issue using the project's current default repository.
 // ResolvedCandidates returns the information a caller needs to make the pick against a different
-// set of project defaults, without rewriting stored attribution. A citation and a key are held
-// before the first source is chosen, by the current defaults (attributionCitedHeld,
-// attributionKeysHeld), so that pick is the caller's for the links alone. One statement, whatever
-// the number of pull requests: one walk resolves every candidate's issue together, as the batch's
-// does.
+// set of project defaults, without rewriting stored attribution. A citation and a branch's or a
+// mention's key are held before the first source is chosen, by the current defaults
+// (attributionCitedHeld, attributionKeysHeld), so that pick is the caller's for the links and the
+// trailers' keys alone. One statement, whatever the number of pull requests: one walk resolves
+// every candidate's issue together, as the batch's does.
 func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
 	resolved := map[PullRequestKey][]ResolvedCandidate{}
 	if len(pulls) == 0 {

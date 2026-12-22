@@ -93,6 +93,7 @@ type GitHub struct {
 	mu            sync.Mutex
 	pulls         map[int]Pull
 	base          string
+	private       bool
 	checks        string
 	nextRun       int64
 	runs          map[int64]string // run id -> head
@@ -653,6 +654,17 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
 		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, stored, rank)
+}
+
+// SetPrivate makes Repo private, or public, as the fake answers the read of its queue and as the
+// recorded read holds it, so a pass before the reconcile's next read judges it so too. A harness
+// starts with Repo public.
+func (h *Harness) SetPrivate(private bool) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	h.GitHub.private = private
+	h.GitHub.mu.Unlock()
+	h.Exec(`update merge_window_repositories set private = $2 where repo = $1`, Repo, private)
 }
 
 // BlockedBy records issue as blocked by each of targets: each target is a start prerequisite of
@@ -1467,7 +1479,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 					"position": len(entries) + 1, "state": "AWAITING_CHECKS"})
 			}
 		}
-		data["repository"] = map[string]any{"nameWithOwner": Repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
+		data["repository"] = map[string]any{"nameWithOwner": Repo, "isPrivate": g.private, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
 			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": entries}}}
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 		pulls := g.sorted()

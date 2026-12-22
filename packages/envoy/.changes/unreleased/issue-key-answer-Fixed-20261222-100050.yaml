@@ -1,10 +1,12 @@
 kind: Fixed
 body: |-
-  A key that names no issue and a key of an issue of another repository now get
-  the same attribution and the same merge-window check text. A branch name or a
-  mention passes over both to the next issue of the pull request's own
-  repository. A `Dispatch:` trailer stops at both and gives the pull request no
-  issue; before, it went on past a key that names no issue. Where the merge bot
-  reads claims, both leave the pull request out with
-  `dispatch_claim_unknown_issue`. Only an issue's external link to the pull
-  request's URL gives it an issue of another repository.
+  Check text on public repositories no longer reveals whether an issue key
+  exists. A branch name or a mention names an issue only of the pull request's
+  own repository, and a `Dispatch:` trailer stops at any key it names, which
+  gives the pull request no issue where no issue of its repository has that
+  key. Where the merge bot reads claims, such a claim leaves the pull request
+  out with `dispatch_claim_unknown_issue` and puts it in no other issue's gate.
+  On a public repository the merge-window check writes `no public Dispatch
+  issue` for a pull request with no Dispatch issue and for one whose issue is
+  of a private project. Only an issue's external link to the pull request's URL
+  gives it an issue of another repository.

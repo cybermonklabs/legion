@@ -128,13 +128,16 @@ type windowApprovalCheckRead struct {
 // tools), what else the reconcile's last complete read found of those rules (Rules, unread where a
 // read of an earlier release recorded the row), what their pull_request rules require of reviews,
 // whether a complete read of this release wrote those (ReviewsRead: false on a row an older
-// release wrote, whose review rules the columns' defaults hold), and when that read began.
+// release wrote, whose review rules the columns' defaults hold), whether that read found the
+// repository private (Private: false where it found it public or no read recorded it), and when
+// that read began.
 type WindowRepository struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	Rules                        mergewindow.BranchRules
 	Reviews                      mergewindow.ReviewRules
 	ReviewsRead                  bool
+	Private                      bool
 	ReadAt                       time.Time
 }
 
@@ -730,12 +733,12 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	err := q.QueryRow(ctx, `
 		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read
+			required_reviewers, reviews_read, coalesce(private, false)
 		from merge_window_repositories where repo = $1`, repo).
 		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
 			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
-			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead)
+			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private)
 	// The reconcile writes both columns in one statement, so a null merge_queue is a row no read
 	// of this release recorded.
 	repository.Rules.Read, repository.Rules.MergeQueue = mergeQueue != nil, mergeQueue != nil && *mergeQueue

@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -140,7 +141,7 @@ func (r *keyAnswerRig) pass(t *testing.T) keyAnswer {
 	answer.rank = pr.Rank
 	if r.claims {
 		answer.ready = mergebot.Ready(pr, mergewindow.Admission{Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-			snapshot.RequiredChecks, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+			snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
 	}
 	run, ok := r.h.GitHub.LatestCheckRun(r.head)
 	if !ok {
@@ -203,10 +204,7 @@ var keyAnswerModes = []struct {
 // #1's own repository a lower source names. A `Dispatch:` trailer of the body or of a commit stops
 // the walk at OTHER-7 either way, so #1 has no issue though its title names ACME-1. A claim of
 // OTHER-7 is a complete read that found no claim #1 can take, and the merge bot leaves #1 out for
-// it either way. Before the change each place told the two keys apart: the attribution stopped at
-// an issue of another repository's branch key, mention or trailer and went on past a key that
-// names no issue, and the claims read took an issue of another repository and named it as an
-// issue of a private project.
+// it either way.
 func TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -230,7 +228,7 @@ func TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue(t *testin
 			hidden.open(t, tc.pull)
 			missingAnswer, hiddenAnswer := missing.pass(t), hidden.pass(t)
 			requireSameAnswer(t, missingAnswer, hiddenAnswer)
-			rank, summary := hiddenAnswer.rank, "#1 (no Dispatch issue;"
+			rank, summary := hiddenAnswer.rank, "#1 (no public Dispatch issue;"
 			if tc.issue != "" {
 				summary = "#1 (" + tc.issue + " at board rank A;"
 			}
@@ -250,11 +248,47 @@ func TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue(t *testin
 	}
 }
 
+// TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate: in claims mode the gate
+// of an issue places the open heads its claims propose (delivery.MergeBotClaimedHeads), and keeps
+// a head whose claim is unread, since that read may yet find the claim. #2 is OTHER-7's by its
+// exact link. #1's body claims OTHER-7, an issue of another repository, and its claim is unread.
+// A claim proposes a head only where its issue resolves to the head's repository, as the claims
+// read takes it, so OTHER-7's gate holds #2 alone. The control moves OTHER-7's project to #1's
+// repository: the claim then proposes #1, so the gate holds both.
+func TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate(t *testing.T) {
+	t.Parallel()
+	r := newKeyAnswerRig(t, true)
+	r.other()
+	r.open(t, keyAnswerPull{branch: "widgets", title: "feat: widgets", claim: keyAnswerOther})
+	r.h.Exec(`update pull_request_heads set checked_at = null where repo = $1 and number = 1`, mergewindowtest.Repo)
+	head2 := r.h.Commit(r.base, "#2 edits t.txt", map[string]string{"t.txt": "#2\n"})
+	r.h.OpenLinked(2, keyAnswerOther, head2, "b2", "main")
+	gate := func() []int {
+		t.Helper()
+		heads, err := delivery.MergeBotClaimedHeads(t.Context(), r.h.Store.Pool, mergewindowtest.Repo, keyAnswerOther, 2, nil)
+		if err != nil {
+			t.Fatalf("read %s's gate: %v", keyAnswerOther, err)
+		}
+		numbers := make([]int, len(heads))
+		for i, head := range heads {
+			numbers[i] = head.Number
+		}
+		return numbers
+	}
+	if got := gate(); !slices.Equal(got, []int{2}) {
+		t.Errorf("%s's gate holds %v; want #2 alone, since #1's unread claim names an issue of another repository", keyAnswerOther, got)
+	}
+	r.h.Exec(`update projects set default_repo = $1 where key = 'OTHER'`, mergewindowtest.Repo)
+	if got := gate(); !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("once %s resolves to #1's repository, its gate holds %v; want #1 and #2", keyAnswerOther, got)
+	}
+}
+
 // TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository: OTHER-7 is an issue of
-// another repository. Where it links #1's URL, #1 is ranked by it, in both ways, and its check
-// names it as an issue of a private project; where #1's branch, title and claim only name it, #1
-// has no issue; and where they name ACME-1, an issue of #1's own repository, #1 is ranked by
-// ACME-1.
+// another repository. Where it links #1's URL, #1 is ranked by it, in both ways, though its check
+// on this public repository names no public issue, OTHER-7 being of a private project; where #1's
+// branch, title and claim only name it, #1 has no issue; and where they name ACME-1, an issue of
+// #1's own repository, #1 is ranked by ACME-1.
 func TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository(t *testing.T) {
 	t.Parallel()
 	for _, mode := range keyAnswerModes {
@@ -267,9 +301,9 @@ func TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository(t *te
 				summary string
 			}{
 				{"an exact link", keyAnswerPull{branch: "widgets", title: "feat: widgets", linkedBy: keyAnswerOther},
-					keyAnswerOther, "#1 (an issue of a private project;"},
+					keyAnswerOther, "#1 (no public Dispatch issue;"},
 				{"a bare key", keyAnswerPull{branch: keyAnswerOther + "-widgets", title: "feat: " + keyAnswerOther + " widgets", claim: keyAnswerOther},
-					"", "#1 (no Dispatch issue;"},
+					"", "#1 (no public Dispatch issue;"},
 				{"a bare key of the pull request's own repository", keyAnswerPull{branch: keyAnswerOwn + "-widgets", title: "feat: widgets", claim: keyAnswerOwn},
 					keyAnswerOwn, "#1 (" + keyAnswerOwn + " at board rank A;"},
 			} {
@@ -335,6 +369,58 @@ func TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass(t *testing.T) {
 				r.attribute(t)
 			}
 			requireSameAnswer(t, want, r.pass(t))
+		})
+	}
+}
+
+// TestOnAPublicRepositoryAPrivateProjectsIssueReadsAsNoPublicIssue: #1's branch names PRIV-7. In
+// one database PRIV-7 is no issue; in the other it is an issue of the private project PRIV, whose
+// default repository is #1's own, so the attribution credits #1 to it. On a public repository the
+// check is the same, byte for byte, in both and says no public Dispatch issue, while the head rows
+// differ. The control runs the same two on a private repository: there the check says which it
+// is, an issue of a private project or no Dispatch issue.
+func TestOnAPublicRepositoryAPrivateProjectsIssueReadsAsNoPublicIssue(t *testing.T) {
+	t.Parallel()
+	const key = "PRIV-7"
+	pull := keyAnswerPull{branch: key + "-widgets", title: "feat: widgets"}
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("private=%t", private), func(t *testing.T) {
+			t.Parallel()
+			missing := newKeyAnswerRig(t, false)
+			missing.h.SetPrivate(private)
+			missing.open(t, pull)
+			attributed := newKeyAnswerRig(t, false)
+			attributed.h.SetPrivate(private)
+			attributed.h.Exec(`insert into projects (key, name, default_assignee, default_repo, visibility) values ('PRIV', 'PRIV', 'alice', $1, 'private')`,
+				mergewindowtest.Repo)
+			attributed.issue(key, "PRIV", 1, "C")
+			attributed.open(t, pull)
+			missingAnswer, attributedAnswer := missing.pass(t), attributed.pass(t)
+			if missingAnswer.headIssue != "" || attributedAnswer.headIssue != key {
+				t.Fatalf("the head rows credit %q and %q; want nobody where %s is no issue and %s where it is one",
+					missingAnswer.headIssue, attributedAnswer.headIssue, key, key)
+			}
+			if !private {
+				for _, field := range []struct{ name, missing, attributed string }{
+					{"title", missingAnswer.run.Title, attributedAnswer.run.Title},
+					{"conclusion", missingAnswer.run.Conclusion, attributedAnswer.run.Conclusion},
+					{"summary", missingAnswer.run.Summary, attributedAnswer.run.Summary},
+				} {
+					if field.missing != field.attributed {
+						t.Errorf("on a public repository the check's %s differs.\nNo issue:\n%s\nAn issue of a private project:\n%s",
+							field.name, field.missing, field.attributed)
+					}
+				}
+				if !strings.Contains(attributedAnswer.run.Summary, "#1 (no public Dispatch issue;") {
+					t.Errorf("#1's check does not say it has no public Dispatch issue:\n%s", attributedAnswer.run.Summary)
+				}
+				return
+			}
+			if !strings.Contains(attributedAnswer.run.Summary, "#1 (an issue of a private project;") ||
+				!strings.Contains(missingAnswer.run.Summary, "#1 (no Dispatch issue;") {
+				t.Errorf("on a private repository the checks read\n%s\nand\n%s\nwant an issue of a private project and no Dispatch issue",
+					attributedAnswer.run.Summary, missingAnswer.run.Summary)
+			}
 		})
 	}
 }
