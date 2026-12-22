@@ -49,7 +49,11 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 		{
 			name: "the run is live and the bucket is gone",
 			arrange: func(t *testing.T, _ *testnats.Server, client *bus.Client) context.Context {
-				if err := client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+				js, err := jetStreamUntilGiveUp(t, client.Conn)
+				if err != nil {
+					t.Fatalf("open a JetStream context on the store's connection: %v", err)
+				}
+				if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 					t.Fatalf("delete the known-session bucket: %v", err)
 				}
 				return context.Background()
@@ -64,7 +68,7 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 			// `envoy-infra buckets` gives a deployment's, so the store opens the bucket it finds and a
 			// move after the bucket is deleted fails.
 			bustest.ProvisionURL(t, uri, 1)
-			client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
+			client, err := bus.Connect([]string{uri}, append(givenUpWallOptions(t), bus.WithName(t.Name()))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -75,12 +79,12 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 			if buffer, reconnects := client.Conn.Opts.ReconnectBufSize, client.Conn.Opts.MaxReconnect; buffer != -1 || reconnects != -1 {
 				t.Fatalf("the connection has ReconnectBufSize %d and MaxReconnect %d, want -1 and -1 as the bus sets them", buffer, reconnects)
 			}
-			known, err := OpenKnownSessions(t.Context(), client.Conn,
+			known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t),
 				WithKnownSessionReplicas(1),
 				WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
 				// A retry the move arms waits an hour before its first attempt, so nothing retires
 				// it while the test reads it.
-				withKnownSessionRetry(time.Hour, time.Hour))
+				withKnownSessionRetry(time.Hour, time.Hour))...)
 			if err != nil {
 				t.Fatalf("open the known-session store: %v", err)
 			}

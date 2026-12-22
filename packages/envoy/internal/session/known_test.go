@@ -23,20 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openKnown opens the known-session store on the package's shared NATS server, with a clock the
-// test moves.
+// openKnown opens the known-session store on a client of the package's shared NATS server
+// (givenUpClient), with a clock the test moves (openKnownOn).
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
-	client := setupNATS(t)
-	known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), WithKnownSessionClock(now))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
-	return known
+	return openKnownOn(t, givenUpClient(t).Conn, now)
 }
 
 // matchedIDs is the session ids MatchEach visits for topic, sorted.
@@ -187,7 +178,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 
 	storeNewer("written by a newer build again")
 	clock.set(clock.Now().Add(time.Second))
-	if err := known.RecordWithin(context.Background(), KnownSession{
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{
 		SessionID:    sessionID,
 		Title:        "its topics changed through this build",
 		Capabilities: []string{"aside"},
@@ -199,7 +190,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 
 	storeNewer("written by a newer build once more")
 	clock.set(clock.Now().Add(time.Second))
-	if err := known.TouchWithin(context.Background(), sessionID, nil); err != nil {
+	if err := known.TouchWithin(testwait.Context(t), sessionID, nil); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
 	requireKept("TouchWithin")
@@ -214,7 +205,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 // the test makes.
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
-	known := openKnownOn(t, setupNATS(t).Conn, now, extra...)
+	known := openKnownOn(t, givenUpClient(t).Conn, now, extra...)
 	held := &holdingCache{Cache: knownCache{known}}
 	rebuildWatcher(t, known, known.watch().KV(), held, append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
 	return known, held
@@ -250,7 +241,7 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 		}}))
 	delivered := cache.holdApply(t, "ses_old")
 	delivered.open()
-	if err := known.RecordWithin(context.Background(), KnownSession{
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{
 		SessionID: "ses_old",
 		Topics:    []string{"notifications.team.deploy-squad"},
 	}, nil); err != nil {
@@ -721,7 +712,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	// The records the late open is to answer once the store is repaired.
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
-	filling, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionServeWait(untilGiveUp(t)))
+	filling, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1))...)
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
