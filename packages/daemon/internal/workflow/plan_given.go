@@ -97,7 +97,7 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 // whether the version is the change's: false for every other version, which afterVersion takes.
 func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, verifies bool) (bool, error) {
 	issue := *given.issue
-	added := addedTasks(given.stored, fact.Plan)
+	added := addedTasks(given, fact.Plan)
 	if !verifies || !record.InWorkflow(issue) || record.OnNextChange(issue) || given.stored == nil || len(added) == 0 {
 		return false, nil
 	}
