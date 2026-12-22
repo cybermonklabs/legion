@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,90 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
+
+func TestBindingCannotLeaveLiveMembersWithoutTheirTreeRoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		members []string
+	}{
+		{name: "live members", members: []string{"LEGION-210", "LEGION-211"}},
+		{name: "singleton can bind"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := testpg.Counted(testpg.ClonePool(t, "legion_workflow_test"))
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
+			const root, child = "LEGION-208", "LEGION-209"
+			owner, err := claim.NewToken("legion", root, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.TransactWith(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+				seed := func(key, tree, parent string) error {
+					_, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: tree,
+						Parent: record.ParentOf(parent), Title: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+						DefaultBranch: "main", Generation: 1, Phase: phase.Admitted, Status: "todo", DispatchStatus: "todo"}, phase.Admitted)
+					return err
+				}
+				if err := seed(root, root, ""); err != nil {
+					return err
+				}
+				if err := seed(child, child, ""); err != nil {
+					return err
+				}
+				for _, member := range tc.members {
+					if err := seed(member, child, child); err != nil {
+						return err
+					}
+				}
+				got, err := engine.Apply(ctx, tx, intake.PlanGiven{Issue: root, Generation: 1, GivenBy: owner, Plan: plan.Plan{
+					ArtifactID: "plan-208", Version: 1, Tasks: []plan.Task{{ID: "f", BlockID: "f-block", IssueRef: "dispatch://" + child}},
+				}})
+				if err != nil {
+					return err
+				}
+				staged, err := records.PendingStagedPlanVersion(ctx, tx, root)
+				if err != nil {
+					return err
+				}
+				if len(tc.members) != 0 {
+					if got.Refusal == nil || got.Refusal.Code != "PLAN_REFUSED" || staged != nil {
+						t.Fatalf("binding tree %s with live members %v answered %+v and staged %+v; want a refusal without a reservation", child, tc.members, got, staged)
+					}
+					for _, text := range []string{child, tc.members[0], tc.members[1], "takeover"} {
+						if !strings.Contains(got.Refusal.Message, text) {
+							t.Errorf("refusal %q does not name %q", got.Refusal.Message, text)
+						}
+					}
+					return nil
+				}
+				if got.Refusal != nil || staged == nil {
+					t.Fatalf("binding the singleton answered %+v and staged %+v; want a reservation", got, staged)
+				}
+				take, err := records.TakeIn(ctx, tx, staged.Operation)
+				if err != nil {
+					return err
+				}
+				if take == nil {
+					t.Fatal("the singleton did not reserve its binding")
+				}
+				if err := engine.SettleSubWorkflow(ctx, tx, *take, intake.TakeInSettled{Taken: true, Operation: staged.Operation, Architect: owner,
+					SubWorkflowChildren: []intake.SubWorkflowChildReceipt{{Child: child, ManagementRevision: 1}}}); err != nil {
+					return err
+				}
+				binding, found, err := records.SubWorkflowOf(ctx, tx, child)
+				if err != nil || !found || binding.Issue != root {
+					t.Fatalf("singleton binding = %+v, found=%t, %v; want it bound in %s", binding, found, err, root)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 // Without the ordinary root readmission carry, the root reaches generation 4 but its pending
 // receipt stays at generation 3. The control is the original generation in the staged fact: it
