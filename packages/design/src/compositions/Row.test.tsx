@@ -1,19 +1,19 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef } from "react";
-import { Row, type RowStatusState } from "./Row";
+import { ROW_MAX_DEPTH, Row, type RowStatusState, rowIndentPx } from "./Row";
 
-const STATES: readonly (readonly [RowStatusState, string | undefined])[] = [
-  ["idle", undefined],
-  ["pending", "Pending"],
-  ["saving", "Saving…"],
-  ["saved", "Saved"],
-  ["failed", "Could not save."],
-  ["conflict", "Changed elsewhere"],
-  ["proposed", "Proposed"],
-  ["settled", "Settled"],
-  ["overtaken", "Overtaken"],
-];
+const STATES = [
+  ["idle", undefined, undefined],
+  ["pending", "Pending", "text-text-muted"],
+  ["saving", "Saving…", "text-text-muted"],
+  ["saved", "Saved", "text-text-muted"],
+  ["failed", "Could not save.", "text-danger"],
+  ["conflict", "Changed elsewhere", "text-danger"],
+  ["proposed", "Proposed", "text-attention-text"],
+  ["settled", "Settled", "text-success"],
+  ["overtaken", "Overtaken", "text-text-muted"],
+] as const satisfies readonly (readonly [RowStatusState, string | undefined, string | undefined])[];
 
 function part(root: HTMLElement, name: string): HTMLElement {
   const place = root.querySelector<HTMLElement>(`[data-row-part="${name}"]`);
@@ -39,12 +39,15 @@ test("general Row changes only the words in its reserved status place", () => {
   const status = part(container, "status");
   const action = screen.getByRole("button", { name: "Edit requirement" });
   action.focus();
-  for (const [state, label] of STATES) {
+  for (const [state, label, tone] of STATES) {
     rerender(draw(state));
     expect(part(container, "words")).toBe(words);
     expect(words.textContent).toBe("Keep the source available");
     expect(part(container, "status")).toBe(status);
     expect(status.textContent).toBe(label ?? "");
+    if (label !== undefined) {
+      expect(within(status).getByText(label).classList.contains(tone)).toBe(true);
+    }
     expect(screen.getByRole("button", { name: "Edit requirement" })).toBe(action);
     expect(document.activeElement).toBe(action);
   }
@@ -87,10 +90,61 @@ test("general Row keeps the host's tree attributes, ref, fold and linked words",
   expect(part(container, "context").textContent).toBe("Shaped by: The requested design");
   fireEvent.keyDown(row, { key: "ArrowDown" });
   expect(hostPress).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "Expand the requirement" }));
+  const fold = screen.getByRole("button", { name: "Expand the requirement" });
+  expect(fold.getAttribute("aria-expanded")).toBe("false");
+  expect(fold.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+  fireEvent.click(fold);
+  expect(toggle).toHaveBeenCalledTimes(1);
+  rerender(<Row fold={{ expanded: true, label: "Fold the requirement", onToggle: toggle }} />);
+  expect(
+    screen.getByRole("button", { name: "Fold the requirement" }).getAttribute("aria-expanded")
+  ).toBe("true");
   expect(toggle).toHaveBeenCalledTimes(1);
   rerender(<Row status={{ word: "Pending handoff", tone: "attention" }} />);
   expect(part(container, "status").textContent).toBe("Pending handoff");
+});
+
+test("general Row keeps the 28 px indent and caps the depth at six", () => {
+  expect(ROW_MAX_DEPTH).toBe(6);
+  const { container, rerender } = render(<Row title="Words" />);
+  for (const [depth, px] of [
+    [0, 0],
+    [1, 28],
+    [2, 56],
+    [3, 84],
+    [4, 112],
+    [5, 140],
+    [6, 168],
+    [7, 168],
+    [8, 168],
+    [12, 168],
+    [-1, 0],
+    [2.7, 56],
+    [Number.NaN, 0],
+  ] as const) {
+    expect(rowIndentPx(depth)).toBe(px);
+    rerender(<Row depth={depth} title="Words" />);
+    expect(part(container, "words").parentElement?.style.paddingInlineStart).toBe(`${px}px`);
+  }
+});
+
+test("general Row draws a bullet, a named check status, or a named kind mark", () => {
+  const { container, rerender } = render(<Row mark={{ bullet: true }} title="Words" />);
+  const mark = part(container, "mark");
+  const bullet = mark.querySelector("svg");
+  expect(bullet?.getAttribute("aria-hidden")).toBe("true");
+  expect(bullet?.querySelector("circle")).not.toBeNull();
+  expect(bullet?.classList.contains("size-4")).toBe(true);
+  expect(part(container, "fold").childElementCount).toBe(0);
+
+  rerender(<Row mark={{ domain: "check", state: "passed" }} title="Words" />);
+  expect(within(mark).getByRole("img", { name: "Passed" }).classList.contains("size-4")).toBe(true);
+
+  rerender(<Row mark={{ kind: "requirement", word: "Requirement" }} title="Words" />);
+  const kind = within(mark).getByRole("img", { name: "Requirement" });
+  expect(kind.querySelector('[data-kind-mark="requirement"]')?.getAttribute("aria-hidden")).toBe(
+    "true"
+  );
 });
 
 test("compact Row puts typed facts in both lines and children in the fixed preview", () => {

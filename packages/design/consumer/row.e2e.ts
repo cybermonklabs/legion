@@ -24,6 +24,75 @@ async function box(locator: Locator) {
   return value;
 }
 
+/** Read the actual CSS paint in sRGB over the face on which it is drawn. */
+function paintWitness(target: Locator, property: "color" | "stroke" | "fill", expected: string) {
+  return target.evaluate(
+    (node, [property, expected]) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d");
+      if (context === null) throw new Error("No sRGB canvas for the Row color witness");
+      const sample = (colors: readonly string[]) => {
+        context.clearRect(0, 0, 1, 1);
+        for (const color of colors) {
+          if (!CSS.supports("color", color)) throw new Error(`Not a visible CSS paint: ${color}`);
+          context.fillStyle = color;
+          context.fillRect(0, 0, 1, 1);
+        }
+        const [red, green, blue, alpha] = Array.from(context.getImageData(0, 0, 1, 1).data);
+        if (alpha !== 255) throw new Error("Row paint has no opaque backdrop");
+        return [red ?? 0, green ?? 0, blue ?? 0];
+      };
+      const luminance = (rgb: number[]) =>
+        rgb.reduce((sum, channel, index) => {
+          const srgb = channel / 255;
+          const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+          return sum + linear * ([0.2126, 0.7152, 0.0722][index] ?? 0);
+        }, 0);
+      const backgrounds: string[] = [];
+      for (let current: Element | null = node; current !== null; current = current.parentElement) {
+        backgrounds.push(getComputedStyle(current).backgroundColor);
+      }
+      backgrounds.reverse();
+      const style = getComputedStyle(node);
+      const actual = style.getPropertyValue(property);
+      const paint = actual.toLowerCase() === "currentcolor" ? style.color : actual;
+      const background = sample(backgrounds);
+      const ink = sample([...backgrounds, paint]);
+      const expectedInk = sample([expected]);
+      const a = luminance(ink);
+      const b = luminance(background);
+      return {
+        ink,
+        expectedInk,
+        background,
+        contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+      };
+    },
+    [property, expected] as const
+  );
+}
+
+test("Proposed uses warning ink with 4.5:1 text contrast in both schemes", async ({ page }, info) => {
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    await page.getByRole("button", { name: "Show Proposed", exact: true }).click();
+    const label = page.getByTestId("general-row").getByText("Proposed", { exact: true });
+    await expect(label).toBeVisible();
+    const witness = await paintWitness(
+      label,
+      "color",
+      scheme === "light" ? "oklch(47.3% .137 46.201)" : "oklch(87.9% .169 91.605)"
+    );
+    await info.attach(`proposed-${scheme}`, {
+      body: JSON.stringify(witness),
+      contentType: "application/json",
+    });
+    expect.soft(witness.contrast, `${scheme} Proposed text contrast`).toBeGreaterThanOrEqual(4.5);
+    expect.soft(witness.ink, `${scheme} Proposed warning ink`).toEqual(witness.expectedInk);
+  }
+});
+
 test("the row keeps its words and first action still when its status changes", async ({ page }) => {
   test.setTimeout(60_000);
   for (const scheme of SCHEMES) {
@@ -100,6 +169,49 @@ test("the status form draws the rings set for every status", async ({ page }) =>
       await expect(mark.locator("circle, path"), name).toHaveCount(count);
       await expect(mark.locator(shape), name).toHaveCount(1);
       await expect(mark).toHaveText("");
+    }
+  }
+});
+
+test("issue rings use the reviewed palette and a 3:1 in-progress outline", async ({ page }, info) => {
+  // PR #10136: status-glyph.ts role mapping and both built-theme fixtures at ac10e59b.
+  const colors = {
+    idle: ["#6b7280", "#99a1af"],
+    active: ["#a16207", "#ffb900"],
+    done: ["#15803d", "#05df72"],
+  } as const;
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    const forms = page.getByTestId("status-forms");
+    const index = scheme === "light" ? 0 : 1;
+    for (const [name, family] of [
+      ["Triage", "idle"],
+      ["Icebox", "idle"],
+      ["Backlog", "idle"],
+      ["Todo", "idle"],
+      ["In progress", "active"],
+      ["Testing", "active"],
+      ["Needs review", "active"],
+      ["Retro", "active"],
+      ["Done", "done"],
+    ] as const) {
+      const ring = forms.getByRole("img", { name, exact: true }).locator("circle").first();
+      await expect(ring).toBeVisible();
+      const witness = await paintWitness(
+        ring,
+        family === "done" ? "fill" : "stroke",
+        colors[family][index]
+      );
+      expect.soft(witness.ink, `${scheme} ${name} ring paint`).toEqual(witness.expectedInk);
+      if (name === "In progress") {
+        await info.attach(`in-progress-${scheme}`, {
+          body: JSON.stringify(witness),
+          contentType: "application/json",
+        });
+        expect
+          .soft(witness.contrast, `${scheme} in-progress boundary contrast`)
+          .toBeGreaterThanOrEqual(3);
+      }
     }
   }
 });
