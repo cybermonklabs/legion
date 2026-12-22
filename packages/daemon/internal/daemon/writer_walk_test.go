@@ -2,15 +2,12 @@ package daemon
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"golang.org/x/tools/go/packages"
 )
 
 // lockSite is one call of the daemon's production code that takes the project barrier: the
@@ -112,61 +110,26 @@ func importsBarrier(path string) bool {
 	return path == daemonInternal+"store" || path == daemonInternal+"treelock" || path == daemonInternal+"treelifecycle"
 }
 
-// typedLockSources uses the Go build's selected source files and the compiler's
-// export data so package aliases and local shadows resolve as they do at build time.
+// typedLockSources shares the Go package loader's positions with the tracked-file walk.
 func typedLockSources(module string, fset *token.FileSet) (map[string]lockSource, error) {
-	type listedPackage struct {
-		ImportPath, Dir, Export  string
-		Imports, CompiledGoFiles []string
-		DepOnly                  bool
-	}
-	cmd := exec.Command("go", "list", "-deps", "-export", "-compiled",
-		"-json=ImportPath,Dir,Export,Imports,CompiledGoFiles,DepOnly", "./...")
-	cmd.Dir = module
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
+	loaded, err := packages.Load(&packages.Config{
+		Dir:  module,
+		Fset: fset,
+		Mode: packages.LoadSyntax,
+	}, "./...")
 	if err != nil {
-		return nil, fmt.Errorf("list Go packages for the barrier census: %w\n%s", err, stderr.String())
+		return nil, fmt.Errorf("load Go packages for the barrier census: %w", err)
 	}
-	exports := map[string]string{}
-	var roots []listedPackage
-	decoder := json.NewDecoder(bytes.NewReader(output))
-	for {
-		var p listedPackage
-		if err := decoder.Decode(&p); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("decode Go package list for the barrier census: %w", err)
-		}
-		exports[p.ImportPath] = p.Export
-		if !p.DepOnly && (p.ImportPath == daemonInternal+"store" || slices.ContainsFunc(p.Imports, importsBarrier)) {
-			roots = append(roots, p)
-		}
-	}
-	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		if filename := exports[path]; filename != "" {
-			return os.Open(filename)
-		}
-		return nil, fmt.Errorf("go list returned no export data for %s", path)
-	})}
 	sources := map[string]lockSource{}
-	for _, p := range roots {
-		files := make([]*ast.File, 0, len(p.CompiledGoFiles))
-		info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
-		for _, filename := range p.CompiledGoFiles {
-			if !filepath.IsAbs(filename) {
-				filename = filepath.Join(p.Dir, filename)
-			}
-			file, err := parser.ParseFile(fset, filename, nil, parser.SkipObjectResolution)
-			if err != nil {
-				return nil, fmt.Errorf("parse %s: %w", filename, err)
-			}
-			files = append(files, file)
-			sources[filename] = lockSource{file, info}
+	for _, pkg := range loaded {
+		if len(pkg.Errors) != 0 {
+			return nil, fmt.Errorf("load %s for the barrier census: %v", pkg.PkgPath, pkg.Errors)
 		}
-		if _, err := conf.Check(p.ImportPath, fset, files, info); err != nil {
-			return nil, fmt.Errorf("type-check %s for the barrier census: %w", p.ImportPath, err)
+		if pkg.TypesInfo == nil {
+			return nil, fmt.Errorf("load %s for the barrier census: no type information", pkg.PkgPath)
+		}
+		for _, file := range pkg.Syntax {
+			sources[fset.File(file.Pos()).Name()] = lockSource{file, pkg.TypesInfo}
 		}
 	}
 	if len(sources) == 0 {
@@ -413,6 +376,7 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 	if len(sites) == 0 {
 		t.Fatal("the walk saw no lock sites")
 	}
+	t.Logf("barrier census: %d sites, %d expected rows", len(sites), len(wantLockSites))
 	for _, problem := range wrapped {
 		t.Errorf("a barrier take or a runner's mark outside the gate and the runner: %s", problem)
 	}
