@@ -6,6 +6,11 @@ body: |-
   only its own task: the issue keeps working its other tasks, and only the last task's merge enters
   verifying. A link or the boot holds only that last take. The take reads the pull request the
   task's own run selected, and the task keeps the merge it took as evidence that its work is on main.
+  Where no task stands at its merge any more, because its last unfinished task was cancelled after
+  the others merged, the core decides the issue's move into verifying with no take: at the version
+  of the plan that cancels it, or at the link's change or the boot that clears the last hold. Where
+  a link holds the last take, the merge snapshot is read from the pull request the core selected,
+  under the configured repository renames.
 time: 2026-12-22T07:30:50Z
 custom:
   Issue: INFRA-3570

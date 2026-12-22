@@ -9,6 +9,15 @@
 // DeliveredKey. An apply inside a fact of the engine a handler opened leaves that fact's settle to
 // it; any other apply opens and settles a fact of its own.
 //
+// The engine's merge causes (S5) reach the core through Events.Merge, which answers what the core
+// decided (record.MergeDecision), read from the apply's effects and judged nowhere else: a take of
+// the task (take_merge) or a hold of its issue-final take (tell_close_holds), each with the pull
+// request it names (MergeDecision.Merge), which the engine reads under the configured renames as the
+// take does (Engine.TakeMerge); the early notice of an own merge (pr-merged); and, for a
+// merge_recheck that names no task, the issue-final decision of an issue none of whose tasks stands
+// at its merge: enter_verifying (Verified) or merge_waiting (Held). The engine asks that recheck
+// where no task awaits its merge: at a link's change, at the boot, and after a version of the plan.
+//
 // # What each State field is read from and written to
 //
 //   - Issue, Tree, Generation, MovedAt, ChildrenWait, ChildrenWaitedAt, OutOfWorkflow: the issues
@@ -84,6 +93,10 @@
 //     with the merge step written whole and no merger, or makes the release, or takes where the task
 //     stands; it writes the outcome the core chose and chooses none. A take that claims no movement
 //     fails the apply.
+//   - enter_verifying: Engine.EnterVerifyingAtNoTake over Step.Task, the task whose taken merge the
+//     issue's verifying stands over: the issue enters verifying with no take, no merge step, no
+//     merger and no production check; the door writes that move and chooses none. merge_waiting is
+//     neither carried nor kept: Events.Merge answers it as held, and it writes and tells nothing.
 //   - owe_entry: Engine.SendOwedEntryOfStep. end_step: Engine.NameStepEnd, then the queued starts.
 //     report_step: Engine.ReportEndedStep. rate_retro: Engine.RateRetro. judge_close:
 //     Engine.JudgeClose. read_merge_state: Engine.ReadMergeStateOnCommit. await_children:
