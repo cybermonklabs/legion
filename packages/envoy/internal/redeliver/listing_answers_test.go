@@ -951,6 +951,88 @@ func TestAReadBackTheCapCutsShortIsTakenUpBeforeTheNextRequest(t *testing.T) {
 	}
 }
 
+// A read-back the cap cuts short counts, when it ends, only for the requests it read down to: a
+// request a sweep first finds while the read-back is unfinished, older than the one the read-back
+// began for, is held until a read-back goes down to it. Here an older build asked GitHub for one
+// delivery at 09:58:00 and GitHub answered OK at 09:58:05, and its record names no index entry; a
+// second delivery is asked for at 10:00:00 and GitHub logs no answer. The sweep at 10:02:00 begins
+// the second request's read-back down to 09:59:30 under OK traffic, and the cap cuts it. The
+// back-fill then indexes the older record, due since 09:59:48. The sweep at 10:04:00 holds it
+// while the read-back is unfinished; the sweep at 10:06:00 ends the read-back, which reached
+// 09:59:30 and not the older request's 09:57:30, asks for the second delivery again and holds the
+// older one (checkpoint older-not-served); the sweep at 10:08:00 reads back to the older request,
+// finds its answer and closes the record without asking GitHub for it (checkpoint older-read).
+func TestACarriedReadBackServesOnlyTheRequestsItReadsDownTo(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC)
+	olderAt := start.Add(-2 * time.Minute)
+	const olderGUID = "guid-older-build-unindexed"
+	h.clock.Set(olderAt)
+	olderFailed := h.fail(olderGUID, http.StatusBadGateway, 2*time.Hour)
+	h.webhook.Record(githubtest.Attempt{GUID: olderGUID, Event: "pull_request_review", Payload: []byte(`{}`)},
+		"submitted", 7, http.StatusOK, olderAt.Add(5*time.Second))
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.clock.Set(start)
+	// The cursor an older build left at 10:00:00, so no sweep lists the two-hour-old failure.
+	if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, start.Format(time.RFC3339))); err != nil {
+		t.Fatalf("write the cursor an older build left: %v", err)
+	}
+	h.sweep()
+	olderDue := olderAt.Add(nineTenths(redeliver.Interval))
+	older := map[string]any{
+		"attempts": 1, "refusals": 0, "last_attempt_at": olderAt, "next_attempt_at": olderDue,
+		"first_delivered_at": olderFailed.DeliveredAt, "delivery": olderFailed,
+	}
+	stored, err := json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.state.Create(redeliver.RecordKey("", olderGUID), stored); err != nil {
+		t.Fatalf("write the record an older build wrote, with no index entry: %v", err)
+	}
+
+	second := h.fail("guid-read-back-begun-for", http.StatusBadGateway, time.Second)
+	h.sweep()
+	requested := h.clock.Now()
+	h.clock.Advance(40 * time.Second)
+	if got := outcome(h.sweep(), second.GUID); got != redeliver.Waiting {
+		t.Fatalf("the sweep at 10:00:40, which finds no answer: outcome %q, want %q", got, redeliver.Waiting)
+	}
+	h.deliverEvenly(5000, "workflow_job", requested.Add(40*time.Second), requested.Add(80*time.Second))
+	h.clock.Set(requested.Add(redeliver.Interval))
+	h.cappedSweep(30)
+	if kept := h.answersOwed(); len(kept) == 0 {
+		t.Fatalf("the sweep at 10:02:00 keeps no unfinished read-back; the test needs the cap to cut it")
+	}
+
+	older["pending"] = redeliver.PendingKey(olderDue, olderGUID)
+	if stored, err = json.Marshal(older); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.state.Put(redeliver.RecordKey("", olderGUID), stored); err != nil {
+		t.Fatalf("rewrite the record as the back-fill leaves an older build's: %v", err)
+	}
+	if _, err := h.state.Put(redeliver.PendingKey(olderDue, olderGUID), nil); err != nil {
+		t.Fatalf("index the record at its next request: %v", err)
+	}
+	for _, minutes := range []int{4, 6} {
+		from := h.clock.Now()
+		h.clock.Set(requested.Add(time.Duration(minutes) * time.Minute))
+		h.deliverEvenly(1000, "workflow_job", from, h.clock.Now())
+		h.cappedSweep(30)
+	}
+	if got := h.record("", olderGUID)["delivered"]; got == true {
+		t.Fatalf("checkpoint older-not-served: the sweep at 10:06:00 closed %s, whose answer lies below the read-back", olderGUID)
+	}
+	h.requireAskedFor("checkpoint older-not-served: the sweep at 10:06:00, which ends the read-back down to 09:59:30", second, second)
+
+	h.clock.Set(requested.Add(8 * time.Minute))
+	h.sweep()
+	h.requireDelivered("checkpoint older-read: the sweep at 10:08:00", olderGUID)
+	h.requireAskedFor("checkpoint older-read: the sweep at 10:08:00", second, second)
+}
+
 // A delivery whose claim runs out between the sweep's read of its index and its decision awaits the
 // answer to that claim's request, and is not asked for again until a read goes back to the claim:
 // the sweep's read of the OK attempts went back only to the other request it was read for. The
