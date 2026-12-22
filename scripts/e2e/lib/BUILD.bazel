@@ -13,6 +13,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 # the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
+    size = "medium",
     timeout = "moderate",
     srcs = glob(
         ["**/*.test.ts"],
@@ -25,6 +26,9 @@ bun_test(
     bun_args = [
         "--path-ignore-patterns=scripts/e2e/lib/unread-proc.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
+        # Bun starts files without a measurement first. To refresh the schedule, run the same
+        # Bun command with --update-timings. The estimates do not select or skip any file.
+        "--timings=scripts/e2e/lib/bun-test-timings.json",
     ],
     data = glob(
         ["**"],
