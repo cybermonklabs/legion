@@ -3533,14 +3533,18 @@ export function legionHandoffReportRules(
  * task whose base is a need's branch or its join branch (`HANDOFF_PULL_REQUEST_BASE`, entry
  * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
  * are held to no base.
- * `verdict` is `pass`
- * or `fail` for the completion of the tester and of a role of the issue's
- * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
- * checking agent asks to be woken for its next look, which a pending report on a look that is not
- * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
- * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
+ * If a task skips merging, its implementation completes at its pushed branch head.
+ * An absent branch or a different head is refused (`HANDOFF_BRANCH_HEAD`). An unreadable branch
+ * is refused (`HANDOFF_BRANCH_READ_FAILED`).
+ * `verdict` is `pass` or `fail` for a tester, a role of the issue's plan, or an extra attestation
+ * (`STEP_VERDICT_REQUIRED` for the latter two). The built-in reviewer also gives `pass` or `fail`
+ * for a task without a pull request when it has no work or skips merging (`REVIEWER_VERDICT_REQUIRED`).
+ * The built-in reviewer leaves `verdict` empty for a pull request. A check report gives `pass`,
+ * `pending` or `fail` (`CHECK_VERDICT_REQUIRED`). Other completions leave it empty.
+ * The field stays a string on the wire. `wakeAt` is the check report's alone (contract 54).
+ * It asks the daemon to wake the checking agent for its next look. A pending report on a look
+ * other than the last must name it (`CHECK_WAKE_REQUIRED`). No other verdict or phase completion
+ * may carry it (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
  * the daemon's decode of it refuses a time with no seconds, and so does this. `lookId` is the check
  * report's alone too (entry 20261127185859 (report-gives-its-look-id)): the secret id of the look
  * the report is of, which only that look's task gives the checking role, and from which the daemon

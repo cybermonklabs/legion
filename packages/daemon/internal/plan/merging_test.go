@@ -5,6 +5,30 @@ import (
 	"testing"
 )
 
+func TestAPlanTaskWithoutImplementationMergesOnlyWhenItsNeedsSupplyWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		first Step
+		want  []string
+	}{
+		{"only workless needs", Step{Role: "acceptance", Key: "owner"}, nil},
+		{"implementation through a need", Step{Role: "implementer"}, []string{"c"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tasks := []Task{
+				{ID: "a", Steps: []Step{tc.first}},
+				{ID: "b", Needs: []string{"a"}, Steps: []Step{{Role: "acceptance", Key: "owner"}}},
+				{ID: "c", Needs: []string{"b"}, Steps: []Step{{Role: "acceptance", Key: "owner"}}},
+			}
+			if got := Merging(tasks, func(t Task) bool { return taskImplements(t, builtin.Roles) }); !slices.Equal(got, tc.want) {
+				t.Fatalf("Merging = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // tasksAToE is the tasks of planOfTasksAToE, where c needs b, d needs a and c, and e needs d, and
 // where task b says merges when bMerges is true.
 func tasksAToE(t *testing.T, bMerges bool) []Task {

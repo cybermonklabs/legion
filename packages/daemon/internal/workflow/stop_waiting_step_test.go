@@ -21,16 +21,24 @@ import (
 // and the function that applies a fact.
 func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
+	return waitingStepsWithInput(t, "reviewer")
+}
+
+func waitingStepsWithInput(t *testing.T, inputRole string) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
+	t.Helper()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
+		keyedTask{id: "c", steps: []string{inputRole}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "y", steps: []string{"implementer:k", "tester:y"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "d", steps: []string{"tester"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "z", steps: []string{"implementer", "tester:zt"}, needs: []string{"m", "y", "d"}, state: record.TaskWaiting})
+	if inputRole == "implementer" {
+		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
+	}
 	seedTaskBranch(t, pool, root.Key, "m", "legion/"+root.Key)
 	seedTaskBranch(t, pool, root.Key, "y", "legion/"+root.Key+".y")
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
@@ -42,11 +50,10 @@ func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(stri
 	return pool, engine, root, applyFactsRaw(t, pool, engine)
 }
 
-// stoppedWaiters is waitingSteps with tasks y and d stopped while their steps wait, as the owner
-// stops them.
+// stoppedWaiters stops y and d while their steps wait, as the owner stops them.
 func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
-	pool, engine, root, apply := waitingSteps(t)
+	pool, engine, root, apply := waitingStepsWithInput(t, "implementer")
 	for _, task := range []string{"y", "d"} {
 		joinFactSpent(t, "the stop of task "+task, apply("stop-"+task, ownersStop(t, issueOf(t, pool, engine, root.Key), task)))
 	}
@@ -103,7 +110,7 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 	})
 	t.Run("the end of a join of a task held while its step waits", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, root, apply := waitingSteps(t)
+		pool, engine, root, apply := waitingStepsWithInput(t, "implementer")
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			records := record.NewStore()
 			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "d"), record.HoldEscalated)
@@ -142,7 +149,7 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		pool, engine, root, apply := stoppedWaiters(t)
 
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", " Again.", []string{"implementer:k", "tester:y"}),
+			keyed(t, "c", "", []string{"implementer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", " Again.", []string{"implementer:k", "tester:y"}),
 			keyed(t, "d", " Again.", []string{"tester"}, "c"), keyed(t, "z", "", []string{"implementer", "tester:zt"}, "m", "y", "d"))))
 
 		tasks := tasksOf(t, pool, engine, root.Key)

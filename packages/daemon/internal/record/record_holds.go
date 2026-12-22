@@ -285,10 +285,12 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil
 	}
+	merging := stored.MergingTasks()
 	var held []HeldTask
 	for _, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		at, hold := StandingOfTask(issue, task, Line(steps, stored.MergesTask(task.Task)))
+		_, merges := slices.BinarySearch(merging, task.Task)
+		at, hold := StandingOfTask(issue, task, Line(steps, merges))
 		if at != phase.Held || hold == nil {
 			continue
 		}

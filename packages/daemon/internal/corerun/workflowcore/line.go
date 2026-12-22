@@ -24,11 +24,12 @@ type line struct {
 	steps     []record.PlanStep
 	phases    []phase.Phase
 	overNamed bool
+	ownWork   bool
 }
 
 // linesOf is the line of each task of stored, in task id order, and the one line of today's steps
 // for a run with no plan rows, which merges. Each task that merges by itself
-// (record.StoredPlan.MergesTask) ends its line with its own retro and merge. A task that stands at
+// (record.StoredPlan.MergingTasks) ends its line with its own retro and merge. A task that stands at
 // its retro or its merge keeps that retro and merge on its line whatever the plan in force says, as
 // the engine's walk resolves those places of any task (Walk.resolveSite), so the runs of that place
 // read as the core's own and not as runs of no place: a later version that makes the task merge no
@@ -42,19 +43,22 @@ type line struct {
 // its merge is still a place of its line.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
-		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
+		return []line{{steps: record.TodaysSteps, phases: phase.Order, ownWork: true}}
 	}
 	named := slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.VerifyingOver })
+	merging := stored.MergingTasks()
 	lines := make([]line, len(stored.Tasks))
-	for i, task := range stored.Tasks {
+	for i := range stored.Tasks {
+		task := &stored.Tasks[i]
 		steps := stored.Steps[task.Task]
-		merges := stored.MergesTask(task.Task) || task.VerifyingOver ||
-			task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro
+		_, merges := slices.BinarySearch(merging, task.Task)
+		merges = merges || task.VerifyingOver || task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro
 		phases := record.Line(steps, merges)
 		if merges && stored.RetroBesideMerge {
 			phases = append(record.Line(steps, false), phase.Merging)
 		}
-		lines[i] = line{task: task, planned: true, steps: steps, phases: phases, overNamed: named}
+		lines[i] = line{task: *task, planned: true, steps: steps, phases: phases, overNamed: named,
+			ownWork: stored.OwnWork(task.Task)}
 	}
 	return lines
 }

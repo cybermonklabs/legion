@@ -12,6 +12,7 @@ import (
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -116,6 +117,15 @@ func (p completionPosition) stepRole(role claim.Role) claim.Role {
 		return p.workerRole
 	}
 	return role
+}
+
+func (p completionPosition) isCustomBranchReview() bool {
+	if p.run.AuxiliaryRead != nil || p.run.Ref.Kind() != record.PlaceStep ||
+		!claim.IsPlanRoleName(p.run.Role) || plan.Type(p.run.Kept.Type) != plan.TypeReview {
+		return false
+	}
+	last, ok := record.StepOfPlace(p.steps, record.TaskPlace{Kind: record.PlaceRetro})
+	return ok && p.run.Ref.Position() > last.Position && p.plan.ReviewModeWithoutPullRequest(p.task) == record.ReviewBranch
 }
 
 // runPlace is the place of role's run where the task stands (record.RunPlaceAt, by the rule of
@@ -273,16 +283,21 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
 				pos.pullRequest = nil
 			}
-			if pos.pullRequest == nil && (pos.phase == phase.Reviewing || pos.completion == phase.Reviewing) {
-				mode := pos.plan.ReviewModeWithoutPullRequest(pos.task)
-				if mode != record.ReviewNeedsPullRequest {
-					assignment, err := record.ActiveReviewAssignment(ctx, s.records, tx, key)
-					if err != nil {
-						return err
+			if pos.pullRequest == nil {
+				switch {
+				case pos.stepRole(role) == claim.RoleReviewer && (pos.phase == phase.Reviewing || pos.completion == phase.Reviewing):
+					mode := pos.plan.ReviewModeWithoutPullRequest(pos.task)
+					if mode != record.ReviewNeedsPullRequest {
+						assignment, err := record.ActiveReviewAssignment(ctx, s.records, tx, key)
+						if err != nil {
+							return err
+						}
+						if assignment == nil {
+							pos.reviewMode = mode
+						}
 					}
-					if assignment == nil {
-						pos.reviewMode = mode
-					}
+				case pos.isCustomBranchReview():
+					pos.reviewMode = record.ReviewBranch
 				}
 			}
 			if pr := pos.pullRequest; pr != nil {

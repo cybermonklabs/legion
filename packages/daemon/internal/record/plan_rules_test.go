@@ -13,6 +13,38 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
+func TestAStoredTaskWithoutImplementationMergesOnlyWhenItsNeedsSupplyWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		first            PlanStep
+		wantMerges       bool
+		wantMergingTasks []string
+	}{
+		{"only workless needs", PlanStep{Task: "a", Position: 1, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview}, false, nil},
+		{"implementation through a need", PlanStep{Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation}, true, []string{"c"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dependent := PlanTask{Task: "c", Needs: []string{"b"}}
+			stored := StoredPlan{
+				Tasks: []PlanTask{{Task: "a"}, {Task: "b", Needs: []string{"a"}}, dependent},
+				Steps: map[string][]PlanStep{
+					"a": {tc.first},
+					"b": {{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview}},
+					"c": {{Task: "c", Position: 1, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview}},
+				},
+			}
+			if got := stored.TaskMerges(dependent); got != tc.wantMerges {
+				t.Errorf("TaskMerges(c) = %t, want %t", got, tc.wantMerges)
+			}
+			if got := stored.MergingTasks(); !slices.Equal(got, tc.wantMergingTasks) {
+				t.Errorf("MergingTasks = %q, want %q", got, tc.wantMergingTasks)
+			}
+		})
+	}
+}
+
 // The tasks that merge are one rule (StoredPlan.MergingTasks): of the tasks that implement, each
 // task no task needs, and a needed task only where it says it merges, in id order, whatever the
 // plan's count of tasks, and none where the plan holds no task. A task is read by its id through
@@ -76,7 +108,7 @@ func TestATaskWithNoWorkMergesNowhere(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			task := tc.stored.Tasks[0]
+			task := tc.stored.Tasks[len(tc.stored.Tasks)-1]
 			if got := tc.stored.NoWork(task.Task); got != tc.noWork {
 				t.Fatalf("NoWork(%s) = %t, want %t", task.Task, got, tc.noWork)
 			}

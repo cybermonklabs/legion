@@ -49,9 +49,12 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testin
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = $2", root.Key, tc.at); err != nil {
 				t.Fatalf("store the type of checker: %v", err)
 			}
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			if tc.at == 2 {
-				stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+				seedTaskPRs(t, pool, root.Key, "a")
+				firstStep(t, pool, engine, root.Key)
+				stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", "head-a")
+			} else {
+				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			}
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(tc.at))
 			entry := roleEntryOf(t, pool, engine, root.Key, "checker").Entry.Entry
@@ -131,11 +134,11 @@ func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T
 // A step that runs again itself and finds its agent busy keeps the start its apply composed, with
 // the report that apply's step applied, and starts it whole once the agent is free, reading no row
 // (the runner's owedStart skips its report read for an owe the core made from its wait for an agent,
-// Owe.FromAgentWait). Tasks y `tester:k` and x `tester:k` share agent k, each with its own pull
-// request, and y's tester runs on k while x waits for it. y's tester fails at its one step, with no
-// implementation step before it, so y runs that step again; the failure frees k, x has waited
-// longer and takes it, and y's start waits for k. x's tester passes, k is free, and y's tester
-// starts again, told its own failure.
+// Owe.FromAgentWait). Tasks y and x run `tester:k` on copies that both join p's work. The
+// join of y finishes first, so y's tester runs on k while x waits for it. Since y names no
+// attestation or implementation step, its failure returns to its one step. The failure frees k,
+// x has waited longer and takes it, and y's next start waits for k. When x passes and frees k,
+// y's tester starts again with the exact failure report.
 //
 // The fault it catches: a start after the wait for an agent that is composed again from the
 // record, which finds the row the entry cleared and a report the freeing apply did not apply, so
@@ -147,11 +150,14 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "y", steps: []string{"tester:k"}, state: record.TaskWaiting},
-		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
+		keyedTask{id: "p", steps: []string{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+		keyedTask{id: "y", steps: []string{"tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
+		keyedTask{id: "x", steps: []string{"tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-	seedTaskPRs(t, pool, root.Key, "y", "x")
-	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "p", "y", "x")
+	firstStepRaw(t, pool, engine, root.Key)
+	joinEnds(t, pool, engine, root.Key, "y")
+	joinEnds(t, pool, engine, root.Key, "x")
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitAgent)

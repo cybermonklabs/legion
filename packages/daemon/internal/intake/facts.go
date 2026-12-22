@@ -2430,8 +2430,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // marked, and a refusal still left unspent, for a release before, which decides by the id alone.
 //
 // Held is the plan in force at Generation as the route read it before the fact (HeldPlan). A
-// later version is compared with the plan in force (workflow's heldPlan), and the part, the parent
-// and the owner of each of its tasks are its document's alone, which no row of the record stores.
+// later version is compared with the plan in force (workflow's heldPlan). The part, parent,
+// owner and explicit merge opt-out come from the document, not the selected task rows.
 // The workflow compares under the fact lock, in a transaction that performs no I/O of its own
 // (record's readChildWaits states the rule), so the route reads them first, and the workflow
 // refuses a give whose plan in force is no longer the version Held read (HeldPlan.Reads).
@@ -2463,20 +2463,19 @@ func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
 // before the fact (api's registerPlan): the version in force, the issue_plans row of that
 // generation (record.StoredPlan.Version), by its document and its number, and, where the version
 // given is a later version of that document, each of its tasks as that version's blocks give them
-// (plan.FromBlocks) and no row stores them (HeldBlock). The zero HeldPlan is the read of no version
-// that names a document: no plan in force, or version 0 of the project's default steps, whose
-// tasks have no part, no parent and no owner.
+// (plan.FromBlocks) and needed for comparison (HeldBlock). The zero HeldPlan is the read of no
+// version that names a document: no plan in force, or version 0 of the project's default steps.
 type HeldPlan struct {
 	ArtifactID string
 	Version    int
 	Tasks      []HeldBlock
 }
 
-// HeldBlock is one task of the plan in force as its document gives it and no row stores it: its
-// id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
-// and its owner (plan.Task.Owner).
+// HeldBlock carries the document attributes that selected task rows cannot supply for comparison.
+// SkipsMerge is the document's explicit opt-out, which a started task need not have selected.
 type HeldBlock struct {
 	ID, PartOf, ParentRef, Owner string
+	SkipsMerge                   bool
 }
 
 // HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
@@ -2484,14 +2483,14 @@ type HeldBlock struct {
 func HeldPlanOf(read plan.Plan) HeldPlan {
 	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
 	for i, task := range read.Tasks {
-		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner, SkipsMerge: task.SkipsMerge}
 	}
 	return held
 }
 
 // Reads says whether h is a read of version, the plan in force as the fact's transaction reads it:
 // the same version of the same document. A version that names no document, version 0 of the
-// project's default steps, has no part, parent or owner to read, so every read is a read of it.
+// project's default steps, has no block attributes to read, so every read is a read of it.
 func (h HeldPlan) Reads(version record.PlanVersion) bool {
 	return version.ArtifactID == "" || h.ArtifactID == version.ArtifactID && h.Version == version.Version
 }

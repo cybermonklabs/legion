@@ -384,7 +384,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
 	}
-	if w.TaskAttestations && !w.Merges && to == phase.Done && trigger != TriggerChecksPassed {
+	if w.TaskAttestations && !w.Merges && to == phase.Done && trigger != TriggerChecksPassed && !s.plan.NoWork(w.Task) {
 		state = record.TaskPassed
 	}
 	from := s.at()

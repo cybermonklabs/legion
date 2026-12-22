@@ -72,7 +72,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		held[at] = hold.held()
 	}
 	facts := record.CloseFacts{
-		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
+		Repo: issue.Repo, DefaultBranch: issue.DefaultBranch, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
 		Entered: entered, Beneath: record.OpenBeneath(issue, members), PullRequests: held, Read: read,
 		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue),
@@ -380,8 +380,7 @@ func waitReason(defect record.Defect) record.WaitReason {
 
 // The causes of a newest read of an issue's checks that holds no answer to read, as a look's task
 // (lookChecksOf) and the close's wait (unreadCause) both give them: no read stored, a read that
-// failed (readFailedCause, with why), and an answer that does not decode. The close's wait
-// appends " since the merge" to noReadCause.
+// failed (readFailedCause, with why), and an answer that does not decode.
 const (
 	noReadCause        = "no read of the checks"
 	undecodedReadCause = "the read's answer does not decode"
@@ -397,6 +396,9 @@ func unreadCause(issue record.Issue, view closeView) string {
 	read := view.facts.Read
 	switch {
 	case read == nil:
+		if !issue.Merge.Merged() {
+			return noReadCause + " since the entry into verifying"
+		}
 		return noReadCause + " since the merge"
 	case read.Failure != "":
 		return readFailedCause(read.Failure)
@@ -411,7 +413,10 @@ func unreadCause(issue record.Issue, view closeView) string {
 			said = append(said, fmt.Sprintf("%s: %s", check.BlockID, check.ComparedNothing))
 		}
 	}
-	cause := fmt.Sprintf("the read has a check whose basis does not count for recorded merge commit %s", issue.Merge.SHA)
+	cause := "the read has a check without a basis that counts for an issue with no recorded merge"
+	if issue.Merge.Merged() {
+		cause = fmt.Sprintf("the read has a check whose basis does not count for recorded merge commit %s", issue.Merge.SHA)
+	}
 	if len(said) > 0 {
 		cause += ". Dispatch said:" + bulleted(said)
 	}
@@ -1466,12 +1471,45 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 	if err := e.tellAtOnce(ctx, tx, issue, old, stored, view.wait); err != nil {
 		return err
 	}
+	if issue.Phase == phase.Verifying && view.wait.OpenChange {
+		if err := e.tellUnmergedChangeWait(ctx, tx, issue, view); err != nil {
+			return err
+		}
+	}
 	if since, again := readAgainSince(view, stored); again {
 		if err := e.askCloseReadAt(ctx, tx, issue, closeReadAgain(now, since)); err != nil {
 			return err
 		}
 	}
 	return e.writeWait(ctx, tx, issue, old, stored)
+}
+
+// The notice marker and the outbox row commit together, so later reads do not tell the owner again.
+func (e *Engine) tellUnmergedChangeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
+	var waitsFor string
+	switch changeUnresolved(issue, view) {
+	case changeUnread, changeReadOfOtherRun:
+		waitsFor = "It waits for a usable checks read for this change."
+	case changeReasonUnresolved:
+		waitsFor = "It waits for its remaining reasons to be resolved."
+	default:
+		return nil
+	}
+	key := fmt.Sprintf("%s:%d", issue.Key, issue.NextChange)
+	fresh, err := e.store.MarkProcessed(ctx, tx, "unmerged-change-wait-told", key)
+	if err != nil || !fresh {
+		return err
+	}
+	var reasons []record.Defect
+	for _, defect := range view.facts.Defects {
+		if defect.CarriedBy == issue.NextChange && defect.Open() {
+			reasons = append(reasons, defect)
+		}
+	}
+	text := withNamed(fmt.Sprintf("The plan for change %d of %s finished without a merge. %s", issue.NextChange, issue.Key, waitsFor),
+		"The change carries these reasons:", reasons)
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
+		Reason: text + "\nRead what the change waits for in close-wait.md."})
 }
 
 // writeWait writes the stored wait where its JSON changed. Only a change of the terms
@@ -1579,9 +1617,15 @@ func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		for _, check := range stored.Checks {
 			ids = append(ids, fmt.Sprintf("%s (%s)", check.ID, strings.Trim(check.Answer+", "+check.Reason, ", ")))
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-			"No role of this project runs a check after the merge of %s. These checks have no pass:%s\nHave an eligible agent run each check and record its result.",
-			issue.Key, bulleted(ids))}); err != nil {
+		var reason string
+		if !issue.Merge.Merged() {
+			reason = fmt.Sprintf("%s has not merged. These checks have no pass:%s\nRead what they wait for in close-wait.md.",
+				issue.Key, bulleted(ids))
+		} else {
+			reason = fmt.Sprintf("No role of this project runs a check after the merge of %s. These checks have no pass:%s\nHave an eligible agent run each check and record its result.",
+				issue.Key, bulleted(ids))
+		}
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect, Reason: reason}); err != nil {
 			return err
 		}
 	}
@@ -1649,12 +1693,8 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.publishWait(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	// On a nonmerging line the task can be done at its own step while the issue verifies a
-	// retained merge. Lookup uses the issue's verifying phase; arrival keeps the task's place.
+	// A retained merge can verify over a task that ended at a nonmerging step.
 	at := s.at()
-	if at == phase.Done && s.walk.Stored && !s.walk.Merges && s.issue.OwnState == record.IssueVerifying {
-		at = phase.Verifying
-	}
 	row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
 	if !ok {
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
@@ -1991,10 +2031,7 @@ func requestLeftOpen(request record.Defect) string {
 		request.ID, request.Person, request.Issue)
 }
 
-// closesByChecks says whether issue, a child, closes by its checks and not by its owning
-// architect's done: the work of its current generation merged (mergedThisGeneration), so its
-// checks or a person close it (D16, door 7). A root is answered false: its own architect closes it
-// through close_root, which asks the same rule.
+// closesByChecks is the owner-close guard for a child. close_root checks mergedThisGeneration directly.
 func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
@@ -2002,34 +2039,10 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.mergedThisGeneration(ctx, tx, issue)
 }
 
-// mergedThisGeneration says whether the work of issue's current generation merged, so it closes by
-// the checks of its goal or by a person. It reads the generation, not the merge snapshot alone: an
-// issue run again keeps the snapshot of an earlier generation's merge (Issue.Merge), which no clear
-// touches, and its own work has not merged. The current generation's work merged where the issue
-// waits in verifying, where a next change of it runs (record.OnNextChange), or where its own pull
-// request row merged in its run. A generation clear deletes ended rows except those whose end was
-// written while the issue worked in another repository (record's notOpen), which cannot supply
-// the issue's own merge. A tree clear also keeps the own pull request of a member standing at its
-// merge (record.Postgres.keptAtMerge): the member keeps its generation.
-// No fact records a merge that GitHub's own time places before the run, neither the read of a link
-// (earlierRunCause, dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a
-// merge event GitHub delivers late (earlierRunChange), save the merge of the own pull request of a
-// task standing at its merge, which is that task's whatever its date, and a change of no known
-// time counts in the run; the issue's own merge that GitHub made while its run had no start is
-// recorded, and the start its first phase, or its retro step where the record holds no row of the
-// run, writes is one at which that merge counts (runStart). The row's merge counts by the leave's
-// rule of the issue's own merge (ownMergeOfRun). A merged own row a release before this one wrote
-// counts by it too: migration 20261204192929 set merged_as_own on every merged row not into
-// another issue's branch, so the door counts it and an architect's done on such a child is set
-// back. Where the rule does not count the row, the row counts where the leave would take it: the
-// merged row the issue's snapshot names, while the record holds it (heldSnapshotMerge, the one rule
-// of the leave and of this door; decision
-// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c). A row whose merge was
-// recorded as one into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no phase, and its
-// architect ends the issue with done (otherIssueBaseReason). It is the one statement of the rule
-// for a child's architect's done (closesByChecks) and a root's close_root (closeRootRefusal, which
-// closeRoot and the route's CloseRootRefusal both call).
+// mergedThisGeneration is the owner-close guard. Verifying and an open next change reserve
+// closure for checks or a person even when the current generation made no merge. Otherwise
+// only an own pull request that merged in this run, or a merge the leave would retain under
+// heldSnapshotMerge, takes that path. The issue's merge snapshot alone may be from an older run.
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil

@@ -1032,6 +1032,8 @@ func TestCloseWaitCountsDefaultBranchEvidenceWithoutAMerge(t *testing.T) {
 	pass := cwCheck(block, dispatch.CheckDefaultBranch, cwPass, branch)
 	scoped := pass
 	scoped.CIRepo = strings.ToUpper(cwRepo)
+	otherScope := pass
+	otherScope.CIRepo = cwLinkedRepo
 	for _, tc := range []struct {
 		name  string
 		check dispatch.CheckBlock
@@ -1043,8 +1045,11 @@ func TestCloseWaitCountsDefaultBranchEvidenceWithoutAMerge(t *testing.T) {
 			want: CloseWait{Checks: []CheckWait{{Check: block, State: CheckStateFail, Answer: dispatch.PassStandsNo,
 				Reason: dispatch.PassStandsReasonFail, Result: "r-fail", Commit: cwMergeSHA}}}},
 		{name: "no_basis", check: cwCheck(block, dispatch.CheckDefaultBranch, cwPass), want: CloseWait{Unread: true}},
+		{name: "not_the_default_branch", check: cwCheck(block, dispatch.CheckDefaultBranch, cwPass, cwBranch("release", "")),
+			want: CloseWait{Unread: true}},
 		{name: "other_repository", check: cwCheck(block, dispatch.CheckDefaultBranch, cwPass, cwLinkedBranch(cwLinkedRepo, "main", "")),
 			want: CloseWait{Unread: true}},
+		{name: "scoped_to_other_repository", check: otherScope, want: CloseWait{Unread: true}},
 		{name: "unrecorded_merge", check: cwCheck(block, dispatch.CheckDefaultBranch, cwPass, cwBranch("main", cwMergeSHA)),
 			want: CloseWait{Unread: true}},
 		{name: "after_merge", check: cwCheck("c-after", dispatch.CheckAfterMerge, cwPass, branch), want: CloseWait{Unread: true}},
@@ -1055,7 +1060,7 @@ func TestCloseWaitCountsDefaultBranchEvidenceWithoutAMerge(t *testing.T) {
 				t.Fatal(err)
 			}
 			at := cwEntered.Add(time.Minute)
-			facts := CloseFacts{Repo: cwRepo, Entered: cwEntered, Generation: cwGeneration, ProductionOn: true,
+			facts := CloseFacts{Repo: cwRepo, DefaultBranch: "main", Entered: cwEntered, Generation: cwGeneration, ProductionOn: true,
 				Read: &CheckRead{ReadAt: at, RecordedAt: at, Answer: encoded}}
 			if got := CloseWaitOf(facts); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("close wait with no merge = %+v, want %+v", got, tc.want)

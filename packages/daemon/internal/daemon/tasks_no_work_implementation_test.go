@@ -6,11 +6,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A role defined by the plan can do all the implementation. The owner can register
@@ -23,21 +28,7 @@ func TestACustomImplementationRoleCanMergeWithoutAnImplementerStep(t *testing.T)
 	r.openGate(phase.Step)
 
 	coder, step := expectOrderedStep(r, task, 1, phase.Step)
-	branch := claim.TaskBranch(r.key, task)
-	if coder.role != "coder" || step.branch != branch || step.dir == "" {
-		t.Fatalf("first step is given to %s on %q in %q, want coder on %q in its working copy", coder.role, step.branch, step.dir, branch)
-	}
-	if on := r.inPod(step.dir, "rev-parse", "--abbrev-ref", "HEAD"); on != branch {
-		t.Fatalf("the coder's working copy is on %q, want %q", on, branch)
-	}
-	const work = "the work the coder wrote\n"
-	if err := os.WriteFile(filepath.Join(r.local(r.key, step.dir), "a.txt"), []byte(work), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r.inPod(step.dir, "add", "a.txt")
-	r.inPod(step.dir, "commit", "--quiet", "-m", "Implement task a as coder")
-	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+branch)
-	head := r.inPod(step.dir, "rev-parse", "HEAD")
+	branch, head, work := pushCoderWork(r, coder, step, task)
 	r.hub(task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
 		"title": r.key + ": " + task, "head": branch, "base": "main", "body": "Dispatch: " + r.key,
 	}, http.StatusCreated, nil)
@@ -126,4 +117,91 @@ func TestACustomImplementationRoleCanMergeWithoutAnImplementerStep(t *testing.T)
 		}
 		return nil
 	})
+}
+
+func TestACoderWhoCompletesWithoutAPullRequestTellsTheArchitect(t *testing.T) {
+	t.Parallel()
+	const task = "a"
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Models = []string{stepOrderModel}
+	r := newTasksPodRig(t, &proof, false)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	headQuery := "acme:" + claim.TaskBranch(r.key, task)
+	var failNextList atomic.Bool
+	var lists atomic.Int32
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		query := req.URL.Query()
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/"+liveRepo+"/pulls" &&
+			query.Get("head") == headQuery && query.Get("state") == "open" {
+			lists.Add(1)
+			if failNextList.CompareAndSwap(true, false) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		r.serveGitHub(w, req)
+	}})
+	r.boot()
+	r.registerArchitects()
+	architect := r.worker(claim.RoleArchitect)
+	architect.walksSteps.Store(true)
+	architect.turnsAtArrival.Store(true)
+	r.keepSessionFile(r.key, architect.session)
+
+	registerOrderedPlan(r, stepOrderCoder+planOf("coder", "reviewer", "acceptance:owner"))
+	r.openGate(phase.Step)
+	coder, step := expectOrderedStep(r, task, 1, phase.Step)
+	branch, head, _ := pushCoderWork(r, coder, step, task)
+	if got := r.repo.Head(t, branch); got != head {
+		t.Fatalf("remote branch %s is at %s, want the coder's commit %s", branch, got, head)
+	}
+
+	// An empty list at handoff would refuse the report. When GitHub is unreadable,
+	// the daemon records the report and checks for a pull request again after the handoff.
+	before := lists.Load()
+	failNextList.Store(true)
+	req := api.HandoffCompleteRequest{Summary: "Implemented task a", Verdict: "pass", Commit: head}
+	if status, body := r.complete(coder, req); status != http.StatusOK {
+		t.Fatalf("coder completion with GitHub unreadable = %d %s, want 200", status, body)
+	}
+	if failNextList.Load() {
+		t.Fatal("the coder's completion did not read the open pull requests on its branch")
+	}
+	coder.endTurn()
+	if row := r.phaseOf(coder.role); row.HandoffCommit != head || row.Verdict != "pass" {
+		t.Fatalf("the coder's recorded completion = %+v, want a pass at %s", row, head)
+	}
+	testwait.Eventually(t, "the daemon to list the branch again after the coder's handoff", func() bool {
+		return lists.Load() >= before+2
+	})
+	t.Logf("recorded the coder's pass at %s and listed %s again; waiting for the architect's notice", head, branch)
+	notice := r.waitArchitectNotices(r.key, "pull-request-missing", 1)[0].Payload
+	for _, want := range []string{"no open pull request", "coder passed at " + head, branch, notify.RoleTopicPrefix + string(coder.token) + "`"} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("the architect was told %q, want it to include %q", notice, want)
+		}
+	}
+	assertOrderedPlace(r, task, 1)
+	if pulls := r.repo.PullRequests(); len(pulls) != 0 {
+		t.Fatalf("GitHub has pull requests %+v despite the coder only pushing a commit", pulls)
+	}
+}
+
+func pushCoderWork(r *tasksRig, coder *stepClaimant, step taskStep, task string) (branch, head, work string) {
+	r.t.Helper()
+	branch = claim.TaskBranch(r.key, task)
+	if coder.role != "coder" || step.branch != branch || step.dir == "" {
+		r.t.Fatalf("first step is given to %s on %q in %q, want coder on %q in its working copy", coder.role, step.branch, step.dir, branch)
+	}
+	if on := r.inPod(step.dir, "rev-parse", "--abbrev-ref", "HEAD"); on != branch {
+		r.t.Fatalf("the coder's working copy is on %q, want %q", on, branch)
+	}
+	work = "the work the coder wrote\n"
+	if err := os.WriteFile(filepath.Join(r.local(r.key, step.dir), "a.txt"), []byte(work), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+	r.inPod(step.dir, "add", "a.txt")
+	r.inPod(step.dir, "commit", "--quiet", "-m", "Implement task a as coder")
+	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+branch)
+	return branch, r.inPod(step.dir, "rev-parse", "HEAD"), work
 }

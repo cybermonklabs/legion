@@ -514,3 +514,38 @@ func msIntoIssue(pr PullRequest) PullRequest {
 	pr.MergedIntoIssueBase = true
 	return pr
 }
+
+func TestAnImplementationThatSkipsMergeReportsDespiteASettledPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, state, head string
+		skipsMerge        bool
+	}{
+		{"closed and requires merge", PullRequestClosed, "m1", false},
+		{"closed and skips merge", PullRequestClosed, "m1", true},
+		{"merged at another head and requires merge", PullRequestMerged, "m0", false},
+		{"merged at another head and skips merge", PullRequestMerged, "m0", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			start := msImplementer(msOwnPull(tc.state, "m", tc.head), tc.state)
+			start.Tasks[0].PullHead = tc.head
+			start.Tasks[0].SkipsMerge = tc.skipsMerge
+			got, effects := Step(start, NewReport(200, msImplementerReport()))
+			if !tc.skipsMerge {
+				if got.Tasks[0].At != 1 || len(got.Rows) != 0 || len(effects) != 1 ||
+					effects[0].Kind != EffectRefuse || effects[0].Refuse.Status != 409 || effects[0].Refuse.Code != "HANDOFF_NO_PULL_REQUEST" {
+					t.Fatalf("report on a task that requires a merge: place %d, rows %+v, effects %+v, want refusal without recording", got.Tasks[0].At, got.Rows, effects)
+				}
+				return
+			}
+			ended := slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectEndStep && e.Step.Task == "m" && e.Step.Place == 1 &&
+					e.Step.Result == ResultPassed && e.Step.Commit == "m1" && e.Step.Record == "rec-impl"
+			})
+			if got.Tasks[0].At != 2 || !ended {
+				t.Fatalf("report on a task that skips merge: place %d, effects %+v, want testing after a passed implementation at m1", got.Tasks[0].At, effects)
+			}
+		})
+	}
+}

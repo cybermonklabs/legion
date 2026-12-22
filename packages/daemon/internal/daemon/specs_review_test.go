@@ -354,6 +354,7 @@ func TestANonmergingReviewerLaunchesAtItsReviewTarget(t *testing.T) {
 		name           string
 		own            record.PullRequestState
 		assigned       bool
+		critic         bool
 		branchMissing  bool
 		wantHead, base string
 	}{
@@ -362,6 +363,7 @@ func TestANonmergingReviewerLaunchesAtItsReviewTarget(t *testing.T) {
 		{name: "own open pull request", own: record.PullRequestOpen, assigned: true, wantHead: ownHead, base: ownBase},
 		{name: "own merged pull request", own: record.PullRequestMerged, wantHead: ownHead, base: ownBase},
 		{name: "assigned pull request", assigned: true, wantHead: assignedHead, base: assignedBase},
+		{name: "custom reviewer keeps its branch beside an assignment", assigned: true, critic: true, wantHead: branchHead, base: branchBase},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -376,6 +378,15 @@ func TestANonmergingReviewerLaunchesAtItsReviewTarget(t *testing.T) {
 				pulls = append(pulls, own)
 			}
 			seedTasks(t, pool, []string{"a", "b"}, "a", pulls...)
+			role, token := claim.RoleReviewer, captureReviewClaim
+			if tc.critic {
+				role = "critic"
+				var err error
+				token, err = claim.NewToken("capture", issue, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 				if _, err := tx.Exec(ctx, `update plan_tasks set skips_merge = true where issue = $1 and generation = 1 and task = 'a'`, issue); err != nil {
 					return err
@@ -384,9 +395,20 @@ func TestANonmergingReviewerLaunchesAtItsReviewTarget(t *testing.T) {
 					return err
 				}
 				if tc.assigned {
-					return assignReview(issue, 42, assignedHead)(ctx, tx, records)
+					if err := assignReview(issue, 42, assignedHead)(ctx, tx, records); err != nil {
+						return err
+					}
 				}
-				if tc.own == "" {
+				if tc.critic {
+					if _, err := tx.Exec(ctx, `update plan_steps set role = 'critic', agent = 'critic'
+						where issue = $1 and generation = 1 and task = 'a' and position = 2`, issue); err != nil {
+						return err
+					}
+					if err := runStepOn(ctx, t, tx, records, "a", 2, role, token); err != nil {
+						return err
+					}
+				}
+				if tc.own == "" && (!tc.assigned || tc.critic) {
 					if _, err := tx.Exec(ctx, `update plan_tasks set branch = $2 where issue = $1 and generation = 1 and task = 'a'`, issue, retainedBranch); err != nil {
 						return err
 					}
@@ -403,7 +425,7 @@ func TestANonmergingReviewerLaunchesAtItsReviewTarget(t *testing.T) {
 					return
 				}
 				switch {
-				case r.URL.Path == "/repos/acme/widgets/git/ref/heads/"+retainedBranch && tc.own == "" && !tc.assigned:
+				case r.URL.Path == "/repos/acme/widgets/git/ref/heads/"+retainedBranch && tc.own == "" && (!tc.assigned || tc.critic):
 					if tc.branchMissing {
 						http.NotFound(w, r)
 						return
@@ -431,7 +453,7 @@ func TestANonmergingReviewerLaunchesAtItsReviewTarget(t *testing.T) {
 				return launchRepository{Repo: repo, DefaultBranch: base}, err
 			}
 			ctx := t.Context()
-			c := supervise.Claim{Token: captureReviewClaim, Project: "capture", Tree: issue, Issue: issue, Role: claim.RoleReviewer}
+			c := supervise.Claim{Token: token, Project: "capture", Tree: issue, Issue: issue, Role: role}
 			spec, err := builder.SpawnSpec(ctx, c)
 			if tc.branchMissing {
 				if err == nil || errors.Is(err, supervise.ErrNoReviewPullRequest) || !strings.Contains(err.Error(), retainedBranch) || len(prepared) != 0 {
@@ -486,7 +508,9 @@ func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `update plan_steps set role = case position when 1 then 'critic' else 'implementer' end
+		if _, err := tx.Exec(ctx, `update plan_steps set
+			role = case position when 1 then 'critic' else 'coder' end,
+			type = case position when 1 then 'review' else 'implementation' end
 			where issue = 'CAPTURE-1' and generation = 1 and task = 'b' and position in (1, 2)`); err != nil {
 			return err
 		}
@@ -494,7 +518,7 @@ func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *
 		preliminary, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "b"),
 			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{Claim: token, StartedAt: at,
 				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: "b", Step: 1, Kind: record.PlaceStep, Role: "critic", Agent: string(token), Generation: 1, StartedAt: &at}
+					return record.StepRecord{Task: "b", Step: 1, Kind: record.PlaceStep, Role: "critic", Type: "review", Agent: string(token), Generation: 1, StartedAt: &at}
 				}})
 		if err != nil {
 			return err
@@ -631,10 +655,8 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 	})
 }
 
-// runStepOn starts the step at position of task of CAPTURE-1, at generation 1, under token,
-// ending the run open there first: a step's worker is the claim its run stores, never a phases
-// row (record.Store.RunOfClaim), and the run's role is the one the plan names at its place when
-// it starts (record.Run.Role), which role names for the step's record.
+// runStepOn starts a review step at position of task of CAPTURE-1, at generation 1, under token,
+// ending the run open there first. The run's role and type belong to that stored start.
 func runStepOn(ctx context.Context, t *testing.T, tx pgx.Tx, records record.Store, task string, position int, role claim.Role, token claim.Token) error {
 	t.Helper()
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
@@ -652,7 +674,7 @@ func runStepOn(ctx context.Context, t *testing.T, tx pgx.Tx, records record.Stor
 		record.RunStart{Claim: token, StartedAt: at, Entry: record.RunEntry{Entry: 1},
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: position, Kind: record.PlaceStep, Role: string(role),
-					Agent: string(token), Generation: 1, StartedAt: &at}
+					Type: string(planwords.TypeReview), Agent: string(token), Generation: 1, StartedAt: &at}
 			}})
 	return err
 }

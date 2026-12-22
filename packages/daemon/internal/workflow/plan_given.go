@@ -346,9 +346,9 @@ func (g givenVersion) writesAnew(task string) bool {
 // 0 is judged as it stands, and its first step judges the givers once the issue is recorded.
 //
 // A later version is compared, task by task, with the version in force as its owner gave it
-// (heldPlan, plan.ChangedTasks): its stored rows, with the part, the parent and the owner of each
-// task as the route read them from its document before the fact (intake.PlanGiven.Held). A give
-// whose plan in force names a document and is no longer the version the route read is refused,
+// (heldPlan, plan.ChangedTasks): its stored rows, with the part, parent, owner and explicit merge
+// opt-out as the route read them from its document (intake.PlanGiven.Held). A give whose plan in
+// force names a document and is no longer the version the route read is refused,
 // naming both (intake.HeldPlanChanged), so the same registration given again is read and compared
 // again. A version of another document than the one the version in force was read from is
 // refused, but over version 0 of the default steps, which no document wrote, and so is a version
@@ -1103,12 +1103,9 @@ func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) 
 
 // heldPlan is the plan in force of stored as its owner's blocks gave it, which a later version is
 // compared with (plan.ChangedTasks): each task's block as its row stores it (record.PlanTask.Block),
-// with the part, the parent and the owner read, the task of read of its id (intake.HeldPlan, the
-// version the route read from its document before the fact, which compareVersion holds to be the
-// version of stored), and the steps it names. A task read holds none of has no part, no parent and
-// no owner, as a task of version 0 of the default steps has. Its steps are its stored steps, but
-// for a block that named none (record.PlanTask.StepsByDefault), whose stored steps are the default
-// steps it runs, which a block naming them would differ from.
+// with the part, parent, owner and explicit merge opt-out from its document (intake.HeldPlan).
+// Without a matching block, it uses only the row. A block that named no steps compares without
+// steps, even though it runs the stored default steps (record.PlanTask.StepsByDefault).
 func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 	held := plan.Plan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
 	for i := range stored.Tasks {
@@ -1116,6 +1113,7 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 		block := task.Block()
 		if readBlock, ok := read.TaskOf(task.Task); ok {
 			block.PartOf, block.ParentRef, block.Owner = readBlock.PartOf, readBlock.ParentRef, readBlock.Owner
+			block.SkipsMerge = readBlock.SkipsMerge
 		}
 		if !task.StepsByDefault {
 			block.Steps = record.NamedSteps(stored.Steps[task.Task])
@@ -1129,9 +1127,9 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 // givenRows is the rows of fact's version, given at now, as versionRefusal read it (given): stored
 // with given.source, over given.stored, the plan in force (nil for none), of which given.changed
 // are the tasks it changes, adds or removes. The version records the tasks it adds over that plan
-// (addedTasks), which register_plan answers. Each task takes the version's block, and a task new
-// to the generation waits at no act (PutPlan keeps where a task the generation holds stands). A
-// task the version leaves as it was keeps its stored steps; any other task takes the steps its
+// (addedTasks), which register_plan answers. A task new to the generation waits at no act
+// (PutPlan keeps where a task the generation holds stands).
+// A task the version leaves as it was keeps its stored steps; any other task takes the steps its
 // block names (StepsOf), or, for a block that names none, defaults, the project's default steps
 // (Config.DefaultSteps), each with the type its role has among the roles of d, the engine's
 // deployment, and of the version (plan.RolesOf, planSteps).
@@ -1142,10 +1140,18 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
+		writesAnew := given.writesAnew(task.ID)
+		skipsMerge := task.SkipsMerge
+		if skipsMerge && !writesAnew {
+			// Keeping an existing attempt must not apply an opt-out it did not start with.
+			if before, ok := given.stored.TaskOf(task.ID); ok && before.State != record.TaskWaiting {
+				skipsMerge = before.SkipsMerge
+			}
+		}
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges, SkipsMerge: task.SkipsMerge,
+			BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges, SkipsMerge: skipsMerge,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
-		if !given.writesAnew(task.ID) {
+		if !writesAnew {
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue
 		}

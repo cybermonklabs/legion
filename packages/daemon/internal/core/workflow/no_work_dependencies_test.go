@@ -16,6 +16,38 @@ func TestNoWorkNeedsDoNotSupplyAPassedHead(t *testing.T) {
 	}
 }
 
+func TestALegacyNeedWithNoPlanStepsStillContributesItsHead(t *testing.T) {
+	t.Parallel()
+	retro := LineStep{Phase: Retro, Role: Implementer}
+	merge := LineStep{Phase: Merging, Role: Merger}
+	report := LineStep{Phase: Testing, Role: Tester, Type: TypeTesting}
+	for _, tc := range []struct {
+		name string
+		line []LineStep
+		want bool
+	}{
+		{"synthetic retro and merge", []LineStep{retro, merge}, true},
+		{"synthetic merge only", []LineStep{merge}, true},
+		{"report-only step with a retained merge", []LineStep{report, retro, merge}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := Task{ID: "a", Line: tc.line, At: int64(len(tc.line)), State: TaskDone, PassedHead: "ha"}
+			b := Task{ID: "b", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "t", Attests: true}},
+				At: 1, State: TaskRunning, Needs: []string{"a"}, JoinedHead: "old"}
+			s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Attests: true, Tasks: []Task{a, b}}
+			inputs, ready := joinInputs(s.Tasks, b)
+			if !ready || tc.want && (len(inputs) != 1 || inputs[0] != (Input{Key: "a", Head: "ha"})) ||
+				!tc.want && len(inputs) != 0 {
+				t.Errorf("join inputs = %+v, ready %t; want ready with a at ha: %t", inputs, ready, tc.want)
+			}
+			_, effects := Step(s, NewSettle(300))
+			if joins := joinsOf(effects, "b"); (len(joins) == 1) != tc.want || len(joins) > 1 {
+				t.Errorf("settle joins for b = %+v; want one join for the changed head: %t", joins, tc.want)
+			}
+		})
+	}
+}
+
 func TestNoWorkSignOffDoesNotInheritAnOldPullRequest(t *testing.T) {
 	t.Parallel()
 	s := noWorkIssue(true)

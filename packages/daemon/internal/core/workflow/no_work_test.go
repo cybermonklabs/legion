@@ -14,6 +14,38 @@ func noWorkIssue(attests bool) State {
 	}
 }
 
+func TestNoWorkPlanRoleFailureAdvancesWithItsReport(t *testing.T) {
+	t.Parallel()
+	for _, stepType := range []string{TypeTesting, TypeReview} {
+		t.Run(stepType, func(t *testing.T) {
+			s := reviewStepTask(2)
+			s.PullRequest = PullRequest{}
+			s.Tasks[0].Line = s.Tasks[0].Line[1:]
+			s.Tasks[0].At = 1
+			s.Tasks[0].Line[0].Type = stepType
+			s.Runs = s.Runs[1:]
+			s.Runs[0].Place = 1
+			r := auditorOn("d", VerdictFail)
+			r.Summary = "The starting state failed.\nSee the failed check."
+
+			got, effects := Step(s, NewReport(200, r))
+			if d := got.Tasks[0]; d.At != 2 || d.Pass != 0 {
+				t.Fatalf("the failed step left d at %d, pass %d; want place 2 and no return", d.At, d.Pass)
+			}
+			pos := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask })
+			want := Handoff{Role: "auditor", Head: "h2", Verdict: VerdictFail, Summary: r.Summary}
+			if countKind(effects, EffectOweTask) != 1 || effects[pos].Owe.Place != 2 || effects[pos].Owe.Report != want {
+				t.Errorf("effects = %s, want only one start of place 2 with report %+v", encoded(effects), want)
+			}
+			pos = slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep })
+			if countKind(effects, EffectEndStep) != 1 || effects[pos].Step.Place != 1 || effects[pos].Step.Result != ResultFailed ||
+				effects[pos].Step.ReturnedTo != 0 {
+				t.Errorf("effects = %s, want place 1 ended failed without a return", encoded(effects))
+			}
+		})
+	}
+}
+
 // The owner's sign-off of a task with no work ends it done at its acceptance, on a plan that
 // attests and on one that does not, and moves its issue into verifying with no merge: the issue's
 // own state is verifying, it stands there over the done task, and the runner is asked once to enter

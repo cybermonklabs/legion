@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -76,6 +77,66 @@ func TestRegisteredNoWorkReviewFinishesOnItsVerdict(t *testing.T) {
 				t.Errorf("%s closed on its checks at %v, merge %+v; want a close on checks with no merge", r.key, issue.ClosedOnChecksAt, issue.Merge)
 			}
 		})
+	}
+}
+
+func TestRegisteredNoWorkTesterFailureReachesOwnerAcceptance(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+	r.givePlan("tester", "acceptance:owner")
+	r.openGate(phase.Testing)
+	r.assertNoWorkTaskHasNoBranch("a")
+
+	tester := r.worker(claim.RoleTester)
+	tester.take()
+	r.document("test-failure.md", "# Failing acceptance check\n\nThe starting state lacks the required result.\n")
+	ref := "dispatch://" + r.key + "/artifact/test-failure-md"
+	report := fmt.Sprintf(`{
+  "schemaVersion": 1,
+  "phase": "test",
+  "issue": %q,
+  "summary": "The starting state failed the check",
+  "evidence": %q
+}`, r.key, ref)
+	if status, body := r.complete(tester, api.HandoffCompleteRequest{
+		Summary: "The starting state failed the check", Verdict: "fail", Commit: stepRecordsHead, Report: report,
+	}); status != http.StatusOK {
+		t.Fatalf("the tester's failure completion = %d %s, want 200", status, body)
+	}
+	tester.endTurn()
+	r.waitPhase(phase.Accepting)
+
+	if _, err := r.handoffRecorded(r.key, "test", tester.session, report); err != nil {
+		t.Fatal(err)
+	}
+	notice := r.waitArchitectNotices(r.key, string(record.OwnerStepNotice), 1)[0]
+	if task := string(notice.Payload); !strings.Contains(task, "\n"+report+"\n") || !strings.Contains(task, "Tester's verdict: fail.") {
+		t.Fatalf("the owner's acceptance task = %q, want the tester's failure and exact report %q", task, report)
+	}
+	r.waitSteps("the failed tester run", func(read stepRecordsRead) error {
+		run := read.find("step", 1, 1)
+		if run.EndedAt == nil || run.Result != "failed" || run.ReturnedTo != nil {
+			return fmt.Errorf("the tester's run = %+v, want it ended failed without a return", run)
+		}
+		return nil
+	})
+
+	if into := r.signOff(r.key); into != phase.Verifying && into != phase.Done {
+		t.Fatalf("the owner's sign-off moved %s into %s, want verifying or done", r.key, into)
+	}
+	r.waitPhase(phase.Done)
+	var testerStarts int
+	starts := r.stepStarts()
+	for _, start := range starts {
+		if strings.HasPrefix(start, "a step 1 starts ") {
+			testerStarts++
+		}
+	}
+	if launches := r.launchesOfRole(claim.RoleTester); testerStarts != 1 || len(launches) != 1 {
+		t.Errorf("step starts = %v, tester launches = %v, want one tester start and launch", starts, launches)
+	}
+	if issue := recordOf(t, r.st.Pool(), r.records, r.key); issue.ClosedOnChecksAt == nil || issue.Merge.Merged() {
+		t.Errorf("%s closed on its checks at %v, merge %+v; want a close on checks with no merge", r.key, issue.ClosedOnChecksAt, issue.Merge)
 	}
 }
 

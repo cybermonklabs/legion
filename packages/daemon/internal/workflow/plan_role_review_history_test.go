@@ -68,7 +68,10 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
-			root := stepRoot(t, pool, phase.Admitted)
+			const key = "LEGION-208"
+			recordedAt(t, pool, key, key)
+			seedTreeLifecycle(t, pool, key)
+			root := issueOf(t, pool, engine, key)
 			startReview := func(version int, task string, typ plan.Type, commit string, steps ...string) record.PhaseRow {
 				t.Helper()
 				given := ownersPlan(t, root.Key, root.Generation, version,
@@ -78,26 +81,33 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 					given.Plan.Tasks = append(given.Plan.Tasks, keyed(t, "a", "", []string{"implementer", "critic:one"}, task))
 				}
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: typ, Prompt: "Review the change."}}
-				if version == 1 || task == "b" {
-					number := 42
-					if task == "b" {
-						number = 44
-					}
-					seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: number,
-						Branch: plan.TaskBranch(root.Key, task), HeadSHA: "head", Failing: []string{}})
-				}
 				mustTake(t, "the updated critic plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
 				if version == 1 {
 					firstStep(t, pool, engine, root.Key)
 				}
+				held := tasksOf(t, pool, engine, root.Key)[task]
+				if held.Branch == "" {
+					t.Fatalf("plan version %d started implementation for task %s without assigning a branch", version, task)
+				}
+				if version == 1 || task == "b" {
+					number := 42
+					if task == "b" {
+						number = 43
+					}
+					seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: number, Branch: held.Branch,
+						Base: root.DefaultBranch, HeadSHA: commit, State: record.PullRequestOpen})
+				} else {
+					pr := recordedPullRequestOf(t, pool, root.Key, task)
+					if pr == nil || pr.Branch != held.Branch {
+						t.Fatalf("task %s holds branch %s but its pull request is %+v", task, held.Branch, pr)
+					}
+					pr.HeadSHA = commit
+					seedPR(t, pool, *pr)
+				}
 				if task == "a" {
-					ownPullRequestAt(t, pool, root.Key, commit)
 					reportsAtEntry(t, pool, engine, fmt.Sprintf("implement-%d", version), root.Key, root.Generation,
 						claim.RoleImplementer, "", commit, 0)
 				} else {
-					held := tasksOf(t, pool, engine, root.Key)[task]
-					seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 43, Branch: held.Branch,
-						Base: "main", HeadSHA: commit, State: record.PullRequestOpen})
 					run := taskRoleRun(t, pool, engine, root.Key, task, claim.RoleImplementer)
 					id := fmt.Sprintf("implement-%d", version)
 					mustTake(t, "the new task's implementation", complete(t, pool, engine, id, intake.HandoffComplete{

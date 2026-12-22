@@ -145,6 +145,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ### The pure cores and their runner
 
 - `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so each rule a core holds is a function of its state and event, tested and compared as one.
+  Plan validation, the record, and the workflow core share `internal/core/taskwork`. It identifies work through dependencies as well as a task's own implementation.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event once under its subject's lock and key, commits the next state with the effects in one transaction, carries each effect out and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 

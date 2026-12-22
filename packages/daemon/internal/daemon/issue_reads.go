@@ -239,8 +239,8 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 	return after, nil
 }
 
-// Boot and handoff reads reach the same notice. The workflow rechecks the task and its
-// handoff when it applies the fact, since GitHub was read outside the fact's transaction.
+// tellMissing is the common path for boot and completion reads of a missing pull request.
+// The workflow rechecks the task and handoff because GitHub was read outside its transaction.
 func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords, pr *record.PullRequest) {
 	step, role, implementing := recorded.implementing()
 	if !implementing || record.LetsImplementationMove(pr) {
@@ -347,7 +347,7 @@ func (r issueRecords) numbered(repo string, number int) *record.PullRequest {
 	return &r.prs[at]
 }
 
-// Read the task's own standing rather than the issue's phase, which may describe a sibling.
+// implementing reads the task's own standing because the issue's phase may describe a sibling.
 func (r issueRecords) implementing() (record.StepPlace, claim.Role, bool) {
 	if r.plan == nil {
 		return record.StepPlace{}, "", false

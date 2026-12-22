@@ -344,7 +344,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	merged := pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase
 	counts := l.task.Counts
 	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue, merged),
-		Pass: int64(counts.Pass)}
+		Pass: int64(counts.Pass), OwnWork: l.ownWork, OwnWorkKnown: true}
 	if !l.planned {
 		return t, nil
 	}

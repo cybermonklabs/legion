@@ -1,8 +1,9 @@
 package workflow
 
 import (
-	"context"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -40,9 +41,9 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 		return record.PullRequest{Issue: roundKey, Repo: "acme/widgets", Number: 86, Branch: branch, State: record.PullRequestOpen,
 			HeadSHA: "conflicting", ConflictingHead: "conflicting"}
 	}
-	weigh := func(t *testing.T, records taskRecords, pr record.PullRequest) (bool, bool) {
+	weigh := func(t *testing.T, records record.Store, tx pgx.Tx, pr record.PullRequest) (bool, bool) {
 		t.Helper()
-		reviewer, reviewing, err := ConflictReviewer(context.Background(), records, nil, pr)
+		reviewer, reviewing, err := ConflictReviewer(t.Context(), records, tx, pr)
 		if err != nil {
 			t.Fatalf("ConflictReviewer: %v", err)
 		}
@@ -64,7 +65,7 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
-			reviewing, needed := weigh(t, taskRecordsAt(t, issue, stored, rows), pull("legion/"+roundKey+"."+tc.task))
+			reviewing, needed := weigh(t, taskRecordsAt(t, issue, stored, rows), nil, pull("legion/"+roundKey+"."+tc.task))
 			if reviewing != tc.reviewing || needed != tc.needed {
 				t.Errorf("%s standing in %s: the round of task %s's pull request reviews %t and needs the whole answer %t, want %t and %t",
 					roundKey, issue.Phase, tc.task, reviewing, needed, tc.reviewing, tc.needed)
@@ -72,25 +73,55 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 		})
 	}
 
-	for _, tc := range []struct {
-		name   string
-		stored *record.StoredPlan
-		rows   []record.PhaseRow
-		needed bool
-	}{
-		{"a plan of one task", &record.StoredPlan{
+	t.Run("a plan of one task", func(t *testing.T) {
+		t.Parallel()
+		issue := record.Issue{Key: roundKey, Project: "legion", Phase: phase.Reviewing, Generation: 1}
+		stored := &record.StoredPlan{
 			Tasks: []record.PlanTask{{Task: "a", State: record.TaskRunning, Place: stepPlace(3)}},
 			Steps: map[string][]record.PlanStep{"a": roundSteps("a", 1)},
-		}, []record.PhaseRow{reviewed("a", 3, 1, "earlier"), reviewed("a", 4, 2, "conflicting")}, false},
-		{"a run with no plan rows", nil, []record.PhaseRow{reviewed(defaultTask, 5, 1, "earlier"), reviewed(defaultTask, 5, 2, "conflicting")}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			issue := record.Issue{Key: roundKey, Project: "legion", Phase: phase.Reviewing, Generation: 1}
-			reviewing, needed := weigh(t, taskRecordsAt(t, issue, tc.stored, tc.rows), pull("legion/"+roundKey))
-			if !reviewing || needed != tc.needed {
-				t.Errorf("the round of %s's pull request reviews %t and needs the whole answer %t, want true and %t", roundKey, reviewing, needed, tc.needed)
+		}
+		rows := []record.PhaseRow{reviewed("a", 3, 1, "earlier"), reviewed("a", 4, 2, "conflicting")}
+		reviewing, needed := weigh(t, taskRecordsAt(t, issue, stored, rows), nil, pull("legion/"+roundKey))
+		if !reviewing || needed {
+			t.Errorf("the round of %s's pull request reviews %t and needs the whole answer %t, want true and false", roundKey, reviewing, needed)
+		}
+	})
+
+	t.Run("a run with no plan rows", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		records := record.NewStore()
+		issue := record.Issue{Key: roundKey, Tree: roundKey, Project: "legion", Phase: phase.Reviewing, Generation: 1,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Status: "needs_review"}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			if err := records.PutStanding(t.Context(), tx, issue, record.PhaseCopy{Phase: issue.Phase}); err != nil {
+				return err
 			}
+			pr := pull("legion/" + roundKey)
+			at, hold, _, _, _, ok, err := StandingOfPullRequest(t.Context(), records, tx, pr)
+			if err != nil {
+				return err
+			}
+			if !ok || at != phase.Reviewing || hold != nil {
+				t.Errorf("legacy pull request standing = %s, hold %+v, found %t, want reviewing without a hold", at, hold, ok)
+			}
+			for _, tc := range []struct {
+				head   string
+				needed bool
+			}{{"earlier", false}, {"conflicting", true}} {
+				if err := records.PutPhase(t.Context(), tx, reviewed("", 0, 0, tc.head)); err != nil {
+					return err
+				}
+				reviewing, needed := weigh(t, records, tx, pr)
+				if !reviewing || needed != tc.needed {
+					t.Errorf("with the legacy review at %s, %s's pull request reviews %t and needs the whole answer %t, want true and %t",
+						tc.head, roundKey, reviewing, needed, tc.needed)
+				}
+			}
+			return nil
 		})
-	}
+		if got := planRowsOf(t, pool, roundKey); got != [3]int{} {
+			t.Errorf("the legacy run has plan row counts %v, want no plan, task or step rows", got)
+		}
+	})
 }

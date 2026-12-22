@@ -110,14 +110,19 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 						}
 						putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
 							Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-							{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting},
+							// The started legacy task holds the bare branch, even in a many-task plan.
+							{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
+								State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
 							{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Ship the widget.", Needs: needs,
 								Merges: true, State: TaskWaiting},
 							{Issue: issue.Key, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskWaiting},
 						}, nil)
-						for _, task := range []string{"a", "b", "c"} {
-							_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, task).ID)
+						for _, pr := range []PullRequest{a, b, c} {
+							branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, pr.Task).ID)
 							must(t, err)
+							if branch != pr.Branch {
+								t.Fatalf("task %s holds branch %q, want the observed pull request's branch %q", pr.Task, branch, pr.Branch)
+							}
 						}
 					}
 					if tc.before.Merged() {

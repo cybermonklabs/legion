@@ -318,6 +318,80 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	}
 }
 
+func TestALaterVersionKeepsALegacyTaskMergeWhileItRuns(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	key, gen := root.Key, root.Generation
+	// The old release stored both explicit opt-outs as omission.
+	seedTasks(t, pool, key, gen,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"c"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, merges: true, state: record.TaskRunning, place: stepPlace(1)})
+	a := keyed(t, "a", "", []string{"implementer:a"})
+	b := keyed(t, "b", "", []string{"implementer:b"}, "c")
+	c := keyed(t, "c", "", []string{"implementer:c"})
+	a.SkipsMerge, b.SkipsMerge, c.Merges = true, true, true
+	first := laterVersion(t, key, gen, 1, a, b, c).Plan
+
+	c.Text += " Update its instructions."
+	second := laterVersion(t, key, gen, 2, a, b, c)
+	second.Held = intake.HeldPlanOf(first)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "version 2, which changes only c's text", apply(planID(key, gen, 2), second))
+
+	after := planStandingOf(t, pool, engine, key, gen)
+	if after.plan.Version.Version != 2 {
+		t.Fatalf("plan version = %d, want 2", after.plan.Version.Version)
+	}
+	tasks := tasksIn(after.plan)
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskWaiting, record.TaskPlace{})
+	if tasks["a"].SkipsMerge || !after.plan.MergesTask("a") {
+		t.Fatal("running task a lost the merge it started with")
+	}
+	if !tasks["b"].SkipsMerge || after.plan.MergesTask("b") {
+		t.Fatal("waiting task b did not take its explicit opt-out")
+	}
+	if tasks["c"].BlockText != c.Text || !tasks["c"].Merges || tasks["c"].SkipsMerge {
+		t.Fatalf("task c = %+v, want the updated text and its explicit merge", tasks["c"])
+	}
+
+	for _, merges := range []bool{false, true} {
+		changed := a
+		changed.SkipsMerge, changed.Merges = false, merges
+		third := laterVersion(t, key, gen, 3, changed, b, c)
+		third.Held = intake.HeldPlanOf(second.Plan)
+		id := planID(key, gen, 3)
+		want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")})
+		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, third), want, after)
+	}
+}
+
+func TestALaterVersionKeepsASelectedMergeOptOut(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	apply := applyFacts(t, pool, engine)
+	a := keyed(t, "a", "", []string{"implementer:a"})
+	a.SkipsMerge = true
+	mustTake(t, "version 1, which selects the opt-out", apply(planID(key, gen, 1), laterVersion(t, key, gen, 1, a)))
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+
+	a.Text += " Update its instructions."
+	mustTake(t, "version 2, which changes only a's text", apply(planID(key, gen, 2), laterVersion(t, key, gen, 2, a)))
+
+	stored := planStandingOf(t, pool, engine, key, gen).plan
+	tasks := tasksIn(stored)
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	if stored.Version.Version != 2 || !tasks["a"].SkipsMerge || stored.MergesTask("a") {
+		t.Fatalf("task a in version %d = %+v, want version 2 to retain its opt-out", stored.Version.Version, tasks["a"])
+	}
+}
+
 // A version that changes the stopped task of a held issue starts that task again at its first
 // step, where its needs are done, and the issue's hold goes: of the plan a to e (seedAToE), b done,
 // on its own pull request, and c stopped by its owner, a's implementation, on its pull request on

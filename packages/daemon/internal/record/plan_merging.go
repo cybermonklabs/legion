@@ -45,7 +45,7 @@ func (p *StoredPlan) MergingTasks() []string {
 	if p == nil {
 		return nil
 	}
-	return mergingOf(p.Tasks, p.ownsWork)
+	return mergingOf(p.Tasks, p.OwnWork)
 }
 
 // WorksLinks says whether task of p works the pull requests its issue links that no task holds:

@@ -1386,14 +1386,14 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 		mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1),
 			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "tester"))))
 
-		firstStep(t, pool, engine, root.Key)
 		seedTaskPRs(t, pool, root.Key, "a")
+		firstStep(t, pool, engine, root.Key)
 
 		want := []string{"implementer/implementation", "tester/testing"}
 		if got := stepsOfTask(planStandingOf(t, pool, engine, root.Key, root.Generation).plan, "a"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the stored steps of the owner's task = %v, want Legion's own roles with theirs, %v", got, want)
 		}
-		stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
+		stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", "head-a")
 		testerRuns(t, pool, engine, root.Key)
 	})
 }

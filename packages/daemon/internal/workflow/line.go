@@ -164,9 +164,12 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 	if stored == nil {
 		return []Walk{todaysWalk()}
 	}
+	merging := stored.MergingTasks()
 	walks := make([]Walk, len(stored.Tasks))
-	for at, task := range stored.Tasks {
-		walks[at] = walkOfTask(key, stored, task)
+	for at := range stored.Tasks {
+		task := &stored.Tasks[at]
+		_, merges := slices.BinarySearch(merging, task.Task)
+		walks[at] = walkOfTaskWithMerge(key, stored, task, merges)
 	}
 	return walks
 }
@@ -177,8 +180,12 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 // (plan.RunsAs), so two steps of roles the issue's plan defines both run as step, at two places of
 // the line.
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask) Walk {
+	return walkOfTaskWithMerge(key, stored, &task, stored.TaskMerges(task))
+}
+
+func walkOfTaskWithMerge(key string, stored *record.StoredPlan, task *record.PlanTask, merges bool) Walk {
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
-		Merges: stored.MergesTask(task.Task), State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
+		Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
 		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, BranchAllocation: task.BranchAllocation,
 		Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles}

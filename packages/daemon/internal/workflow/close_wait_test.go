@@ -450,33 +450,153 @@ func TestAMergeWithNothingToWaitForClosesAtTheRead(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A done task on a nonmerging line stands at done even when the issue verifies a retained merge.
-// Passing the issue's checks closes it without moving the task from its last step.
+// Ending a merge-free next change records which task owns verification of the retained merge.
+// The next passing read closes the issue without moving the task from its last step.
 func TestChecksCloseARetainedMergeOnANonmergingLine(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	retained := rig.issue(waitRoot).Merge
-	// Replace the old default merging line while keeping the issue's recorded merge.
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		return record.NewStore().DeletePlan(t.Context(), tx, waitRoot, waitGeneration)
-	})
-	seedStepsPlan(t, rig.pool, waitRoot, waitGeneration, "acceptance:owner")
+	rig, retained := finishRetainedMergeChange(t)
 	place := stepPlace(1)
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		id := storedTaskID(t, tx, records, waitRoot, waitGeneration, "a")
-		return records.MoveTask(t.Context(), tx, id, place, record.TaskDone)
-	})
-	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	pass := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+	rig.readAt(waitRoot, changeGeneration, pass)
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if got := rig.issue(waitRoot); got.NextChange != 0 || got.Merge != retained {
+		t.Fatalf("the change ended with next change %d and merge %+v, want no next change and retained %+v", got.NextChange, got.Merge, retained)
+	}
+	if got := taskOf(t, rig.pool, rig.engine, waitRoot); !got.VerifyingOver || got.State != record.TaskDone || got.Place != place {
+		t.Fatalf("verification stands over task a at %+v in %s (named: %t), want it named and done at %+v", got.Place, got.State, got.VerifyingOver, place)
+	}
+	rig.readAt(waitRoot, changeGeneration, pass)
 	closedOnChecks(t, rig, waitRoot)
 	if got := taskOf(t, rig.pool, rig.engine, waitRoot); got.State != record.TaskDone || got.Place != place {
 		t.Errorf("the retained merge's close left task a at %+v in %s, want done at %+v", got.Place, got.State, place)
 	}
 	if got := rig.issue(waitRoot).Merge; got != retained {
 		t.Errorf("the check changed the retained merge from %+v to %+v", retained, got)
+	}
+}
+
+func finishRetainedMergeChange(t *testing.T) (*waitRig, record.Merge) {
+	t.Helper()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	retained := rig.issue(waitRoot).Merge
+	fail := answerOf(waitRoot, nil, failing("c-after", waitRootMerge))
+	rig.read(waitRoot, fail)
+	rig.started(waitRoot, changeGeneration, 1)
+	seedTasks(t, rig.pool, waitRoot, changeGeneration,
+		planTask{id: "a", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, state: record.TaskWaiting})
+	firstStep(t, rig.pool, rig.engine, waitRoot)
+	rig.readAt(waitRoot, changeGeneration, fail)
+	signOff := rootsSignOff(t, rig.pool, rig.engine, waitRoot)
+	signOff.Task = "a"
+	mustTake(t, "the owner's sign-off", rig.fact(signOff))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	return rig, retained
+}
+
+func TestAMergeFreeNextChangeTellsItsOwnerWhatItWaitsForOnce(t *testing.T) {
+	t.Parallel()
+	rig, _ := finishRetainedMergeChange(t)
+	waits := func() []record.Notice {
+		t.Helper()
+		rig.stands(waitRoot, phase.Verifying, "testing")
+		if got := rig.issue(waitRoot); got.NextChange != changeGeneration || got.ClosedOnChecksAt != nil {
+			t.Fatalf("after sign-off, next change = %d, close = %v; want change %d still open", got.NextChange, got.ClosedOnChecksAt, changeGeneration)
+		}
+		var found []record.Notice
+		for _, notice := range noticesOfKind(t, rig.pool, waitRoot, "next-change") {
+			if strings.Contains(notice.Reason, "finished without a merge") {
+				found = append(found, notice)
+			}
+		}
+		return found
+	}
+	if got := waits(); len(got) != 1 || got[0].Role != claim.RoleArchitect || !strings.Contains(got[0].Reason, "c-after") {
+		t.Fatalf("next-change wait notices = %+v, want one to the owner naming the carried check c-after", got)
+	}
+	rig.ranOut(waitRoot, string(record.OutboxKindNotice))
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+	if got := waits(); len(got) != 0 {
+		t.Fatalf("reading the same unresolved check queued another notice: %+v", got)
+	}
+}
+
+func finishWithoutMerge(t *testing.T) *waitRig {
+	t.Helper()
+	rig := newWaitRig(t, claim.RoleTester)
+	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "trunk", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Generation: waitGeneration, Status: "todo", DispatchStatus: "todo", Rank: "U", LastDispatchSeq: 1}, phase.Admitted)
+	seedTreeLifecycle(t, rig.pool, waitRoot)
+	seedTasks(t, rig.pool, waitRoot, waitGeneration,
+		planTask{id: "a", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, state: record.TaskWaiting})
+	firstStep(t, rig.pool, rig.engine, waitRoot)
+	signOff := rootsSignOff(t, rig.pool, rig.engine, waitRoot)
+	signOff.Task = "a"
+	mustTake(t, "the owner's sign-off", rig.fact(signOff))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if got := rig.issue(waitRoot); got.Merge.Merged() || got.NextChange != 0 {
+		t.Fatalf("after sign-off the issue has merge %+v and next change %d; want neither", got.Merge, got.NextChange)
+	}
+	return rig
+}
+
+func TestAnIssueWithoutAMergeNamesTheChecksWaitingForOne(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		when, comparedNothing, reason string
+	}{
+		{dispatch.CheckAfterMerge, "not_merged", dispatch.PassStandsReasonNoResult},
+		{dispatch.CheckBeforeMerge, "no_pull_request_or_branch", ""},
+		{dispatch.CheckBeforeMerge, "no_pull_request_on_branches", dispatch.PassStandsReasonNoPullRequestOnBranches},
+	} {
+		t.Run(tc.comparedNothing, func(t *testing.T) {
+			t.Parallel()
+			rig := finishWithoutMerge(t)
+			block := dispatch.CheckBlock{BlockID: "c-required", ArtifactID: waitDocument, When: tc.when,
+				ComparedNothing: tc.comparedNothing, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: tc.reason}}
+			if tc.comparedNothing == dispatch.PassStandsReasonNoPullRequestOnBranches {
+				block.Branches = []string{"legion/" + waitRoot}
+			}
+			rig.read(waitRoot, answerOf(waitRoot, nil, block))
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			if got := rig.issue(waitRoot).ClosedOnChecksAt; got != nil {
+				t.Fatalf("the check's missing merge closed the issue at %v", got)
+			}
+			wait := rig.stored(waitRoot)
+			if wait.Unread != nil || len(wait.Checks) != 1 || wait.Checks[0].ID != "c-required" ||
+				wait.Checks[0].When != tc.when || wait.Checks[0].Answer != dispatch.PassStandsNo || wait.Checks[0].Reason != tc.comparedNothing {
+				t.Fatalf("close wait = %+v, want the readable check c-required waiting for %s (%s)", wait, tc.when, tc.comparedNothing)
+			}
+			doc, err := record.CloseWaitDocument(rig.issue(waitRoot))
+			if err != nil || !strings.Contains(doc, "`c-required` (`"+tc.when+"`): `no`, `"+tc.comparedNothing+"`") {
+				t.Fatalf("close-wait.md did not name the missing comparison: %v\n%s", err, doc)
+			}
+			if check := productionCheck(t, rig.pool, waitRoot); check != nil || len(wait.ProductionHolds()) != 0 {
+				t.Fatalf("no merge created production check %+v or production wait %+v", check, wait.ProductionHolds())
+			}
+		})
+	}
+}
+
+func TestAnIssueWithoutAMergeClosesOnlyOnItsDefaultBranchCheck(t *testing.T) {
+	t.Parallel()
+	rig := finishWithoutMerge(t)
+	read := func(repo, branch string) {
+		t.Helper()
+		block := passing("c-trunk", "")
+		block.When = dispatch.CheckDefaultBranch
+		block.ComparedWith[0].Repo, block.ComparedWith[0].Branch = repo, branch
+		rig.read(waitRoot, answerOf(waitRoot, nil, block))
+	}
+	read("owner/other", "trunk")
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	read(waitRepo, "main")
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	read(waitRepo, "trunk")
+	closedOnChecks(t, rig, waitRoot)
+	if check := productionCheck(t, rig.pool, waitRoot); check != nil {
+		t.Fatalf("the default-branch pass created a production check for a merge that never happened: %+v", check)
 	}
 }
 

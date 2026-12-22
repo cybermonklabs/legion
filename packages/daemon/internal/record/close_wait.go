@@ -26,6 +26,8 @@ type CloseFacts struct {
 	// Repo is the issue's own repository as Dispatch resolves it (Issue.Repo): the repository of
 	// every basis of a read that names no repository of its own.
 	Repo string
+	// DefaultBranch is the issue repository's recorded default branch; an empty name proves no basis.
+	DefaultBranch string
 	// Merge is the issue's newest merge, from its own row (Issue.Merge); zero before its first merge.
 	Merge Merge
 	// Merges are the merged pull requests of this issue's actual set, not another issue's.
@@ -69,7 +71,7 @@ type CloseFacts struct {
 // CloseCheckFacts reads the repository-specific merges used by close and look decisions.
 // It reads no set for unscoped checks, whose primary-snapshot behavior is unchanged.
 func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames, checks []dispatch.CheckBlock) (CloseFacts, error) {
-	facts := CloseFacts{Repo: issue.Repo, Merge: issue.Merge, Renames: renames}
+	facts := CloseFacts{Repo: issue.Repo, DefaultBranch: issue.DefaultBranch, Merge: issue.Merge, Renames: renames}
 	scoped := false
 	for _, check := range checks {
 		if strings.TrimSpace(check.CIRepo) != "" {
@@ -177,8 +179,7 @@ type CloseWait struct {
 	Beneath, OpenChildren []string
 	// PullRequests is CloseFacts' own: each pull request of the issue's set that holds the close.
 	PullRequests []HeldPullRequest
-	// Checks is each check whose counted state for the recorded merge is not a pass, with its
-	// state and Dispatch's reason, in the order of the Verification document.
+	// Checks lists each check with an applicable nonpassing result or a confirmed missing basis.
 	Checks []CheckWait
 	// Unapproved says that a check was removed or reworded since the Verification document's
 	// approved version. A block may gain subject and/or program where it lacked that mark at
@@ -333,9 +334,9 @@ const (
 //     (CheckMerge) counts by its state at the final head of the
 //     pull request on its branches that merged last, once every pull request on its branches has
 //     merged, and where it carries ci_repo only if that head is in the merge's repository
-//     (checkAtMergeHead). A check that does not count makes the read Unread and is not
-//     listed, since its state is of another merge, or work on its branches is still open.
-//     Each check that counts and does not pass is listed with its state (CloseCheckOf).
+//     (checkAtMergeHead). Unusable evidence leaves the read Unread. A check that counts and
+//     does not pass is listed, as is a merge-bound check Dispatch says has no basis because
+//     the issue never merged.
 //   - Unapproved compares the approved version's check blocks with the current ones
 //     (unapprovedSince).
 //   - The production term reads every check of the issue's generation (productionTerm).
@@ -464,8 +465,8 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     a merge_commit only where a pull request that landed that branch holds the newest merge.
 //     That rests on Dispatch's landing rule, so the entry is fresh, and where it names none the
 //     work has not reached the default branch and Dispatch's answer is no result.
-//     Where the issue never merged, Dispatch names the issue repository's default branch
-//     with no merge requirement and determines whether the result stands there.
+//     Where the issue never merged, the basis must name the issue repository's recorded default
+//     branch with no merge requirement. Dispatch determines whether the result stands there.
 //   - A before_merge check: an ordinary-read not_yet_due answer remains deferred, even beside a
 //     diagnostic read at the newest merge's final head. A check that names branches is fresh only
 //     once every subject has merged, then uses its subject at the final head of the merge it
@@ -476,18 +477,24 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //
 // A check of another class is not fresh.
 func (f CloseFacts) checkForClose(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
+	withoutMerge := f.Merge == (Merge{}) && len(f.Merges) == 0
+	if withoutMerge {
+		if wait, missing := checkWithoutMergeBasis(check); missing {
+			return wait, true
+		}
+	}
 	switch check.When {
 	case dispatch.CheckAfterMerge:
 		_, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
 		return CloseCheckOf(check), counts
 	case dispatch.CheckDefaultBranch:
-		if f.Merge == (Merge{}) && len(f.Merges) == 0 {
+		if withoutMerge {
 			scope := strings.TrimSpace(check.CIRepo)
-			if f.Repo == "" || scope != "" && !f.Renames.Same(ghconfig.RepositoryName(scope), f.Repo) {
+			if f.Repo == "" || f.DefaultBranch == "" || scope != "" && !f.Renames.Same(ghconfig.RepositoryName(scope), f.Repo) {
 				return CheckWait{}, false
 			}
 			for _, basis := range check.ComparedWith {
-				if basis.Kind == dispatch.CheckBasisBranch && basis.Branch != "" && f.Renames.Same(f.basisRepository(basis), f.Repo) {
+				if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == f.DefaultBranch && f.Renames.Same(f.basisRepository(basis), f.Repo) {
 					return CloseCheckOf(check), basis.MergeCommit == ""
 				}
 			}
@@ -525,6 +532,34 @@ func (f CloseFacts) checkForClose(check dispatch.CheckBlock, answer CheckReadAns
 		return state, fresh
 	}
 	return CheckWait{}, false
+}
+
+// A comparison that found no merge or pull request is not a failed read. Keep Dispatch's
+// diagnosis as a check wait, without accepting a result at an unproved basis.
+func checkWithoutMergeBasis(check dispatch.CheckBlock) (CheckWait, bool) {
+	why := check.ComparedNothing
+	switch check.When {
+	case dispatch.CheckAfterMerge:
+		if why != "not_merged" {
+			return CheckWait{}, false
+		}
+	case dispatch.CheckBeforeMerge:
+		if why != "no_pull_request_or_branch" && why != dispatch.PassStandsReasonNoPullRequestOnBranches {
+			return CheckWait{}, false
+		}
+	default:
+		return CheckWait{}, false
+	}
+	state := CloseCheckOf(check)
+	if len(check.ComparedWith) != 0 || len(check.PassStands.Subjects) != 0 || state.State == CheckStatePass || state.State == CheckStateFail {
+		return CheckWait{}, false
+	}
+	switch state.Reason {
+	case dispatch.PassStandsReasonReadFailed, dispatch.PassStandsReasonNotPlaced:
+		return CheckWait{}, false
+	}
+	state.State, state.Reason = CheckStateNoResult, why
+	return state, true
 }
 
 // mergeBranchBasis selects a branch of the check's actual repository and merge.

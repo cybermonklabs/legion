@@ -456,9 +456,24 @@ func carriedUnmerged(u Task) bool {
 	return u.EndedUnmerged && stepsPassed(u)
 }
 
+func ownWork(t *Task) bool {
+	if t.OwnWorkKnown {
+		return t.OwnWork
+	}
+	// The loader can append a retro and merge even if the record has no steps.
+	hasStep := false
+	for _, step := range t.Line {
+		if step.Implements {
+			return true
+		}
+		hasStep = hasStep || step.Phase != Retro && step.Phase != Merging
+	}
+	return !hasStep
+}
+
 func workGraph(tasks []Task) taskwork.Graph[Task] {
 	return taskwork.New(tasks, func(t *Task) string { return t.ID }, func(t *Task) ([]string, bool) {
-		return t.Needs, len(t.Line) == 0 || implements(*t)
+		return t.Needs, ownWork(t)
 	})
 }
 

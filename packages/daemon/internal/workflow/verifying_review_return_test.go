@@ -329,11 +329,21 @@ func releaseIntoNextChange(t *testing.T, rig *waitRig, gen uint64, task string) 
 	assertTask(t, tasks, task, record.TaskWaiting, record.TaskPlace{})
 	joinsEnd(t, rig.pool, rig.engine, waitRoot)
 	deliverStart(t, rig.pool, waitRoot, "a", claim.RoleImplementer)
+	const head = "head-a2"
+	apply := applyFactsRaw(t, rig.pool, rig.engine)
+	mustTake(t, "the push of a's implementation in the change", apply("a-in-the-change-pushed", intake.PullRequestSynchronized{
+		Repo: waitRepo, Number: 44, Branch: a.BranchOf(waitRoot), Before: "head-a", HeadSHA: head,
+	}))
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), task, record.TaskWaiting, record.TaskPlace{})
 	again := completedBy(t, waitRoot, claim.RoleImplementer, "impl-a", "a", "")
-	again.Generation, again.Commit, again.HandoffRecord = changed.Generation, "head-a2", "a-in-the-change"
+	again.Generation, again.Commit, again.HandoffRecord = changed.Generation, head, "a-in-the-change"
 	again.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "a", claim.RoleImplementer).Entry.Entry
-	mustTake(t, "a's implementation in the change", applyFactsRaw(t, rig.pool, rig.engine)("a-in-the-change", again))
-	if got := tasksOf(t, rig.pool, rig.engine, waitRoot)[task]; got.State != record.TaskRunning || got.Place != stepPlace(1) {
+	mustTake(t, "a's implementation in the change", apply("a-in-the-change", again))
+	tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
+	if a = tasks["a"]; a.State != record.TaskPassed || a.PassedHead != head {
+		t.Fatalf("a's implementation in the change left it %s at passed head %q, want passed at %s", a.State, a.PassedHead, head)
+	}
+	if got := tasks[task]; got.State != record.TaskRunning || got.Place != stepPlace(1) {
 		t.Fatalf("after a passed in the change %s = %s at %+v waiting for %q, want it started at its first step once no task verifies",
 			task, got.State, got.Place, got.StepWait)
 	}

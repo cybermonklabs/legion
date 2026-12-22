@@ -129,7 +129,10 @@ func standsAtStep(p phase.Phase) bool {
 // whether the round itself is open, at every join that holds the reviewer's step, is
 // reviewRoundOpen.
 func (s TaskScope) reviewOpen() bool {
-	at := s.at()
+	return s.reviewOpenAt(s.at())
+}
+
+func (s TaskScope) reviewOpenAt(at phase.Phase) bool {
 	return at == phase.Reviewing || s.reviewerRunsAt(at)
 }
 
@@ -471,12 +474,9 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 // reviewer's step of that task runs at that phase (TaskScope.reviewerRunsAt: at a join whose
 // reviewer's step runs, as tester+reviewer's in testing), the line of phases that task walks
 // (Walk.Line) and the place it stands at on that line (TaskScope.linePlace), as store holds them
-// in tx. They come from the scope each handler of a fact of the pull request acts on
-// (issueOfPullRequest), never from the issue's aggregate phase copy. A run with no plan rows uses
-// its own states and today's line. ok is false where the record holds no such issue. The daemon
-// uses this standing to decide whether a read of a conflicting head needs its checks too
-// (classify.ConflictReadsHeadChecks), on the same task the workflow decides the confirmed conflict
-// on (mergeability).
+// in tx. Planned work uses its own task standing. A legacy review without a plan uses the issue's
+// recorded review standing and today's line. ok is false where the record holds no such issue.
+// The daemon uses this standing to decide whether a conflicting head needs its checks too.
 func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, bool, []phase.Phase,
 	record.TaskPlace, bool, error,
 ) {
@@ -484,8 +484,18 @@ func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, p
 	if err != nil || !ok {
 		return "", nil, false, nil, record.TaskPlace{}, false, err
 	}
+	at, hold := s.conflictReadStanding()
+	place, _ := s.walk.placeIn(record.PlacedAtOf(at, hold))
+	return at, hold, s.reviewerRunsAt(at), s.walk.Line, place, true, nil
+}
+
+// A legacy review can have a report without a task row. The issue's own state still takes precedence.
+func (s TaskScope) conflictReadStanding() (phase.Phase, *record.Hold) {
 	at, hold := s.standing()
-	return at, hold, s.reviewerRunsAt(at), s.walk.Line, s.linePlace(), true, nil
+	if s.plan == nil && at == phase.Admitted && s.issue.OwnState == record.IssueStateNone && s.issue.ReviewStands() {
+		return s.issue.Phase, s.issue.Hold
+	}
+	return at, hold
 }
 
 // pullRequestIssueScope is the scope of the issue pr is recorded for, read through store in tx on

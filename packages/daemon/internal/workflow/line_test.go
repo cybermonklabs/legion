@@ -77,6 +77,39 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	}
 }
 
+func TestTaskWalksReuseMergeClassification(t *testing.T) {
+	const tasks = 64
+	p := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "input", Branch: "legion/LEGION-208.input"}}, Steps: map[string][]record.PlanStep{
+		"input": {{Position: 1, Role: "implementer", Type: "implementation"}},
+	}}
+	for i := range tasks {
+		id := fmt.Sprintf("task-%02d", i)
+		p.Tasks = append(p.Tasks, record.PlanTask{Task: id, Branch: "legion/LEGION-208." + id, Needs: []string{"input"}, SkipsMerge: i%2 != 0})
+		p.Steps[id] = []record.PlanStep{{Position: 1, Role: "tester", Type: "testing"}}
+	}
+	testingLine := []phase.Phase{phase.Testing}
+	mergeLine := []phase.Phase{phase.Testing, phase.Retro, phase.Merging}
+	got := testing.AllocsPerRun(10, func() {
+		all := walksOf("LEGION-208", p)
+		if len(all) != tasks+1 || all[0].Merges {
+			t.Fatalf("got %d lines, want %d, with no separate merge for the input", len(all), tasks+1)
+		}
+		for i, walk := range all[1:] {
+			want := testingLine
+			if i%2 == 0 {
+				want = mergeLine
+			}
+			if !slices.Equal(walk.Line, want) {
+				t.Fatalf("%s has line %v, want %v", walk.Task, walk.Line, want)
+			}
+		}
+	})
+	// Each returned line needs storage. None needs a separately allocated work graph.
+	if got >= 4*tasks {
+		t.Fatalf("building %d lines allocated %.0f objects; want fewer than %d", tasks+1, got, 4*tasks)
+	}
+}
+
 // A step of a role the issue's plan defines runs as the phase step, whatever its type: the walk of
 // the stored steps `implementer checker linter`, whose checker does review work and whose linter
 // does work of a type of the deployment's own, is the implementer's phase, step two times, then

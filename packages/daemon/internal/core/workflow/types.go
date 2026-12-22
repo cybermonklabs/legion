@@ -193,6 +193,11 @@ type Task struct {
 	PullMergeForward        MergeForward
 	PullMergedIntoIssueBase bool
 
+	// OwnWork is the record's direct work fact, including default work with no stored steps.
+	// Pure inputs may omit it and let the core infer the fact from their line.
+	OwnWork      bool `json:",omitempty"`
+	OwnWorkKnown bool `json:",omitempty"`
+
 	AgentHeldByChildren bool
 	// RetroHeldMovedBack says the task, held for its children before its retro, was held by a move
 	// back out of merging: the hold sets it from its move's movedBack (holdsStart), each later tell

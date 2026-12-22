@@ -39,7 +39,9 @@ func storedBranchPlan(rows []taskBranchRow) *StoredPlan {
 	return p
 }
 
-func (p *StoredPlan) ownsWork(id string) bool {
+// OwnWork reports direct work, treating missing steps as the legacy default implementation.
+// A branch-only read supplies this fact without loading steps.
+func (p *StoredPlan) OwnWork(id string) bool {
 	if work, known := p.ownWork[id]; known {
 		return work
 	}
@@ -52,7 +54,7 @@ func (p *StoredPlan) workGraph() taskwork.Graph[PlanTask] {
 		tasks = p.Tasks
 	}
 	return taskwork.New(tasks, func(t *PlanTask) string { return t.Task }, func(t *PlanTask) ([]string, bool) {
-		return t.Needs, p == nil || p.ownsWork(t.Task)
+		return t.Needs, p == nil || p.OwnWork(t.Task)
 	})
 }
 

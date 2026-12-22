@@ -25,7 +25,7 @@ func TestARemovedTaskCanBeReaddedOnItsFixedBranchWithoutRemovingAWorkingCopy(t *
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "b", steps: []string{"reviewer:b"}, agents: []claim.Agent{"rev-b"}, state: record.TaskStopped},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped},
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-k"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"b", "k"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "k", "legion/LEGION-208.k")
@@ -38,7 +38,7 @@ func TestARemovedTaskCanBeReaddedOnItsFixedBranchWithoutRemovingAWorkingCopy(t *
 		t.Fatalf("tasks after removal = %+v, want k and z", tasks)
 	}
 	readd := laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "b", "", []string{"reviewer:b"}), kBlock, keyed(t, "z", "", []string{"reviewer:z"}, "b", "k"))
+		keyed(t, "b", "", []string{"implementer:b"}), kBlock, keyed(t, "z", "", []string{"reviewer:z"}, "b", "k"))
 	const branch = "legion/LEGION-208.b"
 	readd.Readded = map[string]intake.PlanRefRead{branch: {}}
 	mustTake(t, "re-add b", apply("version-3", readd))

@@ -47,16 +47,14 @@ import (
 // tool reads out of the report and, for the implementer, holds to be its pushed @- on its task's
 // branch at origin (legion/<issue>@origin for the task that holds the issue's own branch); the
 // commit the implementer stands on for retro; and the commit the merger's own completion stands
-// on. The workflow core's entry rule reads it against the head the record holds. The
-// implementer's completion of implementing, and the pass of a step of the type implementation a
-// role of the plan runs, the first of which opens the task's pull request, are also held to an
-// open pull request on its branch at its commit, or a merged one recorded
-// (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). If
-// the task's base is a need's branch or its join branch, the open pull request must be against
-// that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
-// was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
-// of pass or fail. A built-in reviewer of a task with no work and no pull request also completes
-// with pass or fail. Its verdict describes the review, not implementation to attest or return.
+// on. The workflow core's entry rule reads it against the head the record holds.
+// An implementation completion is held to an open pull request at its commit or to a recorded
+// merged pull request. If the task skips merging, the completion must instead name the current
+// head of the task's pushed branch. A built-in reviewer without a pull request gives a verdict of
+// pass or fail for a task with no work or one that skips merging. A branch review, by the built-in
+// reviewer or a plan role, completes only at the commit it launched at while the branch still
+// holds it. A check report carries no commit and no report, and a verdict of pass, pending or
+// fail; a tester's completion has a verdict of pass or fail.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -407,11 +405,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
+	reviewerCompletion := role == claim.RoleReviewer && of == phase.Reviewing
 	reviewMode := record.ReviewNeedsPullRequest
-	if !auxiliary && role == claim.RoleReviewer && of == phase.Reviewing {
+	if !auxiliary && (reviewerCompletion || customStep) {
 		reviewMode = position.reviewMode
 	}
-	if reviewMode != record.ReviewNeedsPullRequest && !passOrFail {
+	if reviewerCompletion && reviewMode != record.ReviewNeedsPullRequest && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED", "A review with no pull request requires a verdict of pass or fail.")
 		return
 	}
@@ -626,14 +625,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	var proof *intake.AttestationRead
 	githubUnread := false
 	if works {
-		if reviewMode == record.ReviewBranch {
-			if c.ReviewLaunchGeneration != c.Generation || c.ReviewLaunchHead == "" || c.ReviewLaunchHead != req.Commit {
-				s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "Send the commit named in your current review task. Nothing was recorded.")
-				return
-			}
-			if !s.readReviewBranch(w, r, position, req.Commit) {
-				return
-			}
+		if reviewMode == record.ReviewBranch && !s.readReviewBranch(w, r, &position, &c, req.Commit) {
+			return
 		}
 		var goesOn bool
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
@@ -646,11 +639,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			implementation = step.Type == plan.TypeImplementation
 		}
 		task, _ := position.plan.TaskOf(position.task)
-		if implementation && !task.SkipsMerge {
-			githubUnread = true
-			if !position.lingers && (customStep || req.Report != "") {
-				if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+		if implementation {
+			if task.SkipsMerge {
+				// Late reports still go to the workflow; only a completion of the current
+				// implementation step can hand its branch to the next step.
+				if !position.lingers && of == stands && !record.EntriesDiffer(entry, completing.Entry.Entry) &&
+					(customStep || recordBacked) && !s.readImplementationBranch(w, r, issue, task.Branch, req.Commit) {
 					return
+				}
+			} else {
+				githubUnread = true
+				if !position.lingers && (customStep || req.Report != "") {
+					if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+						return
+					}
 				}
 			}
 		}
@@ -954,27 +956,48 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 	return fmt.Sprintf("%s: the daemon has queued no task of generation %d for this claim, and may queue none (the new run's phase may be another claim's). End this turn without completing and tell the architect; if that task arrives, call the same handoff_complete in its turn", stale, current)
 }
 
-func (s *server) readReviewBranch(w http.ResponseWriter, r *http.Request, position completionPosition, commit string) bool {
+func (s *server) readReviewBranch(w http.ResponseWriter, r *http.Request, position *completionPosition, c *supervise.Claim, commit string) bool {
 	task, _ := position.plan.TaskOf(position.task)
 	if task.Branch == "" {
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "This task has no assigned branch to review.")
 		return false
 	}
-	head, err := s.reviewBranchHead(r.Context(), *position.issue, task.Branch)
+	head, err := s.handoffBranchHead(r.Context(), position.issue, task.Branch, appauth.Review)
 	switch {
 	case err != nil:
 		s.logRequestFailure(r, err, "api: read the branch of a review without a pull request", "issue", position.issue.Key)
 		s.writeFailure(w, r, http.StatusBadGateway, "ATTESTATION_READ_FAILED", "The daemon could not read the task's branch. Nothing was recorded. Retry the completion.")
-	case head != commit:
+	case c.ReviewLaunchGeneration == 0 || c.ReviewLaunchGeneration != c.Generation || c.ReviewLaunchHead != head:
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD",
-			fmt.Sprintf("The task's branch %s is at %s, not %s. Review the current branch head and send its commit.", task.Branch, head, commit))
+			fmt.Sprintf("This review did not launch at the current head %s of %s. End this turn without completing, then review the head named when Legion restarts the review. Nothing was recorded.", head, task.Branch))
+	case commit != head:
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "Send the commit named in your current review task. Nothing was recorded.")
 	default:
 		return true
 	}
 	return false
 }
 
-func (s *server) reviewBranchHead(ctx context.Context, issue record.Issue, branch string) (string, error) {
+func (s *server) readImplementationBranch(w http.ResponseWriter, r *http.Request, issue *record.Issue, branch, commit string) bool {
+	if branch == "" {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_BRANCH_HEAD", "This task has no assigned branch for its implementation. Nothing was recorded.")
+		return false
+	}
+	head, err := s.handoffBranchHead(r.Context(), issue, branch, appauth.Implement)
+	switch {
+	case err != nil:
+		s.logRequestFailure(r, err, "api: read the branch of an implementation without a pull request", "issue", issue.Key)
+		s.writeFailure(w, r, http.StatusBadGateway, "HANDOFF_BRANCH_READ_FAILED", "The daemon could not read the task's branch. Nothing was recorded. Retry the completion.")
+	case commit != head:
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_BRANCH_HEAD",
+			fmt.Sprintf("The task's branch %s is at %s, not %s. Push your implementation to the task's branch and send its head commit. Nothing was recorded.", branch, head, commit))
+	default:
+		return true
+	}
+	return false
+}
+
+func (s *server) handoffBranchHead(ctx context.Context, issue *record.Issue, branch string, app appauth.AppRole) (string, error) {
 	if s.tokens == nil {
 		return "", errors.New("GitHub token source is unavailable")
 	}
@@ -984,7 +1007,7 @@ func (s *server) reviewBranchHead(ctx context.Context, issue record.Issue, branc
 	}
 	repo = s.serving(repo)
 	ctx = githubrate.WithCaller(ctx, handoffPullRequestCaller)
-	lease, err := s.tokens.Token(ctx, appauth.Review, repo.Owner())
+	lease, err := s.tokens.Token(ctx, app, repo.Owner())
 	if err != nil {
 		return "", err
 	}

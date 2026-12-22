@@ -2806,6 +2806,7 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: reason})
 }
 
+// implementationRole finds the worker whose task can wait for its own pull request.
 func implementationRole(s TaskScope) (claim.Role, bool) {
 	if task, _ := s.plan.TaskOf(s.walk.Task); task.SkipsMerge {
 		return "", false
