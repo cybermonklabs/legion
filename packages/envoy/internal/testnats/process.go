@@ -24,8 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ProcessReady opens the line a Process prints once it serves (startProcess): what follows it on
-// that line is the process's answer to the test that started it, a URL say.
+// ProcessReady opens the line a Process prints once it serves, which StartProcess and
+// StartCalloutHubProcess wait for: what follows it on that line is the process's answer to the
+// test that started it, a URL say.
 const ProcessReady = "testnats helper process ready: "
 
 var processReadyPrefix = []byte(ProcessReady)
@@ -351,7 +352,8 @@ func (p *Process) Stop(t testing.TB) {
 	t.Errorf("the process %s (pid %d) failed to stop cleanly (%v); it printed:\n%s", p.name, p.cmd.Process.Pid, err, p.output.String())
 }
 
-// AwaitStop returns once the test that started this process (startProcess) stops it, or ends.
+// AwaitStop returns once the test that started this process (StartProcess,
+// StartCalloutHubProcess) stops it, or ends.
 func AwaitStop() { _, _ = io.Copy(io.Discard, os.Stdin) }
 
 // hubProcessEnv names, in a hub process's environment, the directory of the hub it serves: the
@@ -437,8 +439,10 @@ func (h *HubProcess) launch(t testing.TB, config string) {
 }
 
 // hubReadyProbe is the span ServeHub gives each ask of the hub's own readiness
-// (ReadyForConnections): over 25 ms, so nats-server checks its listeners every 25 ms within it
-// rather than at once again, and ServeHub reads the hub's log for a fatal error between asks.
+// (ReadyForConnections). ServeHub runs in the hubprocess command, with no test whose wait could
+// pace its asks as awaitReady's does with readyProbe, so this span paces them: over 25 ms,
+// nats-server checks its listeners every 25 ms within it rather than at once again, and ServeHub
+// reads the hub's log for a fatal error between asks.
 const hubReadyProbe = 100 * time.Millisecond
 
 // ServeHub serves the hub of a HubProcess in the hubprocess command's process, from the directory
