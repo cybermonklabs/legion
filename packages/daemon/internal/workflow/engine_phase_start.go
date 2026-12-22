@@ -41,7 +41,7 @@ func signedOffPlace(w Walk) (record.TaskPlace, bool) {
 		last = w.Place.Position
 	}
 	for at := last; at >= 1; at-- {
-		if step := w.Steps[at-1]; step.Role == "acceptance" && step.Key == "owner" {
+		if w.Steps[at-1].Role == "acceptance" {
 			return record.TaskPlace{Kind: record.PlaceStep, Position: at}, true
 		}
 	}
