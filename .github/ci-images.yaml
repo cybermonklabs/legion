@@ -68,8 +68,8 @@
 # tar-build image even with its recipe unchanged, for a pin that main did not build.
 # A row whose image a loader of //bazel/images loads also keeps its oci.pull in MODULE.bazel,
 # its tag in bazel/images/tags.bzl and the test constant its test holds that tag to
-# (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) together in that push, because
-# rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
+# (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST, rig.sh's judge_image) together in that
+# push, because rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
 # row and leaves every consumer on the row it has. Dispatch image-publish.yaml to copy the new
@@ -111,12 +111,12 @@ images:
 
   # That image with pg_textsearch 1.5.1 preloaded, an index for linux/amd64 and linux/arm64, since
   # CI's jobs run on runners of both: the `services:` Postgres of CI's jobs, the server
-  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing.md,
+  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing/the-server-legion_test_pg_dsn-names.md,
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-62290c15
-    digest: sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a
+    tag: pgvector-textsearch-9521c4ab
+    digest: sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 
   # PostgreSQL 16.16, which no test starts: packages/envoy/internal/dockercanary names it by its tag
   # as an image no loader of //bazel/images loads, whose start the test Docker must refuse, and a tag
@@ -184,11 +184,12 @@ images:
     tag: node-v1.37.0-a1ed56cf
     digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
-  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image. Ubuntu 24.04, an index
-  # whose linux/amd64 and linux/arm64 images are the base of .github/ci-tools/ci-tools.Dockerfile,
-  # the CI tools image, which .github/workflows/ci-tools-image.yaml publishes from main. That image
-  # has no row: no job of this repository runs in it, and agent-infra pins the digest each run
-  # prints.
+  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image, which
+  # //bazel/images:ci_ubuntu_24_04 loads for //packages/pi-legion:bun_test_judge_docker. Ubuntu
+  # 24.04, an index whose linux/amd64 and linux/arm64 images are the base of
+  # .github/ci-tools/ci-tools.Dockerfile, the CI tools image, which
+  # .github/workflows/ci-tools-image.yaml publishes from main. That image has no row: no job of
+  # this repository runs in it, and agent-infra pins the digest each run prints.
   - upstream: docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
     tag: ubuntu-534baea6
     digest: sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
@@ -321,8 +322,8 @@ images:
   # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned by digest
   # in ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-6d522045
-    digest: sha256:6d522045e278e5862c9729c523ee049fcea78351befe04fa0efc3c8e1006c244
+    tag: browser-048540b6
+    digest: sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
 
   # The Alpine 3.24.4 tar builder the worker's tar stage builds GNU tar in: image-publish.yaml's
   # tar-build-image job calls .github/workflows/ci-image-build.yaml to build and push it.

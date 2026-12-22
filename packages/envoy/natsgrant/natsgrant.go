@@ -697,9 +697,10 @@ func DispatchDurables() []string {
 // names. No session connects as this user either, so it holds none of the session's grant: it is
 // a direct publish to a session's frames, or a subscription to its control subject, that is
 // refused. The user's reach is the whole server even so: its _INBOX.> subscription receives every
-// reply any client gets, other listeners' durable push deliveries included; the filtered create on
-// delivery-events lets it create that durable on any filter, so it can read any retained
-// notification; and a consumer it creates can deliver any payload onto a session's frames, since
+// reply any client gets, other listeners' durable push deliveries included; the create on
+// delivery-events, with a filter in its subject or none, lets it create that durable on any
+// filter, so it can read any retained notification; and a consumer it creates can deliver any
+// payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
 // and every session's agent stream control subject. Subscribe: every session's agent stream
@@ -745,6 +746,14 @@ func Dispatch(machineID string) Permissions {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
 			jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable+".>",
+		)
+		// The delivery intake's durable has several filter subjects, and the create or update of
+		// such a consumer names no filter in its subject (nats.go's and bus's
+		// consumerCreateSubject).
+		if durable == bus.DispatchDeliveryDurable {
+			publish = append(publish, jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable)
+		}
+		publish = append(publish,
 			jsAPI+"CONSUMER.DELETE."+bus.Stream+"."+durable,
 			jsAck+bus.Stream+"."+durable+".>",
 		)
@@ -1266,6 +1275,24 @@ func ConsumerAge() Permissions {
 		)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
+}
+
+// CaptureReadInbox is the NATS CLI reply prefix (--inbox-prefix) for CaptureRead.
+const CaptureReadInbox = ReplyRoot + "._capture_read"
+
+// CaptureRead lets the NATS CLI read the notification stream's info, its stored messages one
+// at a time, and the info of ClickHouse's notification durable. It holds no pulls, acknowledgements
+// or writes. Like ConsumerAge, it can choose where the server sends a JetStream reply; the grant
+// itself subscribes only to replies under CaptureReadInbox.
+func CaptureRead() Permissions {
+	return Permissions{
+		Publish: []string{
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable,
+		},
+		Subscribe: []string{CaptureReadInbox + ".>"},
+	}
 }
 
 // TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one

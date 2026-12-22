@@ -529,6 +529,101 @@ test("a long body is parsed whole in the worker, so formatting past any visible 
   }
 });
 
+test.each([
+  ["wordless", `<!-- ${"hidden old ".repeat(300)}-->`, "New readable prose. ".repeat(300), true],
+  ["readable", "Old readable prose. ".repeat(300), `<!-- ${"hidden new ".repeat(300)}-->`, false],
+] as const)(
+  "an older %s worker paint neither reports nor marks the new preview",
+  async (_kind, older, current, hasWords) => {
+    const worker = installFakeParseWorker();
+    const first: boolean[] = [];
+    const latest: boolean[] = [];
+    const { preview, rerender, view } = renderPreview({
+      lines: 2,
+      markdown: older,
+      elementTiming: "first",
+      onTextPaint: (readable) => first.push(readable),
+    });
+    try {
+      await act(() => worker.waitForRequests(1));
+      rerender({
+        lines: 2,
+        markdown: current,
+        elementTiming: "first",
+        onTextPaint: (readable) => latest.push(readable),
+      });
+      await act(() => worker.answer(0));
+      await act(() => worker.waitForRequests(2));
+      expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+      expect(words(preview())).toBe(hasWords ? "" : older.trim());
+      expect(first).toEqual([]);
+      expect(latest).toEqual([]);
+      expect(preview()).not.toHaveAttribute("elementtiming");
+
+      await act(() => worker.answer(1));
+      expect(preview()).not.toHaveAttribute("data-markdown-pending");
+      expect(words(preview())).toBe(hasWords ? current.trim() : "");
+      expect(latest).toEqual([hasWords]);
+      expect(preview().getAttribute("elementtiming")).toBe(hasWords ? "first" : null);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("preview timing reads text once on mount and once on an image repaint, not on rerenders", async () => {
+  let prototype: object | null = Object.getPrototypeOf(document.createElement("span"));
+  while (prototype !== null && !Object.hasOwn(prototype, "textContent")) {
+    prototype = Object.getPrototypeOf(prototype);
+  }
+  const original =
+    prototype === null ? undefined : Object.getOwnPropertyDescriptor(prototype, "textContent");
+  const getter = original?.get;
+  if (prototype === null || original === undefined || getter === undefined) {
+    throw new Error("the preview element has no textContent getter");
+  }
+  const reports: boolean[] = [];
+  let reads = 0;
+  Object.defineProperty(prototype, "textContent", {
+    ...original,
+    get(this: Node) {
+      if (this instanceof Element && this.hasAttribute("data-markdown-preview")) reads++;
+      return getter.call(this);
+    },
+  });
+  try {
+    const props = (markdown: string, elementTiming: string): PreviewProps => ({
+      lines: 2,
+      markdown,
+      elementTiming,
+      onTextPaint: (hasWords) => reports.push(hasWords),
+    });
+    const { preview, rerender } = renderPreview(props("Readable text.", "first"));
+    expect(reads).toBe(1);
+    expect(reports).toEqual([true]);
+
+    for (let i = 0; i < 10; i++) rerender(props("Readable text.", `next-${i}`));
+    await act(async () => {
+      for (let i = 0; i < 3; i++) {
+        const { promise, resolve } = Promise.withResolvers<number>();
+        requestAnimationFrame(resolve);
+        await promise;
+      }
+    });
+    expect(reads).toBe(1);
+    expect(reports).toEqual([true]);
+    expect(preview()).toHaveAttribute("elementtiming", "next-9");
+
+    rerender(props("![Diagram](/icon.svg)", "image"));
+    expect(reads).toBe(2);
+    expect(reports).toEqual([true, false]);
+    expect(preview().querySelector('img[alt="Diagram"]')).not.toBeNull();
+    expect(preview()).not.toHaveAttribute("elementtiming");
+  } finally {
+    Object.defineProperty(prototype, "textContent", original);
+  }
+});
+
 test("a body the engine cannot parse shows its literal text, led, and never as HTML", async () => {
   // A span of a mark kind this schema has no parser for is a body the parse still throws on
   // (`markdown-engine.test.ts`); raw HTML is no longer one, since the engine draws a block of
