@@ -253,7 +253,7 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 						return
 					}
 					recoveredFollows.Add(1)
-					fmt.Fprintf(w, `[{"activity_type":"push","ref":%q,"before":%q,"after":%q,"timestamp":%q,"actor":{"login":"worker","type":"User"}}]`,
+					fmt.Fprintf(w, `[{"id":1,"activity_type":"push","ref":%q,"before":%q,"after":%q,"timestamp":%q,"actor":{"login":"worker","type":"User"}}]`,
 						"refs/heads/"+branch, parent, head, updated.Format(time.RFC3339))
 				default:
 					githubtest.Unexpected(t, w, r)

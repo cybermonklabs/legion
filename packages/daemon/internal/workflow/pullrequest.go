@@ -692,7 +692,7 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	prior := *pr
 	var dropped classify.Dropped
 	*pr, dropped = classify.ApplyPushDropping(*pr, record.ClassifiedPush{SHA: fact.After, Before: fact.Before,
-		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender})
+		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender, ActivityID: fact.ActivityID, ActivityAt: fact.ActivityAt})
 	takeBackPushedDecision(pr)
 	e.holdPrior(ctx, prior)
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -172,6 +173,16 @@ func TestRestartRestoresHeldPullRequestReadsAfterAnOutage(t *testing.T) {
 
 func TestTheReadAfterAHandoffRebuildsALostPushToItsRecordedHead(t *testing.T) {
 	t.Parallel()
+	testHandoffPushRecovery(t, false)
+}
+
+func TestTheReadAfterAHandoffReplaysEachPushOccurrence(t *testing.T) {
+	t.Parallel()
+	testHandoffPushRecovery(t, true)
+}
+
+func testHandoffPushRecovery(t *testing.T, repeated bool) {
+	t.Helper()
 	ctx := t.Context()
 	rig := newIdleRig(t)
 	issue := rig.issue.Key
@@ -190,9 +201,18 @@ func TestTheReadAfterAHandoffRebuildsALostPushToItsRecordedHead(t *testing.T) {
 	answer.head = head
 	updated := captureHeadUpdated.Add(time.Second)
 	pull := answer.json(86, issue, updated)
-	activity := activityEntry(branch, "push", parent, head, implementerLogin, updated)
+	activityOf := func(id int, kind, before, after string, at time.Time) string {
+		return fmt.Sprintf(`{"id":%d,"activity_type":%q,"ref":%q,"before":%q,"after":%q,"timestamp":%q,"actor":{"login":%q,"type":"User"}}`,
+			id, kind, "refs/heads/"+branch, before, after, at.Format(time.RFC3339), implementerLogin)
+	}
+	const firstID, returnID, secondID = 101, 102, 103
+	first := activityOf(firstID, "push", parent, head, updated)
+	activity := first
+	var responseMu sync.Mutex
 	var activityReads atomic.Int32
 	github := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+		responseMu.Lock()
+		defer responseMu.Unlock()
 		switch r.URL.Path {
 		case "/repos/acme/widgets/pulls":
 			if r.URL.Query().Get("head") != "acme:"+branch || r.URL.Query().Get("state") != "open" {
@@ -218,6 +238,42 @@ func TestTheReadAfterAHandoffRebuildsALostPushToItsRecordedHead(t *testing.T) {
 	w.engine = workflow.New(w.records, workflow.Config{Project: w.projectID, Repositories: testRepositories}, w.log, w.workflowCore)
 	w.handlers = []intake.Handler{w.engine}
 	w.handedOff = newWakeSetBy(compareTaskReads)
+
+	var firstFact string
+	pushEvents := "push-read:" + w.dispatchProject + ":%"
+	backAt := updated.Add(time.Second)
+	if repeated {
+		// The first occurrence arrived only through the reader. A genuine push and
+		// synchronize then turn the branch back to A before the next handoff.
+		if _, err := w.readIssuePullRequest(ctx, issue, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.pool.QueryRow(ctx, `select event_id from processed_events where source = 'github' and event_id like $1`, pushEvents).Scan(&firstFact); err != nil {
+			t.Fatalf("read the first recovered push: %v", err)
+		}
+		ref := pullReadOf(rig.issue.GitHubRepo, 86)
+		firstHead, err := w.pullRequestRow(ctx, ref)
+		if err != nil || firstHead == nil || firstHead.HeadSHA != head || firstHead.Run != nil {
+			t.Fatalf("first push recovery = %+v, %v; want a completed history at B", firstHead, err)
+		}
+		returnPush := intake.Push{Repo: rig.issue.GitHubRepo, Branch: branch, Before: head, After: parent, Pusher: implementerLogin, Sender: implementerLogin}
+		applyFact(t, rig.pool, "github", "real-return-push", returnPush, w.handlers...)
+		applyFact(t, rig.pool, "github", "real-return-synchronize", intake.PullRequestSynchronized{
+			Repo: rig.issue.GitHubRepo, Number: 86, Branch: branch, Before: head, HeadSHA: parent, Sender: implementerLogin, UpdatedAt: backAt,
+		}, w.handlers...)
+		returned, err := w.pullRequestRow(ctx, ref)
+		if err != nil || returned == nil || returned.HeadSHA != parent || returned.Run != nil {
+			t.Fatalf("return = %+v, %v; want a completed history back at A", returned, err)
+		}
+		// Same actor, same before/after pair, but a different GitHub activity ID.
+		// The push and synchronize for this new occurrence never reach the daemon.
+		responseMu.Lock()
+		pull = answer.json(86, issue, backAt)
+		activity = strings.Join([]string{activityOf(secondID, "push", parent, head, backAt),
+			activityOf(returnID, "force_push", head, parent, backAt), first}, ",")
+		responseMu.Unlock()
+	}
+	beforeHandoff := activityReads.Load()
 
 	grants := credential.New(nil)
 	worker := rig.machine.Claim()
@@ -252,10 +308,11 @@ func TestTheReadAfterAHandoffRebuildsALostPushToItsRecordedHead(t *testing.T) {
 	}
 	ref := pullReadOf(rig.issue.GitHubRepo, 86)
 	recorded, err := w.pullRequestRow(ctx, ref)
-	if err != nil || recorded == nil || recorded.HeadSHA != head || recorded.Run == nil || recorded.Run.Anchor.HeadSHA != parent || activityReads.Load() != 0 {
+	if err != nil || recorded == nil || recorded.HeadSHA != head || recorded.Run == nil || recorded.Run.Anchor.HeadSHA != parent || activityReads.Load() != beforeHandoff {
 		t.Fatalf("before the queued read, pull request = %+v, error %v, activity reads %d; want the API's head with its push still missing",
 			recorded, err, activityReads.Load())
 	}
+	unresolved := *recorded
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	reads, ok := w.handedOff.take(readCtx)
@@ -269,15 +326,43 @@ func TestTheReadAfterAHandoffRebuildsALostPushToItsRecordedHead(t *testing.T) {
 	recorded, err = w.pullRequestRow(ctx, ref)
 	if err != nil || recorded == nil || recorded.HeadSHA != head || recorded.Run != nil ||
 		!slices.ContainsFunc(recorded.Moves, func(move record.Move) bool { return move.Before == parent && move.SHA == head && move.Pushed }) ||
-		activityReads.Load() != 1 {
+		activityReads.Load() != beforeHandoff+1 {
 		t.Fatalf("after the queued read, pull request = %+v, error %v, activity reads %d; want the lost push recorded and its head run closed",
 			recorded, err, activityReads.Load())
 	}
 	if _, err := w.readIssuePullRequest(ctx, read.issue, read.task); err != nil {
 		t.Fatal(err)
 	}
-	if got := activityReads.Load(); got != 1 {
-		t.Fatalf("a later read with no move left waiting read activity %d times in total, want just the recovery read", got)
+	if got := activityReads.Load(); got != beforeHandoff+1 {
+		t.Fatalf("a later read with no move left waiting read activity %d times; want %d", got, beforeHandoff+1)
+	}
+	if repeated {
+		// Re-read the same GitHub activity from the earlier snapshot where B was
+		// still unresolved. The persisted activity receipt, not the now-closed run,
+		// must suppress the second fact.
+		client, detail, err := w.readPullRequest(ctx, unresolved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, err := w.headPushes(ctx, client, unresolved, head, detail.baseRepository()); err != nil || len(again) != 0 || activityReads.Load() != beforeHandoff+2 {
+			t.Fatalf("repeated activity returned %v, %v after %d activity reads; want another read without another fact", again, err, activityReads.Load())
+		}
+		var secondFact string
+		if err := rig.pool.QueryRow(ctx, `select event_id from processed_events
+			where source = 'github' and event_id like $1 and event_id <> $2`, pushEvents, firstFact).Scan(&secondFact); err != nil {
+			t.Fatalf("read the second recovered occurrence of the same push: %v", err)
+		}
+		duplicate, err := intake.ApplyFact(ctx, rig.pool, "github", secondFact, intake.Push{
+			Repo: rig.issue.GitHubRepo, Branch: branch, Before: parent, After: head, Pusher: implementerLogin, Sender: implementerLogin,
+			ActivityID: secondID, ActivityAt: backAt,
+		}, w.handlers...)
+		if err != nil || !duplicate.Duplicate {
+			t.Fatalf("the same activity again = %+v, %v; want a duplicate", duplicate, err)
+		}
+		var count int
+		if err := rig.pool.QueryRow(ctx, `select count(*) from processed_events where source = 'github' and event_id like $1`, pushEvents).Scan(&count); err != nil || count != 2 {
+			t.Fatalf("after the activity replay: %d recovered push facts, %v; want exactly two distinct occurrences", count, err)
+		}
 	}
 }
 

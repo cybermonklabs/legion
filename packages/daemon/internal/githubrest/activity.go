@@ -11,6 +11,7 @@ import (
 // merge_queue_merge), the commit it held before and the one it held after, when, and who moved it.
 // An App's push names its bot account, <slug>[bot], as the push webhook's pusher.name does.
 type Activity struct {
+	ID        int64     `json:"id"`
 	Type      string    `json:"activity_type"`
 	Before    string    `json:"before"`
 	After     string    `json:"after"`

@@ -42,12 +42,12 @@ func TestBranchActivityReadsOnePageOfTheBranchsRef(t *testing.T) {
 		t.Fatalf("BranchActivity = %+v, %v after %d reads; want two entries from one read", got, err, reads)
 	}
 	newest := got[0]
-	if newest.Type != "force_push" || newest.Before != "aaa" || newest.After != "bbb" || newest.Ref != "refs/heads/legion/A-1" ||
+	if newest.ID != 2 || newest.Type != "force_push" || newest.Before != "aaa" || newest.After != "bbb" || newest.Ref != "refs/heads/legion/A-1" ||
 		!newest.Timestamp.Equal(time.Date(2026, 10, 28, 14, 20, 0, 0, time.UTC)) || newest.Actor.Login != "legion-implementer[bot]" || newest.Actor.Type != "Bot" {
 		t.Fatalf("the newest entry is %+v, want the App's force push aaa..bbb", newest)
 	}
-	if got[1].Type != "branch_creation" || got[1].Actor.Login != "octocat" {
-		t.Fatalf("the older entry is %+v, want octocat's branch creation", got[1])
+	if got[1].ID != 1 || got[1].Type != "branch_creation" || got[1].Actor.Login != "octocat" {
+		t.Fatalf("the older entry is %+v, want octocat's branch creation with activity id 1", got[1])
 	}
 	var answer *Answer
 	if _, err := github.BranchActivity(context.Background(), "legion/A-2"); !errors.As(err, &answer) || answer.Status != http.StatusUnprocessableEntity {

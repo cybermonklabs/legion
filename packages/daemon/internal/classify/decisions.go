@@ -20,6 +20,7 @@ import (
 type Arrival struct {
 	Before, Sender string
 	At, Since      time.Time
+	ActivityID     int64 // nonzero when a recovered activity named this arrival's push
 }
 
 // AdvancePullRequestHead moves the pull request to a new observed head (advance), arriving by the
@@ -311,7 +312,7 @@ func arrivalPushes(pr record.PullRequest, arrival Arrival, head string, names []
 	waiting := func(own *record.ClassifiedPush) arrivalRead {
 		return arrivalRead{pushes: provisional(pr, seen, own), waits: true, names: names}
 	}
-	own := pushOf(pr, before, head, arrival.Sender)
+	own := pushOf(pr, before, head, arrival.Sender, arrival.ActivityID)
 	if own == nil {
 		return waiting(nil)
 	}
@@ -321,7 +322,7 @@ func arrivalPushes(pr record.PullRequest, arrival Arrival, head string, names []
 	}
 	var gap []record.ClassifiedPush
 	for _, n := range path {
-		p := pushOf(pr, n.Before, n.SHA, n.Sender)
+		p := pushOf(pr, n.Before, n.SHA, n.Sender, 0)
 		if p == nil {
 			return waiting(own)
 		}
@@ -502,7 +503,7 @@ func provisional(pr record.PullRequest, seen []record.Named, own *record.Classif
 		pick[pushKey(p)] = p
 	}
 	for _, n := range newestOfEachName(seen) {
-		if p := pushOf(pr, n.Before, n.SHA, n.Sender); p != nil {
+		if p := pushOf(pr, n.Before, n.SHA, n.Sender, 0); p != nil {
 			pick[pushKey(*p)] = *p
 		}
 	}
@@ -548,13 +549,17 @@ func beforeChain(pr record.PullRequest, before, head string) []record.Classified
 	return append(first, second...)
 }
 
-// pushOf is the recorded push of the move from before to head by sender: the oldest such push
-// waiting, else the oldest such repeat of the move. A push that names no sender, recorded from a
-// listener that predates the field, is taken for any sender's. Two pushes of the same two heads by
-// the same sender are interchangeable. Nil when none is recorded: the push is on its way.
-func pushOf(pr record.PullRequest, before, head, sender string) *record.ClassifiedPush {
+// pushOf takes the oldest recorded push of a move by its sender, unless activityID names
+// the exact recovered occurrence. Older webhooks that name no sender match any sender.
+func pushOf(pr record.PullRequest, before, head, sender string, activityID int64) *record.ClassifiedPush {
 	by := func(p record.ClassifiedPush) bool {
-		return p.Before == before && p.SHA == head && (p.Sender == sender || p.Sender == "")
+		if p.Before != before || p.SHA != head {
+			return false
+		}
+		if activityID != 0 {
+			return p.ActivityID == activityID
+		}
+		return p.Sender == sender || p.Sender == ""
 	}
 	for _, p := range pr.Pushes {
 		if by(p) {
@@ -957,6 +962,9 @@ func ApplyPushDropping(pr record.PullRequest, push record.ClassifiedPush) (recor
 	run.Pushes, _ = cappedCopies(withoutKeys(run.Pushes, gone), push)
 	if dropped.Repeat != nil {
 		run.Pushes = withoutCopies(run.Pushes, []record.ClassifiedPush{*dropped.Repeat})
+	}
+	if push.ActivityID != 0 && push.SHA == pr.HeadSHA {
+		nameActivityArrival(&run, push)
 	}
 	pr.Run = &run
 	return replayRun(pr), dropped

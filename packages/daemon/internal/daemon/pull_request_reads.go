@@ -427,12 +427,9 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 // which for a repository GitHub renamed with no configured rename is the name it had, and the
 // other pull requests on its head branch are recorded under the name GitHub holds now, which the
 // workflow runs the push's base push under (intake.Push.BaseRepo, as decodePush sets it for the
-// webhook's push). The workflow judges a move by the chain of its pushes, so one push from the
-// recorded head to head would judge it wrong. Each push's event id names the project, the pull
-// request and the push's two commits (pushReadEventID), so a later read skips it before any
-// transaction, and the push webhook arriving later is the same push recorded again, which the
-// record keeps as its move's push or a repeat of it and which changes no judgement
-// (classify.ApplyPush).
+// webhook's push). A read applies each activity under its own identity (pushReadEventID).
+// Pending webhooks have no activity ID, so each can cover one entry for the same edge and actor.
+// A move already made is not evidence that a later push of those same two heads arrived.
 //
 // unfollowed says why the pushes cannot be rebuilt, and then there are none: the page does not
 // lead back from head to the recorded head, an entry on the way is no push, or GitHub answered the
@@ -454,34 +451,56 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 	if unfollowed != "" {
 		return nil, unfollowed, nil
 	}
-	recorded := map[[2]string]bool{}
-	for _, p := range pr.Pushes {
-		recorded[[2]string{p.Before, p.SHA}] = true
+	waiting, moves := pr.Pushes, pr.Moves
+	if head == pr.HeadSHA && pr.Run != nil {
+		waiting, moves = pr.Run.Pushes, pr.Run.Anchor.Moves
 	}
-	replaying := head == pr.HeadSHA
-	if replaying {
-		for _, p := range pr.Run.Pushes {
-			recorded[[2]string{p.Before, p.SHA}] = true
+	knownActivity := map[int64]bool{}
+	knownWebhooks := map[[3]string]int{}
+	notePush := func(p record.ClassifiedPush) {
+		if p.ActivityID != 0 {
+			knownActivity[p.ActivityID] = true
+		} else {
+			knownWebhooks[[3]string{p.Before, p.SHA, strings.ToLower(p.Sender)}]++
 		}
 	}
-	for _, m := range pr.Moves {
-		// In a run, a provisional move does not establish that its push ever arrived.
-		if !replaying || m.Pushed {
-			recorded[[2]string{m.Before, m.SHA}] = true
+	for _, p := range waiting {
+		notePush(p)
+	}
+	for _, move := range moves {
+		for _, p := range move.Repeats {
+			notePush(p)
 		}
 	}
 	baseRepo := ""
 	if answered != "" && !w.repositories.same(answered, pr.Repo) {
 		baseRepo = answered
 	}
+	eventIDs := make([]string, len(chain))
+	for i, entry := range chain {
+		if entry.ID <= 0 {
+			return nil, "GitHub's branch activity names a push without an id", nil
+		}
+		eventIDs[i] = w.pushReadEventID(pr, entry)
+	}
+	applied, err := intake.Applied(ctx, w.pool, "github", eventIDs)
+	if err != nil {
+		return nil, "", fmt.Errorf("read which push activity was already applied: %w", err)
+	}
 	var pushes []readPush
-	for _, entry := range chain {
-		if recorded[[2]string{entry.Before, entry.After}] {
+	for i, entry := range chain {
+		if knownActivity[entry.ID] || applied[eventIDs[i]] {
+			continue
+		}
+		key := [3]string{entry.Before, entry.After, strings.ToLower(entry.Actor.Login)}
+		if knownWebhooks[key] > 0 {
+			knownWebhooks[key]--
 			continue
 		}
 		pushes = append(pushes, readPush{
-			eventID: w.pushReadEventID(pr, entry.Before, entry.After),
-			fact:    intake.Push{Repo: pr.Repo, Branch: pr.Branch, BaseRepo: baseRepo, Before: entry.Before, After: entry.After, Pusher: entry.Actor.Login},
+			eventID: eventIDs[i],
+			fact: intake.Push{Repo: pr.Repo, Branch: pr.Branch, BaseRepo: baseRepo, Before: entry.Before, After: entry.After,
+				Pusher: entry.Actor.Login, Sender: entry.Actor.Login, ActivityID: entry.ID, ActivityAt: entry.Timestamp},
 		})
 	}
 	return pushes, "", nil
@@ -528,11 +547,10 @@ func followActivity(activity []githubrest.Activity, from, to string) ([]githubre
 	return nil, fmt.Sprintf("the %d newest entries of the branch's activity do not lead back from %s to the recorded head %s", len(activity), to, from)
 }
 
-// pushReadEventID is the event id of a push from before to after on pr's branch that a read of
-// GitHub rebuilt (readEventID): it names the two commits and nothing of the read that rebuilt
-// them, so the same push rebuilt by a later read is one fact.
-func (w *workflowRuntime) pushReadEventID(pr record.PullRequest, before, after string) string {
-	return readEventID("push-read", w.dispatchProject, pr.Repo, pr.Number, before+"..."+after)
+// pushReadEventID identifies one GitHub activity occurrence, not the pair of heads it moved.
+// Reading the same occurrence again is the same fact; a reset and a second push are not.
+func (w *workflowRuntime) pushReadEventID(pr record.PullRequest, entry githubrest.Activity) string {
+	return fmt.Sprintf("push-read:%s:%s#%d:activity:%d", w.dispatchProject, pr.Repo, pr.Number, entry.ID)
 }
 
 // heardSpelling is repo, the GitHub spelling a record keeps (record.Issue.GitHubRepo), as GitHub

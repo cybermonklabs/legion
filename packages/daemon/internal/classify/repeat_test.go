@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -114,9 +115,8 @@ func TestARepeatStandsOnlyForTheMoveItsSynchronizeNames(t *testing.T) {
 }
 
 // An arrival whose synchronize names no move - a reopen, a close at another head, READY, the
-// daemon's own read of the head, a listener that predates the field - takes no repeat: h1's second
-// arrival naming none waits for a push, as if its push were lost, where the same arrival naming
-// its move h0..h1 takes the repeat and closes.
+// daemon's own read of the head, a listener that predates the field - takes no ordinary repeat:
+// h1's second arrival waits for a push, where the same arrival naming h0..h1 takes the repeat.
 func TestAnArrivalThatNamesNoMoveTakesNoRepeat(t *testing.T) {
 	first, back, again := record.ClassifiedPush{SHA: "h1", Before: "h0"}, record.ClassifiedPush{SHA: "h0", Before: "h1"}, record.ClassifiedPush{SHA: "h1", Before: "h0"}
 	start := []runFact{pushed(first), arrivesFrom("h0", "h1"), settles("h1", 2, "ci"), pushed(back), arrivesFrom("h1", "h0"), settles("h0", 3, "ci"), pushed(again)}
@@ -128,6 +128,28 @@ func TestAnArrivalThatNamesNoMoveTakesNoRepeat(t *testing.T) {
 	}
 	if reopened := Reopen(delivered(t, redAtH0(), start...), "h1"); reopened.Run == nil {
 		t.Error("a reopen at h1: the run is closed, want it open, the repeat not taken")
+	}
+}
+
+func TestRecoveredActivityNamesOnlyItsOwnUnnamedRepeat(t *testing.T) {
+	first := record.ClassifiedPush{Before: "h0", SHA: "h1", Sender: "worker"}
+	back := record.ClassifiedPush{Before: "h1", SHA: "h0", Sender: "worker"}
+	returned, arrived := syncedAt("h1", "h0", "worker", 2), syncedAt("", "h1", "", 3)
+	open := delivered(t, redAtH0(), pushed(first), syncedAt("h0", "h1", "worker", 1), pushed(back), returned, pushed(first), arrived)
+	if open.Run == nil {
+		t.Fatal("an unnamed arrival spent an ordinary repeated push")
+	}
+	activity := first
+	activity.ActivityID, activity.ActivityAt = 123, returned.at.Add(-time.Second)
+	if got := stored(t, ApplyPush(open, activity)); got.Run == nil {
+		t.Fatal("activity earlier than the return named the new arrival")
+	}
+	activity.ActivityAt = arrived.at
+	got := stored(t, ApplyPush(open, activity))
+	at := moveIndex(got.Moves, "h0", "h1")
+	if got.Run != nil || at < 0 || len(got.Moves[at].Repeats) != 1 || got.Moves[at].Repeats[0] != first {
+		t.Fatalf("after activity %d, run=%+v moves=%+v; want the recovered occurrence spent and the ordinary repeat kept",
+			activity.ActivityID, got.Run, got.Moves)
 	}
 }
 

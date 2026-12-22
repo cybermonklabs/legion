@@ -2071,6 +2071,9 @@ type Push struct {
 	// Sender is the login of the account that pushed (the webhook's sender), which a synchronize's
 	// sender names; empty from a listener that predates the field.
 	Sender string
+	// ActivityID and ActivityAt come only from GitHub's branch activity read.
+	ActivityID int64
+	ActivityAt time.Time
 }
 
 func (Push) namedIssue() (string, bool) { return "", false }

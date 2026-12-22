@@ -165,6 +165,10 @@ type ClassifiedPush struct {
 	// Sender is the login of the account that pushed (the webhook's sender), empty from a listener
 	// that predates the field. A synchronize names its move's push by it (classify.pushOf).
 	Sender string `json:"sender,omitempty"`
+	// ActivityID and ActivityAt identify the branch activity entry a reader recovered.
+	// An ordinary webhook does not carry them.
+	ActivityID int64     `json:"activityId,omitempty"`
+	ActivityAt time.Time `json:"activityAt,omitzero"`
 }
 
 // HeadRun is a pull request's head run (PullRequest.Run): Anchor, the judgement before the run's
@@ -280,6 +284,7 @@ type RunStep struct {
 	Before     string      `json:"before,omitempty"`
 	Sender     string      `json:"sender,omitempty"`
 	SyncedAt   time.Time   `json:"syncedAt,omitzero"`
+	ActivityID int64       `json:"activityId,omitempty"` // the exact recovered push that named this arrival
 	Settlement *Settlement `json:"settlement,omitempty"`
 	Reopened   bool        `json:"reopened,omitempty"`
 }

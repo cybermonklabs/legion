@@ -128,7 +128,7 @@ func replayRun(pr record.PullRequest) record.PullRequest {
 func applyStep(pr record.PullRequest, step record.RunStep, names []record.Named, since time.Time) (record.PullRequest, bool, []record.Named) {
 	switch {
 	case step.Head != "":
-		return advance(pr, Arrival{Before: step.Before, Sender: step.Sender, At: step.SyncedAt, Since: since}, step.Head, names)
+		return advance(pr, Arrival{Before: step.Before, Sender: step.Sender, At: step.SyncedAt, Since: since, ActivityID: step.ActivityID}, step.Head, names)
 	case step.Settlement != nil:
 		pr, _ = settle(pr, candidateOf(*step.Settlement))
 	case step.Reopened:
@@ -136,6 +136,42 @@ func applyStep(pr record.PullRequest, step record.RunStep, names []record.Named,
 		pr.Statuses = nil
 	}
 	return pr, true, names
+}
+
+// nameActivityArrival binds a recovered direct push to the run's latest unnamed arrival.
+// The activity must fit between the two observed heads. An ordinary webhook has no
+// activity identity and cannot name an arrival this way.
+func nameActivityArrival(run *record.HeadRun, push record.ClassifiedPush) {
+	if push.Sender == "" || push.ActivityAt.IsZero() {
+		return
+	}
+	latest := -1
+	for i := len(run.Steps) - 1; i >= 0; i-- {
+		if run.Steps[i].Head != "" {
+			latest = i
+			break
+		}
+	}
+	if latest < 0 {
+		return
+	}
+	step := run.Steps[latest]
+	if step.Head != push.SHA || step.Before != "" || step.Sender != "" || step.SyncedAt.IsZero() || push.ActivityAt.After(step.SyncedAt) {
+		return
+	}
+	before, since := run.Anchor.HeadSHA, run.Since
+	for i := latest - 1; i >= 0; i-- {
+		if prev := run.Steps[i]; prev.Head != "" {
+			before, since = prev.Head, prev.SyncedAt
+			break
+		}
+	}
+	if before != push.Before || since.IsZero() || push.ActivityAt.Before(since) {
+		return
+	}
+	step.Before, step.Sender, step.ActivityID = before, push.Sender, push.ActivityID
+	run.Steps = clone(run.Steps)
+	run.Steps[latest] = step
 }
 
 // withStep applies s to pr: as a step of its head run while one is open, and on its own otherwise.
