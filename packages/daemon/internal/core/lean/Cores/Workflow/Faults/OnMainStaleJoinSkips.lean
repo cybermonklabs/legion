@@ -56,7 +56,7 @@ def bodySkip (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppi
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 /-- Today's settle of the attestations (first-start-guard 225183f7). -/
 def skipSettle (st : Stepping) : Stepping :=
