@@ -44,18 +44,6 @@ func (c *answerCache) lookup(key [sha256.Size]byte, now time.Time) (cachedAnswer
 	return entry, true
 }
 
-// keptUntil is when the answer remembered for key stops being good, or the zero time when none is
-// remembered or it is no longer good at now.
-func (c *answerCache) keptUntil(key [sha256.Size]byte, now time.Time) time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[key]
-	if !ok || !entry.until.After(now) {
-		return time.Time{}
-	}
-	return entry.until
-}
-
 // remember keeps answer for key until AffirmativeCacheTTL from now, or until the token's own
 // expiry where that comes first: a token the broker says dies in two seconds is a token Dispatch
 // refuses in two seconds, never one its cache keeps alive for five. A not-held answer is kept no

@@ -70,25 +70,20 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // brokerSocketKeptKey carries a broker-token socket's *brokerSocketKept on the request's context,
-// shared between the upgrade (seedBrokerSocketKept, just inside decideBrokerToken) and each check
+// shared between the upgrade's verification (brokerTokenActor) and each check
 // (brokerTokenStillLive, which runs on a copy detached from the access-log line only, keeping
 // every other context value).
 type brokerSocketKeptKey struct{}
 
 // brokerSocketKept is one broker-token socket's record of the verifier's kept answer for its
-// token. until is when the last kept answer ends, so whileCallerResolves can wake at that end
-// (rather than up to CredentialCheck after it) and each check bounds its wait at CredentialCheck
-// past that end on the server's clock. verified closes once the upgrade's own verification has
-// returned (seedBrokerSocketKept), and whileCallerResolves arms the socket's first check only
-// then, so no check runs while the upgrade still waits for the broker.
+// token. until is when the last kept answer ends: first the one the upgrade's verification read
+// (brokerTokenActor, ciphertoken.Verifier.VerifyKeptUntil), passed or not, then each check's.
+// whileCallerResolves wakes at that end rather than up to CredentialCheck after it, and at once
+// where it has passed, and each check bounds its wait at CredentialCheck past that end on the
+// server's clock.
 type brokerSocketKept struct {
-	mu       sync.Mutex
-	until    time.Time
-	verified chan struct{}
-}
-
-func newBrokerSocketKept() *brokerSocketKept {
-	return &brokerSocketKept{verified: make(chan struct{})}
+	mu    sync.Mutex
+	until time.Time
 }
 
 func (k *brokerSocketKept) get() time.Time {
@@ -109,22 +104,7 @@ func (k *brokerSocketKept) set(until time.Time) {
 func (s *server) trackBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); presented && s.deps.BrokerTokens != nil {
-			r = r.WithContext(context.WithValue(r.Context(), brokerSocketKeptKey{}, newBrokerSocketKept()))
-		}
-		handler(w, r)
-	}
-}
-
-// seedBrokerSocketKept records the end of the kept answer the upgrade's verification left (the
-// zero time where it left none, for instance on a full verifier cache) in the request's
-// brokerSocketKept and closes its verified, on every path decideBrokerToken hands on, admitted or
-// refused. It runs once per upgrade. The socket's first check waits for that close, so it counts
-// from the answer the upgrade left and never joins the introspection the upgrade waits on.
-func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
-			kept.set(s.deps.BrokerTokens.KeptUntil(r))
-			close(kept.verified)
+			r = r.WithContext(context.WithValue(r.Context(), brokerSocketKeptKey{}, &brokerSocketKept{}))
 		}
 		handler(w, r)
 	}
@@ -162,10 +142,10 @@ func (s *server) callerStillResolves(r *http.Request) error {
 // The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
 // kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
 // CredentialCheck from now when absent or zero, for instance on a direct call or a full verifier
-// cache). whileCallerResolves asks this only once the upgrade's own verification has returned,
-// so the first check's kept end is the one that verification left (seedBrokerSocketKept), and no
-// check's deadline ends the context the upgrade's verification waits on. A fresh live answer by
-// then updates the kept end and keeps the socket open; no answer by then
+// cache). The first check's kept end is the one the upgrade's verification read
+// (brokerTokenActor), and whileCallerResolves asks this only once the upgrade has resolved its
+// caller, so no check's deadline ends the context the upgrade's verification waits on. A fresh
+// live answer by then updates the kept end and keeps the socket open; no answer by then
 // (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even when
 // joined to another caller's singleflight) returns identity.ErrCredentialExpired, so
 // whileCallerResolves closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
@@ -356,7 +336,13 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
 	}
-	caller, err := s.deps.BrokerTokens.Verify(r.Context(), r)
+	caller, keptUntil, err := s.deps.BrokerTokens.VerifyKeptUntil(r.Context(), r)
+	// A socket keeps the end of the answer its upgrade's verification read, passed or not: a read
+	// of the verifier's cache once the proof is spent finds none where that end passed during the
+	// spend, and the socket's first check would come a whole check late (whileCallerResolves).
+	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
+		kept.set(keptUntil)
+	}
 	if refusal, refused := brokerTokenRefusal(err); refused {
 		return model.Actor{}, false, refusal
 	}

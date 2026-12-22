@@ -516,16 +516,28 @@ func Presented(r *http.Request) (string, bool) {
 // Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
 // called live and whose proof verified.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
+	caller, _, err := v.VerifyKeptUntil(ctx, r)
+	return caller, err
+}
+
+// VerifyKeptUntil is Verify, answering beside the caller when the remembered answer its decision
+// read ends: AffirmativeCacheTTL from that answer's introspection, or the token's own 'exp' where
+// that comes first, or the zero time where the verifier kept nothing (a full cache). The end may
+// have passed by the time it returns, as where the proof's spend outlasted it, and it answers that
+// end all the same: Dispatch's sockets check at once once it has passed
+// (api.brokerTokenActor, whileCallerResolves). It reaches the broker and spends the source
+// address's bucket only where Verify does.
+func (v *Verifier) VerifyKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	token, entry, caller, err := v.live(ctx, r, true)
 	if err != nil {
-		return Caller{}, err
+		return Caller{}, time.Time{}, err
 	}
 	answer := entry.answer
 	signed := v.atOrigin(r, v.originFor(r))
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
-		return Caller{}, v.refused(err, signed, answer.Thumbprint)
+		return Caller{}, time.Time{}, v.refused(err, signed, answer.Thumbprint)
 	}
-	return caller, nil
+	return caller, entry.until, nil
 }
 
 // Lapsed reports whether caller, a Caller this verifier answered, is not held and its NotHeldUntil
@@ -567,18 +579,6 @@ func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time
 	return caller, expiryOf(entry.answer), nil
 }
 
-// KeptUntil is when this verifier's currently remembered live answer for the DPoP token r
-// presents ends, or the zero time when r carries no such token, none is remembered, or the
-// remembered answer has ended on the verifier's clock. It reaches no broker and spends nothing of
-// any rate bucket.
-func (v *Verifier) KeptUntil(r *http.Request) time.Time {
-	token, ok := Presented(r)
-	if !ok {
-		return time.Time{}
-	}
-	return v.cache.keptUntil(sha256.Sum256([]byte(token)), v.now())
-}
-
 // LiveKeptUntil is LiveUntil, answering when the verifier's remembered answer ends (or the zero
 // time when the answer was not remembered, for instance on a full cache) instead of the token's
 // own 'exp'. It spends nothing of the source address's bucket.
@@ -590,12 +590,12 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 	return caller, entry.until, nil
 }
 
-// live is the broker's half of Verify, LiveUntil and LiveKeptUntil: the token r presents, the
-// broker's answer about it (with when the cache stops keeping it), and the caller sessionCaller
-// reads that answer as, held to this verifier's read-only and results switches. Both Verify and
-// the live checks read the answer through here, so an open connection's check is held to the same
-// rule as the request that opened it, both switches included. spend says whether an introspection
-// spends the source address's bucket (known).
+// live is the broker's half of VerifyKeptUntil, LiveUntil and LiveKeptUntil: the token r presents,
+// the broker's answer about it (with when the cache stops keeping it), and the caller
+// sessionCaller reads that answer as, held to this verifier's read-only and results switches. Both
+// Verify and the live checks read the answer through here, so an open connection's check is held
+// to the same rule as the request that opened it, both switches included. spend says whether an
+// introspection spends the source address's bucket (known).
 func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, cachedAnswer, Caller, error) {
 	token, ok := Presented(r)
 	if !ok {

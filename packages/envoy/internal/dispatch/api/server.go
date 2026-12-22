@@ -1646,17 +1646,17 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // socket's whole life (timeAuth).
 //
 // A broker-issued token's socket carries the end of the verifier's kept answer on its context
-// (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), seeded once
-// the upgrade is verified (seedBrokerSocketKept), which bounds each check's wait for the broker.
+// (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), set by the
+// upgrade's verification (brokerTokenActor), which bounds each check's wait for the broker.
 // Every live socket's first check waits for the upgrade's own resolution of its caller, which the
 // sight gate makes before it reads the caller's viewer (awaitLiveUpgrade, liveSocketViewer), so no
 // check joins and cancels the read that resolution waits on. The checks then run beside the gate's
 // viewer read, as the document socket's do, and a check that closes the socket while that read
 // waits cancels it on purpose and refuses the upgrade with its own answer.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
+	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{},
 		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
-			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
+			s.refuseUnstorableParameters(liveSocketPattern, serve))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger)
 }
@@ -1827,28 +1827,34 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 //
 // A broker-issued token's check that has no answer from the broker by its deadline answers
 // identity.ErrCredentialExpired too (brokerTokenStillLive), so its socket closes for a reopen in
-// the same way, and the reopened upgrade asks the broker afresh. Such a socket's first check is
-// armed only once the upgrade's own verification has returned (brokerSocketKept.verified), at the
-// end of the kept answer that verification left or CredentialCheck after it returned, whichever
-// is first, and at once where that end has passed by then, whatever waited between
-// (wakeAtKeptEnd). A check armed before would join the introspection the upgrade waits on and,
-// at its deadline, cancel this context, the parent of the upgrade's own, so a slow broker would
-// refuse the upgrade the check was there to keep. No check refuses the upgrade while its
-// verification, a reopened one's included, waits for the broker, which it does as long as the
-// introspection's own bound allows (ciphertoken's introspectTimeout); a check beside the live
-// gate's viewer read, after it, can (below).
+// the same way, and the reopened upgrade asks the broker afresh.
 //
-// For the same reason a live socket's first check, whatever its credential, is armed only once
-// the upgrade's own resolution of its caller has returned (liveUpgradeResolvedKey), CredentialCheck
-// after it: a check armed at the request's arrival would join the identity read the upgrade waits
-// on, a sign-in's membership renewal or a wait for the pool, and past socketCheckBound cancel the
-// upgrade it was there to keep. That resolution is the sight gate's (liveSocketViewer), which
-// returns before the gate reads the caller's viewer, so the checks run beside that read as the
-// document socket's do: a check that closes the socket while the read waits cancels it, and the
-// upgrade is refused with what the check found, its refusal as a request is refused, or 500 where
-// it had no answer in time (socketCheckEnd, socketCheckRefusal). The gate's wait so adds nothing to
-// how long a revoked credential's socket outlives it. The document socket's checks start inside
-// its credential rule, once its caller is resolved.
+// No check of a socket is armed before its upgrade has resolved its caller, a broker-issued
+// token's verification included: a check armed at the request's arrival would join the read the
+// upgrade waits on - an identity read, a sign-in's membership renewal, a wait for the pool, the
+// broker's introspection - and, past socketCheckBound or at a broker check's deadline, cancel
+// this context, the parent of the upgrade's own, so it would refuse the upgrade it was there to
+// keep. That verification waits for the broker as long as the introspection's own bound allows
+// (ciphertoken's introspectTimeout). A live socket's first check is armed CredentialCheck after
+// that resolution has returned (liveUpgradeResolvedKey). The resolution is the sight gate's
+// (liveSocketViewer), which returns before the gate reads the caller's viewer, so the checks run
+// beside that read as the document socket's do: a check that closes the socket while the read
+// waits cancels it, and the upgrade is refused with what the check found, its refusal as a
+// request is refused, or 500 where it had no answer in time (socketCheckEnd, socketCheckRefusal).
+// The gate's wait so adds nothing to how long a revoked credential's socket outlives it. The
+// document socket's checks start inside its credential rule, once its caller is resolved. A broker
+// token's socket's first check falls at the end of the kept answer its upgrade's verification read
+// (brokerTokenActor) where that end comes first, and at once where it has passed by then, whatever
+// waited between (wakeAtKeptEnd).
+//
+// For a live socket whose upgrade spans a revocation, the ten seconds a revoked credential's
+// socket may outlive it rest on the identity cache, not on the socket's own clock: the upgrade's
+// resolution may take an answer read before the revocation, and no caller takes an admitting
+// answer read IdentityCacheTTL or more after its read began (identity.Cache's joinOnce,
+// identity.ErrStaleAnswer), so the checks from that resolution on read afresh within the bound
+// defaultSocketCheckBound states. A live mount whose chain never sends the resolution's signal
+// (liveUpgradeResolved, which liveSocketViewer sends) leaves its socket unchecked for its whole
+// life, since its first check waits for that signal.
 func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
@@ -1882,11 +1888,6 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// checkedFrom when the check last taken began, the zero time before its first.
 			var next, checkedFrom time.Time
 			if kept != nil {
-				select {
-				case <-ctx.Done():
-					return
-				case <-kept.verified:
-				}
 				next = s.clock().Now().Add(s.deps.CredentialCheck)
 			}
 			checks := s.clock().NewTimer(s.deps.CredentialCheck)

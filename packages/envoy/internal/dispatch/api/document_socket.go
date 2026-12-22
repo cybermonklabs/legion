@@ -39,7 +39,8 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //     outside the checks for the same reason;
 //   - the upgrade's time on authentication (timeAuth), which the layers inside add to;
 //   - the broker token's decision (decideBrokerToken), made once for the request, since its
-//     proof is single use, and the kept answer it left (seedBrokerSocketKept);
+//     proof is single use, which keeps the end of the answer its verification read
+//     (brokerTokenActor);
 //   - the store's transaction tracking (trackTransactions);
 //   - the credential rule (refuseDocumentSocketCredential), which reads no room;
 //   - the parameter check (refuseUnstorableParameters), so no room Postgres refuses as text
@@ -71,11 +72,11 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 		process = named.ProcessName()
 	}
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.paceRoomReads(
-		s.trackBrokerSocketKept(s.timeAuth(s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(
+		s.trackBrokerSocketKept(s.timeAuth(s.decideBrokerToken(trackTransactions(
 			s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
 				s.decideDocumentSocketCaller(observeUpgradeAuth(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom,
 					s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
-						s.seenDocumentSocket(socket)))))))))))))), s.clock(), s.deps.Logger)
+						s.seenDocumentSocket(socket))))))))))))), s.clock(), s.deps.Logger)
 }
 
 // documentSocketReaderKey carries, on a document socket's request, the caller whose sight decides
