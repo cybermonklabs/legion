@@ -1,0 +1,473 @@
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expectedRoles, SCHEMES, type Scheme } from "./rows";
+
+const WIDTHS = [1440, 1024, 390] as const;
+const COPY_TEXT = "dispatch://CORE-72";
+const TITLE = "Keep the full title beside the issue key even when the list shortens it";
+const PREVIEW = "Read the original note before closing the review and publishing the changes.";
+const WRITER = "Legion architect with a long display name";
+const part = (root: Locator, name: string) => root.locator(`[data-row-part="${name}"]`);
+
+async function openRows(page: Page, width: number, scheme: Scheme = "light") {
+  await page.emulateMedia({ colorScheme: scheme });
+  await page.setViewportSize({ width, height: 900 });
+  // A fragment-only navigation reuses the document and the host's React state.
+  await page.goto(`/?row-proof=${scheme}-${width}#row`);
+  await expect(page.getByRole("heading", { name: "Rows and forms" })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
+async function box(locator: Locator) {
+  const value = await locator.boundingBox();
+  if (value === null || value.width <= 0 || value.height <= 0)
+    throw new Error(`No drawn box for ${locator}`);
+  return value;
+}
+
+/** Read the actual CSS paint in sRGB over the face on which it is drawn. */
+function paintWitness(target: Locator, property: "color" | "stroke" | "fill", expected: string) {
+  return target.evaluate(
+    (node, [property, expected]) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d");
+      if (context === null) throw new Error("No sRGB canvas for the Row color witness");
+      const sample = (colors: readonly string[]) => {
+        context.clearRect(0, 0, 1, 1);
+        for (const color of colors) {
+          if (!CSS.supports("color", color)) throw new Error(`Not a visible CSS paint: ${color}`);
+          context.fillStyle = color;
+          context.fillRect(0, 0, 1, 1);
+        }
+        const [red, green, blue, alpha] = Array.from(context.getImageData(0, 0, 1, 1).data);
+        if (alpha !== 255) throw new Error("Row paint has no opaque backdrop");
+        return [red ?? 0, green ?? 0, blue ?? 0];
+      };
+      const luminance = (rgb: number[]) =>
+        rgb.reduce((sum, channel, index) => {
+          const srgb = channel / 255;
+          const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+          return sum + linear * ([0.2126, 0.7152, 0.0722][index] ?? 0);
+        }, 0);
+      const backgrounds: string[] = [];
+      for (let current: Element | null = node; current !== null; current = current.parentElement) {
+        backgrounds.push(getComputedStyle(current).backgroundColor);
+      }
+      backgrounds.reverse();
+      const style = getComputedStyle(node);
+      const actual = style.getPropertyValue(property);
+      const paint = actual.toLowerCase() === "currentcolor" ? style.color : actual;
+      const background = sample(backgrounds);
+      const ink = sample([...backgrounds, paint]);
+      const expectedInk = sample([expected]);
+      const a = luminance(ink);
+      const b = luminance(background);
+      return {
+        ink,
+        expectedInk,
+        background,
+        contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+      };
+    },
+    [property, expected] as const
+  );
+}
+
+test("Proposed uses warning ink with 4.5:1 text contrast in both schemes", async ({ page }, info) => {
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    await page.getByRole("button", { name: "Show Proposed", exact: true }).click();
+    const label = page.getByTestId("general-row").getByText("Proposed", { exact: true });
+    await expect(label).toBeVisible();
+    const witness = await paintWitness(
+      label,
+      "color",
+      scheme === "light" ? "oklch(47.3% .137 46.201)" : "oklch(87.9% .169 91.605)"
+    );
+    await info.attach(`proposed-${scheme}`, {
+      body: JSON.stringify(witness),
+      contentType: "application/json",
+    });
+    expect.soft(witness.contrast, `${scheme} Proposed text contrast`).toBeGreaterThanOrEqual(4.5);
+    expect.soft(witness.ink, `${scheme} Proposed warning ink`).toEqual(witness.expectedInk);
+  }
+});
+
+test("the row keeps its words and first action still when its status changes", async ({ page }) => {
+  test.setTimeout(60_000);
+  for (const scheme of SCHEMES) {
+    for (const width of WIDTHS) {
+      await openRows(page, width, scheme);
+      const row = page.getByTestId("general-row");
+      const words = part(row, "words");
+      const action = row.getByRole("button", { name: "Edit requirement" });
+      const edits = page.getByTestId("general-action-result");
+      await expect(edits, `${scheme}/${width}: initial edit count`).toHaveText("Edits: 0");
+      const titleAt = await box(words);
+      const actionAt = await box(action);
+      const attributionAt = await box(part(row, "attribution"));
+      const statusAt = await box(part(row, "status"));
+      if ((await box(row)).width < 900) {
+        expect(statusAt.y).toBeGreaterThanOrEqual(titleAt.y + titleAt.height);
+        expect(attributionAt.y).toBeGreaterThanOrEqual(statusAt.y + statusAt.height);
+      } else {
+        expect(attributionAt.y).toBe(titleAt.y);
+        expect(statusAt.y).toBe(titleAt.y);
+      }
+      const changes = [
+        ["Pending", "Pending"],
+        ["Saving", "Saving…"],
+        ["Saved", "Saved"],
+        ["Failed", "Could not save."],
+        ["Conflict", "Changed elsewhere"],
+        ["Proposed", "Proposed"],
+        ["Settled", "Settled"],
+        ["Overtaken", "Overtaken"],
+      ] as const;
+      for (const [control, label] of changes) {
+        await page.getByRole("button", { name: `Show ${control}`, exact: true }).click();
+        await expect(part(row, "status"), `${scheme}/${width}/${label}`).toHaveText(label);
+        for (const [element, before] of [
+          [words, titleAt],
+          [action, actionAt],
+        ] as const) {
+          const after = await box(element);
+          for (const axis of ["x", "y", "width", "height"] as const) {
+            expect(
+              Math.abs(after[axis] - before[axis]),
+              `${scheme}/${width}/${label}: ${element} ${axis}`
+            ).toBeLessThanOrEqual(1);
+          }
+        }
+      }
+      await action.focus();
+      await page.keyboard.press("Enter");
+      await expect(edits, `${scheme}/${width}: one Enter`).toHaveText("Edits: 1");
+    }
+  }
+});
+
+test("the status form draws the rings set for every status", async ({ page }) => {
+  const paths = [
+    ["Triage", 'circle[r="1.75"]', 2],
+    ["Icebox", 'path[d="M5 8h6"]', 2],
+    ["Backlog", 'circle[stroke-dasharray="2.45 1.83"]', 1],
+    ["Todo", 'circle[r="6.25"]', 1],
+    ["In progress", 'path[d="M8 8V4.25A3.75 3.75 0 0 1 11.75 8Z"]', 2],
+    ["Testing", 'path[d="M8 8V4.25A3.75 3.75 0 0 1 8 11.75Z"]', 2],
+    ["Needs review", 'path[d="M8 8V4.25A3.75 3.75 0 1 1 4.25 8Z"]', 2],
+    ["Retro", 'circle[r="3.75"]', 2],
+    ["Done", 'path[d="M4.9 8.2l2.1 2.1 4.1-4.6"]', 2],
+  ] as const;
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    const forms = page.getByTestId("status-forms");
+    await expect(forms.getByRole("img")).toHaveCount(paths.length);
+    for (const [name, shape, count] of paths) {
+      const mark = forms.getByRole("img", { name, exact: true });
+      expect(await box(mark)).toMatchObject({ width: 16, height: 16 });
+      await expect(mark.locator("circle, path"), name).toHaveCount(count);
+      await expect(mark.locator(shape), name).toHaveCount(1);
+      await expect(mark).toHaveText("");
+    }
+  }
+});
+
+test("issue rings use the reviewed palette and a 3:1 in-progress outline", async ({ page }, info) => {
+  // PR #10136: status-glyph.ts role mapping and both built-theme fixtures at ac10e59b.
+  const colors = {
+    idle: ["#6b7280", "#99a1af"],
+    active: ["#a16207", "#ffb900"],
+    done: ["#15803d", "#05df72"],
+  } as const;
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    const forms = page.getByTestId("status-forms");
+    const index = scheme === "light" ? 0 : 1;
+    for (const [name, family] of [
+      ["Triage", "idle"],
+      ["Icebox", "idle"],
+      ["Backlog", "idle"],
+      ["Todo", "idle"],
+      ["In progress", "active"],
+      ["Testing", "active"],
+      ["Needs review", "active"],
+      ["Retro", "active"],
+      ["Done", "done"],
+    ] as const) {
+      const ring = forms.getByRole("img", { name, exact: true }).locator("circle").first();
+      await expect(ring).toBeVisible();
+      const witness = await paintWitness(
+        ring,
+        family === "done" ? "fill" : "stroke",
+        colors[family][index]
+      );
+      expect.soft(witness.ink, `${scheme} ${name} ring paint`).toEqual(witness.expectedInk);
+      if (name === "In progress") {
+        await info.attach(`in-progress-${scheme}`, {
+          body: JSON.stringify(witness),
+          contentType: "application/json",
+        });
+        expect
+          .soft(witness.contrast, `${scheme} in-progress boundary contrast`)
+          .toBeGreaterThanOrEqual(3);
+      }
+    }
+  }
+});
+
+test("the copy action copies and says Copied in place", async ({ browserName, page }) => {
+  // WebKit guards clipboard reads behind its native paste prompt. Observe its real write's
+  // resolved promise, without replacing the write; Chromium also reads the actual clipboard.
+  await page.addInitScript(() => {
+    const clipboard = navigator.clipboard;
+    const write = clipboard.writeText.bind(clipboard);
+    clipboard.writeText = async (text) => {
+      await write(text);
+      document.documentElement.setAttribute("data-copied-text", text);
+    };
+  });
+  if (browserName === "chromium") {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  }
+  await openRows(page, 390);
+  const row = page.getByTestId("general-row");
+  const copy = row.getByRole("button", { name: "Copy reference" });
+  const before = await box(copy);
+  await copy.click();
+  await expect(row.getByText("Copied", { exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-copied-text", COPY_TEXT);
+  if (browserName === "chromium")
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(COPY_TEXT);
+  expect(await box(copy)).toEqual(before);
+  await expect(copy).toHaveAccessibleName("Copy reference");
+});
+
+async function readLine(row: Locator, line: string, order: readonly string[]) {
+  const lineBox = await box(part(row, line));
+  let last = Number.NEGATIVE_INFINITY;
+  for (const place of order) {
+    const value = await box(part(row, place));
+    expect(value.x, `${line}: ${place} is in reading order`).toBeGreaterThan(last);
+    const center = value.y + value.height / 2;
+    expect(center, `${line}: ${place} is on its line`).toBeGreaterThan(lineBox.y);
+    expect(center, `${line}: ${place} is on its line`).toBeLessThan(lineBox.y + lineBox.height);
+    last = value.x;
+  }
+}
+
+test("compact Row keeps each named place on its approved line at the split", async ({
+  page,
+}, info) => {
+  for (const scheme of SCHEMES) {
+    for (const width of [1440, 1024, 1023, 390]) {
+      await openRows(page, width, scheme);
+      const first = page.getByTestId("compact-issue");
+      const second = page.getByTestId("compact-no-issue");
+      const documentRow = page.getByTestId("compact-document");
+      const list = page.getByTestId("compact-list");
+      await list.scrollIntoViewIfNeeded();
+      const firstBox = await box(first);
+      const secondBox = await box(second);
+      expect(firstBox.height, `${scheme}/${width}: compact rhythm`).toBe(56);
+      expect(secondBox.y - firstBox.y, `${scheme}/${width}: no gap`).toBe(56);
+      expect(secondBox.height).toBe(56);
+      if (width >= 1024) {
+        await readLine(first, "line-one", [
+          "unread",
+          "issue-status",
+          "key",
+          "title",
+          "priority",
+          "urgency",
+        ]);
+        await expect(part(first, "avatar")).toBeVisible();
+        expect((await box(part(first, "avatar"))).width).toBe(36);
+        expect((await box(part(first, "kind-badge"))).width).toBe(20);
+        await expect(part(first, "title")).toHaveCSS("font-weight", "500");
+      } else {
+        await readLine(first, "line-one", [
+          "selection",
+          "writer",
+          "issue-status",
+          "key",
+          "priority",
+          "urgency",
+        ]);
+        await expect(part(first, "title")).toBeHidden();
+        await expect(part(first, "avatar")).toBeHidden();
+        await expect(part(first, "writer")).toHaveText(WRITER);
+        await expect(part(first, "writer").getByText(WRITER, { exact: true })).toHaveCSS(
+          "text-overflow",
+          "ellipsis"
+        );
+      }
+      await readLine(first, "line-two", ["approval", "preview", "age"]);
+      if (width === 390) {
+        expect((await box(list)).width).toBe(350);
+        expect((await box(part(first, "line-two"))).x).toBe(firstBox.x);
+        expect((await box(part(first, "approval"))).x - firstBox.x).toBe(24);
+      }
+      await expect(first.getByRole("link", { name: "INFRA-123456", exact: true })).toBeVisible();
+      await expect(first.getByRole("img", { name: "Testing", exact: true })).toBeVisible();
+      await expect(first.getByText("P1", { exact: true })).toBeVisible();
+      await expect(first.getByText("Blocking", { exact: true })).toBeVisible();
+      await expect(
+        first.getByText("Verification · Awaiting approval", { exact: true })
+      ).toBeVisible();
+      await expect(first.getByRole("link", { name: "original note" })).toBeVisible();
+      await expect(part(first, "age").locator("time")).toHaveAccessibleDescription(
+        "21 December 2026, 10:00 UTC"
+      );
+      await expect(part(second, "issue-status")).toHaveCount(0);
+      await expect(part(second, "key")).toHaveCount(0);
+      await expect(part(second, "approval")).toHaveCount(0);
+      await expect(part(second, "priority")).toBeEmpty();
+      await expect(documentRow.getByRole("link", { name: "CORE · Runbook" })).toBeVisible();
+      await expect(part(documentRow, "issue-status")).toHaveCount(0);
+      await expect(part(documentRow, "approval")).toHaveCount(0);
+      await expect(part(documentRow, "urgency")).toHaveText("Low");
+      expect((await box(part(first, "priority"))).width).toBe(36);
+      expect((await box(part(first, "urgency"))).width).toBe(56);
+      expect((await box(part(second, "urgency"))).x).toBeCloseTo(
+        (await box(part(first, "urgency"))).x,
+        0
+      );
+      if (width === 1440) {
+        const roles = await expectedRoles(page, scheme);
+        for (const [id, words, role] of [
+          ["issue", "Verification · Awaiting approval", "text"],
+          ["approved", "Approved v3", "success"],
+          ["changed", "Approved v2", "success"],
+          ["changed", "· changed since", "text-muted"],
+          ["refused", "Changes requested", "text"],
+          ["not-requested", "Not requested", "text-muted"],
+        ] as const) {
+          const wordsBox = part(page.getByTestId(`compact-${id}`), "approval").getByText(words, {
+            exact: true,
+          });
+          expect(await wordsBox.evaluate((node) => getComputedStyle(node).color)).toBe(roles[role]);
+        }
+      }
+      await list.screenshot({ path: info.outputPath(`compact-${scheme}-${width}.png`) });
+      if (width === 1440 && scheme === "light") {
+        const time = part(first, "age").locator("time");
+        await time.hover();
+        await expect(page.getByRole("tooltip")).toHaveText("21 December 2026, 10:00 UTC");
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("tooltip")).toHaveCount(0);
+      }
+    }
+  }
+});
+
+async function setListWidth(list: Locator, width: number) {
+  await list.evaluate((element, width) => {
+    element.style.inlineSize = `${width}px`;
+  }, width);
+  expect((await box(list)).width).toBe(width);
+}
+
+for (const coarse of [false, true]) {
+  test.describe(`${coarse ? "coarse" : "fine"} pointer`, () => {
+    test.use({ hasTouch: coarse });
+    test("the compact title and preview give way only below 40 px", async ({ page }, info) => {
+      await openRows(page, 1440);
+      const list = page.getByTestId("compact-list");
+      const row = page.getByTestId("compact-issue");
+      expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(coarse);
+      await setListWidth(list, 440);
+      for (const [name, full] of [
+        ["title", TITLE],
+        ["preview", PREVIEW],
+      ] as const) {
+        const place = part(row, name);
+        const words = place.locator("[data-row-clip-words]");
+        await expect(place).toHaveAttribute("title", full);
+        const original = await box(place);
+        const limit = Math.ceil(440 - original.width + 40);
+        const widths = [...new Set([320, ...(coarse ? [352, 353] : [328, 329]), limit - 1, limit])];
+        for (const width of widths) {
+          await setListWidth(list, width);
+          const remaining = await place.evaluate((node) => node.getBoundingClientRect().width);
+          const diagnostic = `${name}: ${coarse ? "coarse" : "fine"}, list ${width}px, place ${remaining}px`;
+          if (remaining < 40) await expect(words, diagnostic).toBeHidden();
+          else {
+            await expect(words, diagnostic).toBeVisible();
+            expect(
+              await words.evaluate((node) => getComputedStyle(node).textOverflow),
+              diagnostic
+            ).toBe("ellipsis");
+          }
+          await expect(row.getByRole("link", { name: "INFRA-123456" })).toBeVisible();
+          await expect(row.getByText("P1", { exact: true })).toBeVisible();
+          await expect(row.getByText("Blocking", { exact: true })).toBeVisible();
+          await expect(part(row, "approval")).toHaveText("Verification · Awaiting approval");
+          await expect(part(row, "age")).toHaveText("8m");
+          await info.attach(`${name}-${width}`, { body: diagnostic, contentType: "text/plain" });
+        }
+      }
+    });
+
+    test("the host keeps focus, marking and navigation apart", async ({ page }) => {
+      await openRows(page, 1440);
+      const first = page.getByTestId("compact-issue");
+      const second = page.getByTestId("compact-no-issue");
+      const firstMark = first.getByRole("checkbox", { name: "Mark INFRA-123456" });
+      const secondMark = second.getByRole("checkbox", { name: "Mark standalone message" });
+      const selection = part(first, "selection");
+      const host = page.getByTestId("compact-host-result");
+      await expect(selection).toHaveCSS("opacity", coarse ? "1" : "0");
+      await first.scrollIntoViewIfNeeded();
+      if (coarse) {
+        await expect(part(first, "avatar")).toBeVisible();
+        const mark = await box(firstMark);
+        await page.touchscreen.tap(mark.x + mark.width / 2, mark.y - 10);
+      } else {
+        await part(first, "age").hover();
+        await expect(selection).toHaveCSS("opacity", "1");
+        await expect(part(first, "avatar")).toBeHidden();
+        await page.mouse.move(0, 0);
+        await first.focus();
+        await expect(selection).toHaveCSS("opacity", "1");
+        await page.keyboard.press("Tab");
+        await expect(firstMark).toBeFocused();
+        await page.keyboard.press("Space");
+      }
+      await expect(firstMark).toBeChecked();
+      await expect(secondMark).not.toBeChecked();
+      await expect(part(second, "selection")).toHaveCSS("opacity", "1");
+      await expect(host).toHaveText("Opened: none. Linked: none. Marked: 1.");
+      await first.focus();
+      await page.keyboard.press("j");
+      await expect(second).toBeFocused();
+      await page.keyboard.press("k");
+      await expect(first).toBeFocused();
+      await part(second, "age").click();
+      await expect(second).toHaveAttribute("aria-current", "true");
+      await first.getByRole("link", { name: "INFRA-123456" }).click();
+      await expect(host).toHaveText("Opened: standalone. Linked: #issue-link. Marked: 1.");
+      await expect(second).toHaveAttribute("aria-current", "true");
+
+      await openRows(page, 390);
+      await expect(host).toHaveText("Opened: none. Linked: none. Marked: 0.");
+      await expect(selection).toHaveCSS("opacity", "1");
+      if (coarse) {
+        // The label owns the touch hit area; the checkbox still reports the resulting state.
+        await selection.locator("label").tap();
+      } else {
+        await first.focus();
+        await page.keyboard.press("Tab");
+        await expect(firstMark).toBeFocused();
+        await page.keyboard.press("Space");
+      }
+      await expect(firstMark).toBeChecked();
+      await expect(host).toHaveText("Opened: none. Linked: none. Marked: 1.");
+      if (coarse) {
+        await first.getByRole("link", { name: "INFRA-123456" }).tap();
+        await expect(first).toHaveAttribute("aria-current", "true");
+        await expect(host).toHaveText("Opened: issue. Linked: none. Marked: 1.");
+      }
+    });
+  });
+}
