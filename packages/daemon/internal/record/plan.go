@@ -726,6 +726,9 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	case len(join.Needs) == 0 || p.TaskMerges(task) || !p.Implements(id):
 		return issue.DefaultBranch, nil
 	case !join.OnJoinBranch:
+		if _, bound := p.SubWorkflowInputs[join.Needs[0].Task]; bound {
+			return issue.DefaultBranch, nil
+		}
 		return join.Needs[0].BranchOf(issue.Key), nil
 	default:
 		return task.JoinBranchOf(issue.Key), nil
@@ -758,6 +761,14 @@ func (p StoredPlan) JoinOf(issue Issue, task PlanTask) (Join, error) {
 		need, ok := p.TaskOf(name)
 		if !ok {
 			return Join{}, fmt.Errorf("the join of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, name)
+		}
+		if heads, bound := p.SubWorkflowInputs[name]; bound {
+			// A reference owns no branch. Its input is the canonical child's reported commit.
+			if head := heads[strings.ToLower(issue.Repo)]; head != "" {
+				need.Branch, need.PassedHead, need.JoinedHead = head, head, ""
+				join.Needs = append(join.Needs, need)
+			}
+			continue
 		}
 		switch {
 		case p.JoinsAsNothing(need):

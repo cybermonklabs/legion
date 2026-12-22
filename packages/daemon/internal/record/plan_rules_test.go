@@ -288,3 +288,24 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 		}
 	})
 }
+
+func TestJoinUsesTheBoundChildsReportedCommit(t *testing.T) {
+	t.Parallel()
+	const head = "abcdef0123456789abcdef0123456789abcdef01"
+	issue := Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main"}
+	h := PlanTask{Task: "h", Needs: []string{"f"}, SkipsMerge: true}
+	stored := StoredPlan{Tasks: []PlanTask{{Task: "f", Owner: "architect"}, h},
+		Steps:             map[string][]PlanStep{"h": {{Task: "h", Role: "implementer", Type: plan.TypeImplementation}}},
+		SubWorkflowInputs: map[string]map[string]string{"f": {issue.Repo: head}}}
+	join, err := stored.JoinOf(issue, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if join.FromDefault || join.OnJoinBranch || len(join.Needs) != 1 ||
+		join.Needs[0].PassedHead != head || join.Needs[0].BranchOf(issue.Key) != head {
+		t.Fatalf("join = %+v, want the exact child commit %s, not a branch of the reference", join, head)
+	}
+	if base, err := stored.BaseOf(issue, "h"); err != nil || base != issue.DefaultBranch {
+		t.Fatalf("pull request base = %q (%v), want the default branch, not a commit", base, err)
+	}
+}

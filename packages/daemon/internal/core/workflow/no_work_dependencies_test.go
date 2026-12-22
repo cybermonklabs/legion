@@ -68,7 +68,7 @@ func TestComposedUnmergedCloseWaitsForBoundWork(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := State{Issue: issueKey, Tree: treeKey, Attests: true, PartsOnly: tc.partsOnly, Tasks: []Task{
-				{ID: "f", State: TaskWaiting, Bound: BoundPart{Task: "f", Child: "LEG-8"}, BoundReady: tc.boundReady},
+				{ID: "f", State: TaskRunning, Bound: BoundPart{Task: "f", Child: "LEG-8"}, BoundReady: tc.boundReady},
 				{ID: "part", PartOf: tc.partOf, At: 1, State: TaskDone,
 					Line: []LineStep{{Phase: Implementing, Role: Implementer, Implements: true, Type: TypeImplementation}}},
 			}}

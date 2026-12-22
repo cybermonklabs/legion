@@ -149,6 +149,16 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 				join.Needs[i].Branch = need.JoinedHead
 			}
 		}
+	} else {
+		for _, need := range join.Needs {
+			if _, bound := stored.SubWorkflowInputs[need.Task]; bound {
+				// Even a plan using legacy joins reads a bound need at its reported commit.
+				if payload.Heads == nil {
+					payload.Heads = make(map[string]string)
+				}
+				payload.Heads[need.Branch] = need.PassedHead
+			}
+		}
 	}
 	branch := task.BranchOf(issue.Key)
 	if task.BranchAllocation != 0 {

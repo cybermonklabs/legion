@@ -35,6 +35,14 @@ func TestChildBindingIsOneWorkflowAcrossReplay(t *testing.T) {
 	w.selectParent(false, false)
 	w.startChild()
 	w.runChild(mergingChildPlan(), false, nil)
+	w.r.waitPhaseOf(w.child, phase.Accepting)
+	w.r.waitStepsOf(w.child, "the tester's pass and the next acceptance before replay", func(read stepRecordsRead) error {
+		tested, accepted := read.find("step", 2, 1), read.find("step", 3, 1)
+		if tested.Result != "passed" || tested.Session == "" || accepted.Role != "acceptance" {
+			return fmt.Errorf("tester pass or acceptance not yet published: %+v, %+v", tested, accepted)
+		}
+		return nil
+	})
 	w.assertReplay()
 }
 
