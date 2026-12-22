@@ -79,8 +79,8 @@ const (
 	// is an issue key like every other kind's.
 	OutboxKindDesignGatesPublish OutboxKind = "design_gates_publish"
 	// OutboxKindMergeQueueRead reads a pull request once after GitHub reported that it left the
-	// merge queue (MergeQueueRead), and OutboxKindMergeQueueRemoval tells the issue's merger that it
-	// left (MergeQueueRemoval).
+	// merge queue (MergeQueueRead), and OutboxKindMergeQueueRemoval tells the merger of the pull
+	// request's own task that it left (MergeQueueRemoval).
 	OutboxKindMergeQueueRead    OutboxKind = "merge_queue_read"
 	OutboxKindMergeQueueRemoval OutboxKind = "merge_queue_removal"
 	// OutboxKindPendingBasisSeed reads the ancestor's approval request a root's step waits on

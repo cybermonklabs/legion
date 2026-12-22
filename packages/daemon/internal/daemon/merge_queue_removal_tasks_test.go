@@ -34,15 +34,14 @@ import (
 //     restored alone, drops the removal, and fails this row alone.
 //  2. a is held at its implementer's step, its own pull request open, so the issue stands in
 //     merging, where b runs its merge; the same holds. Its control, the merging rule's reader of the
-//     issue's one merge pull request (MergeRunPullRequestRow) restored in place of the pull
-//     request's own task, finds none where two tasks merge and drops the removal. It drops row 1's
-//     too, where the phase test alone already fails.
+//     issue's one merge pull request (MergeRunPullRequestRow naming no task) in place of the pull
+//     request's own task's, finds none where two tasks merge and drops the removal in every row.
 //  3. a runs its merge, holding the merger's agent, and b waits at its merge for that agent, its
 //     merge run of an earlier attempt ended. The removal is read once and kept for b's one owed
 //     merger start: nothing is published to the merger and the merger is not woken while it works
 //     a's merge. Once a's pull request merges and b's merger starts, that start's session is told
 //     of b's removal once. Its control, a delivery to the claim that holds the merger's agent now,
-//     tells the merger of b's removal while it works a's merge.
+//     tells the merger of b's removal while it works a's merge, inside the quiet window.
 //
 // It runs on TestADequeuedPullRequestReachesItsMerger's rig.
 func TestAMergeQueueRemovalReachesTheMergerOfItsOwnTask(t *testing.T) {

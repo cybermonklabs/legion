@@ -72,7 +72,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 		return err
 	}
 	if at.Left != "" {
-		r.log.Info("outbox merge-queue read finished: the issue left merging at that head",
+		r.log.Info("outbox merge-queue read finished: the pull request's task left its merge at that head",
 			"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "why", at.Left)
 		return nil
 	}
@@ -159,7 +159,8 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "unread", payload.Unread,
 		"task", at.Task}
 	if at.Left != "" {
-		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", at.Left)...)
+		r.log.Info("outbox merge-queue removal finished undelivered: the pull request's task left its merge at that head",
+			append(attributes, "why", at.Left)...)
 		return nil
 	}
 	what := "the merge-queue removal of " + row.Issue

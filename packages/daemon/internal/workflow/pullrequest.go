@@ -2173,7 +2173,7 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 	}
 	issue := at.Issue
 	if at.Left != "" {
-		e.logOnCommit(ctx, "workflow: a pull request left the merge queue where its issue does not merge at that head; nothing is read",
+		e.logOnCommit(ctx, "workflow: a pull request left the merge queue where its task does not merge at that head; nothing is read",
 			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.HeadSHA, "why", at.Left)
 		return intake.Result{}, nil
 	}
@@ -2207,7 +2207,7 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 	}
 	issue := at.Issue
 	if at.Left != "" {
-		e.logOnCommit(ctx, "workflow: the merge-queue read finished after the issue left merging at that head; the merger is not told",
+		e.logOnCommit(ctx, "workflow: the merge-queue read finished after the pull request's task left its merge at that head; the merger is not told",
 			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.Head, "unread", fact.Unread, "why", at.Left)
 		return intake.Result{}, nil
 	}
