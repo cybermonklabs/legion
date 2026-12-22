@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 func existingPullReview(own bool, decision string) State {
@@ -246,6 +248,49 @@ func TestPullRequestWorkNeedsDoNotGateAttestation(t *testing.T) {
 	}
 	if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectReadInputs }) {
 		t.Errorf("effects %v; the pull request's gate should not read joined inputs", kindsOf(effects))
+	}
+}
+
+func TestPullRequestWorkRetryReplacesOwedStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		own  bool
+	}{{"existing pull request", true}, {"ordinary task", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := existingPullReview(tc.own, "")
+			s.Tasks[0].At, s.Tasks[0].State = 2, TaskPassed
+			s.Tasks[0].Line = []LineStep{msTestStep, msReviewStep}
+			s.Runs = []Run{
+				{Task: "m", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true},
+				{Task: "m", Place: 2, Role: Reviewer, Claim: "v", Entry: 1, Given: true},
+			}
+			s.Rows = nil
+			old := Owed{Effect: 7, Task: "m", Place: 1, Role: Tester, Claim: "t", Entry: 1}
+			s.Owed, s.LastEffect = []Owed{old}, old.Effect
+
+			got, effects := Step(s, NewSettle(202))
+			moot, owe := -1, -1
+			for i, e := range effects {
+				switch {
+				case e.Kind == EffectMoot && e.Moot.Episode == int64(old.Effect) && e.Moot.By == core.EntrySuperseded:
+					moot = i
+				case e.Kind == EffectOweTask && e.Owe.Task == old.Task && e.Owe.Place == old.Place &&
+					e.Owe.Role == old.Role && e.Owe.Entry > old.Entry && e.Owe.MovedBack:
+					owe = i
+				}
+			}
+			kept := slices.Contains(got.Owed, old)
+			t.Logf("place=%d pass=%d moot-index=%d replacement-index=%d old-owed=%t effects=%v",
+				got.Tasks[0].At, got.Tasks[0].Pass, moot, owe, kept, kindsOf(effects))
+			if tc.own {
+				if moot < 0 || owe <= moot || kept || got.Tasks[0].At != 1 || got.Tasks[0].Pass != 1 {
+					t.Fatalf("retry must supersede the old testing start and owe its replacement: %+v", effects)
+				}
+			} else if moot >= 0 || owe >= 0 || !kept || got.Tasks[0].At != 2 {
+				t.Fatalf("ordinary task must keep its prior testing start without a retry: %+v", effects)
+			}
+		})
 	}
 }
 
