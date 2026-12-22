@@ -145,9 +145,6 @@ const (
 	// merges into its default branch holds the commit at which a done issue's production check
 	// waits on a branch of another task of that issue (StackedCarryRead).
 	OutboxKindStackedCarryRead OutboxKind = "stacked_carry_read"
-	// OutboxKindAgentMessage is for giving an agent of the issue whose claim the daemon released
-	// a message its answer loop does not answer for it, waking the claim for it (AgentMessage).
-	OutboxKindAgentMessage OutboxKind = "agent_message"
 	// OutboxKindCapPrompt is a kept prompt to one agent of a task (CapPrompt): an attestation
 	// message to a task's agent (workflow's tellInputHead, clarifyAttestationFailure, and the
 	// workflow core's late_review), which the outbox publishes with keep, as it publishes a hook
@@ -178,18 +175,16 @@ const (
 // queue (merge_queue_removal), the messages of a merge forward, which go to the
 // role asked to merge and to the worker of the phase the issue stays in
 // (merge_forward), an update round's ask, which goes to any role whose process runs in the
-// issue's pod, its architect included (update_ask), and a message for an agent whose claim the
-// daemon released that the answer loop does not answer for it (agent_message). It also runs the
-// two reads of GitHub that come before a message: the read before a merge-queue removal's message
+// issue's pod, its architect included (update_ask). It also runs the two reads of GitHub that
+// come before a message: the read before a merge-queue removal's message
 // (merge_queue_read), and the second read of a head a first read found conflicting, whose
 // confirmation is what writes a merge forward's messages (conflict_confirm). It is a lane of its
 // own because the board lane's architect notices are ordered among themselves and one of them
 // waits for as long as its architect holds no role (the daemon's errNoticeWaits): a worker told
 // that its open children ended its phase, a role given the words a hook fired on a move back or
 // the cap's prompt, told that its pull request left the merge queue, asked to merge the base
-// forward or to hold while that merge runs, asked to get ready for the replacement of its pod, or
-// given a message that came for it while it was released must hear it while that is news, not
-// after whatever the architect that owns its issue is owed.
+// forward or to hold while that merge runs, or asked to get ready for a pod replacement must
+// hear it without waiting for the architect's notice.
 // The claim lane runs the release of an issue's Dispatch claim (claim_release) on a lane of its
 // own, because that row may wait up to an hour on a holder that has not stopped, and an hour of
 // waiting on one issue's claim must delay no status write and no notice of that same issue, which
@@ -262,7 +257,7 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
-	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
+	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindStackedCarryRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
@@ -335,8 +330,7 @@ func OutboxLanes() []OutboxLane {
 //     (a project pause's project-paused and project-resumed notices among them), role_message,
 //     phase_ended (the end of a parent's worker's phase, which wakes a released role as a hook
 //     prompt does), hook_prompt, cap_prompt (a kept prompt to one agent of a task, the review
-//     round cap's or an attestation message, kept as the hook prompt is), agent_message (a message
-//     to an agent whose claim the daemon released, which wakes that claim), merge_queue_removal
+//     round cap's or an attestation message, kept as the hook prompt is), merge_queue_removal
 //     and merge_forward, and the two reads of GitHub whose answers write such a message:
 //     merge_queue_read, which writes that removal's message, and conflict_confirm, whose
 //     confirmation writes a merge forward's messages;
@@ -412,7 +406,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 		return class != ClassAlert
 	}
 	switch payload.OutboxKind() {
-	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
+	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindIssueBundle, OutboxKindIssueRelease:
 		return true
@@ -471,9 +465,9 @@ type pauseHold struct {
 // pauseHolds is the one list of the rows a project's pause holds: every row that launches a role,
 // hands it a task or a message, or starts or ends a production check's look.
 // Those are a supervise row whose op is `start`, an architect's
-// notice (which resumes a released architect, the daemon's wakeForDelivery), the seven messages to
-// one role (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward, and
-// agent_message), the merger's merge-queue message, the three rows of a production check
+// notice (which resumes a released architect, the daemon's wakeForDelivery), the messages to one
+// role (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward), the
+// merger's merge-queue message, the three rows of a production check
 // (check_wake, check_look, check_bound), and the time of a worker's declared wait (wait_due), whose
 // fact hands the worker
 // the task of its wait's time or wakes its released pod for it: a wake of a role the pause stopped
@@ -510,7 +504,6 @@ var pauseHolds = []pauseHold{
 	{kind: OutboxKindUpdateAsk},
 	{kind: OutboxKindMergeForward},
 	{kind: OutboxKindMergeQueueRemoval},
-	{kind: OutboxKindAgentMessage},
 	{kind: OutboxKindCheckWake},
 	{kind: OutboxKindCheckLook},
 	{kind: OutboxKindCheckBound},
@@ -1278,13 +1271,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, json.RawMessage, *Unreadabl
 		}
 		err = decoder.Decode(&value)
 		payload, crit = value.MergeForwardMessage, value.Crit
-	case OutboxKindAgentMessage:
-		var value struct {
-			AgentMessage
-			Crit json.RawMessage `json:"crit"`
-		}
-		err = decoder.Decode(&value)
-		payload, crit = value.AgentMessage, value.Crit
 	case OutboxKindStepRecord:
 		var value struct {
 			StepRecord

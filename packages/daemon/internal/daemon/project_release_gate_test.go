@@ -395,7 +395,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"the alert of a stall watch that stopped", record.ControllerNotice{Kind: record.StallStoppedNotice}, false},
 		},
 		record.OutboxKindRoleMessage:       {{"a role message", record.RoleMessage{}, true}},
-		record.OutboxKindAgentMessage:      {{"a message to an agent whose claim the daemon released", record.AgentMessage{}, true}},
 		record.OutboxKindPhaseEnded:        {{"the end of a parent's worker's phase", record.PhaseEnded{}, true}},
 		record.OutboxKindHookPrompt:        {{"a hook's prompt", record.HookPrompt{}, true}},
 		record.OutboxKindCapPrompt:         {{"the review round cap's prompt", record.CapPrompt{}, true}},

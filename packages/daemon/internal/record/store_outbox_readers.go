@@ -582,15 +582,15 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // message are for the claim they name, which their writer names wherever it is not the role's
 // own token, and otherwise for the role's own claim on the row's own issue, as the executors
 // read it (claim.ResolveSlot, which SuperviseRequest.ClaimOf reads and UpdateAsk.ClaimOf reads
-// through rowClaimOf), and "" for a named claim of another project, which the outbox refuses; a
-// message for a released agent names that role too. The merge-queue message goes to the issue's
-// merger, whose token its executor builds (the daemon's mergeQueueRemoval); a role message names
-// the claim's token itself (record.RoleMessage.Role); and a kept prompt to an agent of a task
-// names the claim it carries, the worker on that agent's step, which can be another role's claim
+// through rowClaimOf). A named claim from another project returns ""; the outbox refuses it.
+// The merge-queue message goes to the issue's merger, whose token its executor builds (the
+// daemon's mergeQueueRemoval); a role message names the claim's token itself
+// (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim it carries,
+// the worker on that agent's step, which can be another role's claim
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
 		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
 		if err != nil {
 			return ""

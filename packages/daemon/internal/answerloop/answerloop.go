@@ -31,20 +31,9 @@
 // later pass (keep). The day's spend is kept per project and UTC day; over
 // answers.bounds.daily_usd a question gets the daemon's reply in the agent's name and is passed on.
 //
-// An agent whose claim the daemon released (an idle release of its issue pod, or a project's
-// pause: Gate.Released) is answered for as any stopped agent, and given everything else that
-// reached it through one outbox row that wakes it (Wakes): a person's decision on its ask, every
-// other hand-off that asks it nothing and is its own (a Dispatch message, comment or reply, an
-// edit or resolution of one, the answer to, a reply on, or the resolution or edit of an ask it
-// follows, and a message of a source no agent answers; no act of its own session: Verdict's
-// wake), a question whose reply the loop does not post (one the controller would hear of, or one
-// that asks nothing), which is then not posted, and the loop's own answer to it as an asker. The
-// controller and the architect are told none of these. A question the loop answered wakes
-// nothing; one that came with a decision is answered and posted first, and the decision's row
-// then says where. A row that carries a decision and finds the claim failed or retired before it
-// can wake it passes that decision on as an unreleased agent's decision goes (Wake.Decision), by
-// whether the parked-decision relay carries the decision as Receive read it, once, at the hand-off
-// (Decisions.Relayed and Pass), and never reads the relay again.
+// The loop answers a released agent as it does any stopped agent. It uses Wakes for decisions
+// on the agent's asks, other hand-offs eligible for a wake, questions whose replies it does not
+// post, and replies for the agent as an asker.
 //
 // While the project is paused (Config.Paused) the loop answers, posts and passes on as it does
 // while the project runs, and the answer's tools run their reads and refuse every write
@@ -202,10 +191,9 @@ type PassOn interface {
 
 // Decision is a person's decision on an ask the stopped agent opened: their answer to the ask
 // (ask.answered), or their reply that hands the ask back to the agent (intake.DispatchEvent's
-// HandsTurnBack), read from its Dispatch event (record.AgentMessageDecision, the one value of the
-// decision's own fields, which Wake and the daemon's agent_message row carry unchanged), and the
-// agent's conversation it is passed on for. ID is the decision's own id, the same however often
-// it is handed off: `dispatch:<event id>` of the answer, `dispatch:<comment id>` of the reply.
+// HandsTurnBack), read from its Dispatch event. Wake carries the same decision fields from
+// record.AgentMessageDecision beside the agent's conversation. The decision's ID is the same
+// however often it is handed off: `dispatch:<event id>` of the answer, `dispatch:<comment id>` of the reply.
 // Asker is the person (`user:<login>`), Ref where they decided (`dispatch://<KEY>/ask/<id>` for an
 // answer, `dispatch://<KEY>/comment/<id>` for a reply), Text what they decided: the options they
 // selected and their text.
@@ -252,10 +240,9 @@ type Decisions interface {
 }
 
 // Wakes gives an agent whose claim the daemon released what reaches it that the loop does not
-// answer for it (the daemon's releasedWakes): one outbox row per message, addressed to Wake.Token,
-// which wakes that claim and gives the message to the woken session once it holds its role. Each
-// message is written once by its Key however often the loop asks, so an implementation writes
-// nothing for a key it wrote before. The loop asks for a decision on the agent's ask in place of
+// answer for it. An implementation wakes the claim addressed by Wake.Token and gives the message
+// to its session once it holds its role. It gives each message once by its Key, however often the
+// loop asks. The loop asks for a decision on the agent's ask in place of
 // passing it to Decisions, for every other hand-off that asks the agent nothing and is its own (Verdict's
 // wake), for a question whose reply it does not post in place of posting it and passing it on
 // (PassOn), and for its own answer to the agent as an asker in place of the send that keeps it

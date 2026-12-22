@@ -52,7 +52,6 @@ func (ConflictConfirm) outboxPayload()          {}
 func (MergeForwardMessage) outboxPayload()      {}
 func (PullRequestLinkRead) outboxPayload()      {}
 func (PullRequestBranchRead) outboxPayload()    {}
-func (AgentMessage) outboxPayload()             {}
 func (CoreOutage) outboxPayload()               {}
 func (CorePoint) outboxPayload()                {}
 func (GatewayClass) outboxPayload()             {}

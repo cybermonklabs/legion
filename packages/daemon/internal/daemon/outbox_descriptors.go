@@ -121,8 +121,6 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		// applies: a link its issue no longer takes records nothing (workflow's pullRequestLinkRead).
 		effect(r, r.pullRequestLinkRead, none),
 		validated(r, r.validatePullRequestBranchRead, r.pullRequestBranchRead, none),
-		// No validator: no code of this build queues or delivers an agent message (agentMessageUnrun).
-		effect(r, agentMessageUnrun, none),
 		// record.LaneClaim
 		validated(r, r.validateClaimRelease, r.releaseClaim, dispatchWriteRetry),
 		// record.LaneDocuments
@@ -350,12 +348,6 @@ func (r *outbox) stepRecord(ctx context.Context, row record.OutboxRow, value rec
 func (r *outbox) waitDue(ctx context.Context, row record.OutboxRow, value record.WaitDue) error {
 	_, err := intake.ApplyFact(ctx, r.pool, "outbox", "wait-due:"+value.ID, intake.WaitDue{Issue: row.Issue, ID: value.ID}, r.handlers...)
 	return err
-}
-
-// agentMessageUnrun is the executor of an agent_message row (record.AgentMessage): no code of this
-// build queues one or delivers one, so a row of the kind fails at every attempt and stays queued.
-func agentMessageUnrun(_ context.Context, row record.OutboxRow, payload record.AgentMessage) error {
-	return fmt.Errorf("outbox row %d: no executor for %T", row.ID, payload)
 }
 
 // superviseEffect is a supervise row's executor. Whatever the row made of itself — a task
