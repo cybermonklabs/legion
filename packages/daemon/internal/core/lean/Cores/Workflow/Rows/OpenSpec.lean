@@ -347,8 +347,12 @@ theorem opensIn_enterMember {issue owner : String} (st : Stepping) (t : Task) (p
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_in
-  all_goals
-    refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_
+  · let q := mootOwed (mootAgentMember st t.id p Core.EntrySuperseded)
+      (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded
+    change OpensIn issue owner (clearSignOff q (memberView t p))
+    exact opensIn_clearSignOff q _ (opensIn_mootOwed _ _ _
+      (opensIn_mootAgentMember st t.id p Core.EntrySuperseded h))
+  · refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_
     opens_in
 
 theorem opensIn_enterMembers {issue owner : String} (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
