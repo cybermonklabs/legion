@@ -46,17 +46,17 @@ func statesDoneCheckRunsPath() string {
 
 type statesDoneRun struct {
 	*statesProof
-	cli           string
-	person        statesDoneCaller
-	session       statesDoneCaller
-	other         statesDoneCaller
-	front         *statesDoneFront
-	parent        *statesIssue
-	sibling       *statesIssue
-	issue         *statesIssue
-	merged        statesPull
-	failID        string
-	passID        string
+	cli     string
+	person  statesDoneCaller
+	session statesDoneCaller
+	other   statesDoneCaller
+	front   *statesDoneFront
+	parent  *statesIssue
+	sibling *statesIssue
+	issue   *statesIssue
+	merged  statesPull
+	failID  string
+	passID  string
 }
 
 type statesDoneCaller struct {

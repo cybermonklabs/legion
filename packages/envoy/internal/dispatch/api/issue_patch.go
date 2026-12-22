@@ -147,8 +147,9 @@ type issueWriteCall struct {
 	key string
 	// fields are the fields the write writes, as the PATCH's body decodes them. writeIssue
 	// parses and checks them as the PATCH does.
-	fields updateIssueInput
-	gates  []issueDesignGate
+	fields    updateIssueInput
+	gates     []issueDesignGate
+	closeRead *closeCheckRead
 	// outliving is a context that does not end when the client goes away (outlivingTheClient):
 	// the close's settlement before the transaction, and its ask sweep after the commit, run on
 	// it.
@@ -457,12 +458,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
 			return issueWriteResult{}, err
 		}
-		if err := s.closeChecksRefusal(ctx, key); err != nil {
-			return issueWriteResult{}, err
+		if call.closeRead == nil {
+			read, err := s.readCloseChecks(ctx, key)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			call.closeRead = read
+			if read != nil && read.refusal == nil {
+				s.settleIssueBeforeClose(call.outliving, key)
+			}
 		}
-		// Before the transaction, which settlement's own would queue behind on the issue's owner
-		// lock.
-		s.settleIssueBeforeClose(call.outliving, key)
 	}
 	// Use a fresh snapshot per statement. In particular, a controller check at the start
 	// of the write phase must see any change since the read phase.
@@ -725,6 +730,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if reopen == reopenUndoKept {
 				return issueWriteResult{issue: before, previousLastSeq: before.LastSeq}, nil
 			}
+		}
+	}
+	if closing {
+		if err := s.confirmCloseCheckRead(ctx, tx, key, call.closeRead); err != nil {
+			return issueWriteResult{}, err
 		}
 	}
 	// needs_add and needs_remove merge into the links the issue holds as this write read them
@@ -1051,6 +1061,19 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		changed = true
+	}
+	if closing && (input.ExternalLinks != nil || repoProvided || parentProvided) {
+		after, err := s.readCloseCheckInputs(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if after.basis.merged && !call.closeRead.inputs.basis.equal(after.basis) {
+			return issueWriteResult{}, errorf(apicode.IssueChanged,
+				"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
+		}
+		if after.basis.merged && !call.closeRead.inputs.equal(after) {
+			return issueWriteResult{}, errStaleCloseChecks
+		}
 	}
 	if call.gates != nil {
 		// The issue's row is held already (lock above), which is the row design_gates' key

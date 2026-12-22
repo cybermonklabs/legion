@@ -1,15 +1,21 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -311,6 +317,35 @@ func TestAReopenIsNotJudgedByTheChecks(t *testing.T) {
 	closeCheckStatus(t, database, issue, "backlog", false)
 }
 
+func TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks(t *testing.T) {
+	t.Parallel()
+	handler, database, github := resultsGitHubCheckRuns(t)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Closed before the merge and pending job were known").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+	requireTaken(t, "close before learning the merge or check", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	head := closeCheckStoredMerge(t, database, issue)
+	github.set(head, pendingRun(12, ciCheckRun, "in_progress"))
+
+	before := github.allReads()
+	answer := closeCheckPatch(t, handler, issue, "done")
+	if got := github.allReads() - before; got != 0 {
+		t.Errorf("repeat close read %d GitHub check-run pages, want none", got)
+	}
+	// A results read of the very same issue must still arrive at GitHub for that job.
+	beforeHead := github.reads(head)
+	check := checkOf(t, readResults(t, handler, issue), "k1")
+	if github.reads(head) == beforeHead {
+		t.Fatalf("control: results did not ask GitHub for check runs at %s", head)
+	}
+	assertCI(t, check, ciCheckRun, model.CIStateNoResult, "not_completed", ciUnconcludedLineOf("k1", ciCheckRun, "not_completed"))
+
+	closeCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CLOSED")
+	closeCheckStatus(t, database, issue, "done", true)
+	if got := countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'issue.closed'`, issue); got != 1 {
+		t.Errorf("issue.closed events on %s = %d, want only the initial close", issue, got)
+	}
+}
+
 func TestTheOutageEndClosesAnIssueWithNoChecks(t *testing.T) {
 	t.Parallel()
 	rig := newOutageRig(t)
@@ -494,6 +529,227 @@ func TestAnAfterMergeCheckWithNoPassHoldsTheClose(t *testing.T) {
 	closeCheckResult(t, handler, issue, "k9", "pass", head)
 	requireTaken(t, "close after the after-merge pass", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestAnUnreadableAfterMergeComparisonHoldsTheClose(t *testing.T) {
+	t.Parallel()
+	const merge = "1111111111111111111111111111111111111111"
+	const descendant = "2222222222222222222222222222222222222222"
+	var failedComparisons atomic.Int32
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(base, head string) (int, string) {
+			switch {
+			case base == descendant && head == merge:
+				failedComparisons.Add(1)
+				return http.StatusBadGateway, "Bad Gateway"
+			case base == "main" && (head == merge || head == descendant):
+				return http.StatusOK, "behind"
+			default:
+				return http.StatusOK, "diverged"
+			}
+		}, nil)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "After-merge pass whose ancestry cannot be read").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
+	pass := recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
+
+	before := failedComparisons.Load()
+	answer := closeCheckPatch(t, handler, issue, "done")
+	if failedComparisons.Load() == before {
+		t.Errorf("close did not ask GitHub whether %s contains %s", descendant, merge)
+	}
+	closeCheckRefusal(t, answer, http.StatusServiceUnavailable, closeCheckUnreadable, "k9 (unknown, read_failed)")
+	check := readAfterMerge(t, handler, issue)["k9"]
+	commit := check.result(t, pass).CommitStands
+	if commit.Answer != "unknown" || commit.Reason != "read_failed" {
+		t.Errorf("the descendant's stored pass stands %+v, want unknown for read_failed", commit)
+	}
+	wantStands(t, "pass whose ancestry read failed", check.PassStands, "unknown", "read_failed", []string{pass}, descendant)
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
+	t.Parallel()
+	github := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+	settlement := &afterCloseSettlementDocs{}
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		shutDownAtEnd(t, documents)
+		settlement.API = documents
+		return settlement
+	}, func(input *DepsInput) {
+		input.App, input.GitHubAPIBase = github.app, github.githubAPIBase
+	})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A result committed while the close is in flight").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	head := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", head)
+	if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != "yes" {
+		t.Fatalf("before the competing result, k1 stands %+v, want yes", stands)
+	}
+
+	// The close has already read the pass. Let a competing result commit while
+	// the close is between settlement and acquiring the issue's owner lock.
+	wroteFail := false
+	settlement.after = func() {
+		closeCheckResult(t, handler, issue, "k1", "fail", head)
+		wroteFail = true
+	}
+	answer := closeCheckPatch(t, handler, issue, "done")
+	if !wroteFail {
+		t.Fatal("the close did not reach the settlement boundary before the owner lock")
+	}
+	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k1 (unknown, pass_and_fail)")
+	stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands
+	if stands.Answer != "unknown" || stands.Reason != "pass_and_fail" || len(stands.Subjects) != 1 ||
+		stands.Subjects[0].Basis.Commit != head {
+		t.Errorf("after the competing result, k1 stands %+v, want unknown for pass_and_fail at %s", stands, head)
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
+	t.Parallel()
+	fake := newCheckRunsFake()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var armed atomic.Bool
+	handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		func(w http.ResponseWriter, r *http.Request) {
+			if armed.CompareAndSwap(true, false) {
+				close(entered)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			fake.serve(w, r)
+		})
+	holdCIReadBounds(t, served)
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Result changes during the GitHub read").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("job", ciCheckKept)+"\n"+ciCheckBlock("manual", ciCheckOrdinary))
+	head := closeCheckStoredMerge(t, database, issue)
+	fake.set(head, completedRun(91, ciCheckRun, "success"))
+	closeCheckResult(t, handler, issue, "manual", "pass", head)
+	initial := readResults(t, handler, issue)
+	for _, id := range []string{"job", "manual"} {
+		if check := checkOf(t, initial, id); check.PassStands.Answer != "yes" {
+			t.Fatalf("initial result of %s = %+v, want yes", id, check.PassStands)
+		}
+	}
+
+	ctx := testwait.Context(t)
+	armed.Store(true)
+	closes := startJSONRequest(t, ctx, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+	select {
+	case <-entered:
+	case response := <-closes:
+		t.Fatalf("close did not reach GitHub: %d %s", response.Code, response.Body.String())
+	case <-ctx.Done():
+		t.Fatal("close did not reach the held GitHub read")
+	}
+
+	// The close already loaded the stored manual pass before it asked GitHub
+	// about the job. Commit the fail before allowing the job read to finish.
+	closeCheckResult(t, handler, issue, "manual", "fail", head)
+	stands := checkOf(t, readResults(t, handler, issue), "manual").PassStands
+	if stands.Answer != "unknown" || stands.Reason != "pass_and_fail" {
+		t.Fatalf("manual check while the close is in flight = %+v, want unknown for pass_and_fail", stands)
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+	resume()
+
+	answer := testwait.Receive(t, "the close to answer after its GitHub read was released", closes)
+	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "manual (unknown, pass_and_fail)")
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+type closeCheckBeforeSettlementDocs struct {
+	docs.API
+	before func(string)
+}
+
+func (d closeCheckBeforeSettlementDocs) SettleIssueDocuments(ctx context.Context, issue string) error {
+	d.before(issue)
+	return d.API.SettleIssueDocuments(ctx, issue)
+}
+
+func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.T) {
+	t.Parallel()
+	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+	options.settle, options.browserPeers = time.Hour, true
+	rig := newLegionStatusRigOn(t, options)
+	documents := rig.deps.Docs.(*docs.Service)
+	parent := rig.issue(t, []string{repoLabelPrefix + closeCheckRepo}, "", "in_progress")
+	sibling := rig.issue(t, nil, parent, "todo")
+	child := rig.issue(t, nil, parent, "todo")
+	grandchild := rig.issue(t, nil, child, "todo")
+
+	initial := ciCheckBlock("k1", ciCheckOrdinary)
+	closeCheckDocument(t, rig.handler, child, initial)
+	head := closeCheckStoredMerge(t, rig.database, child)
+	closeCheckResult(t, rig.handler, child, "k1", "pass", head)
+	settleIssue(t, documents, child)
+	read := readResults(t, rig.handler, child)
+	if stands := checkOf(t, read, "k1").PassStands; stands.Answer != "yes" {
+		t.Fatalf("before the browser edit, k1 stands %+v, want yes", stands)
+	}
+	artifact := read.VerificationArtifactID
+	versions := documentVersions(t, rig.handler, artifact)
+	if len(versions) == 0 {
+		t.Fatal("the original Verification document has no saved version")
+	}
+	before := versions[len(versions)-1].Number
+
+	// Before editing, the saved pass lets the dry run plan both eligible
+	// descendants ahead of the child whose Verification will change.
+	preview := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
+		"status": "done", "include_children": true, "dry_run": true,
+	})
+	requireTaken(t, "preview the cascade against the saved Verification version", preview, http.StatusOK)
+	want := []string{grandchild + " done under " + child, sibling + " done under " + parent,
+		child + " done under " + parent, parent + " done under "}
+	if got := changedOf(t, preview); !slices.Equal(got, want) {
+		t.Fatalf("planned steps = %v, want %v", got, want)
+	}
+	inject := sync.OnceFunc(func() {
+		writeBrowserDocument(t, documents, artifact, initial+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
+		if got := len(documentVersions(t, rig.handler, artifact)); got != len(versions) {
+			t.Fatalf("before settlement, Verification has %d saved versions, want %d", got, len(versions))
+		}
+	})
+	rig.served.deps.Docs = closeCheckBeforeSettlementDocs{API: documents, before: func(key string) {
+		if key == child {
+			inject()
+		}
+	}}
+
+	answer := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
+		"status": "done", "include_children": true,
+	})
+	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k2 (no, no_result)", "dispatch results --issue "+child)
+	closeCheckNoChanges(t, answer)
+	closeCheckStatus(t, rig.database, parent, "in_progress", false)
+	for _, key := range []string{sibling, child, grandchild} {
+		closeCheckStatus(t, rig.database, key, "todo", false)
+	}
+
+	var number int
+	var saved string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select number, markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, artifact).Scan(&number, &saved); err != nil {
+		t.Fatalf("read the latest saved Verification version: %v", err)
+	}
+	if number != before+1 || !strings.Contains(saved, "#k2") {
+		t.Errorf("latest Verification version = %d, %q; want version %d containing new check k2", number, saved, before+1)
+	}
 }
 
 func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {

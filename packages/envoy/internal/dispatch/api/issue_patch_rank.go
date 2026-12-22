@@ -18,12 +18,21 @@ import (
 // neighbour) before it answers 409 RANK_CONTENDED. A wait for a held rank key spends none of them.
 const rankMoveAttempts = 3
 
-// writeIssue is the PATCH's write core (writeIssueAttempt), run again where a move must start
-// over: a move between equal neighbours after a rank key it tried was held, once the attempt has
-// rolled back and the key has been waited for alone (boardrank.WaitKey), and any move after its
-// placement changed under its locks. The request's context bounds the attempts; a held key alone
-// never answers an error.
+// writeIssue retries a close if its check inputs changed before it took the owner lock.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	for range resolutionAttempts {
+		written, err := s.writeIssueWithRank(ctx, call)
+		if !errors.Is(err, errStaleCloseChecks) {
+			return written, err
+		}
+		call.closeRead = nil
+	}
+	return issueWriteResult{}, closeCheckInputsChanged(call.key)
+}
+
+// writeIssueWithRank waits for a held equal-rank key after giving back the attempt's locks.
+// A move whose placement changed under its locks must also start over.
+func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {
 		return s.writeIssueAttempt(ctx, call)

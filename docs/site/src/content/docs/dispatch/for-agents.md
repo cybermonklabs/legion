@@ -477,7 +477,7 @@ passes, including checks that run after the merge. Use `dispatch results --issue
 which checks do not pass. If Dispatch could not read the checks that do not pass and there is no
 other reason to refuse the close, retry it. Close the issue after all checks pass, or edit the
 Verification document to remove any check that no longer applies. An issue with no merged pull
-request closes as before. See [Statuses](/dispatch/issues-and-projects/#statuses) for the refusal
+request closes as before. See [Statuses](/legion/dispatch/issues-and-projects/#statuses) for the refusal
 codes.
 
 ## References

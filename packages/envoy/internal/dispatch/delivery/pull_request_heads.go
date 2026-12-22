@@ -1244,10 +1244,12 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 // the row (AttributionRuleVersion). The results read orders an issue's merged pull requests by the
 // two (MergeTime): the newest is the one that merged last.
 type AttributedHead struct {
-	Repo    string
-	Number  int
-	HeadSHA string
-	HeadRef string
+	Repo           string
+	Number         int
+	HeadSHA        string
+	HeadRef        string
+	BaseRef        string
+	MergeCommitSHA string
 	// InRepo is false when a claim or merge-window read found the head outside Repo.
 	InRepo bool
 	// Open is whether the pull request is open; a merged one's head is its final head.
@@ -1796,18 +1798,18 @@ func (a HeadAnswers) args() []any {
 // only the one that wins (HeadWinsItsSpellings), so a second spelling never answers beside the row
 // the pull request's writes keep current.
 var headsAttributedQuery = `
-	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
+	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank,
 		pull_request_head_in_repo(repo, number) as in_repo from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
-			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
+			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
-			select h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open' as is_open, h.checked_at, h.event_at,
+			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open, h.checked_at, h.event_at,
 				'' as linked_repo, h.merged_at, h.attribution_rule
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
-			select h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open', h.checked_at, h.event_at, l.repo,
+			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
 				h.merged_at, h.attribution_rule
 			from linked_pulls l
 			` + linkedHeadJoin + `
@@ -1870,7 +1872,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	var heads []AttributedHead
 	for rows.Next() {
 		var head AttributedHead
-		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.Open, &head.CheckedAt, &head.EventAt,
+		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
 			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}

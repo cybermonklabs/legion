@@ -1669,7 +1669,10 @@ export const dispatchToolSpecs = [
       "Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
       "and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
       "longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
-      "closes as before. A status change's dry run answers the same refusal. " +
+      "closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
+      "issues it would close before changing any status. Document versions settled before a recheck are saved even " +
+      "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. If a close also " +
+      "changes the pull requests that decide its checks, save the links, repository, or parent first, then retry. " +
       "Dispatch puts the statuses in three groups: not started (triage, icebox, backlog), in work " +
       "(todo, in_progress, testing, needs_review, retro) and done. A closed issue has no open " +
       "issue below it. Where Dispatch keeps this rule for a project, it refuses with 409 " +

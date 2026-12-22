@@ -216,21 +216,16 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		adviceRoute: routeName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
-	if err == nil && change.dryRun {
-		for _, step := range plan.steps {
-			if !step.changesStatus() || *step.statusAfter != "done" {
-				continue
-			}
-			if err := s.closeChecksRefusal(ctx, step.key); err != nil {
-				s.writeStatusChangeRefusal(w, r, err, none)
-				return
-			}
-		}
+	if err == nil && change.status == "done" {
+		err = run.readClosingChecks(ctx, plan.steps)
 	}
 	// The plan's conflict is the rule's as the setting holds it, and, for a dry run, as it would
 	// hold in every project (planStatusChangeUnderLocks).
 	if err == nil && plan.conflict != nil {
 		err = plan.conflict
+	}
+	if err == nil && !change.dryRun && len(run.closeReads) != 0 {
+		err = run.settleClosingChecks(ctx, plan.steps)
 	}
 	if err == nil && change.dryRun {
 		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
@@ -598,6 +593,63 @@ type statusChangeRun struct {
 	named       issueWriteResult
 	namedRan    bool
 	moved       []statusChangeMove
+	closeReads  map[string]*closeCheckRead
+}
+
+func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
+	for _, step := range steps {
+		if !step.changesStatus() || *step.statusAfter != "done" {
+			continue
+		}
+		read, err := run.server.readCloseChecks(ctx, step.key)
+		if err != nil {
+			return err
+		}
+		if read == nil {
+			continue
+		}
+		if read.refusal != nil {
+			return read.refusal
+		}
+		if run.closeReads == nil {
+			run.closeReads = make(map[string]*closeCheckRead)
+		}
+		run.closeReads[step.key] = read
+	}
+	return nil
+}
+
+// Settle every prospective close before the first step can commit. A later step whose settlement
+// changes its checks must not leave an earlier descendant closed.
+func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []statusChangeStep) error {
+	s := run.server
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	for _, step := range steps {
+		if run.closeReads[step.key] != nil {
+			s.settleIssueBeforeClose(run.outliving, step.key)
+		}
+	}
+	for _, step := range steps {
+		read := run.closeReads[step.key]
+		if read == nil {
+			continue
+		}
+		err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
+		if errors.Is(err, errStaleCloseChecks) {
+			read, err = s.readCloseChecks(ctx, step.key)
+			if err == nil && read != nil {
+				err = read.refusal
+			}
+			run.closeReads[step.key] = read
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // steps runs each step of the plan through the PATCH's write core, in a transaction of its own,
@@ -863,6 +915,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	call := issueWriteCall{
 		writer:      run.writer,
 		key:         step.key,
+		closeRead:   run.closeReads[step.key],
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{

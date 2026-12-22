@@ -130,14 +130,14 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 			t.Fatalf("d9 answers %+v, want no for fail, decided by the fail at Y %s", got, atY)
 		}
 	})
-	t.Run("newest not placed", func(t *testing.T) {
+	t.Run("newest compare read fails", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
 		rig.record(t, "c9", "tester", "pass", branchNewestC)
 		atW := rig.record(t, "c9", "tester", "fail", branchNewestW)
-		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "not_placed" ||
+		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "read_failed" ||
 			!slices.Equal(got.Results, []string{atW}) || got.Commit != branchNewestW {
-			t.Fatalf("c9 answers %+v, want unknown for not_placed, as Dispatch could not place the newest result %s", got, atW)
+			t.Fatalf("c9 answers %+v, want unknown for read_failed, as GitHub failed to place the newest result %s", got, atW)
 		}
 	})
 }

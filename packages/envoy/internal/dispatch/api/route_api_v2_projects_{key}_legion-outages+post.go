@@ -23,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.OutageNotYet, Code: apicode.OutageNotReady},
 			{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
+			{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
 		},
 	}
 })

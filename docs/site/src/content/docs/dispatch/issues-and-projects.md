@@ -64,9 +64,15 @@ document closes as before.
 A refused close leaves the issue open, including on a dry run. `409 ISSUE_CHECKS_NOT_PASSING` lists
 the first ten checks that do not pass and the number of any others. If every non-passing check
 is one Dispatch could not read, it returns `503 ISSUE_CHECKS_UNREADABLE` with the same list and
-asks you to retry. Both refusals give the
-results command, which shows every check. Close the issue when all checks pass, or edit the
-Verification document to remove a check that no longer applies.
+asks you to retry. Both refusals give the results command, which shows every check. Close the
+issue when all checks pass, or edit the Verification document to remove a check that no longer
+applies.
+
+Dispatch checks every issue in a close that includes children before changing any status.
+If saving pending document edits changes a check, Dispatch checks it again. Those versions
+stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGED`, which
+means the inputs changed while Dispatch read them. If a close would also change the set of
+pull requests it checks, save the links, repository, or parent separately, then close the issue.
 
 A closed issue still takes comments and messages, from people and agents: a comment, a reply, a
 reply on an ask, a comment on a quote of one of its documents, and a message to an agent all post,
@@ -436,6 +442,7 @@ agents using it stop working at once.
   issue's work yet. Each result carries the whole commit, the reading its role recorded, whether
   that commit is one of the compared commits, and whether the check's words moved after the result
   was recorded. A retracted result shows as retracted with its reason, and counts as no evidence.
+  These same answers decide whether an issue with merged work can [close](#statuses).
 
   The results route, the check-state settler and the merge bot's gate decide which `before_merge`
   checks apply to a pull request by one rule (`checkapply.ChecksForPR`):

@@ -1,5 +1,11 @@
-# The positive controls in close_checks_test.go (no merge, no verification, pass, reopen and
-# outage end) pass at base. The following regressions must fail with the base's accepted close.
+# Preserved behavior at base and its controls:
+# TestACloseOfAnIssueWithNoMergedPullRequestIsTakenWhateverItsChecks: apply the gate when no PR merged.
+# TestAnIssueWithNoMergedPullRequestReadsNoCheck: read check states even when only an open PR exists.
+# TestACloseOfAMergedIssueWithNoVerificationDocumentIsTaken: refuse if no Verification document exists.
+# TestACloseIsTakenOnceEveryCheckPasses: refuse despite all checks passing.
+# TestAReopenIsNotJudgedByTheChecks: run the close gate before a reopen.
+# TestTheOutageEndClosesAnIssueWithNoChecks: require checks to end the outage.
+# TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks: judge a repeat close before the locked ISSUE_CLOSED check.
 go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckHasNoPass$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckFailsOnAnIssueWithAMergedPullRequest$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACloseIsTakenOnceAnInapplicableCheckIsRemoved$ packages/envoy/internal/dispatch/api/close_checks_test.go
@@ -13,4 +19,14 @@ go packages/envoy/internal/dispatch/api ^TestACloseUsesTheCommonReasonOfACICheck
 go packages/envoy/internal/dispatch/api ^TestTheChecksRefusalNamesEachCheckAndTheCommand$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestAnAfterMergeCheckWithNoPassHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestTheCloseReadsEachCheckAtItsComparedHead$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails$ packages/envoy/internal/dispatch/api/results_test.go
+go packages/envoy/internal/dispatch/api ^TestV1CodesAreTheCodesOfC8a44f97$ packages/envoy/internal/dispatch/api/testdata/v1-codes.txt
+go packages/envoy/internal/dispatch/api ^TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites$ packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_NOT_PASSING.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_UNREADABLE.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion-outages.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Fstatus-change.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D.json
+go packages/envoy/internal/dispatch/api ^TestTheV2DocumentListsEveryCodeItCanAnswer$ packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_NOT_PASSING.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_UNREADABLE.json
+go packages/envoy/internal/dispatch/api ^TestTheNewestResultDecidesACheckComparedWithABranch$ packages/envoy/internal/dispatch/api/results_branch_newest_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseDoesNotUseAPassSupersededByAConcurrentFail$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAnUnreadableAfterMergeComparisonHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestCloseRechecksResultChangedWhileReadingGitHub$ packages/envoy/internal/dispatch/api/close_checks_test.go
 e2e scripts/e2e/check-states.sh done-reads-checks scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_done_reads_checks_test.go
