@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -674,20 +675,16 @@ func moduleDir(t *testing.T) string {
 	return testcheckout.In(t, filepath.Join("..", ".."))
 }
 
+// The guard must report the overlay violation and no production violations. If discovery skips
+// legiond, it does not report the overlay.
 func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
-	lines, err := boundaryLines(moduleDir(t), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(lines) > 0 {
-		t.Fatalf("the guard listed calls outside the transaction boundary:\n  %s", strings.Join(lines, "\n  "))
-	}
-}
-
-func TestTheBoundaryGuardFindsViolationsInLegiond(t *testing.T) {
 	t.Parallel()
 	dir := moduleDir(t)
 	const file = "cmd/legiond/planted_dot_transaction.go"
+	path := filepath.Join(dir, filepath.FromSlash(file))
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("require the planted path %q to be absent before overlaying it: %v", file, err)
+	}
 	const source = `package main
 
 import (
@@ -701,9 +698,7 @@ func plantedDotOwner(ctx context.Context, raw *pgxpool.Pool) error {
 	return BeginFunc(ctx, raw, func(Tx) error { return nil })
 }
 `
-	lines, err := boundaryLines(dir, map[string][]byte{
-		filepath.Join(dir, filepath.FromSlash(file)): []byte(source),
-	})
+	lines, err := boundaryLines(dir, map[string][]byte{path: []byte(source)})
 	if err != nil {
 		t.Fatal(err)
 	}

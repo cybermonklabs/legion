@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _GO_LIST_TESTS = [
     "TestNoTransactionOrStatementBypassesTheBoundary",
-    "TestTheBoundaryGuardFindsViolationsInLegiond",
 ]
 
 _REPOSITORY_WALK = [
