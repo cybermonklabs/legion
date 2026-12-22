@@ -165,6 +165,11 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	// short id before it is resolved, and a short id no document the caller reads starts with is
 	// its 404 first for every refusal the handler makes.
 	beforeShortIDs := func(code apicode.Code) bool { return code == apicode.OAuthScopeRequired }
+	// beforeTheGate is whether that refusal stands before the sight gate too, which holds each of
+	// these routes on the document's row (sightPath) and answers a document its caller does not
+	// read as it answers a missing one before any handler (holdToSight): the scope gate does, and
+	// every refusal the handler or its decoder makes, of the actor or the session, stands behind it.
+	beforeTheGate := beforeShortIDs
 	for _, caller := range callers {
 		if caller.anonymous {
 			continue
@@ -233,7 +238,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			if differences := answerDifferences(hidden, missing, as); len(differences) > 0 {
 				t.Errorf("%s, %s: the private project's document %s", c.name(), caller.name, strings.Join(differences, "; "))
 			}
-			if code, refused := caller.refuses[c.route]; refused && (!c.short || beforeShortIDs(code)) {
+			if code, refused := caller.refuses[c.route]; refused && (!c.short || beforeShortIDs(code)) && (route.Sight != sightPath || beforeTheGate(code)) {
 				if fault := refusalFault(t, route, hidden, code); fault != "" {
 					t.Errorf("%s, %s: %s", c.name(), caller.name, fault)
 				}

@@ -12,8 +12,10 @@ package api
 // live, never checking the proof the upgrade already spent.
 
 import (
+	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -22,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -402,6 +405,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		refusal.retryAfter = 1
 		return model.Actor{}, false, refusal
 	}
+	if err := s.recordSessionToken(r.Context(), caller); err != nil {
+		return model.Actor{}, false, err
+	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.
 	// On a broker that serves no approve capability, a box sign-in approves only after its
@@ -572,6 +578,98 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 // ci-results:<repository>/<workflow> (cipher's exchange.ResultSession). With serviceLoginPrefix it
 // is how a broker token's writer that names no person is told from a person's login.
 const brokerResultsWriterPrefix = "ci-results:"
+
+// sessionRecordsLimit is how many sessions sessionRecords remembers, the least recently seen
+// leaving first. A session it no longer remembers costs its next request its tie write again, a
+// statement that writes no row the table holds already, so the bound costs a little work and never
+// a wrong record. The sessions that present broker-issued tokens to one process number a few
+// hundred at once (the Legion pods and people's sessions), so 4096 holds every live one several
+// times over; an entry is a session id and a login, so the bound keeps the memory to well under a
+// MiB.
+const sessionRecordsLimit = 4096
+
+// sessionRecord is what this process has recorded of one session: the person of the last tie
+// recordSessionToken wrote. No tie is removed, so it does not go stale.
+type sessionRecord struct {
+	session string
+	person  string
+}
+
+// sessionRecords is what recordSessionToken knows of at most sessionRecordsLimit sessions a
+// broker-issued token proved (serverSessionsState): a map of the sessions to their places in
+// order, the most recently seen first.
+type sessionRecords struct {
+	mu    sync.Mutex
+	order list.List
+	items map[string]*list.Element
+}
+
+// recordSessionToken records, before the request does anything else, the tie of the session caller
+// names, a verified broker-issued token, to the token's person (access.TieSession, session_owners),
+// as the server's own record of a credential it verified, whatever the caller sees, on a read as
+// on a write. A token that names a service and no person - a machine's, a read entry's, an account
+// entry's naming no person, a job's - ties its session to nobody, and so does a results token
+// (Caller.ResultsOnly): its entry takes the runs of every ref its RefPattern matches, so the code
+// a run executes is whatever someone who pushed such a ref wrote, and the person the entry names
+// is not the one acting. A token of another entry that fixes one session for every token it mints
+// (a Kubernetes account's, a GitHub workflow's, a Google machine's) acts for the person it names,
+// and is tied.
+//
+// The tie is written where absent, once a session: this process writes it where the token names a
+// person other than the one it last tied the session to (sessionRecord), so a session's later
+// requests with the same person send no statement. Another person, a session the memory dropped,
+// and a write that failed each cost the next request the write again. It remembers the tie only
+// once the write returned, and two concurrent first requests of one session may both write. A
+// server with no store has no database to record it in.
+//
+// A write that fails refuses the request, which every layer answers 500 as a caller that did not
+// resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
+// that went on without its tie would act for a person the server holds no record of.
+func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
+	if s.deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
+		return nil
+	}
+	// The verifier reads the person in its canonical form already (ciphertoken's introspect), the
+	// login TieSession records.
+	session, person := caller.Session, caller.Person
+	records := &s.sessionRecords
+	records.mu.Lock()
+	var tied string
+	if element, held := records.items[session]; held {
+		records.order.MoveToFront(element)
+		tied = element.Value.(*sessionRecord).person
+	}
+	records.mu.Unlock()
+	if tied == person {
+		return nil
+	}
+	if err := access.TieSession(ctx, s.deps.Store.Pool, session, person); err != nil {
+		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	}
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	records.remember(session).person = person
+	return nil
+}
+
+// records.mu is held.
+func (records *sessionRecords) remember(session string) *sessionRecord {
+	if element, held := records.items[session]; held {
+		records.order.MoveToFront(element)
+		return element.Value.(*sessionRecord)
+	}
+	if records.items == nil {
+		records.items = make(map[string]*list.Element)
+	}
+	record := &sessionRecord{session: session}
+	records.items[session] = records.order.PushFront(record)
+	if records.order.Len() > sessionRecordsLimit {
+		oldest := records.order.Back()
+		records.order.Remove(oldest)
+		delete(records.items, oldest.Value.(*sessionRecord).session)
+	}
+	return record
+}
 
 // proofStoreFault is the class a failure of the DPoP proof store goes into the log under, the
 // vocabulary an operator filters on: timeout (the spend's bound, dpopreplay.DPoPProofs'

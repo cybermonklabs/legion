@@ -1,0 +1,65 @@
+<!--
+  Legion's event store: one ClickHouse server of several replicas, on the image's own config.xml
+  with these overrides.
+  The logs go to the console alone: a log file would fill the container's own disk.
+-->
+<clickhouse>
+    <logger>
+        <level>information</level>
+        <console>1</console>
+        <log remove="1"/>
+        <errorlog remove="1"/>
+    </logger>
+    <path>/var/lib/clickhouse/</path>
+    <!-- Clients reach the HTTP and native ports; the MySQL and PostgreSQL ports are closed. -->
+    <listen_host>0.0.0.0</listen_host>
+    <http_port>8123</http_port>
+    <tcp_port>9000</tcp_port>
+    <mysql_port remove="1"/>
+    <postgresql_port remove="1"/>
+    <!--
+      Each replica fetches the parts it lacks from another over the interserver port, at the name
+      the other recorded in Keeper: the server's own stable name, from CLICKHOUSE_INTERSERVER_HOST.
+    -->
+    <interserver_http_port>9009</interserver_http_port>
+    <interserver_http_host from_env="CLICKHOUSE_INTERSERVER_HOST"/>
+    <!--
+      ClickHouse Keeper runs apart, as an ensemble of three, so the store keeps its quorum while
+      one Keeper server is away: Legion's tables are Replicated, its database is a Replicated one,
+      and its access statements run ON CLUSTER events, the cluster of that database, which needs
+      distributed_ddl.
+    -->
+    <zookeeper>
+        <node>
+            <host>store-keeper-0.store-keeper.ns.svc.cluster.local</host>
+            <port>9181</port>
+        </node>
+        <node>
+            <host>store-keeper-1.store-keeper.ns.svc.cluster.local</host>
+            <port>9181</port>
+        </node>
+        <node>
+            <host>store-keeper-2.store-keeper.ns.svc.cluster.local</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+    <distributed_ddl>
+        <path>/clickhouse/task_queue/ddl</path>
+    </distributed_ddl>
+    <macros>
+        <shard>01</shard>
+        <replica from_env="CLICKHOUSE_REPLICA"/>
+    </macros>
+    <!--
+      The roles and grants Legion's migrations make go to replicated storage, which Keeper holds,
+      so a replica added later has them; users.xml, with users.d, holds the logins.
+    -->
+    <user_directories replace="replace">
+        <replicated>
+            <zookeeper_path>/clickhouse/access</zookeeper_path>
+        </replicated>
+        <users_xml>
+            <path>users.xml</path>
+        </users_xml>
+    </user_directories>
+</clickhouse>

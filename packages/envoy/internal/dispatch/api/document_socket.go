@@ -55,7 +55,12 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //     a broker token's kept answer's end, and once each roomReadInterval, beside them, whether it
 //     still reads the project of the socket's room (documentSocketStillReadsRoom). They sit inside
 //     the credential rule and the caller's decision, so the request they copy carries the caller
-//     they decided (documentSocketReaderKey);
+//     they decided (documentSocketReaderKey), and outside the sight gate, so the request they copy
+//     carries no viewer and each check reads what that caller sees now;
+//   - the sight gate (holdToSight's until-private rule), which reads what the credential that
+//     admitted the socket sees (documentSocketViewer) and refuses a restricted member, since what
+//     the socket relays is held to no viewer yet. It judges the upgrade alone, as the live
+//     socket's gate does, and carries its viewer to the project check behind it;
 //   - the project check (seenDocumentSocket), which hands the socket to the document service
 //     only where the credential reads the room's project.
 //
@@ -71,7 +76,8 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 		s.trackBrokerSocketKept(s.timeAuth(s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(
 			s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
 				s.decideDocumentSocketCaller(observeUpgradeAuth(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom,
-					s.seenDocumentSocket(socket))))))))))))), s.clock(), s.deps.Logger))
+					s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
+						s.seenDocumentSocket(socket)))))))))))))), s.clock(), s.deps.Logger))
 }
 
 // documentSocketReaderKey carries, on a document socket's request, the caller whose sight decides

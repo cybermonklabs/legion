@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. Other authenticated callers get 403 SERVICE_CALLER_REQUIRED before any project lookup.",
+    "description": "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. A restricted member gets 403 RESTRICTED_MEMBER, and every other authenticated caller 403 SERVICE_CALLER_REQUIRED, before any project lookup.",
     "operationId": "getApiV2ProjectsByKeyExclusionRoster",
     "parameters": [
       {
@@ -108,6 +108,7 @@
       "PROJECT_NOT_FOUND": 404,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SERVICE_CALLER_REQUIRED": 403,
       "SIGNIN_UNAVAILABLE": 503,
