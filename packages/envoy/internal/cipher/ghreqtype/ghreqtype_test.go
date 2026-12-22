@@ -95,6 +95,18 @@ func TestValidPermission(t *testing.T) {
 			}
 		}
 	}
+	for _, entry := range []string{"packages:read", "packages:write", "packages:admin"} {
+		if !ValidPermission(entry) {
+			t.Errorf("ValidPermission(%q) rejects a package scope", entry)
+		}
+	}
+	for _, endpoint := range Endpoints() {
+		for _, entry := range endpoint.RequestType {
+			if strings.HasPrefix(entry, "packages:") {
+				t.Errorf("annotation validation added a package scope to %s %s", endpoint.Method, endpoint.Template)
+			}
+		}
+	}
 	for _, entry := range []string{"nosuch:read", "pull_requests:delete", "pull_requests", "pull_requests:read,", "pull_requests:read:write", "Pull_requests:read", "pull_requests:READ"} {
 		if ValidPermission(entry) {
 			t.Errorf("ValidPermission(%q) = true for an invalid permission", entry)

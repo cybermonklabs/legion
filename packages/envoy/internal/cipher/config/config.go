@@ -57,6 +57,17 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
+type AppOperationBinding struct {
+	Source, AppID string
+}
+
+type LegacyGitHubInputs struct {
+	AppOperations   map[string]AppOperationBinding
+	Repositories    map[string][]string
+	FieldRequesters []string
+	FieldSecrets    []string
+}
+
 type Config struct {
 	// PolicyConfiguration is the resolved static policy descriptor (policy.Configuration) of the
 	// one parse that set the fields it describes (LoadPolicyInputs), and the one copy of each
@@ -688,7 +699,11 @@ type Config struct {
 	// list, getRepositoryInstallation's, is 403 APP_REPOSITORY_NOT_PERMITTED before anything is
 	// signed. An account no entry names keeps its operations unscoped. Each account's list is kept
 	// on its BROKER_API_ACCOUNTS entry (api.Account.Repositories), not in this field.
-	AppOperations map[string]appops.Binding
+	AppOperations      map[string]appops.Binding
+	LegacyGitHubInputs LegacyGitHubInputs
+	// BROKER_POLICY_ADMINISTRATORS: the group:<email> that administers the broker and
+	// credentials without a person or group owner. Optional until Cedar policy serves requests.
+	PolicyAdministrators string
 	// BROKER_DIRECTORY_URL: the base URL of the Directory API the broker reads each group's
 	// members at (internal/cipher/groups), an absolute https URL, or http to a loopback host for a
 	// run on one machine, since the reader account's token goes to it; read without the slashes it
@@ -1888,6 +1903,41 @@ func parseAppOperations(setting, value string) (map[string]appops.Binding, error
 		bindings[caller] = appops.Binding{Source: source, AppID: appID}
 	}
 	return bindings, nil
+}
+
+func legacyGitHubInputs(bindings map[string]appops.Binding, accounts map[identity.Account]api.Account, policyConfig policy.Configuration) LegacyGitHubInputs {
+	inputs := LegacyGitHubInputs{
+		FieldRequesters: policyConfig.GitHubAppFieldRequesters,
+		FieldSecrets:    policyConfig.GitHubAppFieldSecrets,
+	}
+	if len(bindings) != 0 {
+		inputs.AppOperations = make(map[string]AppOperationBinding, len(bindings))
+		for caller, b := range bindings {
+			inputs.AppOperations[caller] = AppOperationBinding{Source: b.Source, AppID: b.AppID}
+		}
+	}
+	for account, a := range accounts {
+		if len(a.Repositories) == 0 {
+			continue
+		}
+		name := account.Address
+		if account.Kind == "google" {
+			name = "google:" + name
+		}
+		if inputs.Repositories == nil {
+			inputs.Repositories = make(map[string][]string)
+		}
+		inputs.Repositories[name] = a.Repositories
+	}
+	return inputs
+}
+
+func parsePolicyAdministrators(value string) (string, error) {
+	group := strings.TrimSpace(value)
+	if group != "" && !policy.ValidGroupOwner(group) {
+		return "", errors.New("BROKER_POLICY_ADMINISTRATORS must name a group as group:<email>")
+	}
+	return group, nil
 }
 
 // apiAccountEntry is one entry of BROKER_API_ACCOUNTS: the caller's name, the account, the names
@@ -3602,6 +3652,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.AppOperations, err = parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS")); err != nil {
 		return Config{}, err
 	}
+	if cfg.PolicyAdministrators, err = parsePolicyAdministrators(getenv("BROKER_POLICY_ADMINISTRATORS")); err != nil {
+		return Config{}, err
+	}
 	// Optional, and held to its form when given: a value no call could be made to would boot and
 	// then leave every group unread, and a group read sends the reader account's token to it, so it
 	// is held to the sign-in issuer's rule (signInIssuerOK): https, or http to a loopback host for
@@ -3684,6 +3737,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := scopeAppRepositories(cfg.APIAccounts, "BROKER_GITHUB_APP_REPOSITORIES", getenv("BROKER_GITHUB_APP_REPOSITORIES")); err != nil {
 		return Config{}, err
 	}
+	cfg.LegacyGitHubInputs = legacyGitHubInputs(cfg.AppOperations, cfg.APIAccounts, cfg.PolicyConfiguration)
 	// Each kind of entry needs the issuer whose tokens its callers present, and only that one: a
 	// deployment whose callers are all Google accounts is told about no cluster, and one whose
 	// callers are all Kubernetes accounts needs no Google audience. Each provider answers for
