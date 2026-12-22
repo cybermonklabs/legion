@@ -1,6 +1,6 @@
 // packages/envoy/internal/cipher/requests/pending_ask_test.go
 //
-// An ask beside a request of the same enrollment already waiting for its person, through
+// An ask beside a request of the same enrollment and session already waiting for its person, through
 // profileFixture (profile_check_test.go). Create joins such an ask to that request or refuses it
 // REQUEST_PENDING, and puts no new request to a person, so it makes no check mint at GitHub for
 // it and spends none of the enrollment's checks; where that request is gone by the time the ask
@@ -131,7 +131,7 @@ func TestAnAskWhoseBlockerEndsBeforeItsLocksIsCheckedBeforeAPersonIsAsked(t *tes
 	if made := len(f.stand.tokenRequests()) - mark; made != 0 {
 		t.Fatalf("GitHub was asked for %d tokens before the ask took its locks; want none, A's request blocking it", made)
 	}
-	if err := f.Cancel(t.Context(), first.ID, f.enrollmentID); err != nil {
+	if err := f.Cancel(t.Context(), first.ID, f.enrollmentID, nil); err != nil {
 		t.Fatalf("cancel request %s: %v", first.ID, err)
 	}
 	if err := hold.Rollback(t.Context()); err != nil {
