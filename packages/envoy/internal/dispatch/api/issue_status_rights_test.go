@@ -368,9 +368,11 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 // the writer's credential holds the person scope: a browser sign-in, a personal token holding
 // person and a broker token scoped to a person, the two bearers of which record their actor as a
 // session. A status move, a parent move and a create record it alike. A credential without that
-// scope records none, nor does the reopen that Dispatch's parent-status rule writes above a child
-// a person reopens. So a person's todo on a Legion child, which Dispatch authorizes as it
-// authorizes the managing architect's, is told apart from the architect's by this field alone.
+// scope records none, and neither does a person's pod's token, which holds it and acts for its
+// person but is never the person (personPodRequest), nor the reopen that Dispatch's parent-status
+// rule writes above a child a person reopens. So a person's todo on a Legion child, which Dispatch
+// authorizes as it authorizes the managing architect's, is told apart from the architect's by this
+// field alone.
 func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -389,8 +391,11 @@ func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
 		}
 		return event
 	}
+	pod := rig.brokerCredential(t, "a person's pod's token", func(answer *ciphertoken.Introspection) {
+		answer.ProjectScope, answer.Projects, answer.PersonPod = ciphertoken.ProjectScopePerson, nil, true
+	})
 	holdsPerson := map[string]bool{legionBrowserSignIn: true, "a personal token holding person": true, legionPersonScopedToken: true}
-	for _, credential := range rig.credentials {
+	for _, credential := range append(append([]legionCredential(nil), rig.credentials...), pod) {
 		if credential.verdict == legionRefusedFirst {
 			continue
 		}
@@ -413,8 +418,9 @@ func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
 	}
 
 	t.Run("a create", func(t *testing.T) {
-		for _, name := range []string{legionPersonScopedToken, legionSharedToken} {
-			created := rig.credential(t, name).send(t, http.MethodPost, "/api/v1/issues",
+		for _, as := range []legionCredential{rig.credential(t, legionPersonScopedToken), rig.credential(t, legionSharedToken), pod} {
+			name := as.name
+			created := as.send(t, http.MethodPost, "/api/v1/issues",
 				map[string]any{"project": brokerTestProject, "title": rig.title(), "force": true})
 			if created.Code != http.StatusCreated {
 				t.Fatalf("%s creates an issue: status=%d body=%s", name, created.Code, created.Body.String())
@@ -436,6 +442,7 @@ func TestAnIssueWriteRecordsAPersonScopedWriter(t *testing.T) {
 			{rig.provenSession(t, childStatusArchitect), false},
 			{rig.credential(t, legionPersonScopedToken), true},
 			{rig.credential(t, "a personal token holding person"), true},
+			{pod, false},
 		} {
 			child := rig.issue(t, nil, root, "triage")
 			requireTaken(t, writer.as.name+" sets the child todo", writer.as.send(t, http.MethodPatch, "/api/v1/issues/"+child,

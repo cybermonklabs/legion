@@ -3023,8 +3023,9 @@ type IssueEventPayload struct {
 	// alone cannot tell the proven daemon's acceptance undo that a person closed this issue.
 	ClosedByPerson bool `json:"closed_by_person,omitempty"`
 	// ByPerson is set only on the issue event of a create or a write whose writer's credential
-	// holds the person scope, for the reason ClosedByPerson gives: the proven daemon takes such a
-	// write, a status or a parent move among them, as a person's, not as a session's.
+	// holds the person scope and is no person's pod's token, which acts for its person but is never
+	// the person (Credential.PersonPod). The proven daemon takes such a write, a status or a parent
+	// move among them, as a person's, not as a session's, for the reason ClosedByPerson gives.
 	ByPerson bool `json:"by_person,omitempty"`
 	// Cause is present only on an issue.updated that another issue's write appended on this one: a
 	// board move between equal neighbours rewrites the rank of each issue of their run, in any

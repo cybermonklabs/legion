@@ -1141,7 +1141,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	payload.WriteID = call.writeID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
 	payload.ClosedByPerson = closing && call.writer.credential.Holds(model.ScopePerson)
-	payload.ByPerson = call.writer.credential.Holds(model.ScopePerson)
+	payload.ByPerson = personsOwnWrite(call.writer.credential)
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read

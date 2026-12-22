@@ -78,10 +78,10 @@ type DispatchIssue struct {
 	// Dispatch marks only a status change, and only in a project its parent-status rule lists.
 	StatusRights bool
 	// PersonScoped is Dispatch's word that a person made the event of this fact: the writer's
-	// credential held the person scope (`by_person`). A bearer records its actor as a session even
-	// when a person writes with it, and Dispatch marks a person's child status (StatusRights) as it
-	// marks the managing architect's, so ActorSession and StatusRights alone cannot tell the two
-	// apart (StatusSession).
+	// credential held the person scope and was no person's pod's token (`by_person`). A bearer
+	// records its actor as a session even when a person writes with it, and Dispatch marks a
+	// person's child status (StatusRights) as it marks the managing architect's, so ActorSession and
+	// StatusRights alone cannot tell the two apart (StatusSession).
 	PersonScoped    bool
 	StatusSourced   bool
 	StatusSourceSeq int64

@@ -253,9 +253,9 @@ export const issueEventChangesFields = {
    *  that the proven daemon's undo keeps, though a bearer records its actor as a session. */
   closed_by_person: z.literal(true).optional(),
   /** Present only on the event of a create or a write whose writer's credential held the person
-   *  scope: a person's write, which the proven daemon takes as a person's though a bearer records
-   *  its actor as a session and Dispatch marks a person's child status as it marks the managing
-   *  architect's. */
+   *  scope and was no person's pod's token, which acts for its person but is never the person: a
+   *  person's write, which the proven daemon takes as a person's though a bearer records its actor
+   *  as a session and Dispatch marks a person's child status as it marks the managing architect's. */
   by_person: z.literal(true).optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),

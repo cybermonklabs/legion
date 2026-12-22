@@ -2,11 +2,12 @@ kind: Added
 body: |-
   The issue event of a create or a write (`issue.created`, `issue.updated`, `issue.closed`) records
   `by_person: true` when the writer's credential holds the person scope: a browser sign-in, a
-  personal token that holds `person`, or a broker token scoped to a person. A bearer records its
-  actor as a session, and Dispatch marks a person's Legion child status as authorized as it marks
-  the managing architect's, so the project's Legion daemon reads this field to tell a person's
-  write, a status or a parent move among them, from a session's. The moves of Dispatch's own
-  parent-status rule carry no such field.
+  personal token that holds `person`, or a broker token scoped to a person. A token the secrets
+  broker minted for a person's pod holds that scope too but acts for its person, and is never the
+  person, so its writes carry no such field. A bearer records its actor as a session, and Dispatch
+  marks a person's Legion child status as authorized as it marks the managing architect's, so the
+  project's Legion daemon reads this field to tell a person's write, a status or a parent move among
+  them, from a session's. The moves of Dispatch's own parent-status rule carry no such field.
 time: 2026-12-21T21:40:29Z
 custom:
   Issue: INFRA-3570

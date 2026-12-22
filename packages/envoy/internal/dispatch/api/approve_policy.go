@@ -40,6 +40,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // approveRoute is one entry of the approve list: an /api/v1 route the token may call, and what
@@ -368,12 +369,24 @@ func approveOnlyRequest(r *http.Request) bool {
 }
 
 // personPodRequest reports whether decideBrokerToken resolved r's caller to a token the secrets
-// broker minted for a person's pod (model.Credential.PersonPod), read as approveOnlyRequest reads
-// an approve-only one. The person actor a handler acts as (actingPerson) carries no credential, so
-// the routes that make a person's decision read it here.
+// broker minted for a person's pod (personPod), read as approveOnlyRequest reads an approve-only
+// one. The person actor a handler acts as (actingPerson) carries no credential, so the routes that
+// make a person's decision read it here.
 func personPodRequest(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
+	return personPod(resolvedCredential(r.Context()))
+}
+
+// personPod reports whether credential is a token the secrets broker minted for a person's pod
+// (model.Credential.PersonPod): it acts for its person and is never the person themselves.
+func personPod(credential *model.Credential) bool {
 	return credential != nil && credential.PersonPod
+}
+
+// personsOwnWrite reports whether a write under credential is its person's own: the credential
+// holds the person scope and is no person's pod's token (personPod). An issue event records it as
+// by_person.
+func personsOwnWrite(credential *model.Credential) bool {
+	return credential.Holds(model.ScopePerson) && !personPod(credential)
 }
 
 // refusePersonPodDecision writes 403 PERSON_POD_TOKEN and answers true for a request under a
