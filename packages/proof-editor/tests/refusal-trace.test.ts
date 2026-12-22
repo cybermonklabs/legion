@@ -164,9 +164,7 @@ function readTrace(name: string): RefusalTrace {
   try {
     text = readFileSync(path, "utf8");
   } catch (error) {
-    throw new Error(
-      `could not read captured trace ${path}: ${String(error)}`
-    );
+    throw new Error(`could not read captured trace ${path}: ${String(error)}`);
   }
   const lines = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n");
   const items: TraceItem[] = [];
