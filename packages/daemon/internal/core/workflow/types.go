@@ -244,6 +244,7 @@ type Run struct {
 
 	ReviewType bool
 	BeforeWait bool
+	Ended      bool
 }
 
 type Row struct {

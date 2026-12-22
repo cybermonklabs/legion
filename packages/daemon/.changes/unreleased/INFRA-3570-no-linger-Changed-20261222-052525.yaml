@@ -5,9 +5,9 @@ body: |-
   the close waits for or an open retro after a close postpones cleanup. Legion keeps the
   sessions and the work pushed to each issue's branch.
 
-  A child does not become a root. A request on a closed child of a done root reopens the same
-  tree for the child's next change without starting another run of the root. A child of a parked
-  root waits for the root to return to `todo`. Children already made roots keep their own trees.
+  A child does not become a root. A request on a closed child reopens a closed or parked
+  tree for the child's next change without starting another run of the root.
+  Children already made roots keep their own trees.
 
   When the last merge's base branch is gone, the first worker's task names the recorded default branch as its base.
 

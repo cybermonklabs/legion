@@ -150,6 +150,9 @@ func (p completionPosition) stands(role claim.Role, entry int64) bool {
 			superseding = max(superseding, r.Entry)
 		}
 	}
+	if p.ran && p.completion == p.phase && p.run.Mark == record.RunEnded {
+		return false
+	}
 	if p.task == "" || !p.ran || p.completion != p.phase || p.at.Kind != record.PlaceStep {
 		return !coreworkflow.Superseded(superseding, entry)
 	}

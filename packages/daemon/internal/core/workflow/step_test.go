@@ -68,6 +68,21 @@ func TestStep(t *testing.T) {
 	}
 }
 
+func TestAnEndedEntryCannotAdvanceTheCurrentStep(t *testing.T) {
+	t.Parallel()
+	before := atTesting()
+	before.Runs[2].Ended = true
+
+	after, effects := Step(before, NewReport(200, testerPass()))
+	if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Status != 409 ||
+		effects[0].Refuse.Code != "HANDOFF_NOT_CURRENT_STEP" {
+		t.Fatalf("report of an ended entry emitted %+v, want only HANDOFF_NOT_CURRENT_STEP", effects)
+	}
+	if after.Tasks[0].At != before.Tasks[0].At || after.MovedAt != before.MovedAt {
+		t.Fatalf("report of an ended entry changed the task's place or the issue's move time")
+	}
+}
+
 // The composed step ignores a close or a moot of an episode it already closed, and refuses one of an
 // episode never opened, so every close and every moot this core emits must name an obligation it
 // opened: one of this run of events, or, for a task the start state already owes, the open that owed

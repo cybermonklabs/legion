@@ -665,8 +665,8 @@ export function legionToolDescription(host: {
     "PLAN_SINKS_HELD (the issue's plan has two or more tasks and records no needs among them, and not one of them stands at its " +
     "merge with every other done, so Legion holds the issue and steps none of " +
     `its work until its architect registers a new version, and nothing was recorded; ${PLAN_SINKS_HELD_INSTRUCTION}), ` +
-    "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
-    "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
+    "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own open run at its current step: an ended run, " +
+    "a run of another step, a role with no step on the line, or a step waiting for its agent, and no completion fact " +
     `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
