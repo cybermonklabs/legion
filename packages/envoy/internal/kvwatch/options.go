@@ -60,19 +60,19 @@ func (b Backoff) Wait(n int) time.Duration {
 	return min(wait, b.Max)
 }
 
-// WithRereadBackoff has every re-read the watcher arms wait by backoff, in place of the wait
-// rereadDelay chooses: the n-th re-read armed since the last read that completed waits
-// backoff.Wait(n). Each re-read of a watcher is a new watch of the bucket's last message on each
-// key, which the server serves by walking the stream from the oldest matching message, so a
-// re-read that keeps failing -- a scan that keeps timing out, a stream that answers a watch's
-// create and not its completion check -- would walk it every few seconds for as long as the
-// failure lasts. A read that completes starts the backoff again. While a re-read of a copy that
-// does not follow its bucket waits, the watcher keeps no subscription (retire), so nats.go makes
-// no consumer for it in that wait. That holds only while a stalled read is retired before
-// nats.go's first check of its consumer's heartbeats, so this option also sets the scan idle
+// WithRereadBackoff has every re-read the watcher arms wait by backoff, in place of each wait
+// rereadDelay's doc lists, the recreated bucket's none included: the n-th re-read armed since the
+// last read that completed waits backoff.Wait(n). Each re-read of a watcher is a new watch of the
+// bucket's last message on each key, which the server serves by walking the stream from the oldest
+// matching message, so a re-read that keeps failing -- a scan that keeps timing out, a stream that
+// answers a watch's create and not its completion check -- would walk it every few seconds for as
+// long as the failure lasts. A read that completes starts the backoff again. While a re-read of a
+// copy that does not follow its bucket waits, the watcher keeps no subscription (retire), so
+// nats.go makes no consumer for it in that wait. That holds only while a stalled read is retired
+// before nats.go's first check of its consumer's heartbeats, so this option also sets the scan idle
 // timeout, to BackoffScanIdleTimeout. Without this option a watcher re-reads after the waits
-// rereadDelay chooses, and keeps the read it is to re-read running until the re-read replaces it,
-// as the listener's caches do.
+// rereadDelay's doc lists, and keeps the read it is to re-read running until the re-read replaces
+// it, as the listener's caches do.
 func WithRereadBackoff(backoff Backoff) Option {
 	return func(w *Watcher) {
 		w.rereadBackoff = backoff

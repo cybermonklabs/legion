@@ -62,9 +62,11 @@ func (w *Watcher) readAgainLater(generation uint64, delay time.Duration, cause s
 //   - with counted, after a read that counts toward ReadErr's run (readIncomplete), the re-read wait
 //     doubled once for each read of the run before this one, and never more than
 //     incompleteRetryMax (Backoff.Wait);
-//   - in place of either, a watcher with a re-read backoff (WithRereadBackoff) waits by the backoff
-//     (armReread), and a recreated bucket that a stream read found is read again at once, or at the
+//   - none, for a recreated bucket that a stream read found: it is read again at once, or at the
 //     re-read already armed (confirmStream).
+//
+// In place of each of these, a watcher with a re-read backoff (WithRereadBackoff) waits by the
+// backoff (armReread), the recreated bucket's re-read included.
 func (w *Watcher) rereadDelay(counted bool) time.Duration {
 	if !counted {
 		return w.rereadWait
