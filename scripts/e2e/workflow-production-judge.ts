@@ -7,6 +7,7 @@ type Operation = keyof typeof receiptKinds;
 type Control = "missing-claim" | "new-attempt" | "unrelated-pass";
 type Snapshot = "before" | "transition" | "end";
 type Run = {
+  project?: string;
   operation: Operation;
   enclosing: string;
   adopted: string;
@@ -138,7 +139,8 @@ function openCapture(dir: string): CaptureReader {
 }
 
 function readRun(capture: CaptureReader): Run {
-  const { operation, adopted, enclosing, filed, claimed } = capture.read<Partial<Run>>("run.json");
+  const { project, operation, adopted, enclosing, filed, claimed } =
+    capture.read<Partial<Run>>("run.json");
   requireEvidence(
     operation === "take-in" || operation === "takeover" || operation === "subset",
     `unknown operation in run.json: ${JSON.stringify(operation)}`
@@ -157,10 +159,14 @@ function readRun(capture: CaptureReader): Run {
   );
   if (operation === "subset") {
     requireEvidence(
+      isText(project) && /^[a-z0-9]+$/i.test(project),
+      "run.json needs a project for a subset"
+    );
+    requireEvidence(
       textList(claimed) && claimed.length > 0 && new Set(claimed).size === claimed.length,
       "run.json needs distinct claimed task IDs for a subset"
     );
-    return { operation, adopted, enclosing, filed, claimed };
+    return { project, operation, adopted, enclosing, filed, claimed };
   }
   return { operation, adopted, enclosing, filed, claimed: [] };
 }
@@ -539,29 +545,94 @@ function whoRanIt(capture: Capture): string {
     return `${before.length} prior task(s) and the agents of their pre-receipt steps were retained`;
   }
 
-  const id = first.receipt.operation;
-  requireEvidence(isText(id), "the subset receipt has no operation ID");
+  const { project, enclosing } = capture.run;
+  const { operation: id, block_ids: blocks, generation } = first.receipt;
+  requireEvidence(
+    isText(id) && textList(blocks) && Number.isSafeInteger(generation),
+    "invalid subset receipt"
+  );
+  requireEvidence(isText(project), "the subset has no project");
+  requireEvidence(
+    records(capture, "before").every((step) => !claimed.includes(step.task)),
+    "a claimed task already had a step record before its claim"
+  );
+  type Binding = {
+    operation: string;
+    issue: string;
+    tree: string;
+    block: string;
+    generation: number;
+    task: string;
+    step: number;
+    role: string;
+    agent: string;
+    agent_key: string;
+  };
+  const bindings = capture.read<Binding[]>("end/subset-agent-bindings.json", "array");
+  const positions = new Map<string, { token: string; role: string }>();
+  const tokens = new Set<string>();
+  for (const binding of bindings) {
+    requireEvidence(
+      binding.operation === id &&
+        binding.issue === adopted &&
+        binding.tree === enclosing &&
+        blocks.includes(binding.block) &&
+        binding.generation === generation &&
+        claimed.includes(binding.task) &&
+        Number.isSafeInteger(binding.step) &&
+        binding.step > 0 &&
+        isText(binding.agent) &&
+        isText(binding.role) &&
+        isText(binding.agent_key) &&
+        binding.agent_key.startsWith(`claim/${id}/${binding.role}/`),
+      "a stored step binding does not belong to the exact subset receipt"
+    );
+    const position = `${binding.task}/${binding.step}`;
+    requireEvidence(
+      !positions.has(position),
+      `subset ${id} has duplicate bindings for ${position}`
+    );
+    const token = `legion-${project.toLowerCase()}-${adopted.toLowerCase()}-${binding.agent}`;
+    positions.set(position, { token, role: binding.role });
+    tokens.add(token);
+  }
+  requireEvidence(positions.size > 0, `subset ${id} has no stored agent bindings`);
   const contributing = new Set<string>();
   const remaining = new Set<string>();
+  const seen = new Set<string>();
   for (const step of end) {
-    const selected = claimed.includes(step.task);
     requireEvidence(
       isText(step.agent) && isText(step.session),
       `step ${step.id} has no agent or session`
     );
+    if (!claimed.includes(step.task)) {
+      requireEvidence(
+        !tokens.has(step.agent),
+        `subset agent ${step.agent} ran unclaimed task ${step.task}`
+      );
+      remaining.add(step.session);
+      continue;
+    }
+    const position = `${step.task}/${step.step}`;
+    const binding = positions.get(position);
     requireEvidence(
-      step.agent.includes(id) === selected,
-      `step ${step.id} of ${step.task} has agent ${step.agent}, inconsistent with subset ${id}`
+      step.kind === "step" &&
+        binding?.token === step.agent &&
+        binding.role === step.role &&
+        timestamp(step.started_at, `start of step ${step.id}`) > receiptTime,
+      `step ${step.id} did not run on ${position}'s bound subset agent after receipt ${id}`
     );
-    (selected ? contributing : remaining).add(step.session);
+    contributing.add(step.session);
+    seen.add(position);
   }
+  requireEvidence(seen.size === positions.size, `subset ${id} did not run all of its bound steps`);
   for (const session of contributing) {
     requireEvidence(
       !remaining.has(session),
       `session ${session} ran both claimed and unclaimed steps`
     );
   }
-  return `${contributing.size} claim session(s) for ${claimed.join(", ")} ran no unclaimed task`;
+  return `${seen.size} bound subset step(s) ran on ${contributing.size} claim session(s) that ran no unclaimed task`;
 }
 
 function merged(capture: Capture): string {
@@ -751,7 +822,7 @@ function views(capture: Capture, snapshot: "transition" | "end" = "transition"):
   requireEvidence(
     capture.run.operation === "subset"
       ? childState.tree === adopted
-      : waitsFor || childState.tree === enclosing,
+      : childState.tree === enclosing || (snapshot === "transition" && waitsFor),
     `${snapshot}/state.json: ${adopted} is not in its expected tree`
   );
   sameTasks(issueTasks(capture, "end", adopted), childState, `${snapshot}/state.json: ${adopted}`);
@@ -1021,7 +1092,7 @@ function checksFor(
     ...transitionChecks,
     ...(operation === "take-in" ? [["child-release", childRelease] as const] : []),
     ...executionChecks,
-    ["views", views],
+    ["views", (capture) => views(capture, operation === "takeover" ? "end" : "transition")],
     ...(operation === "subset"
       ? [["source-open", (capture: Capture) => sourceOpen(capture, false)] as const]
       : []),

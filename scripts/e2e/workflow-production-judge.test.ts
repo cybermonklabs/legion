@@ -23,6 +23,7 @@ function capture(operation: Operation, omit?: string): string {
   const parentBefore = subset ? enclosing : null;
   const receiptAt = 3;
   const run = {
+    project: "WP123",
     operation,
     adopted,
     enclosing,
@@ -58,7 +59,7 @@ function capture(operation: Operation, omit?: string): string {
     kind: "step",
     role: "implementer",
     session: subset ? "contributing-worker" : "source-worker",
-    agent: subset ? "legion-worker-op-example" : "legion-source-worker",
+    agent: subset ? "legion-wp123-wp123-1-implementer-2" : "legion-source-worker",
     attempt: 1,
     generation: 7,
     started_at: at(takeover ? 2 : 4),
@@ -151,6 +152,24 @@ function capture(operation: Operation, omit?: string): string {
           },
         ]
       : [],
+    ...(subset
+      ? {
+          "end/subset-agent-bindings.json": [
+            {
+              operation: "op-example",
+              issue: adopted,
+              tree: enclosing,
+              block: "readers-block",
+              generation: 7,
+              task: "readers",
+              step: 1,
+              role: "implementer",
+              agent: "implementer-2",
+              agent_key: "claim/op-example/implementer/key/k",
+            },
+          ],
+        }
+      : {}),
     "end/pulls.json": [
       {
         number: 21,
@@ -254,7 +273,14 @@ test("the rehearsal stops only on the repository_unreadable wait for its actual 
       },
     },
   };
-  put(directory, "end/state.json", { issues: { [adopted]: close } });
+  const parentState = { tree: enclosing, closeWait: { beneath: [{ key: adopted }] } };
+  put(directory, "transition/state.json", {
+    issues: {
+      [enclosing]: { tree: enclosing },
+      [adopted]: { tree: adopted, tasks: close.tasks },
+    },
+  });
+  put(directory, "end/state.json", { issues: { [adopted]: close, [enclosing]: parentState } });
   put(directory, `end/${adopted}/issue.json`, {
     key: adopted,
     parent: enclosing,
@@ -304,8 +330,12 @@ test("the rehearsal stops only on the repository_unreadable wait for its actual 
   expect(passed.status).toBe(0);
   expect(passed.stdout).toContain("ok repository-unreadable");
   expect(passed.stdout).not.toContain("ok verified");
+  put(directory, "end/state.json", {
+    issues: { [adopted]: { ...close, tree: adopted }, [enclosing]: parentState },
+  });
+  expect(runJudge(directory, "--rehearsal").stdout).toContain("FAIL views:");
   close.closeWait.production.merge = "unrelated-merge";
-  put(directory, "end/state.json", { issues: { [adopted]: close } });
+  put(directory, "end/state.json", { issues: { [adopted]: close, [enclosing]: parentState } });
   const wrongMerge = runJudge(directory, "--rehearsal");
   expect(wrongMerge.status).toBe(1);
   expect(wrongMerge.stdout).toContain("FAIL repository-unreadable:");

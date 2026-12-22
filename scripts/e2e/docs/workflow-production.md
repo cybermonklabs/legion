@@ -61,6 +61,9 @@ Staging checks that role's release with a proven credential and uses Dispatch's 
 ## The captures and the judge
 
 Each capture (`capture/<label>/`) holds the project's issues, the daemon's state, the operator's claims list, the sessions of each issue's architect, the operations' tool calls from the run's transcripts, and, for each issue the person filed, its Dispatch issue, events, step records, check results, attestations and role holders; `end` adds the run's pull requests with their commits.
+For a subset, `end/subset-agent-bindings.json` records the claimed plan steps from the daemon's own PostgreSQL store, read without writing it.
+The judge matches their operation, canonical block and assigned name to the actual claim token and session in each Dispatch step record.
+The full staging capture needs these same binding records; an operation identifier is not part of a worker's claim token.
 A source that does not answer leaves no file, and the judge names it.
 
 `judged` runs [`workflow-production-judge.ts`](../workflow-production-judge.ts) with `--rehearsal` on the captured prefix.

@@ -81,7 +81,8 @@ deployment_tag="legion-e2ewp"
 deployment_label="the workflow production proof (scripts/e2e/workflow-production.sh), $operation"
 pg_container="legion-e2ewp-pg-$$"
 nats_container="legion-e2ewp-nats-$$"
-proof_name="workflow production $operation rehearsal"
+proof_name="workflow production $operation"
+[ "$operation" = controls ] || proof_name+=" rehearsal"
 release_variable=WORKFLOW_PRODUCTION_RELEASE_TREE
 # The run's issues: the enclosing issue, whose architect takes the work in, the adopted issue,
 # whose work it takes, and every issue the person filed, in order.
@@ -202,10 +203,11 @@ start_issue() {
 }
 # tell_architect ISSUE TEXT sends ISSUE's live architect the person's message, in its own session.
 tell_architect() {
-  local session
+  local session response
   architect_ready "$1"
   session=$(architect_session "$1") || fail "the daemon names no architect session of $1"
-  person send-to-agent --session "$session" --body-file - <<<"$2" >/dev/null || fail "the person's message to $1's architect was refused"
+  response=$(person send-to-agent --session "$session" --delivery aside --body-file - <<<"$2" 2>&1) ||
+    fail "the person's message to $1's architect was refused: $response"
   note "the person told $1's architect ($session): ${2:0:200}"
 }
 
@@ -356,6 +358,30 @@ project_issues() {
   dispatch_get "issues?project=$project&limit=200" |
     jq -e 'select((.issues | type) == "array" and .total == (.issues | length)) | .issues'
 }
+# Dispatch records the worker's claim token, not the operation-bearing key on its plan step.
+# Read the binding from the daemon's own scratch store; neither this read nor the judge changes it.
+subset_agent_bindings() {
+  local -a args=(-X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted")
+  if command -v docker >/dev/null; then
+    docker exec -i "$pg_container" psql "${args[@]}" -U legion -d legion
+  else
+    psql "${args[@]}" "$pg_url/legion?sslmode=disable"
+  fi <<'SQL'
+begin read only;
+select coalesce(json_agg(binding order by task, step), '[]'::json)
+from (
+  select c.operation, c.issue, c.tree, c.generation, t.block_id as block, s.task,
+         s.position as step, s.role, s.agent, s.agent_key
+  from task_claims c
+  join plan_tasks t on t.issue = c.issue and t.generation = c.generation
+    and t.block_id = any(c.block_ids)
+  join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
+  where c.issue = :'issue' and c.state = 'taken'
+) binding;
+commit;
+SQL
+}
+
 # capture LABEL keeps, under capture/LABEL, every record the judge reads, as each source answers now.
 capture() {
   local dir=$evidence/capture/$1 key sessions='{}'
@@ -383,7 +409,10 @@ capture() {
   done
   printf '%s\n' "$sessions" >"$dir/architect-sessions.json"
   read_to "$dir/operations.json" operations
-  [ "$1" != end ] || read_to "$dir/pulls.json" run_pulls
+  if [ "$1" = end ]; then
+    read_to "$dir/pulls.json" run_pulls
+    [ "$operation" != subset ] || read_to "$dir/subset-agent-bindings.json" subset_agent_bindings
+  fi
   note "captured $1: $(find "$dir" -type f | wc -l) files; unread: $(grep -c . "$evidence/capture/read-errors.log" 2>/dev/null || echo 0) error lines so far"
 }
 write_run() {
@@ -436,12 +465,8 @@ await_subset_claim() {
   capture transition
   : >"$work/subset-claimed"
 }
-adopted_tree_in_state() {
-  record "$issue_adopted" | jq -e --arg tree "$issue_enclosing" '.tree == $tree' >/dev/null || rest
-}
 await_takeover() {
   until_true 3600 "the takeover receipt on $issue_adopted" receipt_in takeover
-  until_true 300 "$issue_adopted to move to tree $issue_enclosing" adopted_tree_in_state
   capture transition
 }
 # Dispatch logs the architect's direct PATCH separately from the daemon's release_children call.
