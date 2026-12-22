@@ -240,7 +240,7 @@ func actRowBrokerSessionFor(needsApprove bool) string {
 // actRowOwnSessionLoneCRReason is why a broker-own-session row's leading and trailing forms carry
 // no side token (identifierBuiltRequest.UnprotectedLoneCR).
 const actRowOwnSessionLoneCRReason = "the value is the caller's own session id with a lone CR beside it, which every build logs as the request's caller, " +
-	"so no side token of it can be protected; identifier_refusals_act_e2e_test.go:250 (actRowOwnSessionLoneCR) checks that the value with its CR removed is the session the request's broker credential proves"
+	"so no side token of it can be protected; identifier_refusals_act_e2e_test.go:255 (actRowOwnSessionLoneCR) checks that the value with its CR removed is the session the request's broker credential proves"
 
 // actRowOwnSessionLoneCR is actRowOwnSessionLoneCRReason for value, a broker-own-session form's,
 // once it holds that value with its lone CR removed is the session the broker answers for the
