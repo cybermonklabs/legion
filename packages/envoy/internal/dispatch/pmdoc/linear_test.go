@@ -575,8 +575,11 @@ func unclosedCommentCutShapes() []countedShape {
 	return withLinearReadings(shapes, unclosedCommentCutReadings)
 }
 
-// unclosedCommentCutReadings are the recorded readings of unclosedCommentCutShapes.
-var unclosedCommentCutReadings = map[string]linearReading{}
+// unclosedCommentCutReadings are the recorded readings of unclosedCommentCutShapes. Each replaces
+// a timed row, so its targets are u/2 with u = 10 characters in a pair (countedReading).
+var unclosedCommentCutReadings = map[string]linearReading{
+	"<!--*<!--*/balanceCutMarkdown": {256, countedReading{past: 171, most: 171.3984375, scanMost: 9.998046875, pastMost: 684, bytesPastMost: 4339.714285714285, targetC: 5, bytesTargetC: 5}},
+}
 
 // A search hit's snippet is answered in work linear in its source, up to the most characters a
 // source holds (searchSnippetWindow), on the shapes of searchSnippetCostRows: a source of many
