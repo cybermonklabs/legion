@@ -552,6 +552,10 @@ func literal(subject string) bool {
 	return !slices.ContainsFunc(strings.Split(subject, "."), func(t string) bool { return t == "*" || t == ">" })
 }
 
+// subjectToken reports whether t is one literal subject token, as the server reads a subject: not
+// empty, no wildcard, no whitespace and no separator.
+func subjectToken(t string) bool { return server.IsValidPublishSubject(t) && !strings.Contains(t, ".") }
+
 // publishes reports whether grant allows some subject of pattern that its deny does not refuse:
 // an allow entry overlaps pattern and no deny entry holds their meeting.
 func publishes(grant natsgrant.Permissions, pattern string) bool {

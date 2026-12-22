@@ -332,12 +332,13 @@ func protectedStreamImport(j *judge) {
 
 // A JetStream-disabled account that imports any JetStream API subject imports $JS.API.INFO too, so
 // the server gives it no $JS.API.> route of its own: a reader account from its store account, every
-// other account from the account that holds the notification stream.
+// other account from the account that holds the notification stream. An import that overlaps the
+// API, $JS.> or > among them, imports some of it.
 func jsapiInfo(j *judge) {
 	readers := j.readerAccounts()
 	info := jsAPI + "INFO"
 	for _, a := range j.l.Accounts {
-		if a.JetStream != nil || !slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return strings.HasPrefix(i.Subject, jsAPI) }) {
+		if a.JetStream != nil || !slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return natsgrant.SubjectsOverlap(i.Subject, jsAPI+">") }) {
 			continue
 		}
 		want := j.holder(bus.Stream)
@@ -762,14 +763,15 @@ func deliveryPrefix(j *judge) {
 
 // jetStreamAccountImport: no subject imported into a store account overlaps a capture
 // there, and a store account imports only the JetStream API and the declared context-source
-// services as services.
+// services as services: an import that lies under the API, since one that only overlaps it, $JS.>
+// or >, carries other subjects too.
 func jetStreamAccountImport(j *judge) {
 	for _, a := range j.l.Accounts {
 		if a.JetStream == nil {
 			continue
 		}
 		for _, i := range a.ServiceImports {
-			if !strings.HasPrefix(i.Subject, jsAPI) && !j.contextService(a.Name, i) {
+			if !subjectUnder(i.Subject, jsAPI+">") && !j.contextService(a.Name, i) {
 				j.refuse(RuleJetStreamAccountImport, a.Name, i.Subject, "a store account imports from %s a service that is neither the JetStream API nor the declared context-source crossing", i.From)
 			}
 		}
@@ -951,10 +953,11 @@ func btoi(b bool) int {
 	return 0
 }
 
-// jsapiAlias: a JetStream API request a store account imports from another account, but a
-// direct get or a pull next request, crosses under an alias: a literal under $JS.<alias>.API.
-// whose alias token is no JetStream token, onto one literal subject, covered by no other
-// import of the account and no protected family, and naming no stream or consumer of the account.
+// jsapiAlias: a JetStream API request a store account imports from another account, any import
+// that overlaps the API but one that lies under the direct gets or the pull next requests, crosses
+// under an alias: a literal under $JS.<alias>.API. whose alias token is one subject token and no
+// JetStream token, onto one literal subject, covered by no other import of the account and no
+// protected family, and naming no stream or consumer of the account.
 func jsapiAlias(j *judge) {
 	// No domain is reserved: the hub's chart refuses every JetStream domain (infra/core/chart_domain.go).
 	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
@@ -963,8 +966,8 @@ func jsapiAlias(j *judge) {
 			continue
 		}
 		for k, i := range a.ServiceImports {
-			if i.From == a.Name || !strings.HasPrefix(i.Subject, jsAPI) ||
-				strings.HasPrefix(i.Subject, jsAPI+"DIRECT.GET.") || strings.HasPrefix(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.") {
+			if i.From == a.Name || !natsgrant.SubjectsOverlap(i.Subject, jsAPI+">") ||
+				subjectUnder(i.Subject, jsAPI+"DIRECT.GET.>") || subjectUnder(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.>") {
 				continue
 			}
 			alias := i.Alias
@@ -972,10 +975,12 @@ func jsapiAlias(j *judge) {
 			switch {
 			case alias == "":
 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "a JetStream API request crosses into a store account under its own name, which the account's own JetStream also answers")
-			case strings.HasPrefix(alias, jsAPI):
-				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under %s", alias, jsAPI)
+			case natsgrant.SubjectsOverlap(alias, jsAPI+">"):
+				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s overlaps %s", alias, jsAPI+">")
 			case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
+			case !subjectToken(tokens[1]):
+				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %q is no subject token", tokens[1])
 			case slices.Contains(reserved, tokens[1]):
 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token", tokens[1])
 			}
@@ -1044,13 +1049,19 @@ func flowControlExport(j *judge) {
 	})
 }
 
-// catchupSessionImport: at the first hold, only CLIENTS imports catch-up's session subjects.
+// catchupSessionImport: at the first hold, only CLIENTS imports catch-up's session subjects, and
+// only from the Serving account, which holds catch-up's answering identity.
 func catchupSessionImport(j *judge) {
 	if j.l.Step != natslayout.StepFirstHold {
 		return
 	}
 	for _, a := range j.l.Accounts {
 		if a.Name == natslayout.ClientsAccount {
+			for _, i := range a.ServiceImports {
+				if i.From != natslayout.ServingAccount && natsgrant.SubjectsOverlap(i.LocalSubject(), bus.CatchupSessionSubjects) {
+					j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "%s takes %s from %s, not %s", a.Name, bus.CatchupSessionSubjects, i.From, natslayout.ServingAccount)
+				}
+			}
 			continue
 		}
 		for _, i := range a.ServiceImports {
@@ -1066,14 +1077,15 @@ func catchupSessionImport(j *judge) {
 	}
 }
 
-// catchupLiveExport: only the Serving account exports catch-up's subjects to the account that holds
+// catchupLiveExport: only the Serving account exports catch-up's subjects, those under its prefix
+// and those of the live-subject patterns the layout was declared with, to the account that holds
 // sessions, and the session export keeps its response threshold.
 func catchupLiveExport(j *judge) {
 	sessions := placeOf(j.l, natslayout.Occupant{Kind: natslayout.KindSession})
-	catchup := native.CatchupPrefix + ">"
+	catchup := append([]string{native.CatchupPrefix + ">"}, j.l.CatchupLiveSubjects...)
 	for _, a := range j.l.Accounts {
 		for _, e := range a.StreamExports {
-			if a.Name != natslayout.ServingAccount && natsgrant.SubjectsOverlap(e.Subject, catchup) && slices.Contains(e.To, sessions) {
+			if a.Name != natslayout.ServingAccount && slices.Contains(e.To, sessions) && slices.ContainsFunc(catchup, func(p string) bool { return natsgrant.SubjectsOverlap(e.Subject, p) }) {
 				j.refuse(RuleCatchupLiveExport, a.Name, e.Subject, "only %s exports catch-up's subjects to %s, which holds sessions", natslayout.ServingAccount, sessions)
 			}
 		}
@@ -1086,17 +1098,19 @@ func catchupLiveExport(j *judge) {
 }
 
 // crossesFanoutState reports whether subject, imported from the account that holds fan-out's state
-// when fromHolder, is a crossing of that bucket: a write of its keys, a JetStream API request whose
-// stream token is its stream, or, from its holder, one whose stream token is a wildcard, the verb's
-// own wildcard included.
+// when fromHolder, is a crossing of that bucket: one that meets a write of its keys, or one that
+// meets the JetStream API where a request's stream token is its stream or, from its holder, a
+// wildcard, the verb's own wildcard included. Each is judged by the server's relation, so $JS.>,
+// $JS.*.API.> and > meet the API as $JS.API.> does.
 func crossesFanoutState(subject string, fromHolder bool) bool {
-	if strings.HasPrefix(subject, kvKeys+topology.FanoutStateBucket+".") {
+	if natsgrant.SubjectsOverlap(subject, kvKeys+topology.FanoutStateBucket+".>") {
 		return true
 	}
-	if !strings.HasPrefix(subject, jsAPI) {
+	api, ok := natsgrant.SubjectsMeet(subject, jsAPI+">")
+	if !ok {
 		return false
 	}
-	tokens := strings.Split(subject, ".")
+	tokens := strings.Split(api, ".")
 	for _, p := range streamTokens(tokens) {
 		if fromHolder && slices.Contains(tokens[:min(p, len(tokens))], ">") {
 			return true
@@ -1137,10 +1151,11 @@ func streamTokens(tokens []string) []int {
 	return nil
 }
 
-// fanoutCrossing: fan-out's state crosses as the stream-level direct get into the fan-out
-// account, the readiness key's literal get into the role account and, at the containment cut,
-// CLIENTS, the readers' patterns into each reader account from its store account and, at the first
-// hold, the whole JetStream API into CLIENTS; no other import reaches it.
+// fanoutCrossing: fan-out's state crosses only from the account that holds it, as the stream-level
+// direct get into the fan-out account and the readiness key's literal get into the role account
+// and, at the containment cut, CLIENTS; and as the readers' patterns into each reader account from
+// its store account and, at the first hold, the whole JetStream API into CLIENTS; no other import
+// reaches it.
 func fanoutCrossing(j *judge) {
 	holder := j.holder(fanoutStream)
 	readers := j.readerAccounts()
@@ -1153,8 +1168,8 @@ func fanoutCrossing(j *judge) {
 			}
 			sameName := i.Alias == ""
 			switch {
-			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName:
-			case i.Subject == readinessGet && sameName && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
+			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
+			case i.Subject == readinessGet && sameName && i.From == holder && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
 			case j.firstHoldAPI(a.Name, i):

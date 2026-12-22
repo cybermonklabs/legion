@@ -646,6 +646,104 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 	})
 }
 
+// Each refusal Render returns at a layout step names, as a core.InputError, the input whose fault
+// it refuses, by the path the clustered hub's schema spells, so a caller finds that input with
+// errors.As and never by reading the message. The rows are the refusals of Render and the
+// functions it calls that no other row asserts at a layout step; each plants one fault in a base
+// that renders at both steps and requires the refusal's Input. Validate's refusals of the
+// callout's fields and of privateProjects, and the held render's refusal of a user whose kind it
+// does not know, come before the step is read, so a step refuses what the single-account render
+// refuses. An edge machine id that holds a wildcard, that the edge listener refuses for its escape
+// character, or that is named twice is named by its index, for a repeat its second mention's.
+// unknown-step: a step natslayout does not declare names accountLayout. declaration/containment: a
+// declaration input the layout refuses fails the containment cut's render naming accountLayout.
+func TestEachRenderRefusalNamesItsInput(t *testing.T) {
+	t.Parallel()
+	private := func(_ *testing.T, step natslayout.Step) core.Authorization {
+		a := privateOnly()
+		a.Layout = step
+		return a
+	}
+	for _, step := range layoutSteps {
+		for _, base := range []func(*testing.T, natslayout.Step) core.Authorization{stepRenderInput, private} {
+			_, err := base(t, step).Render(hubHeader)
+			require.NoError(t, err, "a row's base must render at %s for its refusal to mean anything", step)
+		}
+	}
+	refuses := func(t *testing.T, text string, err error, input string) {
+		t.Helper()
+		require.Empty(t, text, "a refused render wrote a text")
+		var refused *core.InputError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, input, refused.Input, "the input that %v names", err)
+	}
+	callout := func(change func(c *core.AuthCallout)) func(a *core.Authorization) {
+		return func(a *core.Authorization) { change(a.Callout) }
+	}
+	for _, row := range []struct {
+		name  string
+		base  func(*testing.T, natslayout.Step) core.Authorization
+		fault func(a *core.Authorization)
+		input string
+	}{
+		{"callout-issuer", stepRenderInput, callout(func(c *core.AuthCallout) { c.Issuer = "" }), "callout"},
+		{"callout-xkey-missing", stepRenderInput, callout(func(c *core.AuthCallout) { c.XKey = "" }), "callout"},
+		{"callout-xkey-not-curve", stepRenderInput, callout(func(c *core.AuthCallout) { c.XKey = calloutIssuer }), "callout"},
+		{"callout-service-user-unkeyed", stepRenderInput, callout(func(c *core.AuthCallout) { c.ServiceUser = "example-nobody" }), "callout"},
+		{"callout-service-user-no-auth-user", stepRenderInput, callout(func(c *core.AuthCallout) { c.ServiceUser = "example-sessions" }), "callout"},
+		{"private-without-callout", private, func(a *core.Authorization) { a.Callout = nil }, "privateProjects"},
+		{"private-no-auth-user", private, func(a *core.Authorization) {
+			a.Users, a.NoAuthUser = append(a.Users, hubShaped().Users[4]), "example-sessions"
+		}, "privateProjects"},
+		{"private-service-user-wide", private, func(a *core.Authorization) { a.Users[0].Publish = &core.Rules{Allow: []string{">"}} }, "privateProjects"},
+		{"private-client-user", private, func(a *core.Authorization) { a.Users = append(a.Users, hubShaped().Users[1]) }, "privateProjects"},
+		{"held-unknown-kind", stepRenderInput, func(a *core.Authorization) { a.Held = true }, "heldRender"},
+		{"edge-wildcard", stepRenderInput, func(a *core.Authorization) { a.EdgeMachines = []string{"*", stepEdgeMachine} }, "accountLayoutEdgeMachines[0]"},
+		{"edge-listener-refused", stepRenderInput, func(a *core.Authorization) {
+			a.EdgeMachines = []string{stepEdgeMachine, "host%2Eexample"}
+		}, "accountLayoutEdgeMachines[1]"},
+		{"edge-named-twice", stepRenderInput, func(a *core.Authorization) {
+			a.EdgeMachines = []string{stepEdgeMachine, "example-other-edge", stepEdgeMachine}
+		}, "accountLayoutEdgeMachines[2]"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, step := range layoutSteps {
+				t.Run(string(step), func(t *testing.T) {
+					t.Parallel()
+					a := row.base(t, step)
+					row.fault(&a)
+					text, err := a.Render(hubHeader)
+					refuses(t, text, err, row.input)
+				})
+			}
+		})
+	}
+
+	t.Run("unknown-step", func(t *testing.T) {
+		t.Parallel()
+		a := stepRenderInput(t, natslayout.StepFirstHold)
+		a.Layout = "serving"
+		text, err := a.Render(hubHeader)
+		refuses(t, text, err, "accountLayout")
+	})
+
+	t.Run("declaration", func(t *testing.T) {
+		t.Parallel()
+		t.Run(string(natslayout.StepContainment), func(t *testing.T) {
+			t.Parallel()
+			a := stepRenderInput(t, natslayout.StepContainment)
+			in := catchupInputs(t, a.EdgeMachines)
+			_, err := core.RenderStep(a, in)
+			require.NoError(t, err, "the base's inputs must render for the row's refusal to mean anything")
+			const directGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness"
+			in.CatchupStorageCalls = append(slices.Clone(in.CatchupStorageCalls), natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
+			text, err := core.RenderStep(a, in)
+			refuses(t, text, err, "accountLayout")
+		})
+	})
+}
+
 // The step's tag sits in CalloutLines, which the clustered hub's callout annotation hashes, so a
 // change of step changes the pod template and rolls the pods: the annotation differs between no
 // step, the first hold and the containment cut. The deny-render annotation, whose digest holds each

@@ -1,0 +1,22 @@
+# nats-render-edge-ids-unchecked: Render no longer checks the edge machine ids before the declaration, so the declaration's own check refuses a bad id under accountLayout rather than under the id's path, accountLayoutEdgeMachines[<index>].
+# package: ./infra/core/
+# must fail: TestEachRenderRefusalNamesItsInput/edge-wildcard/first-hold
+# must fail: TestEachRenderRefusalNamesItsInput/edge-wildcard/containment
+# must fail: TestEachRenderRefusalNamesItsInput/edge-listener-refused/first-hold
+# must fail: TestEachRenderRefusalNamesItsInput/edge-listener-refused/containment
+# must fail: TestEachRenderRefusalNamesItsInput/edge-named-twice/first-hold
+# must fail: TestEachRenderRefusalNamesItsInput/edge-named-twice/containment
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -376,11 +376,6 @@
+ 		}
+ 		return a.render(header), nil
+ 	}
+-	var refused *natslayout.EdgeMachineError
+-	if errors.As(natslayout.CheckEdgeMachines(a.EdgeMachines), &refused) {
+-		input := fmt.Sprintf("accountLayoutEdgeMachines[%d]", refused.Index)
+-		return "", InputErrorf(input, "%s: %w", input, refused)
+-	}
+ 	in, err := natslayout.TopologyInputs(a.EdgeMachines)
+ 	if err != nil {
+ 		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)

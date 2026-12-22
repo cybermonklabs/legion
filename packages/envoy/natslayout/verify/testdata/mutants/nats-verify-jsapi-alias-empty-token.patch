@@ -1,0 +1,14 @@
+# nats-verify-jsapi-alias-empty-token: jsapi-alias takes an alias whose second token is empty or no single subject token.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/jsapi-alias-empty-token
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -979,8 +979,6 @@
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s overlaps %s", alias, jsAPI+">")
+ 			case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
+-			case !subjectToken(tokens[1]):
+-				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %q is no subject token", tokens[1])
+ 			case slices.Contains(reserved, tokens[1]):
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token", tokens[1])
+ 			}

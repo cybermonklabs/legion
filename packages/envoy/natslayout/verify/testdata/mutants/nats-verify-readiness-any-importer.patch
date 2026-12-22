@@ -3,12 +3,12 @@
 # must fail: TestTheVerifierRefuses/readiness-third-importer
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1154,7 +1154,7 @@
+@@ -1169,7 +1169,7 @@
  			sameName := i.Alias == ""
  			switch {
- 			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName:
--			case i.Subject == readinessGet && sameName && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
-+			case i.Subject == readinessGet && sameName:
+ 			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
+-			case i.Subject == readinessGet && sameName && i.From == holder && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
++			case i.Subject == readinessGet && sameName && i.From == holder:
  			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
  			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
  			case j.firstHoldAPI(a.Name, i):

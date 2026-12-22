@@ -3,12 +3,12 @@
 # must fail: TestTheVerifierRefuses/context-source-unnamed-service
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -769,7 +769,7 @@
+@@ -771,7 +771,7 @@
  			continue
  		}
  		for _, i := range a.ServiceImports {
--			if !strings.HasPrefix(i.Subject, jsAPI) && !j.contextService(a.Name, i) {
-+			if !strings.HasPrefix(i.Subject, jsAPI) && (a.Name != j.holder(bus.Stream) || i.From != j.holder(contextStream)) {
+-			if !subjectUnder(i.Subject, jsAPI+">") && !j.contextService(a.Name, i) {
++			if !subjectUnder(i.Subject, jsAPI+">") && (a.Name != j.holder(bus.Stream) || i.From != j.holder(contextStream)) {
  				j.refuse(RuleJetStreamAccountImport, a.Name, i.Subject, "a store account imports from %s a service that is neither the JetStream API nor the declared context-source crossing", i.From)
  			}
  		}

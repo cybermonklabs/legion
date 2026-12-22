@@ -504,12 +504,13 @@ func calloutRefusal(err error) error {
 	return err
 }
 
-// authorizationRefusal is core's refusal of the users' rendering (core.Authorization.Render) as a
-// core.InputError: core's refusal of the callout names the hub's input authCallout
-// (calloutRefusal); any other that already is passes unchanged, privateProjects' among them; any
-// other names the input its message starts with, as core labels a user: users[<i>] names users,
-// listener names listenerPath, where the listener is declared (listener or tailnet.listener), and
-// sessionUser or noAuthUser names sessionUser.
+// authorizationRefusal is core's refusal of the users' rendering (core.Authorization.Render) as the
+// hub names it: core's refusal of the callout names the hub's input authCallout (calloutRefusal);
+// any other core.InputError passes unchanged, privateProjects' among them; a fault of topology's
+// own rows (core.ErrTopologyRows), which no input causes, passes unchanged as no core.InputError;
+// any other becomes a core.InputError naming the input its message starts with, as core labels a
+// user: users[<i>] names users, listener names listenerPath, where the listener is declared
+// (listener or tailnet.listener), and sessionUser or noAuthUser names sessionUser.
 //
 // hostnameNamesListener is true where the listener's user takes its name from no input of the
 // listener's (gcp:NatsHub names it after hostname): there core's refusal of the listener's name as
@@ -520,6 +521,9 @@ func authorizationRefusal(err error, listenerPath string, hostnameNamesListener 
 	err = calloutRefusal(err)
 	var input *core.InputError
 	if errors.As(err, &input) {
+		return err
+	}
+	if errors.Is(err, core.ErrTopologyRows) {
 		return err
 	}
 	switch message := err.Error(); {

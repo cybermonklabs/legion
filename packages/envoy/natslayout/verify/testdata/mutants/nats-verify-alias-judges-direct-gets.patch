@@ -3,12 +3,12 @@
 # must fail: TestTheVerifierRefuses/direct-get-and-next-same-name-alias-rule
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -964,7 +964,7 @@
+@@ -967,7 +967,7 @@
  		}
  		for k, i := range a.ServiceImports {
- 			if i.From == a.Name || !strings.HasPrefix(i.Subject, jsAPI) ||
--				strings.HasPrefix(i.Subject, jsAPI+"DIRECT.GET.") || strings.HasPrefix(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.") {
-+				strings.HasPrefix(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.") {
+ 			if i.From == a.Name || !natsgrant.SubjectsOverlap(i.Subject, jsAPI+">") ||
+-				subjectUnder(i.Subject, jsAPI+"DIRECT.GET.>") || subjectUnder(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.>") {
++				subjectUnder(i.Subject, jsAPI+"CONSUMER.MSG.NEXT.>") {
  				continue
  			}
  			alias := i.Alias

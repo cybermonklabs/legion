@@ -952,3 +952,29 @@ func TestTheHubRefusalNamesItsOwnUsersByTheirPaths(t *testing.T) {
 		})
 	}
 }
+
+// A fault of topology's own rows, which the render wraps in core.ErrTopologyRows, names no input
+// of either hub: it reaches the caller as it is, with no core.InputError, and never as a refusal of
+// users, which a refusal whose message names none of the hub's inputs is otherwise given. Each row
+// passes the refusal the way its hub does.
+func TestTheHubNamesNoInputForAFaultOfTopologysRows(t *testing.T) {
+	t.Parallel()
+	fault := fmt.Errorf("%w: natslayout: the context-source service row example.subject names no local subject", core.ErrTopologyRows)
+	for _, row := range []struct {
+		name, listenerPath    string
+		hostnameNamesListener bool
+	}{
+		{"nats-hub", "listener", true},
+		{"clustered-hub", "tailnet.listener", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			err := gcp.AuthorizationRefusal(fault, row.listenerPath, row.hostnameNamesListener)
+			require.ErrorIs(t, err, core.ErrTopologyRows)
+			var named *core.InputError
+			if errors.As(err, &named) {
+				t.Fatalf("%v names the input %q, which no input of the hub caused", err, named.Input)
+			}
+		})
+	}
+}

@@ -333,6 +333,11 @@ func isSubjectPattern(s string) bool {
 	return true
 }
 
+// ErrTopologyRows marks a refusal of the render that no input causes: a fault of the declaration's
+// inputs that topology's own rows give (natslayout.TopologyInputs), which only the code writes. A
+// caller that names the input of each refusal finds it with errors.Is, and names none for it.
+var ErrTopologyRows = errors.New("topology's own rows give the layout's declaration an input it refuses")
+
 // Render returns the authorization block nats-server reads: the header lines, each as
 // "# <line>", then the block. Each keyed user is a comment naming it and one JSON object (keys
 // sorted, non-ASCII raw: nats-server's config strings take no \u escape); a pending user is not
@@ -345,8 +350,11 @@ func isSubjectPattern(s string) bool {
 // With a Layout step, the text after the header is the step's accounts block in place of the
 // users' (renderStep), for the declaration's inputs from topology's rows and EdgeMachines
 // (natslayout.TopologyInputs), once the verifier and the render's check pass it; each refusal is an
-// InputError naming accountLayout, or accountLayoutEdgeMachines for the edge machines, which are
-// refused without a step. Validate refuses neither, since StartScript shares it.
+// InputError naming accountLayout, but an edge machine id natslayout.CheckEdgeMachines refuses,
+// which names its path, accountLayoutEdgeMachines[<index>]. The edge machines are refused without a
+// step, naming accountLayoutEdgeMachines. An error of TopologyInputs, which only topology's own rows
+// can fail, names no input: it is a plain error wrapping ErrTopologyRows. Validate refuses none of
+// these, since StartScript shares it.
 //
 // With Held, each user holds its held grant (withHeldGrants), which the verifier then judges, and
 // HeldRenderMarker's line follows the header; a user whose kind the held render does not know is
@@ -368,9 +376,14 @@ func (a Authorization) Render(header []string) (string, error) {
 		}
 		return a.render(header), nil
 	}
+	var refused *natslayout.EdgeMachineError
+	if errors.As(natslayout.CheckEdgeMachines(a.EdgeMachines), &refused) {
+		input := fmt.Sprintf("accountLayoutEdgeMachines[%d]", refused.Index)
+		return "", InputErrorf(input, "%s: %w", input, refused)
+	}
 	in, err := natslayout.TopologyInputs(a.EdgeMachines)
 	if err != nil {
-		return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
 	}
 	text, err := renderStep(a, in)
 	if err != nil {

@@ -3,11 +3,11 @@
 # must fail: TestTheDeclaredStepsPass/containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1009,20 +1009,7 @@
- 	if !strings.HasPrefix(subject, jsAPI) {
+@@ -1110,20 +1110,7 @@
+ 	if !ok {
  		return false
  	}
--	tokens := strings.Split(subject, ".")
+-	tokens := strings.Split(api, ".")
 -	for _, p := range streamTokens(tokens) {
 -		if fromHolder && slices.Contains(tokens[:min(p, len(tokens))], ">") {
 -			return true
@@ -21,7 +21,7 @@
 -		}
 -	}
 -	return false
-+	return strings.Contains(subject, fanoutStream) || strings.ContainsAny(strings.TrimPrefix(subject, jsAPI), "*>")
++	return strings.Contains(api, fanoutStream) || strings.ContainsAny(strings.TrimPrefix(api, jsAPI), "*>")
  }
  
  // streamTokens are the positions a JetStream API subject's stream token can hold: one for a

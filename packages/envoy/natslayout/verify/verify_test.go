@@ -43,9 +43,9 @@ var (
 	}
 )
 
-// fixtureLive is a fixture pattern of catch-up's live subjects, which the production inputs do
-// not name.
-const fixtureLive = "envoy.catchup.v1.*.live.>"
+// fixtureLive are fixture patterns of catch-up's live subjects, which the production inputs do
+// not name: one under catch-up's prefix, and one outside it that only the input names.
+var fixtureLive = []string{"envoy.catchup.v1.*.live.>", "envoy.live.session.>"}
 
 func declared(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayout.Layout {
 	t.Helper()
@@ -146,7 +146,7 @@ func fixtureInput(t *testing.T, step natslayout.Step) Input {
 		ContextSourceServices: fixtureServices,
 		ContextSourceStreams:  fixtureStreams,
 		FanoutReaders:         fixtureReaders,
-		CatchupLiveSubjects:   []string{fixtureLive},
+		CatchupLiveSubjects:   fixtureLive,
 	})
 	return InputFor(l, kindGrants(t, l))
 }
@@ -434,6 +434,10 @@ func verifierRows() []verifierRow {
 		{"catchup-session-import-elsewhere", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, bus.CatchupSessionSubjects, "")
 		}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+		{"catchup-session-from-another-exporter", firstHold, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, bus.CatchupSessionSubjects)
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, bus.CatchupSessionSubjects, "")
+		}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
 		{"clients-imports-envoy-root", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.>", "")
 		}, RuleClosedCrossing, "notifications.envoy.>", false},
@@ -573,6 +577,10 @@ func verifierRows() []verifierRow {
 		{"reader-info-from-legacy", containment, func(t *testing.T, in *Input) {
 			serviceImport(t, &in.Layout, natslayout.ReaderAccount(natslayout.MailboxesAccount), "$JS.API.INFO").From = natslayout.LegacyAccount
 		}, RuleJSAPIInfo, "$JS.API.INFO", false},
+		{"info-import-by-wildcard", firstHold, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.ServingAccount, "$JS.API.INFO")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.CatchupStoreAccount, "$JS.>", "")
+		}, RuleJSAPIInfo, "$JS.API.INFO", false},
 		{"clickhouse-in-clients", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: "clickhouse"}, natslayout.ClientsAccount)
 		}, RuleClickHouseAccount, "clickhouse/clickhouse", false},
@@ -707,6 +715,9 @@ func verifierRows() []verifierRow {
 		{"session-export-other-threshold", firstHold, func(t *testing.T, in *Input) {
 			serviceExport(t, &in.Layout, natslayout.ServingAccount, bus.CatchupSessionSubjects).Response.Threshold = time.Minute
 		}, RuleCatchupLiveExport, bus.CatchupSessionSubjects, false},
+		{"catchup-live-pattern-export", firstHold, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, fixtureLive[1], natslayout.SameName())
+		}, RuleCatchupLiveExport, fixtureLive[1], false},
 		{"fanout-direct-get-elsewhere", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, fanoutStreamGet, "")
 		}, RuleFanoutCrossing, fanoutStreamGet, false},
@@ -733,6 +744,23 @@ func verifierRows() []verifierRow {
 		{"fanout-wildcard-verb-into-role", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.DIRECT.*.*.$KV.envoy_fanout.>", "")
 		}, RuleFanoutCrossing, "$JS.API.DIRECT.*.*.$KV.envoy_fanout.>", false},
+		{"fanout-get-from-another-exporter", containment, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.FanoutAccount, fanoutStreamGet)
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, fanoutStreamGet, "")
+		}, RuleFanoutCrossing, fanoutStreamGet, false},
+		{"readiness-get-from-another-exporter", containment, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.RoleAccount, readinessKeyGet)
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, readinessKeyGet, "")
+		}, RuleFanoutCrossing, readinessKeyGet, false},
+		{"fanout-whole-api-from-holder", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, "$JS.>", "")
+		}, RuleFanoutCrossing, "$JS.>", false},
+		{"fanout-any-domain-api-from-holder", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.*.API.>", "")
+		}, RuleFanoutCrossing, "$JS.*.API.>", false},
+		{"fanout-keys-by-wildcard", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, "$KV.>", "")
+		}, RuleFanoutCrossing, "$KV.>", false},
 		{"reader-reset-elsewhere", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.PresenceAccount, readerPresenceReset, "")
 		}, RuleReaderReset, readerPresenceReset, false},
@@ -757,6 +785,9 @@ func verifierRows() []verifierRow {
 		{"context-source-unnamed-service", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "envoyctx.other", "")
 		}, RuleJetStreamAccountImport, "envoyctx.other", false},
+		{"store-import-by-wildcard", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.>", "")
+		}, RuleJetStreamAccountImport, "$JS.>", false},
 		{"unrelated-api-between-store-and-notifications", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "$JS.API.STREAM.INFO.KV_envoy_context_records", "$JS.envoyctx.API.STREAM.INFO.KV_envoy_context_records")
 		}, RuleOperatorImport, "$JS.API.STREAM.INFO.KV_envoy_context_records", false},
@@ -831,6 +862,12 @@ func verifierRows() []verifierRow {
 			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Subject = wide
 			serviceExport(t, &in.Layout, natslayout.StoreAccount, contextInfo.Subject).Subject = wide
 		}, RuleJSAPIAlias, "$JS.API.CONSUMER.INFO.KV_envoy_context_records.*", false},
+		{"jsapi-alias-wildcard-import", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.LegacyAccount, natslayout.StoreAccount, "$JS.>", "")
+		}, RuleJSAPIAlias, "$JS.>", false},
+		{"jsapi-alias-empty-token", containment, func(t *testing.T, in *Input) {
+			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS..API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
+		}, RuleJSAPIAlias, contextInfo.Subject, false},
 		{"disjoint-form-uncovered", containment, func(t *testing.T, in *Input) {
 			in.Layout.Disjoint[0].FirstForm = "$JS.FC.other.*.*"
 		}, RuleDisjointPair, "$JS.FC.other.*.*", false},

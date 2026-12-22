@@ -1,0 +1,25 @@
+# nats-verify-fanout-state-by-prefix: fanout-crossing reads an import as a crossing of KV_envoy_fanout only when its subject starts with $KV.envoy_fanout. or $JS.API., so a $KV.>, $JS.> or $JS.*.API.> import from the holder is never judged.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/fanout-whole-api-from-holder
+# must fail: TestTheVerifierRefuses/fanout-any-domain-api-from-holder
+# must fail: TestTheVerifierRefuses/fanout-keys-by-wildcard
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1103,14 +1103,13 @@
+ // wildcard, the verb's own wildcard included. Each is judged by the server's relation, so $JS.>,
+ // $JS.*.API.> and > meet the API as $JS.API.> does.
+ func crossesFanoutState(subject string, fromHolder bool) bool {
+-	if natsgrant.SubjectsOverlap(subject, kvKeys+topology.FanoutStateBucket+".>") {
++	if strings.HasPrefix(subject, kvKeys+topology.FanoutStateBucket+".") {
+ 		return true
+ 	}
+-	api, ok := natsgrant.SubjectsMeet(subject, jsAPI+">")
+-	if !ok {
++	if !strings.HasPrefix(subject, jsAPI) {
+ 		return false
+ 	}
+-	tokens := strings.Split(api, ".")
++	tokens := strings.Split(subject, ".")
+ 	for _, p := range streamTokens(tokens) {
+ 		if fromHolder && slices.Contains(tokens[:min(p, len(tokens))], ">") {
+ 			return true

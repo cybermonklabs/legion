@@ -232,7 +232,8 @@ type Inputs struct {
 
 // Layout is one step's declaration: its accounts in render order, the account the callout places
 // an occupant it has no placement for in, each occupant's placement, the stores the step moves,
-// the listed disjoint pairs, and the context source and readers it was built from.
+// the listed disjoint pairs, and the context source, readers and catch-up live subjects it was
+// built from.
 type Layout struct {
 	Step                  Step
 	CalloutAccount        string
@@ -243,6 +244,7 @@ type Layout struct {
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
+	CatchupLiveSubjects   []string
 }
 
 // Place is the account the layout places o in: its placement's, else CalloutAccount, which is ""

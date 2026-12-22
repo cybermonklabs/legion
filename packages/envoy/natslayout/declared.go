@@ -448,6 +448,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		ContextSourceServices: slices.Clone(in.ContextSourceServices),
 		ContextSourceStreams:  slices.Clone(in.ContextSourceStreams),
 		FanoutReaders:         slices.Clone(in.FanoutReaders),
+		CatchupLiveSubjects:   slices.Clone(in.CatchupLiveSubjects),
 	}, nil
 }
 
@@ -692,22 +693,45 @@ func (b *builder) stream(from, to, subject string) {
 	importer.StreamImports = append(importer.StreamImports, StreamImport{Subject: subject, From: from, Local: SameName()})
 }
 
-// checkInputs refuses an input a declaration cannot take, naming it: an edge machine id that the
-// edge refuses, since its inbox prefix would be no one subject token or could spell another
-// machine's, or that is named twice; a malformed context-source row; a reader that is no
-// provisioned reader of the presence or position bucket named by one durable token; an empty
-// live subject; and catch-up's storage calls and stream subjects checkCatchupStorage refuses.
-func checkInputs(in Inputs) error {
-	for i, id := range in.EdgeMachines {
+// EdgeMachineError is CheckEdgeMachines' refusal of the edge machine id ID, the one at Index of the
+// ids it checked, and Err why.
+type EdgeMachineError struct {
+	Index int
+	ID    string
+	Err   error
+}
+
+func (e *EdgeMachineError) Error() string {
+	return fmt.Sprintf("natslayout: the edge machine id %q %v", e.ID, e.Err)
+}
+
+func (e *EdgeMachineError) Unwrap() error { return e.Err }
+
+// CheckEdgeMachines refuses the first of ids that the edge refuses, since its inbox prefix would be
+// no one subject token or could spell another machine's, or that is named twice, at its second
+// mention. Its error is an *EdgeMachineError.
+func CheckEdgeMachines(ids []string) error {
+	for i, id := range ids {
 		if !natsgrant.MachineIDToken(id) {
-			return fmt.Errorf("natslayout: the edge machine id %q is empty or holds a wildcard, a space or a control character, so its inbox prefix is no one subject token", id)
+			return &EdgeMachineError{Index: i, ID: id, Err: errors.New("is empty or holds a wildcard, a space or a control character, so its inbox prefix is no one subject token")}
 		}
 		if err := bus.CheckListenerMachineID(id); err != nil {
-			return fmt.Errorf("natslayout: the edge machine id %q %w", id, err)
+			return &EdgeMachineError{Index: i, ID: id, Err: err}
 		}
-		if slices.Contains(in.EdgeMachines[:i], id) {
-			return fmt.Errorf("natslayout: the edge machine id %q is named twice", id)
+		if slices.Contains(ids[:i], id) {
+			return &EdgeMachineError{Index: i, ID: id, Err: errors.New("is named twice")}
 		}
+	}
+	return nil
+}
+
+// checkInputs refuses an input a declaration cannot take, naming it: an edge machine id
+// CheckEdgeMachines refuses; a malformed context-source row; a reader that is no provisioned
+// reader of the presence or position bucket named by one durable token; an empty live subject; and
+// catch-up's storage calls and stream subjects checkCatchupStorage refuses.
+func checkInputs(in Inputs) error {
+	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
+		return err
 	}
 	for _, service := range in.ContextSourceServices {
 		if err := checkContextService(service); err != nil {
