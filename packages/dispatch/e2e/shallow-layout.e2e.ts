@@ -27,9 +27,11 @@
  *  hold still (`settledBlocks`). A read after a change of the page's styles, the nesting gates
  *  taken out or the control's 2 px put on, is one read after the frames that follow the change:
  *  `getBoundingClientRect` lays the page out before it answers. In the default mode the settled
- *  read is the head's, and the base's is read on the same page with the gates taken out. With
- *  another build as the base, the head's page opens the document only at the windows where the
- *  base keeps it, in the order the base's page did.
+ *  read is the head's, and the base's is read on the same page with the gates taken out; after
+ *  the base's read and the control's, the head's blocks are read once more, and a pair whose two
+ *  reads of the head part is read again on a fresh load (`compareOnHead`). With another build as
+ *  the base, the head's page opens the document only at the windows where the base keeps it, in
+ *  the order the base's page did.
  *
  *  The documents are split over `PARTS` rows by their place in the corpus's sorted order, so the
  *  legs of the lane share them. Each document runs under a deadline the row holds for both windows
@@ -108,6 +110,11 @@ const DRAW_MS = 30_000;
 
 /** The deadline of one document at both windows: the base's page, the head's, and the control. */
 const DOCUMENT_MS = 180_000;
+
+/** How many loads of a document at one window the default mode reads a pair of the head's and the
+ *  base's blocks on before it gives up: the first, and one more for each pair whose head moved
+ *  under it (`compareOnHead`). */
+const PAIR_LOADS = 3;
 
 /** A refusal the shallow rows expect: the code the server answers 400 with and, where that code
  *  covers more than one fault, the start of the server's words for this one. */
@@ -306,11 +313,61 @@ async function compareHead(
   }
 }
 
+/** The default mode at one window: `version` drawn on the head's `page`, its blocks read once they
+ *  hold still, read again with the nesting gates taken out as the base's, the 2 px control run,
+ *  and the head's blocks read once more. Where that last read parts from the first, something
+ *  other than the gates moved the page between the head's read and the base's, such as the turn
+ *  chip the issue's header draws once a settlement of the document opens its ask, so that pair
+ *  compares nothing: the page is loaded afresh and the pair read again, at most `PAIR_LOADS`
+ *  times. A fresh load rather than another settle, so no pair is read over a page that an earlier
+ *  pair's change of its styles left behind. Fills `at`'s reading from the one pair it keeps;
+ *  `drawsStored` tells whether a page draws the tree the server stores. */
+async function compareOnHead(
+  page: Page,
+  version: SeededView,
+  at: AtWindow,
+  loads: Set<number>,
+  drawsStored: (page: Page) => Promise<boolean>
+): Promise<void> {
+  const { reading, viewport } = at;
+  const editor = editorOf(page, "version");
+  for (let load = 0; load < PAIR_LOADS; load += 1) {
+    const drawn = await drawVersion(page, version.path, viewport).then(() => undefined, errorText);
+    if (drawn !== undefined) {
+      reading.problems.push(`the head draws no version of it: ${drawn}`);
+      return;
+    }
+    await checkLoad(page, viewport, reading, "head", loads);
+    const settled = await settledBlocks(editor, DRAW_MS);
+    if (!(await drawsStored(page))) {
+      reading.problems.push("the head draws a tree other than the one the server stores");
+      return;
+    }
+    const pair = readingOf(reading.name, viewport);
+    const base = await blocksWithoutGates(page, pair);
+    if (pair.reasons.length === 0) await compareHead(page, settled, base, pair);
+    const again = await readBlocks(editor);
+    if (boxDifferences(again.boxes, settled.boxes).length > 0) continue;
+    reading.problems.push(...pair.problems);
+    reading.reasons.push(...pair.reasons);
+    reading.kept = pair.reasons.length === 0;
+    reading.blocks = pair.blocks;
+    reading.differences = pair.differences;
+    reading.control = pair.control;
+    return;
+  }
+  reading.problems.push(
+    `the head's blocks moved between its reads before and after the base's on each of ` +
+      `${PAIR_LOADS} loads, so no pair of reads compares it`
+  );
+}
+
 /** Draws `version` on the base's page and reads it at each window in turn, keeps or leaves it out
  *  at each by steps 1 and 3 of the deep rows, and where it keeps it compares every block's box at
  *  the head with the base's and runs the 2 px control. The base is `base`, a page of the base's
- *  dist, or `head` itself with its nesting gates taken out and put back after. An `empty` document
- *  has no tree for the server to store. Fills each window's reading as it goes. */
+ *  dist, or `head` itself with its nesting gates taken out and put back after (`compareOnHead`).
+ *  An `empty` document has no tree for the server to store. Fills each window's reading as it
+ *  goes. */
 async function compareDocument(
   head: Page,
   base: Page | undefined,
@@ -340,36 +397,28 @@ async function compareDocument(
   const signature = JSON.stringify(treeSignature(stored));
   const drawsStored = async (page: Page): Promise<boolean> =>
     JSON.stringify(treeSignature(await editorTree(editorOf(page, "version")))) === signature;
-  const basePage = base ?? head;
-  const baseSide = base === undefined ? "head" : "base";
+  if (base === undefined) {
+    const loads = new Set<number>();
+    for (const at of windows) await compareOnHead(head, version, at, loads, drawsStored);
+    return;
+  }
   const baseLoads = new Set<number>();
   const kept = new Map<AtWindow, BlockReading>();
   for (const at of windows) {
     const { reading, viewport } = at;
-    const drawn = await drawVersion(basePage, version.path, viewport).then(
-      () => undefined,
-      errorText
-    );
+    const drawn = await drawVersion(base, version.path, viewport).then(() => undefined, errorText);
     if (drawn !== undefined) {
-      reading.problems.push(`the ${baseSide} draws no version of it: ${drawn}`);
+      reading.problems.push(`the base draws no version of it: ${drawn}`);
       continue;
     }
-    await checkLoad(basePage, viewport, reading, baseSide, baseLoads);
-    const settled = await settledBlocks(editorOf(basePage, "version"), DRAW_MS);
-    if (base === undefined && !(await drawsStored(basePage))) {
-      reading.problems.push("the head draws a tree other than the one the server stores");
-      continue;
-    }
-    if (base !== undefined) {
-      const gates = await setNestingGates(base, "count");
-      reading.problems.push(...gateProblems("the base's page", gates, 0));
-    }
-    const baseBlocks = base === undefined ? await blocksWithoutGates(head, reading) : settled;
-    if (base !== undefined) reading.reasons.push(...(await baseReasons(base)));
+    await checkLoad(base, viewport, reading, "base", baseLoads);
+    const settled = await settledBlocks(editorOf(base, "version"), DRAW_MS);
+    const gates = await setNestingGates(base, "count");
+    reading.problems.push(...gateProblems("the base's page", gates, 0));
+    reading.reasons.push(...(await baseReasons(base)));
     if (reading.reasons.length > 0) continue;
     reading.kept = true;
-    if (base === undefined) await compareHead(head, settled, baseBlocks, reading);
-    else kept.set(at, baseBlocks);
+    kept.set(at, settled);
   }
   const headLoads = new Set<number>();
   for (const [at, baseBlocks] of kept) {

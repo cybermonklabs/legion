@@ -2,7 +2,12 @@
 // e2e/harness-ports.ts, which reads the environment and opens nothing, and e2e/pg-url.ts, which
 // imports nothing, so a module can import it statically without evaluating e2e/api.ts, whose
 // module scope reads PLAYWRIGHT_BASE_URL.
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
+import {
+  type ChildProcess,
+  type ChildProcessWithoutNullStreams,
+  execFile,
+  spawn,
+} from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
@@ -35,7 +40,7 @@ export const harnessApplicationName = "dispatch-e2e-harness";
  *
  *  The psql names itself `applicationName` (`PGAPPNAME`), which the server shows as the backend's
  *  `application_name`: `harnessApplicationName` for every psql of the harness, and the caller's
- *  own name for a psql `spawnPsql` starts under another. */
+ *  own name for a psql `spawnPsql` or `spawnPsqlAt` starts under another. */
 function psqlCommand(
   url: string,
   rest: readonly string[],
@@ -238,6 +243,19 @@ export function spawnPsql(
 ): ChildProcessWithoutNullStreams {
   const command = psqlCommand(databaseUrl(), ["-X", "-tA"], applicationName);
   return spawn("psql", command.args, { env: command.env });
+}
+
+/** A psql of its own on the database `url` names, running `rest` under `applicationName` with
+ *  both of its output streams written to the open file `output`: one that runs until its caller
+ *  ends it, as a diagnosed stack's activity sampler does (e2e/harness-postgres.ts). */
+export function spawnPsqlAt(
+  url: string,
+  rest: readonly string[],
+  applicationName: string,
+  output: number
+): ChildProcess {
+  const command = psqlCommand(url, rest, applicationName);
+  return spawn("psql", command.args, { env: command.env, stdio: ["ignore", output, output] });
 }
 
 /** Ends this process's psql, so the next `sql` call starts another and resolves its database

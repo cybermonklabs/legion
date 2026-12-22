@@ -351,7 +351,7 @@ async function measuredLoad<T>(
       dist,
       origin: baseUrl,
       pageProcess,
-      runtimeRum: binaryB === undefined,
+      runtimeRum: pageProcess === "a" || binaryB === undefined,
       side: `${pageProcess} page / ${apiProcess} API`,
     },
     test.info(),

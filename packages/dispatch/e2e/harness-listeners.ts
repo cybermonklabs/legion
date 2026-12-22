@@ -90,10 +90,13 @@ function dispatchListeners(): HarnessListener[] {
   }
   const sharedKey = harnessSigningKey;
   const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;
-  // Fixture RUM settings only while both servers are this tree's: a release's server named by
-  // DISPATCH_E2E_BINARY_B may not take the intake override with dev sign-in, and the OIDC test
-  // uses the production cookie mode, which must refuse it. B's web dist may still be a release's.
-  const rumInputs = { DISPATCH_E2E_RUM_FIXTURE: harnessSignIn === "dev" && !binaryB ? "1" : "0" };
+  // Fixture RUM settings only for a server that is this tree's: a release's server named by
+  // DISPATCH_E2E_BINARY_B may not take the intake override with dev sign-in, so B goes without
+  // them while A, this tree's, keeps them and the proxy stays their intake. The OIDC test uses the
+  // production cookie mode, which must refuse them. B's web dist may still be a release's.
+  const rumOf = (thisTree: boolean) => ({
+    DISPATCH_E2E_RUM_FIXTURE: harnessSignIn === "dev" && thisTree ? "1" : "0",
+  });
   const heldAhead = {
     keeperEnv: "DISPATCH_E2E_LISTEN_FROM",
     portEnv: "DISPATCH_E2E_SERVER_PORT",
@@ -114,7 +117,7 @@ function dispatchListeners(): HarnessListener[] {
   // since each row's environment is the harness's with these on top.
   const inputs = (name: string, webDist: string | undefined, binary: string | undefined) => ({
     ...signInInputs,
-    ...rumInputs,
+    ...rumOf(binary === undefined),
     DISPATCH_E2E_PROCESS_NAME: name,
     ...(webDist ? { DISPATCH_E2E_SERVER_WEB_DIST: webDist } : {}),
     ...(binary ? { DISPATCH_E2E_SERVER_BIN: binary } : {}),
@@ -140,7 +143,7 @@ function dispatchListeners(): HarnessListener[] {
       argv: ["bun", script("round-robin-proxy.ts")],
       bootMs: listenerBootMs,
       deployed: false,
-      env: rumInputs,
+      env: rumOf(true),
       id: "round-robin-proxy",
       key: "dispatch",
       name: "the round-robin proxy",
