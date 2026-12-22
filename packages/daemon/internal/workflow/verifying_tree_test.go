@@ -113,6 +113,23 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 	})
 }
 
+// An unrecorded child still holds the close: Dispatch, not the Legion record, lists it.
+func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	filed := []dispatch.IssueChild{{Key: "LEGION-290", Status: "backlog"}}
+
+	rig.read(waitRoot, answerOf(waitRoot, filed, passing("c-after", waitRootMerge)))
+
+	rig.stands(waitRoot, phase.Verifying, "retro")
+	stored := rig.stored(waitRoot)
+	if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != "LEGION-290" {
+		t.Fatalf("the stored wait's open children = %+v, want the filed child in backlog", stored.OpenChildren)
+	}
+}
+
 // Admission of a next change is not a first start, even if the record still says admitted.
 func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 	t.Parallel()
