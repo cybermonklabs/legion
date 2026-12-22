@@ -43,7 +43,8 @@ const TMUX_PANE_FORMAT = [
   "#{pane_pid}",
 ].join("\t")
 
-/** Bounds each tmux call unless its caller names a bound of its own. A timer bounds it, not a
+/** Bounds each tmux call, and the two ps calls of the foreground lookup together, unless its
+ *  caller names a bound of its own; `runCommand` takes it by default. A timer bounds it, not a
  *  synchronous spawn's `timeout`: Bun 1.3.14's `spawnSync` and `execFileSync` can let a child that
  *  outlives the timeout run to its end, holding the server's start as long as tmux hangs. */
 const TMUX_TIMEOUT_MS = 1_000
@@ -282,9 +283,10 @@ export function tmuxPaneInput(
   sources: {
     readonly ownPane?: (pid: string) => boolean
     readonly foreground?: ForegroundSources
-    /** The bound of each of its tmux calls, one second by default; a test passes its row's time
-     *  left, since a loaded runner can take a spawn alone past a fixed second. */
-    readonly tmuxTimeoutMs?: number
+    /** The bound of each of its tmux calls, read as the call starts; one second by default. A
+     *  test passes its row's time left, since a loaded runner can take a spawn alone past a fixed
+     *  second. */
+    readonly tmuxTimeoutMs?: () => number
   } = {},
 ): TmuxPaneInput | undefined {
   const { socket, serverPid } = tmuxServer(configuredValue(environment.TMUX))
@@ -306,7 +308,7 @@ export function tmuxPaneInput(
       socket,
       ["display-message", "-p", "-t", pane, PANE_INPUT_FORMAT],
       signal,
-      sources.tmuxTimeoutMs,
+      sources.tmuxTimeoutMs?.(),
     )
     const [pid, id, panePid, mode, command] = answer?.trimEnd().split("\t") ?? []
     if (
@@ -366,7 +368,7 @@ export function tmuxPaneInput(
           `send-keys -t ${pane} ${key} ; display-message -p -t ${pane} sent`,
         ],
         signal,
-        sources.tmuxTimeoutMs,
+        sources.tmuxTimeoutMs?.(),
       )
       if (result?.trim() !== "sent") throw new Error("tmux did not write to the verified pane")
       return true
