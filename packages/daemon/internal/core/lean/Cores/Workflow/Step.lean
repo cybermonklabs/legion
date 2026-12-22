@@ -544,8 +544,8 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
   st := leftFrom st input place
-  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1,
-                        endedUnmerged := false }
+  input := { input with
+    «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1, endedUnmerged := false }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
   st := enter st input true carried "" default
@@ -574,35 +574,37 @@ def completeAuxiliary (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Re
     return refuse st 409 "ATTESTATION_STALE_READ" staleReadWords
   if r.verdict != VerdictPass && r.verdict != VerdictFail then
     return refuse st 400 "STEP_VERDICT_REQUIRED" "the extra attestation must report pass or fail"
-  let ending : StepRecord := { (default : StepRecord) with task := run.task, place := run.place, role := run.role,
-    claim := run.claim, entry := run.entry, commit := r.commit, result := ResultStopped, generation := st.s.generation,
-    auxiliary := true }
-  let matches := fun o : Owed => o.auxiliary && o.task == run.task && o.place == run.place && o.role == run.role &&
+  let ending : StepRecord := { (default : StepRecord) with
+    task := run.task, place := run.place, role := run.role, claim := run.claim
+    entry := run.entry, commit := r.commit, result := ResultStopped
+    generation := st.s.generation, auxiliary := true }
+  let matchesRun := fun o : Owed => o.auxiliary && o.task == run.task && o.place == run.place && o.role == run.role &&
     o.claim == run.claim && o.entry == run.entry
   if !auxiliaryInputsCurrent st.s t run.place read then
-    let st := endAuxiliary (mootOwed (spend st r) matches Core.EntrySuperseded) ending
+    let st := endAuxiliary (mootOwed (spend st r) matchesRun Core.EntrySuperseded) ending
     return (st.s, st.effects)
   let (failed, code, words) := attestationReport t.id (inputs.map (·.key)) r.failedTasks (r.verdict == VerdictFail)
   if code != "" then return refuse st 409 code words
   if onMainFailure st.s failed then return refuse st 409 "FAILED_INPUTS_ON_MAIN" (onMainWords t.id failed)
-  let mut st := endAuxiliary (closeOwed (spend st r) matches Core.Delivered)
+  let mut st := endAuxiliary (closeOwed (spend st r) matchesRun Core.Delivered)
     { ending with result := if r.verdict == VerdictFail then ResultFailed else ResultPassed, record := r.record }
-  let carried : Handoff := { word := (handoffOf run.phase).1, version := r.version, role := r.role, session := r.session,
-    head := r.commit, verdict := r.verdict, summary := r.summary, body := r.body,
+  let carried : Handoff := {
+    word := (handoffOf run.phase).1, version := r.version, role := r.role, session := r.session
+    head := r.commit, verdict := r.verdict, summary := r.summary, body := r.body
     auxiliary := some { phase := run.phase, record := r.record } }
   for input in inputs do
     let verdict := if failed.contains input.key then VerdictFail else VerdictPass
-    st := { st with s.evidence := putAttestation st.s.evidence { task := input.key, attester := t.id,
-      position := run.place, entry := run.entry, attempt := t.joinAttempt, sourceHead := input.head,
-      readHead := read.head, verdict, report := r.record } }
+    st := { st with s.evidence := putAttestation st.s.evidence
+      { task := input.key, attester := t.id, position := run.place, entry := run.entry,
+        attempt := t.joinAttempt, sourceHead := input.head, readHead := read.head, verdict, report := r.record } }
     if verdict == VerdictFail then
       let (u, found) := taskOf st.s.tasks input.key
       if found && revocable u then
         st := tellInputHead st input.key input.head verdict read.head
         let place := lastImplementation u
         if place != 0 then
-          st := returnInput st input.key place { (default : FailedInput) with task := t.id,
-            place := run.place, input := input.key, head := input.head } carried
+          st := returnInput st input.key place { (default : FailedInput) with
+            task := t.id, place := run.place, input := input.key, head := input.head } carried
   return (st.s, st.effects)
 
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
