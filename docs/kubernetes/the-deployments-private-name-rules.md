@@ -1,11 +1,11 @@
 # The deployment's private-name rules
 
-The leak guard runs up to two checks before a role writes ([Worker image](worker-image.md#worker-image)):
+The leak guard can run these checks before a role writes ([Worker image](worker-image.md#worker-image)):
 the shared public leak check, where one is named for the role (the deployment's `leak_check` setting in a pod, or on a pane's machine the check its operator installed), and the deployment's own private-name rules, where the deployment names a rule file (`packages/daemon/internal/leakguard`).
 A pod's push that can only write to a local path gets neither: `legion leak-check pre-push` clears it before the guard runs ([Worker image](worker-image.md#worker-image)).
 The `legion` binary carries no private-name rule.
 A deployment names its own rule file, in gitleaks' rule format.
-Each is the operator's to name, so every write the guard runs over gets one of four guards (a pod's push that can only write to a local path gets none, and a pane's `git` and `jj` run no leak guard, `docs/deployment.md`):
+The operator names those two checks, which run in four combinations (a pod's push that can only write to a local path gets neither, and a pane's `git` and `jj` run no leak guard, `docs/deployment.md`):
 
 - a shared check and a rule file named: the check runs, then the visibility read, then the rules over a public destination; in a partial clone the visibility read and the read of what the push adds come before the check (the paragraph on partial clones, below);
 
@@ -13,7 +13,27 @@ Each is the operator's to name, so every write the guard runs over gets one of f
 
 - a shared check and no rule file: the check alone, with no visibility read;
 
-- neither: no leak guard at all, and every write is cleared with nothing read; the daemon says so in two boot lines, one that no leak check is configured and one that no rule file is named.
+- neither: both checks are skipped, and the daemon logs that neither is configured.
+
+**GitHub writes to Legion.**
+In addition to those checks, `legion gh` scans text before a covered write to `cybermonklabs/legion` or its former name, `sjawhar/legion`.
+It checks `pr create`, `pr edit`, `pr comment`, `pr review`, `pr revert`, `issue create`, `issue edit`, `issue comment`, close or reopen with a comment, pull request merges with a subject or body, and REST API writes to the corresponding endpoints.
+It also checks REST writes that upload or delete repository contents, create Git blobs, trees, commits, tags or refs, or write merge commit text.
+It decodes base64 contents, blobs, and file additions in `createCommitOnBranch`, including additions supplied as arrays of fields.
+For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
+It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
+On a GraphQL mutation with a match, the wrapper uses at most one read to resolve the target node IDs and named commit repositories.
+It refuses an explicitly named Legion repository without a read.
+It refuses the mutation unless the read proves that every destination is outside Legion.
+If a typed field expands a placeholder, the wrapper also requires proof that every destination is outside Legion.
+Use `--raw-field` to send the complete text instead.
+This check does not apply to the daemon's own GitHub client.
+It reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
+Install the deployment's rules file at that path before deploying workers with this check.
+The wrapper refuses the write if it cannot read or compile the file, or if a rule matches.
+It does not print matched text.
+It sends the bytes it scanned when the call supplies a file or standard input.
+Supply the title and body explicitly when using `pr revert` or creating a pull request with `--fill`, `--fill-first`, or `--fill-verbose`.
 
 Before the rules read what a push adds, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, and the git origin's CA pair where the deployment configures one ([The deployment's git server](the-deployments-git-server.md#the-deployments-git-server)), for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where the clone has a tip the destination advertises, or the update's remote commit, that reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.
@@ -242,10 +262,11 @@ daemon: the deployment's private-name rules are <path> (sha256 <hex>, <n> rules)
 The sha256 is of the bytes every launch carries, so an operator can tell one version of the file from another.
 `GET /legion/v1/state` shows the path, and never the rules, as `settings.private_name_rules_file`, and leaves the key out while no file is named.
 
-Where its launch names no rule file, a role's guard runs the shared check alone, reads no visibility and builds no record; where the deployment names no shared check either (the `leak_check` setting above), it runs nothing and clears every write.
-`legion leak-check pre-push`, `legion leak-check text` and `legion gh` print nothing of it, on any command, since a line on each would break a script that reads what they print.
+Where its launch names no rule file, a role's guard runs the shared check alone, with no visibility read, except for the GitHub writes to Legion described above.
+If neither check is configured, other writes pass without a scan.
+`legion leak-check pre-push`, `legion leak-check text` and `legion gh` do not print a notice for an unset `LEGION_PRIVATE_NAME_RULES_FILE`.
 The boot's line above says it once, in the daemon's log.
-`legion gh` logs such a call with the visibility source `no-rules` (`packages/daemon/cmd/legion/gh_reads.go`).
+`legion gh` logs `no-rules` as the visibility source when neither rule file applies (`packages/daemon/cmd/legion/gh_reads.go`).
 Where `LEGION_PRIVATE_NAME_RULES_FILE` names a file the guard cannot use (missing, unreadable, longer than 256 KiB, or refused above), the guard refuses every write it runs over as a setup failure (in a pod, every write but a push that can only write to a local path, which the pre-push hook clears first):
 `LEAK CHECK SETUP ERROR: <the write>: the private-name rule file <path>, which LEGION_PRIVATE_NAME_RULES_FILE names, <why>`.
 `<path>` is shown as the report shows a label, and so is every path, repository and option a setup failure of the guard names.
