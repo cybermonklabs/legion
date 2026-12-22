@@ -28,7 +28,7 @@ func (e *Engine) StartAuxiliaryStep(ctx context.Context, tx pgx.Tx, issue record
 	from := s.standsAt()
 	s.walk.Place, s.walk.State, s.walk.Wait = at, record.TaskRunning, record.StepWaitNone
 	if why, named, lost := s.walk.lostWork(at, e.cfg.Deployment); lost {
-		return false, e.refuseLostStart(ctx, tx, issue, place.Task, s, why, named, owed, generation)
+		return false, e.refuseLostStart(ctx, tx, issue, place.Task, why, named, owed, generation)
 	}
 	stepRun, ok := stepAt(s.walk, issue, placeNamed(at, s.workPhase()))
 	if !ok {

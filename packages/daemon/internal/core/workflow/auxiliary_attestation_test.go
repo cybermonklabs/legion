@@ -177,7 +177,7 @@ func TestAStoredAttestationFromARemovedTargetDoesNotHoldTheMerge(t *testing.T) {
 	s.Evidence = []Attestation{{Task: "b", Attester: "t", Position: 1, Entry: 7,
 		SourceHead: "hb", ReadHead: "ht", Verdict: VerdictPass}}
 	s, effects := Step(s, NewSettle(200))
-	if got := taskIn(t, s, "n"); got.At != 2 || got.Wait != "" {
+	if got := taskIn(t, s, "n"); got.At != 2 || got.Wait != WaitAgent {
 		t.Fatalf("N still waits for evidence the plan no longer declares: %+v (effects %v)", got, kindsOf(effects))
 	}
 }
