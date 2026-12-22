@@ -847,9 +847,9 @@
 //     "" and the acceptance's row completed (the owner's sign-off, as the record presents it). It
 //     moves as a pass of its step moves, carrying the report of the step before the acceptance, the
 //     step the owner accepted (that step's row's Version, Role, Session, Commit as Head, Verdict,
-//     Summary and Report as Body, under its phase's handoff word where the step's role writes that
-//     record), none where the acceptance is its first step, with no phase-finished notice, and the
-//     acceptance's run ends passed.
+//     Summary, Report as Body and Record, under its phase's handoff word where the step's role
+//     writes that record), none where the acceptance is its first step, with no phase-finished
+//     notice, and the acceptance's run ends passed.
 //   - Each run of OpenRuns that is over ends, in OpenRuns' order. A run is over where it is of
 //     another generation than Generation, where its Task is no task of the state, where that task
 //     stands in no step at its Place, or, where it stands in that step, while Lingers, unless that
