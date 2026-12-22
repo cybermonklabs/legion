@@ -82,14 +82,15 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	}
 	generation := issue.Generation
 	readAt := r.now().UTC()
-	answer, readErr := r.readCloseChecks(ctx, *issue)
+	readID := fmt.Sprintf("close-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1)
+	answer, readErr := r.readCloseChecks(ctx, *issue, readID)
 	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
 	} else {
 		fact.Answer = &answer
 	}
-	result, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("close-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...)
+	result, err := intake.ApplyFact(ctx, r.pool, "outbox", readID, fact, r.handlers...)
 	if err != nil {
 		err = fmt.Errorf("apply the read of the checks of %s: %w", row.Issue, err)
 		log.Info(ended, "outcome", "apply_failed", "generation", generation, "read_at", readAt,
@@ -152,7 +153,7 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 
 // readCloseChecks reads Dispatch and directed ancestry for the captured issue snapshot.
 // Its primary-head supplement always uses the recorded merge's head.
-func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (record.CheckReadAnswer, error) {
+func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, readID string) (record.CheckReadAnswer, error) {
 	results, err := r.dispatch.IssueResults(ctx, issue.Key)
 	if err != nil {
 		return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s: %w", issue.Key, err)
@@ -187,7 +188,7 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	}
 	answer.MergeAncestry = ancestry
 	if issue.Phase == phase.Verifying && results.Issue == issue.Key {
-		answer.TaskHeadProofs, err = r.readTaskHeadProofs(ctx, issue)
+		answer.TaskHeadProofs, err = r.readTaskHeadProofs(ctx, issue, readID)
 		if err != nil {
 			return record.CheckReadAnswer{}, err
 		}
@@ -195,10 +196,10 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	return answer, nil
 }
 
-// readTaskHeadProofs keeps positive comparisons and the exact ref used, without making Dispatch
-// unread when GitHub cannot answer. The fact checks the ref revision and the current task tuple.
-func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue) ([]record.CloseTaskHeadProof, error) {
-	if issue.DefaultBranch == "" || issue.Generation == 0 || r.tokens == nil {
+// Reopens must reach the workflow before a check answer can close the issue. For recorded
+// open heads, the check answer binds each ancestry proof to the ref revision and task tuple.
+func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue, readID string) ([]record.CloseTaskHeadProof, error) {
+	if issue.Generation == 0 || r.tokens == nil {
 		return nil, nil
 	}
 	var candidates []record.PullRequest
@@ -208,7 +209,7 @@ func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue) ([]
 			now.Repo != issue.Repo || now.DefaultBranch != issue.DefaultBranch {
 			return err
 		}
-		candidates, err = record.OpenOwnTaskPullRequests(ctx, r.records, tx, issue.Key)
+		candidates, err = record.OwnTaskPullRequests(ctx, r.records, tx, issue.Key)
 		return err
 	}); err != nil {
 		return nil, err
@@ -216,7 +217,7 @@ func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue) ([]
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	githubCtx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	var renames ghrepo.Renames
 	if r.repositories != nil {
@@ -225,49 +226,65 @@ func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue) ([]
 	var proved []record.CloseTaskHeadProof
 	var lastRepo ghrepo.Repository
 	var github githubrest.Client
+	var clientErr error
 	var ref record.CloseDefaultRef
 	for _, pr := range candidates {
-		head := record.CloseHeadOf(issue, pr, renames)
-		if !head.Complete() {
+		if pr.State == record.PullRequestMerged {
 			continue
 		}
+		head := record.CloseHeadOf(issue, pr, renames)
 		recorded, err := ghrepo.Parse("the task's pull request repository", pr.Repo)
 		if err != nil {
 			continue
 		}
 		repo := r.repositories.serving(recorded)
-		if repo != lastRepo || head.Repo != ref.Repo {
+		if repo != lastRepo {
 			lastRepo = repo
+			ref = record.CloseDefaultRef{}
+			github, clientErr = implementClient(githubCtx, r.tokens, r.githubAPI, repo)
+			if clientErr != nil {
+				r.log.Warn("outbox could not open a GitHub client for the task pull requests", "issue", issue.Key, "repo", repo, "error", clientErr)
+			}
+		}
+		if clientErr != nil {
+			continue
+		}
+		canProve := pr.State == record.PullRequestOpen && head.Complete()
+		if canProve && head.Repo != ref.Repo {
 			ref = record.CloseDefaultRef{Repo: head.Repo, Branch: head.DefaultBranch}
-			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.Transact(githubCtx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
 				ref.Revision, err = record.ObserveDefaultRef(ctx, tx, ref.Repo, ref.Branch)
 				return err
 			}); err != nil {
 				return nil, err
 			}
-			github, err = implementClient(ctx, r.tokens, r.githubAPI, repo)
-			if err == nil {
-				ref.Tip, err = ghbranch.Head(ctx, github, repo, ref.Branch)
-			}
+			ref.Tip, err = ghbranch.Head(githubCtx, github, repo, ref.Branch)
 			if err != nil {
 				r.log.Warn("outbox could not read the default branch for task ancestry", "issue", issue.Key, "repo", repo, "error", err)
 			}
 		}
-		if ref.Tip == "" {
-			continue
-		}
-		// GitHub can move the head before Legion records the update.
 		var pull githubrest.PullRequest
-		if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", head.Number), &pull); err != nil {
-			r.log.Warn("outbox could not read a pull request for task ancestry", "issue", issue.Key, "repo", repo, "pullRequest", head.Number, "error", err)
+		if err := github.Get(githubCtx, fmt.Sprintf("/pulls/%d", head.Number), &pull); err != nil {
+			r.log.Warn("outbox close read could not read a task pull request", "issue", issue.Key, "repo", repo, "pullRequest", head.Number, "error", err)
 			continue
 		}
-		if pull.State != "open" || pull.Number != head.Number || !renames.Same(pull.BaseRepository(), head.Repo) ||
-			pull.Head.SHA != head.Head {
+		if pull.State != "open" || pull.Number != head.Number || !renames.Same(pull.BaseRepository(), head.Repo) {
 			continue
 		}
-		holds, err := ghbranch.Holds(ctx, github, repo, ref.Tip, head.Head)
+		if pr.State == record.PullRequestClosed {
+			fact := intake.PullRequestOpened{Repo: pr.Repo, Number: pr.Number, Branch: pull.Head.Ref, Base: pull.Base.Ref,
+				HeadSHA: pull.Head.SHA, UpdatedAt: pull.UpdatedAt, Reopened: true}
+			eventID := fmt.Sprintf("%s:reopen:%s#%d", readID, head.Repo, head.Number)
+			if _, err := intake.ApplyFact(ctx, r.pool, "github", eventID, fact, r.handlers...); err != nil {
+				return nil, fmt.Errorf("apply the reopen of %s#%d before the close read: %w", repo, pr.Number, err)
+			}
+			continue
+		}
+		if !canProve || ref.Tip == "" || pull.Head.SHA != head.Head {
+			continue
+		}
+		holds, err := ghbranch.Holds(githubCtx, github, repo, ref.Tip, head.Head)
 		if err != nil {
 			r.log.Warn("outbox could not prove a task head on its default branch", "issue", issue.Key, "pullRequest", head.Number, "error", err)
 		} else if holds {

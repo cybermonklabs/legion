@@ -90,15 +90,31 @@ func SiblingCloseHeads(ctx context.Context, tx pgx.Tx, issue Issue) ([]CloseTask
 	return heads, rows.Err()
 }
 
-// DeferSiblingClose records that a close, or a reopen in the second the record already holds,
-// arrived while the executor still owns the state decision. An observation that started before
-// this delivery must be refreshed before it counts.
-func DeferSiblingClose(ctx context.Context, tx pgx.Tx, issue string, head CloseTaskHead) (bool, error) {
+// SiblingReadHeads is the head of each queued read of a task pull request's state
+// (TaskPullRequestsClose.Reconcile) in the issue's generation.
+func SiblingReadHeads(ctx context.Context, tx pgx.Tx, issue Issue) ([]CloseTaskHead, error) {
+	rows, err := tx.Query(ctx, `select payload->'closing_head' from outbox
+		where issue = $1 and kind = 'task_pull_requests_close' and coalesce((payload->>'reconcile')::boolean, false)
+		and payload ? 'closing_head' and payload->'generation' = to_jsonb($2::bigint)`, issue.Key, int64(issue.Generation))
+	if err != nil {
+		return nil, fmt.Errorf("read the queued sibling reads of %s: %w", issue.Key, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[CloseTaskHead])
+}
+
+// DeferSiblingClose records that a close or reopen of head's pull request arrived while the
+// executor still owns the state decision, and reports whether one does: an attempt at that pull
+// request, or, for a webhook tied to the record's clock (tied), a read of it already queued. An
+// observation that started before this delivery must be refreshed before it counts. A webhook
+// newer than the record does not wait on a read: it changes the record, which sends the read back
+// to GitHub.
+func DeferSiblingClose(ctx context.Context, tx pgx.Tx, issue string, head CloseTaskHead, tied bool) (bool, error) {
 	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{close_revision}',
 		to_jsonb(coalesce((payload->>'close_revision')::bigint, 0) + 1))
 		where issue = $1 and kind = 'task_pull_requests_close'
-		and payload->'closing_head'->>'repo' = $2 and payload->'closing_head'->'number' = to_jsonb($3::int)`,
-		issue, head.Repo, head.Number)
+		and payload->'closing_head'->>'repo' = $2 and payload->'closing_head'->'number' = to_jsonb($3::int)
+		and ($4 or not coalesce((payload->>'reconcile')::boolean, false))`,
+		issue, head.Repo, head.Number, tied)
 	return tag.RowsAffected() != 0, err
 }
 

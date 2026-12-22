@@ -299,11 +299,23 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 	}
 	// The checkpoint can only fence a push processed before the write. One processed after it can
 	// move the default branch off the closed head while its SHA stays the same.
-	proved := true
+	proved, comparedAt := true, int64(0)
 	if live.Head.SHA == head.Head && payload.ClosedHead == head.Head {
-		if proved, err = r.siblingHeadStillProved(ctx, row, github, repo, head, &payload); err != nil {
+		if proved, comparedAt, err = r.siblingHeadStillProved(ctx, row, github, repo, head, &payload); err != nil {
 			return err
 		}
+	}
+	// stillUnproved says, just before Legion acts on a failed comparison, that no push was processed
+	// since it; after one, the head is compared again on a retry.
+	stillUnproved := func() error {
+		if proved {
+			return nil
+		}
+		moved, err := r.defaultRefMovedSince(ctx, head, comparedAt)
+		if err != nil || !moved {
+			return err
+		}
+		return fmt.Errorf("%s's %s moved again while Legion acted on #%d's ancestry; compare it again", head.Repo, head.DefaultBranch, head.Number)
 	}
 	if live.Head.SHA != head.Head || payload.ClosedHead != head.Head || !proved {
 		closed := cmp.Or(live.ClosedAt, &live.UpdatedAt)
@@ -324,10 +336,16 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			if !same {
 				return fmt.Errorf("%s#%d changed while Legion read who closed it; read GitHub again", head.Repo, head.Number)
 			}
+			if err := stillUnproved(); err != nil {
+				return err
+			}
 		case closerStale:
 			// The pull request was reopened, or closed again, after the read that found it closed.
 			return fmt.Errorf("%s#%d changed after Legion read it closed; read GitHub again", head.Repo, head.Number)
 		default:
+			if err := stillUnproved(); err != nil {
+				return err
+			}
 			heldClose = true
 			return settle(&live)
 		}
@@ -574,12 +592,13 @@ func (r *outbox) endRefusedSiblingClose(ctx context.Context, row record.OutboxRo
 
 // siblingHeadStillProved says whether head, which this attempt closed, is still on its default
 // branch after the pushes processed since it was proved there (payload.RefRevision). After such a
-// push it proves the head again at the branch's new tip and saves the count it proved at. A
-// checkpoint that recorded no count is taken as proved.
+// push it proves the head again at the branch's new tip and saves the count it proved at; on a
+// failed comparison it returns the count it compared at, which a decision taken from it checks
+// again (defaultRefMovedSince). A checkpoint that recorded no count is taken as proved.
 func (r *outbox) siblingHeadStillProved(ctx context.Context, row record.OutboxRow, github githubrest.Client, repo ghrepo.Repository,
-	head record.CloseTaskHead, payload *record.TaskPullRequestsClose) (bool, error) {
+	head record.CloseTaskHead, payload *record.TaskPullRequestsClose) (bool, int64, error) {
 	if payload.RefRevision == 0 {
-		return true, nil
+		return true, 0, nil
 	}
 	var current int64
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -587,28 +606,40 @@ func (r *outbox) siblingHeadStillProved(ctx context.Context, row record.OutboxRo
 		current, err = record.ObserveDefaultRef(ctx, tx, head.Repo, head.DefaultBranch)
 		return err
 	}); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if current == payload.RefRevision {
-		return true, nil
+		return true, current, nil
 	}
 	tip, err := ghbranch.Head(ctx, github, repo, head.DefaultBranch)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	holds, err := ghbranch.Holds(ctx, github, repo, tip, head.Head)
 	if err != nil || !holds {
-		return false, err
+		return false, current, err
 	}
 	saved, err := r.editSiblingCloseCheckpoint(ctx, row, head, func(c *record.TaskPullRequestsClose) { c.RefRevision = current })
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if !saved {
-		return false, fmt.Errorf("the close attempt of %s#%d ended while its head was proved again", head.Repo, head.Number)
+		return false, 0, fmt.Errorf("the close attempt of %s#%d ended while its head was proved again", head.Repo, head.Number)
 	}
 	payload.RefRevision = current
-	return true, nil
+	return true, current, nil
+}
+
+// defaultRefMovedSince says whether the daemon processed a push of head's default branch since
+// the count at was read with an ancestry comparison.
+func (r *outbox) defaultRefMovedSince(ctx context.Context, head record.CloseTaskHead, at int64) (bool, error) {
+	var current int64
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		current, err = record.DefaultRefRevision(ctx, tx, head.Repo, head.DefaultBranch)
+		return err
+	})
+	return current != at, err
 }
 
 // retrySiblingClose clears the checkpoint for another close only if, under the fact lock, the

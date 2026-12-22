@@ -147,23 +147,31 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			}
 		}
 	}
-	var pending []record.CloseTaskHead
-	var pendingRead bool
-	for _, head := range facts.OpenTaskHeads {
-		if slices.Contains(view.wait.UnmergedTaskHeads, head) {
-			continue
-		}
-		if !pendingRead {
-			var err error
-			if pending, err = record.SiblingCloseHeads(ctx, tx, issue); err != nil {
-				return closeView{}, err
+	// A queued cleanup of a task's open pull request holds the close until it settles, and so does
+	// a queued read of a closed one's state (record.TaskPullRequestsClose.Reconcile), which decides
+	// whether a tied reopen left it open.
+	for _, held := range []struct {
+		heads  []record.CloseTaskHead
+		queued func(context.Context, pgx.Tx, record.Issue) ([]record.CloseTaskHead, error)
+	}{{facts.OpenTaskHeads, record.SiblingCloseHeads}, {closed, record.SiblingReadHeads}} {
+		var pending []record.CloseTaskHead
+		var pendingRead bool
+		for _, head := range held.heads {
+			if slices.Contains(view.wait.UnmergedTaskHeads, head) {
+				continue
 			}
-			pendingRead = true
-		}
-		if slices.ContainsFunc(pending, func(candidate record.CloseTaskHead) bool {
-			return head.Task == candidate.Task && head.Repo == candidate.Repo && head.Number == candidate.Number
-		}) {
-			view.cleaning = append(view.cleaning, head)
+			if !pendingRead {
+				var err error
+				if pending, err = held.queued(ctx, tx, issue); err != nil {
+					return closeView{}, err
+				}
+				pendingRead = true
+			}
+			if slices.ContainsFunc(pending, func(candidate record.CloseTaskHead) bool {
+				return head.Task == candidate.Task && head.Repo == candidate.Repo && head.Number == candidate.Number
+			}) {
+				view.cleaning = append(view.cleaning, head)
+			}
 		}
 	}
 	return view, nil

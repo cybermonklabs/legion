@@ -392,6 +392,7 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 	for i, tc := range []struct {
 		name, status string
 		headMissing  bool
+		pullMissing  bool
 		headMoved    bool
 		wantProof    bool
 		otherIssue   bool
@@ -401,6 +402,7 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 		{name: "negative", status: "diverged"},
 		{name: "unknown comparison", status: "unknown"},
 		{name: "unknown default", headMissing: true},
+		{name: "unreadable pull request", pullMissing: true},
 		{name: "Dispatch answered for another issue", status: "ahead", otherIssue: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -434,6 +436,10 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 				case compare:
 					_, _ = w.Write([]byte(`{"status":"` + tc.status + `"}`))
 				case pull:
+					if tc.pullMissing {
+						http.Error(w, "missing pull request", http.StatusNotFound)
+						return
+					}
 					sha := ownHead
 					if tc.headMoved {
 						sha = liveHead
@@ -450,12 +456,9 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 			if err := runner.execute(t.Context(), row); err != nil {
 				t.Fatalf("reading task ancestry must not fail the Dispatch check read: %v", err)
 			}
-			wantRequests := []string{"GET " + ref}
-			if !tc.headMissing {
-				wantRequests = append(wantRequests, "GET "+pull)
-				if !tc.headMoved {
-					wantRequests = append(wantRequests, "GET "+compare)
-				}
+			wantRequests := []string{"GET " + ref, "GET " + pull}
+			if !tc.headMissing && !tc.headMoved && !tc.pullMissing {
+				wantRequests = append(wantRequests, "GET "+compare)
 			}
 			if tc.otherIssue {
 				wantRequests = nil
@@ -642,6 +645,69 @@ func TestCloseReadDoesNotUseProofFromARewoundDefaultBranch(t *testing.T) {
 	}
 }
 
+func TestCloseReadUsesTheLiveStateOfARecordedClosedTaskPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		state string
+		want  phase.Phase
+	}{
+		{state: "closed", want: phase.Done},
+		{state: "open", want: phase.Verifying},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskBranchRig(t, plannedTask{id: "t"}, plannedTask{id: "m", needs: []string{"t"}})
+			branch := rig.branch(t, "t")
+			main := rig.github.Head(t, "main")
+			git := fixturegit.Isolated(t, t.TempDir())
+			git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, main)
+			head := rig.github.Commit(t, branch, map[string]string{"task.txt": "task work\n"}, "Task work outside main")
+			readAt := time.Now().UTC().Truncate(time.Second)
+			entered, closedAt, updatedAt := readAt.Add(-3*time.Minute), readAt.Add(-2*time.Minute), readAt.Add(-time.Minute)
+			issue := waitingIssue(t, entered, record.StoredWait{Entered: entered})
+			issue.Generation = taskBranchIssue.Generation
+			putOutboxIssue(t, rig.pool, rig.records, issue)
+			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := rig.records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{
+					Number: 42, Head: main, SHA: main, Base: "main", Repo: issue.Repo, MergedAt: entered,
+				}); err != nil {
+					return err
+				}
+				task := storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, "t")
+				if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
+					return err
+				}
+				return rig.records.PutPullRequest(ctx, tx, record.PullRequest{
+					Issue: issue.Key, Repo: issue.Repo, Number: 44, State: record.PullRequestClosed,
+					Branch: branch, Base: "main", HeadSHA: head, HeadUpdatedAt: closedAt, Failing: []string{},
+				})
+			}); err != nil {
+				t.Fatalf("record the merge and the closed task pull request: %v", err)
+			}
+			rig.serve(t, func(w http.ResponseWriter, req *http.Request) bool {
+				if req.Method != http.MethodGet || req.URL.Path != "/repos/acme/widgets/pulls/44" {
+					return false
+				}
+				_, _ = fmt.Fprintf(w, `{"number":44,"state":%q,"merged":false,"updated_at":%q,"head":{"ref":%q,"sha":%q},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}`,
+					tc.state, updatedAt.Format(time.RFC3339), branch, head)
+				return true
+			})
+			rig.runner.dispatch = &closeReadBoard{results: dispatch.IssueResults{Issue: issue.Key}}
+			rig.runner.now = func() time.Time { return readAt }
+			row := leasedOutboxRow(t, rig.pool, rig.records,
+				mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, readAt))
+			if err := rig.runner.execute(t.Context(), row); err != nil {
+				t.Fatalf("apply the close read: %v", err)
+			}
+			after := recordOf(t, rig.pool, rig.records, issue.Key)
+			if after.Phase != tc.want || (after.ClosedOnChecksAt != nil) != (tc.want == phase.Done) {
+				t.Fatalf("close read with task pull request #44 %s on GitHub: issue is %s (closed on checks: %t), want %s",
+					tc.state, after.Phase, after.ClosedOnChecksAt != nil, tc.want)
+			}
+		})
+	}
+}
+
 // A before_merge check that names branches does not ask for the read at the newest merge's final
 // head: Dispatch compares it only with the heads of pull requests on those branches, and a read at
 // one commit ignores them. A check that names no branch and has no subject at that head still
@@ -697,7 +763,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 			}
 			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
-				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}})
+				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}}, "close-read-test")
 			if err != nil {
 				t.Fatal(err)
 			}

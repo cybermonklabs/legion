@@ -420,12 +420,13 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if !fact.Reopened || recorded.State == record.PullRequestMerged {
 			return intake.Result{}, nil
 		}
+		if lifecycleTie(fact.UpdatedAt, recorded.HeadUpdatedAt) {
+			if read, err := e.readTiedLifecycle(ctx, tx, *recorded); err != nil || read {
+				return intake.Result{}, err
+			}
+		}
 		if recorded.State == record.PullRequestOpen && !fact.UpdatedAt.After(recorded.HeadUpdatedAt) {
-			// The record can hold the pull request open while a sibling close's webhook waits for its
-			// executor (record.DeferSiblingClose). A reopen in that close's second is then no
-			// redelivery: it sends the executor back to read GitHub before the close counts.
-			_, err := record.DeferSiblingClose(ctx, tx, recorded.Issue, record.CloseHeadOf(record.Issue{}, *recorded, e.cfg.RepositoryRenames))
-			return intake.Result{}, err
+			return intake.Result{}, nil
 		}
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
 		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
@@ -1876,6 +1877,8 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 //
 // A webhook during sibling cleanup is provisional. The executor observes the final state before
 // a close can count. A delayed webhook for a close it compensated cannot close the issue either.
+// A close whose clock ties the record's is ordered by GitHub's state, not by delivery order or
+// by any mark (readTiedLifecycle).
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1884,8 +1887,13 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if pr == nil {
 		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "closed")
 	}
+	if pr.State != record.PullRequestMerged && lifecycleTie(fact.UpdatedAt, pr.HeadUpdatedAt) {
+		if read, err := e.readTiedLifecycle(ctx, tx, *pr); err != nil || read {
+			return intake.Result{}, err
+		}
+	}
 	head := record.CloseHeadOf(record.Issue{}, *pr, e.cfg.RepositoryRenames)
-	inFlight, err := record.DeferSiblingClose(ctx, tx, pr.Issue, head)
+	inFlight, err := record.DeferSiblingClose(ctx, tx, pr.Issue, head, false)
 	if err != nil || inFlight {
 		return intake.Result{}, err
 	}
@@ -1894,24 +1902,6 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		compensated, err := e.store.Processed(ctx, tx, record.CompensatedSiblingClose, record.SiblingCloseEvent(head, at))
 		if err != nil || compensated {
 			return intake.Result{}, err
-		}
-		if pr.State == record.PullRequestOpen && head.Head == pr.HeadSHA && at.Equal(pr.HeadUpdatedAt) {
-			issue, err := e.store.Issue(ctx, tx, pr.Issue)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			if issue != nil {
-				unconfirmed, err := e.store.Processed(ctx, tx, record.UnconfirmedSiblingClose, record.TaskHeadWaitKey(*issue, head))
-				if err != nil {
-					return intake.Result{}, err
-				}
-				if unconfirmed {
-					// No clock orders this close against the reopen the record holds: it may be the
-					// late webhook of a close Legion could not confirm, or a person's later close in
-					// the same second. Only GitHub's state says which came last.
-					return intake.Result{}, e.reconcileSiblingHead(ctx, tx, *issue, *pr)
-				}
-			}
 		}
 	}
 	if pr.State == record.PullRequestMerged || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
@@ -1969,16 +1959,36 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
 }
 
-// reconcileSiblingHead queues a read of pr, a task's own pull request, that records what GitHub
-// shows and writes nothing to it (record.TaskPullRequestsClose.Reconcile).
-func (e *Engine) reconcileSiblingHead(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) error {
-	head := record.CloseHeadOf(issue, pr, e.cfg.RepositoryRenames)
-	if !head.Complete() {
-		return nil
+// lifecycleTie says whether a close or reopen at clock lands in the second of the record's clock,
+// where no clock orders it against the change the record already holds.
+func lifecycleTie(clock, recorded time.Time) bool {
+	return !clock.IsZero() && clock.Truncate(time.Second).Equal(recorded.Truncate(time.Second))
+}
+
+// readTiedLifecycle answers a close or reopen of pr, a task's own pull request, whose clock ties
+// the record's (lifecycleTie). Neither its clock nor the order GitHub delivered it in says whether
+// it came before or after the change the record holds, so it changes nothing and is dropped by no
+// mark: it sends a close attempt or a read of pr already queued back to GitHub, or queues one read
+// (record.TaskPullRequestsClose.Reconcile), whose answer is what the record takes. It reports
+// whether it did; a pull request with no complete task head is left to the caller's rules.
+func (e *Engine) readTiedLifecycle(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
+	if pr.Task == "" {
+		return false, nil
 	}
-	e.logOnCommit(ctx, "workflow: a close in the second of a reopen after an unconfirmed sibling close is read from GitHub",
+	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || issue == nil {
+		return false, err
+	}
+	head := record.CloseHeadOf(*issue, pr, e.cfg.RepositoryRenames)
+	if !head.Complete() {
+		return false, nil
+	}
+	if pending, err := record.DeferSiblingClose(ctx, tx, pr.Issue, head, true); err != nil || pending {
+		return pending, err
+	}
+	e.logOnCommit(ctx, "workflow: a close or reopen in the second the record holds is read from GitHub",
 		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "head", pr.HeadSHA, "updated_at", pr.HeadUpdatedAt)
-	return e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation,
+	return true, e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation,
 		SiblingHeads: []record.CloseTaskHead{head}, ClosingHead: &head, Reconcile: true})
 }
 

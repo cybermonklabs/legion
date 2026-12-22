@@ -229,6 +229,21 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a person's close in the second of a masked close and its reopen is recorded", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{maskedClose: true, finalCloseSameSecond: true})
 	})
+	t.Run("a reopen tied to a settled final close does not reopen the record", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{maskedClose: true, finalCloseFirst: true})
+	})
+	t.Run("a person's close tied to Legion's compensation is recorded", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rewindDuringWrite: true, closeAfterCompensation: true})
+	})
+	t.Run("only Legion's own close after its compensation changes nothing", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rewindDuringWrite: true, oldCloseAfterCompensation: true})
+	})
+	t.Run("an older tied close after a reopen around a refused write does not close the record", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, rateLimited: true, closeInRowSecond: true, reopenDuringRefusedWrite: true})
+	})
+	t.Run("a push that restores the head before the closer read keeps Legion's close", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rewindDuringWrite: true, restoreDuringCloserRead: true})
+	})
 	t.Run("a same-second reopen before the post-close read wins", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, reopenBeforeRead: true})
 	})
@@ -361,6 +376,17 @@ type siblingCloseScenario struct {
 	closeInRowSecond, closeDuringRefusedWrite bool
 	rewindDuringWrite, advanceDuringWrite     bool
 	finalCloseSameSecond                      bool
+	// finalCloseFirst delivers the person's final close in the masked close's second before the
+	// earlier reopen, and settles the read they ask for between them. closeAfterCompensation has a
+	// person close #1 again in the second of Legion's close and its compensation, and delivers it
+	// after settlement; oldCloseAfterCompensation delivers only Legion's own close then. Both also
+	// deliver an older close. reopenDuringRefusedWrite has a person close and reopen #1 in its
+	// recorded second while a write is refused, delivers only the reopen, and delivers the older
+	// close after a rewind. restoreDuringCloserRead pushes #1's head back onto main before GitHub
+	// answers the read of who closed #1.
+	finalCloseFirst, closeAfterCompensation            bool
+	oldCloseAfterCompensation, restoreDuringCloserRead bool
+	reopenDuringRefusedWrite                           bool
 }
 
 // siblingTimeline is what GitHub shows of a close attempt: #1's issue events, the bounded read
@@ -617,8 +643,9 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	// for none. reopenPending is Legion's reopen whose answer timed out, which GitHub applies later.
 	var closer string
 	var reopenTimedOut, reopenPending bool
-	// refuseNextRead answers the next read of #1 with a rate-limit refusal.
-	var refuseNextRead bool
+	// refuseNextRead answers the next read of #1 with a rate-limit refusal; restored says that the
+	// second push of restoreDuringCloserRead has put #1's head back on main.
+	var refuseNextRead, restored bool
 	refuse := func(w http.ResponseWriter, documentation string) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
@@ -652,6 +679,11 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			mu.Lock()
 			defer mu.Unlock()
 			exchanges = append(exchanges, "GET issue")
+			if scenario.restoreDuringCloserRead && !restored {
+				// A second push puts #1's head back on main before GitHub answers.
+				restored = true
+				moveMain(r.Context(), preMerge, mainTip)
+			}
 			if scenario.timeline == timelineForbidden {
 				refuse(w, "https://docs.github.com/rest/issues/issues#get-an-issue")
 				return
@@ -834,6 +866,17 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 					}
 					refuseNextRead = true
 				}
+				if scenario.reopenDuringRefusedWrite {
+					// A person closes and reopens #1 in the second its record holds while the refused
+					// write is in flight. Only the reopen's webhook arrives before the refusal.
+					logEvent("closed", siblingPerson, at)
+					logEvent("reopened", siblingPerson, at)
+					if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "person-reopen-during-refused-write", intake.PullRequestOpened{
+						Repo: "acme/widgets", Number: 1, Branch: branch, Base: "main", HeadSHA: head, UpdatedAt: at, Reopened: true,
+					}, rig.runner.handlers...); err != nil {
+						t.Errorf("apply the person's reopen during the refused write: %v", err)
+					}
+				}
 				status := http.StatusUnprocessableEntity
 				if scenario.serverError {
 					status = http.StatusServiceUnavailable
@@ -960,6 +1003,31 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			t.Fatalf("GitHub's exchanges = %q, want one read of #1's events, after the read that followed the 5xx", gotExchanges)
 		}
 		// GitHub delivers the close and the person's reopen after the cleanup.
+		if scenario.finalCloseFirst {
+			// The person's final close in the same second arrives with Legion's close, and the read
+			// they ask for settles #1 closed before the earlier reopen arrives.
+			mu.Lock()
+			state, closedAt, closer = "closed", masked, siblingPerson
+			logEvent("closed", siblingPerson, masked)
+			mu.Unlock()
+			applyFact(t, rig.pool, "test", "late-masked-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+				HeadSHA: proved, UpdatedAt: masked, ClosedAt: masked}, rig.runner.handlers...)
+			applyFact(t, rig.pool, "test", "late-same-second-final-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+				HeadSHA: proved, UpdatedAt: masked, ClosedAt: masked}, rig.runner.handlers...)
+			executeQueuedSiblingReads(t, rig, id)
+			assertSiblingPullHead(t, rig, proved, record.PullRequestClosed)
+			applyFact(t, rig.pool, "test", "late-earlier-reopen", intake.PullRequestOpened{Repo: "acme/widgets", Number: 1, Branch: branch,
+				Base: "main", HeadSHA: proved, UpdatedAt: masked, Reopened: true}, rig.runner.handlers...)
+			executeQueuedSiblingReads(t, rig, id)
+			mu.Lock()
+			finalWrites := slices.Clone(writes)
+			mu.Unlock()
+			if !slices.Equal(finalWrites, []string{"closed"}) {
+				t.Fatalf("GitHub received writes %q after the tied webhooks, want only the masked close", finalWrites)
+			}
+			assertSiblingPullHead(t, rig, proved, record.PullRequestClosed)
+			return
+		}
 		applyFact(t, rig.pool, "test", "late-masked-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
 			HeadSHA: proved, UpdatedAt: masked, ClosedAt: masked}, rig.runner.handlers...)
 		applyFact(t, rig.pool, "test", "late-same-second-reopen", intake.PullRequestOpened{Repo: "acme/widgets", Number: 1, Branch: branch,
@@ -1143,6 +1211,28 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			!strings.Contains(notices[0], "could not confirm") {
 			t.Fatalf("architect notices naming #1 = %q, want one saying that Legion could not confirm its close at %s", notices, proved)
 		}
+		return
+	}
+	if scenario.reopenDuringRefusedWrite {
+		if runErr != nil {
+			t.Fatalf("settle the refused write after the tied reopen: %v", runErr)
+		}
+		// main rewinds off #1's head, and then the person's older close from the same second arrives.
+		moveMain(t.Context(), mainTip, preMerge)
+		mu.Lock()
+		tied := at
+		mu.Unlock()
+		applyFact(t, rig.pool, "test", "older-tied-close-after-refused-write", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+			HeadSHA: proved, UpdatedAt: tied, ClosedAt: tied}, rig.runner.handlers...)
+		executeQueuedSiblingReads(t, rig, id)
+		mu.Lock()
+		gotWrites, gotState := slices.Clone(writes), state
+		mu.Unlock()
+		if len(gotWrites) != 0 || gotState != "open" || len(closing.calls()) != 0 {
+			t.Fatalf("after the refused write GitHub received writes %q and comments %q and holds #1 %s; want no write and #1 open",
+				gotWrites, closing.calls(), gotState)
+		}
+		assertSiblingPullHead(t, rig, proved, record.PullRequestOpen)
 		return
 	}
 	if scenario.closeDuringRefusedWrite {
@@ -1348,6 +1438,27 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		return
 	}
+	if scenario.restoreDuringCloserRead {
+		for retries := 0; runErr != nil && retries < 2; retries++ {
+			var due time.Time
+			if err := rig.pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, id).Scan(&due); err != nil {
+				t.Fatalf("read the retried cleanup: %v", err)
+			}
+			runErr = rig.executeAt(id, due.Add(time.Second))
+		}
+		if runErr != nil {
+			t.Fatalf("settle the close after main moved twice: %v", runErr)
+		}
+		mu.Lock()
+		gotWrites, gotState := slices.Clone(writes), state
+		mu.Unlock()
+		if !slices.Equal(gotWrites, []string{"closed"}) || gotState != "closed" || len(closing.calls()) != 1 {
+			t.Fatalf("main took #1's head back before the closer read answered: GitHub received writes %q and comments %q and holds #1 %s; "+
+				"want the one close, its comment, and #1 closed", gotWrites, closing.calls(), gotState)
+		}
+		assertSiblingPullHead(t, rig, proved, record.PullRequestClosed)
+		return
+	}
 	if runErr != nil {
 		t.Fatalf("execute the guarded sibling cleanup: %v", runErr)
 	}
@@ -1366,6 +1477,29 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 				gotWrites, closing.calls(), gotState, want, wantComments, wantState)
 		}
 		assertSiblingPullHead(t, rig, proved, wantRecord)
+		if scenario.closeAfterCompensation || scenario.oldCloseAfterCompensation {
+			want := record.PullRequestOpen
+			mu.Lock()
+			if scenario.closeAfterCompensation {
+				// A person closes #1 again in the second of Legion's close and its compensation.
+				state, closer, want = "closed", siblingPerson, record.PullRequestClosed
+				logEvent("closed", siblingPerson, firstClose)
+			}
+			mu.Unlock()
+			applyFact(t, rig.pool, "test", "tied-close-after-compensation", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+				HeadSHA: proved, UpdatedAt: firstClose, ClosedAt: firstClose}, rig.runner.handlers...)
+			older := firstClose.Add(-time.Second)
+			applyFact(t, rig.pool, "test", "older-close-after-compensation", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+				HeadSHA: proved, UpdatedAt: older, ClosedAt: older}, rig.runner.handlers...)
+			executeQueuedSiblingReads(t, rig, id)
+			mu.Lock()
+			finalWrites := slices.Clone(writes)
+			mu.Unlock()
+			if !slices.Equal(finalWrites, []string{"closed", "open"}) {
+				t.Fatalf("GitHub received writes %q after the webhooks that followed the compensation, want only the close and its undo", finalWrites)
+			}
+			assertSiblingPullHead(t, rig, proved, want)
+		}
 		return
 	}
 	if scenario.changeGenerationOnRead {
@@ -1596,7 +1730,8 @@ func executeQueuedSiblingReads(t *testing.T, rig *taskBranchRig, except int64) {
 		id  int64
 		due time.Time
 	}
-	rows, err := rig.pool.Query(t.Context(), `select id, next_at from outbox where kind = $1 and id <> $2 order by id`,
+	rows, err := rig.pool.Query(t.Context(), `select id, next_at from outbox where kind = $1 and id <> $2
+		and not coalesce((payload->>'sibling_done')::boolean, false) order by id`,
 		string(record.OutboxKindTaskPullRequestsClose), except)
 	if err != nil {
 		t.Fatal(err)

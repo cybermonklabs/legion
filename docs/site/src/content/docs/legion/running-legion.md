@@ -297,6 +297,8 @@ webhook or a separate read:
   cleanup back to prove the head again, and a read's proof made against the old tip does not count.
   A push processed after the close was written is caught before the close counts: Legion proves
   the head again at the new tip and undoes its own close, by the read below, if the head is gone.
+  Before Legion reopens the pull request or holds the issue on a failed comparison, it checks that
+  no push of the default branch was processed since that comparison, and compares again if one was.
   Legion checks the head again after closing. If it changed, Legion reads the pull request once
   as an issue, because GitHub's clocks count whole seconds and only that read names who made the
   close it shows (`closed_by`), in the same record as its state. Legion reopens the pull request
@@ -321,9 +323,11 @@ webhook or a separate read:
   A write that answers 404 does not settle the pull request unless a new read confirms its absence.
   A refused write (4xx) during which a close webhook arrived keeps its attempt until a read of the
   pull request records what GitHub shows, on that run or a retry, so the close is not lost.
-  A reopen in the second of an attempt's close sends the attempt back to read GitHub again. A
-  close in the second of a reopen after a close Legion could not confirm queues one read of the
-  pull request, whose state decides which came last.
+  A close or reopen of a task's pull request whose clock is in the second the record already
+  holds changes nothing by itself and is never dropped: no clock orders it against the change
+  the record holds, and webhooks arrive in any order. It sends a close attempt or a read of that
+  pull request already queued back to GitHub, or queues one read, and the read's answer is what
+  Legion records. A queued read of a task's pull request holds the issue's close until it settles.
   Legion attempts the `Merged in #<n>.` comment once after confirming the closure, even if the
   settlement must read GitHub again. The comment does not hold the issue open.
   The daemon records whether the base is another issue's branch when it records the merge, so
