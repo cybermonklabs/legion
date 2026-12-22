@@ -5,7 +5,7 @@ diff --git a/packages/envoy/internal/dispatch/workflowstore/plans.go b/packages/
  	version := write.Document.Version
 -	bindingTasks := write.Tasks
 +	var bindingTasks []PlanTask
- 	written, appended, err := putNode(ctx, tx, nodeWrite{
+ 	written, set, err := putNode(ctx, tx, nodeWrite{
  		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 @@ -286,4 +286,8 @@
  func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
