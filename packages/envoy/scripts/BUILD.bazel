@@ -54,6 +54,7 @@ harness_test(
     data = [
         ":all_files",
         "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/barrierread:all_files",
         "//packages/envoy/infra/core:all_files",
         "//packages/envoy/infra/gcp:all_files",

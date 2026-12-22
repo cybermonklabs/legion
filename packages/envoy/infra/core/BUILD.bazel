@@ -3,10 +3,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:build_tags natslive
 
 # The layout's live tests are layoutlive_test's alone (below), never core_test's.
+# gazelle:exclude layout_barrier_grants_live_test.go
+# gazelle:exclude layout_clickhouse_live_test.go
 # gazelle:exclude layout_containment_live_test.go
 # gazelle:exclude layout_default_live_test.go
+# gazelle:exclude layout_family_nonwriter_live_test.go
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
+# gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude live_containment_test.go
 # gazelle:exclude live_control_test.go
 # gazelle:exclude live_evidence_test.go
@@ -63,6 +67,7 @@ go_test(
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
         "export_test.go",
+        "generic_validation_test.go",
         "grant_fixture_test.go",
         "held_helpers_test.go",
         "held_render_test.go",
@@ -179,11 +184,15 @@ go_test(
     srcs = [
         "export_test.go",
         "held_helpers_test.go",
+        "layout_barrier_grants_live_test.go",
+        "layout_clickhouse_live_test.go",
         "layout_containment_live_test.go",
         "layout_default_live_test.go",
+        "layout_family_nonwriter_live_test.go",
         "layout_fanout_live_test.go",
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
+        "layout_todays_operations_live_test.go",
         "live_containment_test.go",
         "live_control_test.go",
         "live_evidence_test.go",
