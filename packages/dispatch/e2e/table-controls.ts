@@ -77,12 +77,6 @@ export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Deli
  * where its bar is 640 px wide or wider and as items of **More** below. The priorities page
  * draws the priorities table's bar, with no trigger, and the project List's bar above each issues
  * table; a priority's own page draws the project List's bar above its issues table.
- *
- * The Delivery page's measures table, which R8 keeps and which draws the shared table markup,
- * is not here and is no exception to it: that table is inside a fold the page opens shut
- * (`MeasuresPanel.tsx`, "Definitions & alternatives"), so a reader who opens `/delivery` meets
- * no `table-shell` at all. It is read where it belongs, among the tables that offer no
- * controls.
  */
 export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   Inbox: [

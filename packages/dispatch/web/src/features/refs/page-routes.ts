@@ -70,7 +70,13 @@ export type DispatchRoute = IssueRoute | ProjectRoute;
 
 /** Every tab of the project page, each the path segment that opens it (`/projects/<KEY>/<tab>`),
  *  in the order the page lists them. */
-export const PROJECT_TABS = ["architecture", "issues", "documents", "delivery", "pipeline"] as const;
+export const PROJECT_TABS = [
+  "architecture",
+  "issues",
+  "documents",
+  "delivery",
+  "pipeline",
+] as const;
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 

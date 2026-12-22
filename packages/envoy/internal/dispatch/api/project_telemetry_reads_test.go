@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // fakeTelemetryStore stands in for ClickHouse's HTTP interface: it answers each statement the
@@ -45,7 +46,7 @@ func newFakeTelemetryStore(t *testing.T, answer func(statement string) (string, 
 		}
 		_, _ = io.WriteString(w, rows)
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	reader := telemetry.NewReader(telemetry.Config{URL: server.URL, Read: telemetry.Login{User: "dispatch_reader"}})
 	if reader == nil {
 		t.Fatal("a configuration with a URL and a read user makes no reader")

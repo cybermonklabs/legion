@@ -95,13 +95,9 @@ function SlowestJobsTable({ jobs }: { jobs: readonly ProjectCIJob[] }): ReactNod
         <TableHeadCell align="right">p90 (min)</TableHeadCell>
       </TableHead>
       <TableBody>
-        {jobs.length === 0 ? (
-          <TableEmpty colSpan={9}>No timed job.</TableEmpty>
-        ) : (
-          jobs.map((job) => (
-            <TableRow key={`${job.repository}|${job.workflow}|${job.job}`}>
-              <TableCell wrap="words">{job.repository}</TableCell>
-              <TableCell wrap="words">{job.workflow}</TableCell>
+        <JobRows
+          cells={(job) => (
+            <>
               <TableCell wrap="words">{job.job}</TableCell>
               <TableCell align="right">{job.results}</TableCell>
               <TableCell align="right">{job.success}</TableCell>
@@ -111,9 +107,12 @@ function SlowestJobsTable({ jobs }: { jobs: readonly ProjectCIJob[] }): ReactNod
                 {minutesText(job.p50_minutes)}
               </TableCell>
               <TableCell align="right">{minutesText(job.p90_minutes)}</TableCell>
-            </TableRow>
-          ))
-        )}
+            </>
+          )}
+          columns={9}
+          empty="No timed job."
+          jobs={jobs}
+        />
       </TableBody>
     </TableShell>
   );
@@ -137,13 +136,9 @@ function FailingJobsTable({ jobs }: { jobs: readonly ProjectCIJob[] }): ReactNod
         <TableHeadCell>Last failed</TableHeadCell>
       </TableHead>
       <TableBody>
-        {jobs.length === 0 ? (
-          <TableEmpty colSpan={6}>No job failed in the last 24 hours.</TableEmpty>
-        ) : (
-          jobs.map((job) => (
-            <TableRow key={`${job.repository}|${job.workflow}|${job.job}`}>
-              <TableCell wrap="words">{job.repository}</TableCell>
-              <TableCell wrap="words">{job.workflow}</TableCell>
+        <JobRows
+          cells={(job) => (
+            <>
               <TableCell wrap="words">
                 {job.last_failed_run_id === null ? (
                   job.job
@@ -163,10 +158,36 @@ function FailingJobsTable({ jobs }: { jobs: readonly ProjectCIJob[] }): ReactNod
               </TableCell>
               <TableCell align="right">{job.results}</TableCell>
               <TableCell>{instantText(job.last_failed_at)}</TableCell>
-            </TableRow>
-          ))
-        )}
+            </>
+          )}
+          columns={6}
+          empty="No job failed in the last 24 hours."
+          jobs={jobs}
+        />
       </TableBody>
     </TableShell>
   );
+}
+
+/** Each job's row, its repository and workflow first and then the cells `cells` gives it, or one
+ *  row with `empty` across the table's `columns` where there is no job. */
+function JobRows({
+  cells,
+  columns,
+  empty,
+  jobs,
+}: {
+  cells: (job: ProjectCIJob) => ReactNode;
+  columns: number;
+  empty: string;
+  jobs: readonly ProjectCIJob[];
+}): ReactNode {
+  if (jobs.length === 0) return <TableEmpty colSpan={columns}>{empty}</TableEmpty>;
+  return jobs.map((job) => (
+    <TableRow key={`${job.repository}|${job.workflow}|${job.job}`}>
+      <TableCell wrap="words">{job.repository}</TableCell>
+      <TableCell wrap="words">{job.workflow}</TableCell>
+      {cells(job)}
+    </TableRow>
+  ));
 }

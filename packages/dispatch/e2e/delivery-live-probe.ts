@@ -54,10 +54,7 @@
  *  Dispatch refuses the view, or a frame breaks the contract; 2 on a usage error. */
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import {
-  type LegionBoardResponse,
-  LIVE_SOCKET_MAX_AGE_CLOSE,
-} from "@legion/contracts";
+import { type LegionBoardResponse, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
 
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import {

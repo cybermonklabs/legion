@@ -155,14 +155,20 @@ function rowsOf(name: string): (string | null)[][] {
   return within(screen.getByRole("table", { name }))
     .getAllByRole("row")
     .slice(1)
-    .map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
+    .map((row) =>
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent)
+    );
 }
 
 test("the tab names the seven days and draws each served table, a group's 7-day row before its days", async () => {
   const getProjectPipeline = renderTab(CONFIGURED);
   await screen.findByRole("table", { name: "CI runs" });
   expect(getProjectPipeline).toHaveBeenCalledWith("CORE");
-  expect(screen.getByText(/^Days \(UTC\): 2026-12-16, 2026-12-17, .*, 2026-12-22 · /)).toBeDefined();
+  expect(
+    screen.getByText(/^Days \(UTC\): 2026-12-16, 2026-12-17, .*, 2026-12-22 · /)
+  ).toBeDefined();
 
   // The first row of each repository, workflow and event names them once for all its rows.
   expect(rowsOf("CI runs")).toEqual([
@@ -206,7 +212,9 @@ test("the tab names the seven days and draws each served table, a group's 7-day 
 
 test("a failing job links its last failed run on GitHub, and one with no run id links nothing", async () => {
   renderTab(CONFIGURED);
-  const failing = await screen.findByRole("table", { name: "Jobs that failed in the last 24 hours" });
+  const failing = await screen.findByRole("table", {
+    name: "Jobs that failed in the last 24 hours",
+  });
   expect(within(failing).getByRole("link", { name: "e2e" })).toHaveAttribute(
     "href",
     "https://github.com/acme/widgets/actions/runs/987654321"

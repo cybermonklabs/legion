@@ -108,7 +108,11 @@ function rowsOf(name: string): (string | null)[][] {
   return within(screen.getByRole("table", { name }))
     .getAllByRole("row")
     .slice(1)
-    .map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
+    .map((row) =>
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent)
+    );
 }
 
 test("the tab asks for the last 7 days and draws the served lead times, window row first, and CI runs as served", async () => {

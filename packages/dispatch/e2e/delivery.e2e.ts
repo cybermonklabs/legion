@@ -756,7 +756,8 @@ test("the Delivery page at 1280 px makes no unnamed Tab stop @firefox", async ({
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.setViewportSize({ height: 720, width: 1280 });
+    // 480 px tall, so the page's section runs past the window and scrolls.
+    await page.setViewportSize({ height: 480, width: 1280 });
     await page.goto("/delivery");
     await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
     // The chart's canvas, which ECharts creates only once the timeline has answered.
@@ -767,7 +768,7 @@ test("the Delivery page at 1280 px makes no unnamed Tab stop @firefox", async ({
       section.getByRole("button").first(),
       "the Delivery page section holds no control"
     ).toBeVisible();
-    await expectRunsPast(section, "the Delivery page section at 1280 by 720", { axis: "y" });
+    await expectRunsPast(section, "the Delivery page section at 1280 by 480", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "Delivery page at 1280": stops });

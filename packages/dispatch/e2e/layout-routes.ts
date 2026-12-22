@@ -504,7 +504,11 @@ const additions: Readonly<
   "credentials-machine": { fillsWidth: true, minElements: shortPage(24), reuseWide: true },
   // The editor that holds the session-group chips draws only once "Edit groups" opens it, so
   // the group is required of those states and not of the plain page.
-  delivery: { fillsWidth: true, states: [sessionGroupsEdited, sessionGroupsOpened] },
+  delivery: {
+    fillsWidth: true,
+    minElements: shortPage(86),
+    states: [sessionGroupsEdited, sessionGroupsOpened],
+  },
   // Done's answered ask opened, whose record draws the chosen option of 160 characters. Its own
   // region drew 111 elements at 360 px on the stress seed, and 108 at 900 px, close to
   // MIN_ELEMENTS (measured: builds Job infra-8121-done-e2e-measure-done-floor-979vk).
