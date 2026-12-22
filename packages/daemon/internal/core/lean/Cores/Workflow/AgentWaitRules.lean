@@ -391,6 +391,12 @@ theorem holdsForStep_iff (s : State) (except : String) (step : LineStep) (a : Ag
   · simp [HoldsForStep, agentHeld, Bool.or_eq_true, beq_iff_eq, h, ← mergerHeld_iff]
   · simp [HoldsForStep, agentHeld, Bool.or_eq_true, beq_iff_eq, h, ← runsUnder_iff]
 
+/-- A fresh or queued auxiliary start sees the ordinary hold and the merger hold. Both request
+and wake call this same predicate (`auxiliary.go`, `agent_wait.go`, `8165d029`). -/
+theorem auxiliaryStartHeld_iff (s : State) (step : LineStep) (a : AgentIdentity) :
+    HoldsForStep s "" step a ∨ MergerHeld s "" a ↔ auxiliaryStartHeld s step a = true := by
+  simp only [auxiliaryStartHeld, Bool.or_eq_true, holdsForStep_iff, mergerHeld_iff]
+
 /-- The busy rule under one agent is the copy's `agentBusyUnder`. -/
 theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
     AgentBusyUnder s t step claim a ↔ agentBusyUnder s t step claim a = true := by
