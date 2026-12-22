@@ -385,6 +385,14 @@ instance (s : State) : Decidable (LoadedAttestationTargets s) := by
   unfold LoadedAttestationTargets
   infer_instance
 
+private def targetContractExample (needs : List String) : State :=
+  let input : Task := { (default : Task) with id := "a", line := [{ (default : LineStep) with implements := true }] }
+  let tester : Task := { (default : Task) with id := "tester", needs, attestationTargets := some ["a"] }
+  { (default : State) with tasks := [input, tester] }
+
+example : ¬ LoadedAttestationTargets (targetContractExample []) := by decide +kernel
+example : LoadedAttestationTargets (targetContractExample ["a"]) := by decide +kernel
+
 /-- The proof's form of the loader's contract on every state an event reads (README, "The input's contracts"; the
 statement reads `ContractL`, `ProgressStated.lean`, which leaves out `OwesApart`): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the

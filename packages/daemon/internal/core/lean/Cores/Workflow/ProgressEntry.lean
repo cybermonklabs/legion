@@ -1501,8 +1501,8 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) (c : Bool) : Grows st (r
   · exact (grows_mootOwed _ _ _).trans (((grows_putTask _ _ _).trans
       (grows_clearRejoinedRound _ _ _ _)).trans (grows_emit _ _))
 
-/-- `rejoinAttester` keeps the invariant: the rejoined task waits for its join at its first attesting step, its owed
-starts withdrawn. -/
+/-- A rejoined task waits for its join at its current step if it implements, or at its first attesting step
+otherwise. The rejoin withdraws its owed starts. -/
 theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) {c : Bool} :
     Keeps P (rejoinAttester st ti c) := by
   rcases h with hb | hI
@@ -1515,9 +1515,8 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
   rename_i hok
   split
   · exact waitVerifying_keeps (Or.inr hI) ti
-  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hok
-  obtain ⟨himp, hok⟩ := hok
-  generalize hT : st.s.tasks.getD ti default = T at himp hok ⊢
+  simp only [Bool.not_eq_true', Bool.not_eq_false] at hok
+  generalize hT : st.s.tasks.getD ti default = T at hok ⊢
   have hti : ti < st.s.tasks.length := by
     rcases Nat.lt_or_ge ti st.s.tasks.length with hn | hn
     · exact hn
