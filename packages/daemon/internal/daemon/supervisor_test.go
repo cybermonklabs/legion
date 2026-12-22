@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // fixedClaimStore answers every boot token hash with the one claim it is given, or as unknown
@@ -1128,5 +1129,66 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	if got[len(read)] != next {
 		t.Errorf("after a reader appended to its list of %d, supervised()[%d] = %p, want %p, the machine the next Create added: "+
 			"the reader's append wrote into the capacity add appends to", len(read), len(read), got[len(read)], next)
+	}
+}
+
+func TestReviewUnansweredMoveDoesNotHoldAnotherIssue(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	token, _ := claim.NewToken(r.project, "LEGION-209", claim.RolePlanner)
+	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *pauseRigPodLocator(token, "LEGION-209")})
+	r.ready(claim.RolePlanner, fake.NewConn())
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		granted, err := r.sup.workspaceMove(r.ctx, "LEGION-209", "pod-legion-209", func(context.Context) error { close(entered); <-release; return nil })
+		if !granted && err == nil {
+			err = errors.New("idle move refused")
+		}
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("move not entered: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("move never entered")
+	}
+	created := make(chan error, 1)
+	other, _ := claim.NewToken(r.project, "LEGION-210", claim.RoleTester)
+	go func() {
+		_, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: other, Project: r.project, Tree: "LEGION-208", Issue: "LEGION-210", Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		created <- err
+	}()
+	select {
+	case err := <-created:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Error("unanswered move on LEGION-209 blocked creating unrelated LEGION-210 until the callback completed")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+func TestMoveHoldsSameIssueMembership(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	token, _ := claim.NewToken(r.project, "LEGION-209", claim.RolePlanner)
+	r.rt.ScriptSpawn(fake.SpawnResult{Locator: *pauseRigPodLocator(token, "LEGION-209")})
+	r.ready(claim.RolePlanner, fake.NewConn())
+	var admissionErr error
+	granted, err := r.sup.workspaceMove(r.ctx, "LEGION-209", "pod-legion-209", func(context.Context) error {
+		next, _ := claim.NewToken(r.project, "LEGION-209", claim.RoleTester)
+		_, _, admissionErr = r.sup.Create(r.ctx, supervise.Claim{Token: next, Project: r.project, Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		return nil
+	})
+	if err != nil || !granted || !errors.Is(admissionErr, wait.ErrWaiting) {
+		t.Fatalf("granted=%v move=%v admission=%v", granted, err, admissionErr)
+	}
+	next, _ := claim.NewToken(r.project, "LEGION-209", claim.RoleTester)
+	if _, created, err := r.sup.Create(r.ctx, supervise.Claim{Token: next, Project: r.project, Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, State: supervise.StateQueued}, ""); err != nil || !created {
+		t.Fatalf("membership not released: %v, %v", created, err)
 	}
 }

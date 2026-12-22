@@ -231,6 +231,7 @@ go_test(
         "unanswered_prompt_turn_test.go",
         "unpromptedturn_test.go",
         "view_test.go",
+        "vwsmove_test.go",
         "wake_cause_test.go",
         "wake_kept_test.go",
         "wake_test.go",

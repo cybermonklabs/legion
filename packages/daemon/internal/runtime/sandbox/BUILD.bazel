@@ -239,6 +239,7 @@ go_test(
         "warmpool_test.go",
         "watch_test.go",
         "workspace_dir_test.go",
+        "workspace_move_test.go",
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],

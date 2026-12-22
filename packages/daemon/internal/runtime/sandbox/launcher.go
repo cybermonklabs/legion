@@ -48,8 +48,9 @@ type LeakCheckReader interface {
 func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
 
 type launchers struct {
-	mu       sync.Mutex
-	sessions map[claim.Token]*launcherSession
+	workspaceMove func(context.Context, string, string, func(context.Context) error) (bool, error)
+	mu            sync.Mutex
+	sessions      map[claim.Token]*launcherSession
 
 	// leakCheckSetting is the deployment's shared public leak check (Options.LeakCheckSetting);
 	// the zero Setting is a deployment that runs none, whose launchers are pushed nothing.
@@ -111,13 +112,14 @@ type launcherSession struct {
 	// credentialWait is whether the hello said this launcher can wait for projected gh files.
 	credentialWait bool
 
-	mu      sync.Mutex
-	conn    net.Conn
-	write   *shimwire.Writer
-	state   shimwire.LauncherState
-	ready   chan struct{}
-	waiters map[string]chan shimwire.Frame
-	closed  bool
+	mu          sync.Mutex
+	conn        net.Conn
+	write       *shimwire.Writer
+	state       shimwire.LauncherState
+	ready       chan struct{}
+	waiters     map[string]chan shimwire.Frame
+	closed      bool
+	moveWaiting bool
 	// leakCheckTag is the tag of the shared public leak check this launcher's hello named, its
 	// own pin ("" for a launcher that takes no check from the daemon), and leakCheckInstalled
 	// whether this launcher process holds that tag installed: as its hello said, or as its answer
@@ -171,6 +173,10 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			return
 		}
 		switch value := frame.(type) {
+		case shimwire.WorkspaceMoveWindow:
+			s.moveWindow(value)
+		case shimwire.WorkspaceMoved:
+			s.deliver(shimwire.TypeWorkspaceMoved, value)
 		case shimwire.LauncherState:
 			s.mu.Lock()
 			s.state = value
@@ -1146,4 +1152,54 @@ func (l launch) checkStartFrame(command shimwire.LauncherStart) error {
 		return &runtime.PromptTooLarge{Role: l.spec.Role, Bytes: len(l.prompt), Frame: frame}
 	}
 	return nil
+}
+
+// SetWorkspaceMoveHandler binds pod-idle policy after the supervisor has been assembled.
+// The handler runs outside the launcher's read loop, which must keep receiving the completion.
+func (r *Runtime) SetWorkspaceMoveHandler(handler func(context.Context, string, string, func(context.Context) error) (bool, error)) {
+	r.launchers.workspaceMove = handler
+}
+
+func (s *launcherSession) moveWindow(window shimwire.WorkspaceMoveWindow) {
+	if window.Issue != s.issue || window.UpperEntries < 10000 || s.owner.workspaceMove == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.moveWaiting || s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.moveWaiting = true
+	s.mu.Unlock()
+	go func() {
+		defer func() { s.mu.Lock(); s.moveWaiting = false; s.mu.Unlock() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			granted, err := s.owner.workspaceMove(ctx, s.issue, s.podUID, func(ctx context.Context) error {
+				_, _, err := s.owner.requestSession(ctx, s, shimwire.WorkspaceMove{}, shimwire.TypeWorkspaceMoved)
+				return err
+			})
+			if err != nil {
+				s.owner.log.Warn("launcher: workspace move window failed", "issue", s.issue, "pod", s.podUID, "error", err)
+				return
+			}
+			if granted {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				s.mu.Lock()
+				closed := s.closed
+				s.mu.Unlock()
+				if closed {
+					return
+				}
+			}
+		}
+	}()
 }

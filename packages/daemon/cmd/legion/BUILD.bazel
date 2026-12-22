@@ -275,6 +275,7 @@ go_test(
         "tree_test.go",
         "tree_waits_test.go",
         "troubleshooting_refusals_test.go",
+        "vwsmove_test.go",
         "waiting_line_reason_test.go",
         "waiting_reported_test.go",
         "worker_shim_host_clone_lock_test.go",

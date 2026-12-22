@@ -288,6 +288,8 @@ type LauncherAdoptResult struct {
 // whether this daemon knows a kill report the pod's own kernel made, and whether it knows the
 // guard's report of a role's own agent.
 type LauncherHelloAck struct {
+	// WorkspaceMoves says this daemon grants pod-wide move windows. Older daemons send none.
+	WorkspaceMoves bool `json:"workspaceMoves,omitempty"`
 	// MemoryGuard is absent rather than zero when no settings are sent, and that absence is what
 	// turns the guard off: a daemon built before the guard and a deployment that turned it off
 	// both send no member at all, where a present member whose numbers are zero is settings the
@@ -2087,6 +2089,12 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherHello](trimmed)
 	case TypeLauncherHelloAck:
 		return decodeInto[LauncherHelloAck](trimmed)
+	case TypeWorkspaceMoveWindow:
+		return decodeInto[WorkspaceMoveWindow](trimmed)
+	case TypeWorkspaceMove:
+		return WorkspaceMove{}, nil
+	case TypeWorkspaceMoved:
+		return decodeInto[WorkspaceMoved](trimmed)
 	case TypeLauncherState:
 		return decodeInto[LauncherState](trimmed)
 	case TypeLauncherStart:

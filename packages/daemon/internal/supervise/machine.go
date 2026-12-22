@@ -8803,3 +8803,65 @@ func cloneLocator(loc *runtime.Locator) *runtime.Locator {
 	copied := *loc
 	return &copied
 }
+
+// WithWorkspaceMove grants a pod-wide generation boundary only when every machine is idle.
+// TryLock avoids waiting on a launch that needs another machine. Holding every lock through the
+// callback fences turns, starts and death observations until workspace_moved arrives.
+// The caller supplies each machine once, in a stable order, and prevents new pod members while
+// the boundary is held. A failed callback still resumes the stopped generations.
+func WithWorkspaceMove(ctx context.Context, machines []*Machine, move func(context.Context) error) (bool, error) {
+	locked := 0
+	defer func() {
+		for i := locked - 1; i >= 0; i-- {
+			machines[i].unlock()
+		}
+	}()
+	for _, m := range machines {
+		if !m.mu.TryLock() {
+			return false, nil
+		}
+		locked++
+		if m.turnOpen() || m.send != nil || m.wake != nil || m.rereadOwed != "" || m.refusal != nil || m.held != nil {
+			return false, nil
+		}
+		// A prompt can have been acknowledged before agent_start reaches the daemon. Its turn
+		// is already owed, so the idle state alone cannot grant a remount boundary.
+		if _, awaitingTurn := m.timers[TimerTurn]; awaitingTurn {
+			return false, nil
+		}
+
+		switch m.claim.State {
+		case StateReady, StateIdle, StateQueued, StateSuspended, StateRetired, StateFailed:
+		default:
+			return false, nil
+		}
+	}
+	if len(machines) == 0 {
+		return false, nil
+	}
+	err := move(ctx)
+	generations := make([]uint64, len(machines))
+	for i, m := range machines {
+		if m.claim.Locator != nil && (m.claim.State == StateReady || m.claim.State == StateIdle) {
+			generations[i] = m.claim.Generation
+			m.processGone = true
+		}
+	}
+	// Relaunch calls dependencies that can acquire another machine's lock. The old processes are
+	// gone, so block their deliveries before releasing the boundary and resume each independently.
+	for i := locked - 1; i >= 0; i-- {
+		machines[i].unlock()
+	}
+	locked = 0
+	for i, m := range machines {
+		if generations[i] == 0 {
+			continue
+		}
+		m.mu.Lock()
+		if m.claim.Generation == generations[i] && m.processGone && (m.claim.State == StateReady || m.claim.State == StateIdle) {
+			err = errors.Join(err, m.launch(ctx, "the workspace base move ended the role generation"))
+		}
+		m.unlock()
+	}
+	return true, err
+}
