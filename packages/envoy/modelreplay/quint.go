@@ -48,7 +48,7 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if err != nil {
 		return QuintRunner{}, fmt.Errorf("pinned quint not on PATH: %w", err)
 	}
-	root, err := repoRoot()
+	root, err := RepoRoot()
 	if err != nil {
 		return QuintRunner{}, err
 	}
@@ -111,7 +111,7 @@ type executableIdentity struct {
 }
 
 // A digest is taken the first time a cached call needs it, and again only once the file's size or
-// modification time changes; a tool rewritten with both kept is not seen (packages/envoy/README.md).
+// modification time changes; a tool rewritten with both kept is not seen.
 func executableDigest(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -138,10 +138,10 @@ func executableDigest(path string) (string, error) {
 	return taken, nil
 }
 
-// repoRoot looks for the workspace marker, but does not climb from a Bazel test's
+// RepoRoot looks for the workspace marker, but does not climb from a Bazel test's
 // runfiles into the live checkout. Nested Go tests outside the runfiles use the
 // marker copied into their own source tree.
-func repoRoot() (string, error) {
+func RepoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", err

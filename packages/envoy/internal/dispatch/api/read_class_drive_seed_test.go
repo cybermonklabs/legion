@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -367,6 +368,27 @@ func idOf(t *testing.T, what string, response *httptest.ResponseRecorder) string
 	return id
 }
 
+// stoppedGoingRun starts a command-bar run as P and stops it, through the routes a person does both
+// on, and answers the run's id. Both are sent with P's personal token holding person: a run's grant
+// is its person's own sign-in or personal token (goingGrantOf), and this rig's sign-in is no
+// identity a grant names. The run is stopped so that a read of its frames sends the run's ending
+// and closes, as no worker of this rig takes a queued run.
+func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
+	t.Helper()
+	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		w.rig.handler.ServeHTTP(response, brokerRequest(t, method, target, body, "Bearer "+w.personalWriter, ""))
+		if response.Code != want {
+			t.Fatalf("seed %s %s as P's personal token: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
+		}
+		return response
+	}
+	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
+	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
+	return run
+}
+
 // driveSpec is the drive issue's spec: a requirement, a paragraph the anchors quote, and a task.
 const driveSpec = "# The drive\n\n" +
 	":::requirement{#r1}\nThe issue page lists every open ask.\n:::\n\n" +
@@ -555,6 +577,9 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.as(t, ada, http.MethodPut, "/api/v1/me/documents/"+notes.Artifact.ID+"/read", map[string]any{"version": 1}, http.StatusOK)
 	putAgentState(t, w.rig.handler, ada, driveSession, map[string]any{"pinned": true})
 
+	// P's command-bar run, stopped, which the run's read and its frame stream read.
+	w.values["goingRun"] = w.stoppedGoingRun(t)
+
 	// The results: a verification document with a before_merge, an after_merge and a
 	// default_branch check, each with a result. GitHub names, once they are recorded, the pull
 	// request whose head is the before_merge result's commit, merged into integration/x, which
@@ -612,7 +637,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	if _, err := w.raw.Pool.Exec(context.Background(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
-		`, driveWindowRepo, runLeft(t).Seconds(), []string{mergewindow.CheckRunName}); err != nil {
+		`, driveWindowRepo, runLeft(t).Seconds(), []string{checknames.MergeWindowCheck}); err != nil {
 		t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
 	}
 	if _, err := w.raw.Pool.Exec(context.Background(), `
