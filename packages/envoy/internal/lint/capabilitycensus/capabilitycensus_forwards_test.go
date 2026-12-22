@@ -307,6 +307,29 @@ func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
 	)
 }
 
+// A deleter a stop's facts name by its package's path holds only in that package
+// (testdata/forwards' two packages named versions): the declaration of DeleteKeptOf in the package
+// of that path passes, and the same declaration in the other package is a fault, once for its
+// name and once for its value, each a statement of the declaration.
+func TestADeleterNamedByItsPathHoldsOnlyInItsPackage(t *testing.T) {
+	t.Parallel()
+	claimed, other := "github.com/sjawhar/envoy/internal/dispatch/versions", "github.com/sjawhar/envoy/internal/dispatch/kept/versions"
+	census := forwarded
+	census.Routes = map[string]map[string]RouteStop{
+		"POST /api/v2/forwards/cut": {"api.keep": {Kind: Holds, Reason: "it returns the error it is given, which the route's step never meets",
+			Facts: Facts{Deleters: map[string][]string{"kept_rows": {"api.dropKept", claimed + ".DeleteKeptOf"}}}}},
+	}
+	var got []string
+	for _, line := range linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(held(t, census, "forwards")), linttest.Unmatched, claimed, other) {
+		if _, at, found := strings.Cut(line, ": "); found && strings.Contains(at, "kept_rows") {
+			got = append(got, at)
+		}
+	}
+	fault := "internal/dispatch/kept/versions/versions.go:5: capabilitycensus: stop: versions.DeleteKeptOf: it deletes rows of kept_rows, and the stop of " +
+		"api.keep on POST /api/v2/forwards/cut claims that only api.dropKept and " + claimed + ".DeleteKeptOf may delete its rows"
+	linttest.Expect(t, got, fault, fault)
+}
+
 // The module-wide checks read every package the server links (testdata/forwards' cmd/dispatch):
 // in a package that package api's program does not hold, the server's pass reports a change to a
 // package-level variable of a package outside the module that can hand it code of the module, but
