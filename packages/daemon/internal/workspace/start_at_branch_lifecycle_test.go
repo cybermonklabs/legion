@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestStartAtBranchAfterProvisioningWithoutTheIssueBranch(t *testing.T) {
@@ -64,7 +63,7 @@ func TestStartAtBranchAfterProvisioningWithoutTheIssueBranch(t *testing.T) {
 				}
 				return
 			}
-			if want := (runtime.StartedAt{Moved: true, From: before, At: at}); err != nil || started != want {
+			if want := (StartedAt{Moved: true, From: before, At: at}); err != nil || started != want {
 				t.Fatalf("StartAtBranch = %+v, %v; want %+v", started, err, want)
 			}
 			if local, parent := commitOf(t, ws.Dir, localRev), commitOf(t, ws.Dir, "@-"); local != at || parent != at {
