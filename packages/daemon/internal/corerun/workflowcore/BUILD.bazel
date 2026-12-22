@@ -68,6 +68,7 @@ go_test(
         "lost_test.go",
         "merge_contract_test.go",
         "merge_projection_test.go",
+        "merger_sign_off_test.go",
         "minted_test.go",
         "moves_test.go",
         "owed_test.go",

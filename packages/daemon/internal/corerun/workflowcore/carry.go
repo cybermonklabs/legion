@@ -485,7 +485,8 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // (WaitedStart.StartFresh), where o is a retry's hold of that start again (the core's retry of a
 // start held for a busy agent that asks for a fresh session): the task's step waits for its agent at
 // o's place, so the carrier keeps that start with the new wait's mark rather than starting the step.
-// Every other await_agent is no such hold.
+// The retry's start carries no owner's sign-off mark (WaitedStart.AfterSignOff): that mark belongs to
+// the one start the sign-off was owed. Every other await_agent is no such hold.
 func (c Core) reheldStart(ctx context.Context, tx pgx.Tx, subject string, o workflow.Owe) (record.WaitedStart, bool, error) {
 	if !o.Fresh || o.FromAgentWait {
 		return record.WaitedStart{}, false, nil
@@ -499,7 +500,7 @@ func (c Core) reheldStart(ctx context.Context, tx pgx.Tx, subject string, o work
 		return record.WaitedStart{}, false, nil
 	}
 	kept := row.WaitedStart
-	kept.StartFresh = true
+	kept.StartFresh, kept.AfterSignOff = true, false
 	return kept, true, nil
 }
 
@@ -921,7 +922,15 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		position := on.line.taskPlace(s.ReturnedTo).Position
 		returnedTo = &position
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit); err != nil {
+	// Save can clear a decision when the review returns to its own step.
+	var pull *record.StepPullRequest
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && s.Commit != "" &&
+		s.Place >= 1 && s.Place <= int64(len(on.line.phases)) && on.line.phases[s.Place-1] == phase.Reviewing {
+		task, place := on.line.rowKey(s.Place)
+		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
+		pull = row.Decision.PullRequestAt(s.Commit)
+	}
+	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
 	}
 	_, err = c.runStarts(ctx, tx)
@@ -1061,11 +1070,12 @@ type startsKey struct{}
 // end of the run it left for, and each message told after it; each move of a task into a running
 // step Save left to the owe_task carrier that enters it, by task; each move of a task past its
 // last step, whose ready tasks start at the apply's settle (runReady); the report the apply's step
-// applied, with where the core read it (keepReport); and, by task, the row of the step an owner's
-// sign-off accepted as the record held it before Save wrote anything (accepted), which the start
-// after that sign-off is told. owns says the apply opened the engine's fact it settles. Its entries
-// are data the adapter runs by its own methods, not functions, so each write they reach is a call a
-// reader of the code can follow.
+// applied, with where the core read it (keepReport); the phases rows the apply's load read
+// (phaseRows), which the end of a step and the accepted rows read; and, by task, the row of the
+// step an owner's sign-off accepted, from those rows, before Save wrote anything (accepted), which
+// the start after that sign-off is told. owns says the apply opened the engine's fact it settles.
+// Its entries are data the adapter runs by its own methods, not functions, so each write they reach
+// is a call a reader of the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
@@ -1073,6 +1083,7 @@ type starts struct {
 	ready           []passed
 	report          *applied
 	accepted        map[string]record.PhaseRow
+	phaseRows       []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
 }

@@ -79,7 +79,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			continue
 		}
 		if err := record.MarkMergerCompletion(ctx, c.store, tx, issue.Key, claim.Token(receipt.Claim), receipt.Commit, uint64(receipt.Generation),
-			receipt.Entry); err != nil {
+			receipt.Entry, receipt.Task); err != nil {
 			return err
 		}
 	}
@@ -93,9 +93,16 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
-	completed := was.MergerOwed && !next.MergerOwed
-	if completed {
-		issue.MergerCompletionOwed = false
+	// Each task's merger debt the step changed is written on its own (record.Store.SetMergerOwed),
+	// which also answers the issue's mark of any debt of its generation (Issue.MergerCompletionOwed).
+	owedChanged := false
+	for _, task := range changedDebts(was.MergerOwed, next.MergerOwed) {
+		owed, err := c.store.SetMergerOwed(ctx, tx, issue.Key, issue.Generation, task, debtEntry(next.MergerOwed, task))
+		if err != nil {
+			return err
+		}
+		owedChanged = owedChanged || owed != issue.MergerCompletionOwed
+		issue.MergerCompletionOwed = owed
 	}
 	if next.MovedAt > was.MovedAt {
 		if err := c.store.MarkIssueMoved(ctx, tx, issue.Key, clockOf(next.MovedAt)); err != nil {
@@ -105,10 +112,40 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if standing != "" {
 		return c.flow.PutTaskStanding(ctx, tx, *issue, standing)
 	}
-	if !completed {
+	if !owedChanged {
 		return nil
 	}
 	return c.flow.WriteIssue(ctx, tx, *issue)
+}
+
+// changedDebts is each task whose merger debt differs between was and next, in task order: owed in
+// one and not the other, or owed at another entry. A debt a run with no plan rows loads from the
+// issue's mark can stand at entry 0 (mergerDebts), so presence is compared beside the entry.
+func changedDebts(was, next []workflow.MergerDebt) []string {
+	var tasks []string
+	for _, d := range slices.Concat(was, next) {
+		before, wasOwed := debtOf(was, d.Task)
+		after, owed := debtOf(next, d.Task)
+		if (wasOwed != owed || before != after) && !slices.Contains(tasks, d.Task) {
+			tasks = append(tasks, d.Task)
+		}
+	}
+	slices.Sort(tasks)
+	return tasks
+}
+
+// debtEntry is the entry of task's merger debt among debts, 0 for none.
+func debtEntry(debts []workflow.MergerDebt, task string) int64 {
+	entry, _ := debtOf(debts, task)
+	return entry
+}
+
+// debtOf is the entry of task's merger debt among debts, and whether debts holds one.
+func debtOf(debts []workflow.MergerDebt, task string) (int64, bool) {
+	if i := slices.IndexFunc(debts, func(d workflow.MergerDebt) bool { return d.Task == task }); i >= 0 {
+		return debts[i].Entry, true
+	}
+	return 0, false
 }
 
 // saveRows writes each row of next that is not in was as it stands onto its phases row: the
@@ -155,7 +192,14 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
-		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
+		decision := decisionTo(row.Decision)
+		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
+			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {
+			// Only the engine's review handler creates deciding decisions. The core can
+			// carry a decision forward, mark it, or clear it.
+			decision.PullRequest = prior.PullRequest
+		}
+		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}

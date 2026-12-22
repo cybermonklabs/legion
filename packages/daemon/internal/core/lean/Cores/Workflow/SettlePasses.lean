@@ -6,16 +6,12 @@ import Cores.Workflow.SettleFixpoint
 /-!
 # The six passes of a `Settle`, in the order doc.go gives them
 
-doc.go "A Settle at time t" (lines 671-695): the attestations settle; then each open run that is over ends; then,
-where the issue is in the workflow and its tree neither lingers nor waits, each task held for its children at its
-retro (or at its merge on the line of the retro beside the merge) is released; then, where the tree does not linger,
-each carried join is made again. `settle_passes` states that a `Settle` is these four passes in this order, each one
-from the stepping the one before it left: `AttestationsRepeated` (the settle of the attestations: its round,
-`RoundSettled`, the owner's sign-off pass, `SignOffRules.SignOffsSettled`, then the pass of the attestations,
-`AttestationsSettled`, what `settle_moves` states, keeping the time, the open runs and the settings, repeated until a
-round changes nothing), `RunsEnded`, `HeldReleased` and `JoinedAgain`, then the return of the tasks a read cannot
-serve (`returnLacking`). A release enters the task's place as a move enters it (`Entry` of Proofs.lean), and a hold
-that still holds the task is told as a move tells it.
+doc.go "A Settle at time t" settles in six passes, each from the stepping the one before it left: the release of the
+waits for a verifying (`VerifyingReleased`), the attestations settle (`AttestationsRepeated`), the run end
+(`RunsEnded`), the release of each task held for its children (`HeldReleased`), the join of each carried join
+(`JoinedAgain`) and the return of the tasks a read cannot serve (`returnLacking`). `settle_passes` states them, and
+its doc gives each pass's rule. A release enters the task's place as a move enters it (`Entry` of Proofs.lean), and a
+hold that still holds the task is told as a move tells it.
 
 The settle repeats its round (`attestRound`: `settleSignOffs`, then `settlePass`), so the attestations settle is
 `AttestationsRepeated`, the chain of `RoundSettled` rounds, from the stepping the release of the waits for a verifying
