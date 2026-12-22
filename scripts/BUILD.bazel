@@ -53,6 +53,18 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "daemon_api_contract_checker_test",
+    size = "small",
+    src = "check-daemon-api-contract.test.sh",
+    cacheable = True,
+    data = [
+        "check-daemon-api-contract.sh",
+        "//bazel:fetch-main-history.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
 # Job test-arm64.
 harness_test(
     name = "convert_uncached_tests_test",

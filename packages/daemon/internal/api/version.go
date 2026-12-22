@@ -42,7 +42,7 @@ const DaemonAPIFirstFloor = 293
 // entries LastNumberedContract plus their rank in the order main's first-parent history merged
 // them, which the release and worker-image builds stamp into the binary (contracts.go), so no
 // committed file holds a new entry's number. `legion version --contracts` prints each entry's
-// number in a build. `.github/scripts/check-daemon-api-contract.sh` refuses six changes: a
+// number in a build. `scripts/check-daemon-api-contract.sh` refuses six changes: a
 // numbered entry added to this file or renumbered in it; an entry's file or fixture deleted or
 // renamed; an entry with no fixture, or a fixture with no entry; `legion.daemonApiVersion` in a
 // manifest, a `version.json`, or a `daemon` mark in a state golden; a changelog fragment that
@@ -1372,7 +1372,7 @@ const DaemonAPIFirstFloor = 293
 // takes the free number at the merge that lands it, written in each of the four sites that hold
 // the number — this file, the contracts fixture and the
 // `pi-legion` and `claude-envoy` manifests — since
-// `.github/scripts/check-daemon-api-contract.sh` refuses a change that touches this file and
+// `scripts/check-daemon-api-contract.sh` refuses a change that touches this file and
 // declares a number its base already carries. Read main's own number, and the ledger, again at
 // that merge rather than from this line.)
 //
@@ -1693,7 +1693,7 @@ const DaemonAPIFirstFloor = 293
 // own `DaemonAPIVersion` passed it: at the merge of 2026-11-12 that brought main in at
 // efa39e15f9cd8a06f6a61f332b728407f34a668d, main declares 73, and the reading of
 // `const DaemonAPIVersion` at refs/pull/<n>/head for each open pull request of this
-// repository, which .github/scripts/check-daemon-api-contract.sh makes for every refusal,
+// repository, which scripts/check-daemon-api-contract.sh makes for every refusal,
 // gives 74 (#3575), 75 (#3662), 76 (#3718), 77 (#3677), 78 (#3708), 79 (#3712), 80 (#3730) and
 // 81 (#3659), so this change took 82, the lowest number above the base's that no open pull
 // request declared, as
@@ -1705,7 +1705,7 @@ const DaemonAPIFirstFloor = 293
 // fbe970eef84df8635b58ba73b380a13f1e6f0a78, which lands INFRA-2554's 85. It took 91 at the
 // forward merge of 2026-11-12 that brought main in at
 // a4c0ff994adc50fe79ca0e3b07ddde3af8aff708, which lands INFRA-714's own 86: 86 was no longer
-// above the base, so .github/scripts/check-daemon-api-contract.sh was run as CI runs it,
+// above the base, so scripts/check-daemon-api-contract.sh was run as CI runs it,
 // refused this tree for declaring 86 against a base at 86, and named 91 — the lowest number
 // above the base's that no open pull request declared, read in each head's own copy of this
 // file and never from a file list, which passed over 87 (#3939), 88 (#3730), 89 (#3519 and
@@ -1784,7 +1784,7 @@ const DaemonAPIFirstFloor = 293
 // it and 121 at the merge of 50bfbb0dec73 (main at 111), each declared by another open head before
 // this one landed. The reading behind 123, of `const DaemonAPIVersion` at refs/pull/<n>/head for
 // every open pull request of cybermonklabs/legion at 2026-11-14T06:17Z, made with the
-// `declared_by_open_pull_requests` of `.github/scripts/check-daemon-api-contract.sh`, gives above
+// `declared_by_open_pull_requests` of `scripts/check-daemon-api-contract.sh`, gives above
 // main's 111: 112 (#2731), 113 (#3575), 114 (#3730), 115 (#3937), 116 (#3715), 117 (#3711), 118
 // (#3659), 119 (#3712), 120 (#3993), 121 (#3519) and 122 (#2230); 123 is the lowest number above
 // them all.)
@@ -1937,7 +1937,7 @@ const DaemonAPIFirstFloor = 293
 // declares. This change keeps its number while it stands above its base, even when another open
 // head declares the same one: check-daemon-api-contract.sh compares a change with its base alone, a
 // renumber costs a push, a full check run and a test round, and the change that lands second is the
-// one renumbered (`.github/scripts/check-daemon-api-contract.sh`). When the base declares this
+// one renumbered (`scripts/check-daemon-api-contract.sh`). When the base declares this
 // change's number or a higher one, the base has taken it, and this change takes the free number at
 // its next forward merge, from a census read then, in one push. The readings that chose this
 // change's earlier numbers are in its implement handoffs on dispatch://INFRA-3027 rather than
@@ -1967,7 +1967,7 @@ const DaemonAPIFirstFloor = 293
 // boot instead, as it did for 27's new flag. A deployment that sets no account renders no fourth
 // flag, and its pods carry the command they carried before. (The number was the lowest above
 // main's 132 that no open pull request of cybermonklabs/legion declared at 2026-11-15T02:27Z, read
-// with the `take` of .github/scripts/check-daemon-api-contract.sh. It stays above main's 133 at the
+// with the `take` of scripts/check-daemon-api-contract.sh. It stays above main's 133 at the
 // forward merge of 2026-11-15 that brought in 2e546572 (#3937's 133, the entry above), and the same
 // reading at 2026-11-15T03:57Z found no other open pull request declaring 137: it passed over 134
 // (#4017 and #4021), 135 (#3659) and 136 (#3575 and #3730). Read the base's own number and every
@@ -2029,7 +2029,7 @@ const DaemonAPIFirstFloor = 293
 // `admission.held`, nor the tree's quiet time, nor the word `waiting_on_issue`, nor `mergeWait`,
 // nor assignments. With this entry's narrowing the route's strips compose as the strips before it
 // did. The number is held in the files that move together, which
-// .github/scripts/check-daemon-api-contract.sh names as its SITES. The answers are the rows of `experiment_assignments`,
+// scripts/check-daemon-api-contract.sh names as its SITES. The answers are the rows of `experiment_assignments`,
 // which this change's one store migration, 20261111045636_experiment_assignments, creates and
 // back-fills from the four `issues.memory_*` columns; those columns stay in the schema, are
 // written by nothing from this release on, are read by nothing this release's daemon runs but
@@ -2052,7 +2052,7 @@ const DaemonAPIFirstFloor = 293
 // push, and #3708 and this change did, 95 to 99 against 98. This change holds its number while
 // main's own number is below it, and renumbers only when main reaches that number or above,
 // once, in the forward merge that landing forces, to the lowest free number above main's;
-// .github/scripts/check-daemon-api-contract.sh refuses a number at or below the base's, which is
+// scripts/check-daemon-api-contract.sh refuses a number at or below the base's, which is
 // the one collision a renumber has to answer. At the forward merge that brought main in at
 // 045ee076, #3677's own, main declared 94; at the forward merge that brought main in at
 // b7a2f926, #3708's own, main declared 98, the entry then right above this one, still below 99,
@@ -2419,7 +2419,7 @@ const DaemonAPIFirstFloor = 293
 // which the forward merge that brought main in at 86 left standing, and then 102 at the forward
 // merge of 2026-11-13 that brought main in at 94 — main stood at 104 after the merge of 17:3xZ
 // that day, which was then the entry right above this one, where 144 is now — since 88 is
-// below that base, which the gate refuses (.github/scripts/check-daemon-api-contract.sh), and
+// below that base, which the gate refuses (scripts/check-daemon-api-contract.sh), and
 // since the two keys contract 94 added are served to a caller at the declared number alone
 // (api's phaseEntriesContract). It took 106 at the merge after that, because
 // cybermonklabs/legion#3659 declares 105 and is the change that gives every later contract its
@@ -2746,7 +2746,7 @@ const DaemonAPIFirstFloor = 293
 // collector or its attribute prefix: it says that a spend row can be grouped by issue only when a
 // deployment's collector keeps `legion.issue` and `legion.role`. Every route, the state, and the
 // pane and container environments are as 178 has them. The number moves because
-// `.github/scripts/check-daemon-api-contract.sh` reads any edit of this history as a contract
+// `scripts/check-daemon-api-contract.sh` reads any edit of this history as a contract
 // change, and the boot gate and `legion probe-image` refuse a daemon and a plugin that declare
 // different numbers, so the two still move together.
 // (This entry takes 188, above main's 178: #4175 declares 185, #4495 and #4573 declare 186,
@@ -3164,7 +3164,7 @@ const DaemonAPIFirstFloor = 293
 // `agentExecutable`, so its pods carry the command they carried before. (The
 // number was first read at 2026-11-19T10:30Z-10:34Z as 170, the lowest above main's 160 (46795520,
 // #3519's INFRA-2009) that no open pull request of cybermonklabs/legion declared, with the `take`
-// of .github/scripts/check-daemon-api-contract.sh, while this branch's base, 4eec2cc2, still
+// of scripts/check-daemon-api-contract.sh, while this branch's base, 4eec2cc2, still
 // carried 152. The forward merge of 2026-11-19 brought in cf5905d3 and with it main's 160. A
 // reading of every open pull request at that merge, which ended at 2026-11-19T12:17:28Z, found 170
 // declared by #2230, #4030 and #4173 as well, and 161 (#4180, #4193 and #4259), 162 (#3712), 163
