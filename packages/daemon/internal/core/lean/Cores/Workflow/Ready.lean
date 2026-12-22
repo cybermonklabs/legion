@@ -46,35 +46,6 @@ def qualifiedNeedsDone (s : State) (t : Task) : Bool :=
     | none => false
     | some need => qualifiedLets need
 
-/-- If a qualified need does not admit a start, either its occurrence is still on the way
-to its milestone, or the record gives a reason for the owner notice. -/
-theorem qualifiedNeedsWait {s : State} {t : Task} (h : qualifiedNeedsDone s t = false) :
-    ∃ ref ∈ t.qualified, qualifiedStuck s ref ≠ "" ∨
-      ∃ need, qualifiedOf s ref = some need ∧ qualifiedLets need = false ∧ qualifiedStuck s ref = "" := by
-  have absent : ∃ ref ∈ t.qualified,
-      (match qualifiedOf s ref with | none => false | some need => qualifiedLets need) = false := by
-    by_cases found : ∃ ref ∈ t.qualified,
-        (match qualifiedOf s ref with | none => false | some need => qualifiedLets need) = false
-    · exact found
-    · have done : qualifiedNeedsDone s t = true := by
-        unfold qualifiedNeedsDone
-        rw [List.all_eq_true]
-        intro ref hr
-        cases hd : (match qualifiedOf s ref with | none => false | some need => qualifiedLets need) with
-        | false => exact (found ⟨ref, hr, hd⟩).elim
-        | true => rfl
-      exact ((by decide : true ≠ false) (done.symm.trans h)).elim
-  obtain ⟨ref, hr, hneed⟩ := absent
-  refine ⟨ref, hr, ?_⟩
-  by_cases stuck : qualifiedStuck s ref = ""
-  · right
-    cases hn : qualifiedOf s ref with
-    | none =>
-      have len := congrArg String.length stuck
-      simp [qualifiedStuck, hn, String.length_append] at len <;> omega
-    | some need => exact ⟨need, rfl, by simpa only [hn] using hneed, stuck⟩
-  · exact Or.inl stuck
-
 /-- `workflow.NeedsDone` (`ready.go:150`). -/
 def needsDone (s : State) (t : Task) : Bool :=
   (t.needs.all fun id =>

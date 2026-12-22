@@ -2168,10 +2168,11 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
         simp [tail, hn, merge, ← hid, ← hp, ← hr]
     · refine ⟨{ merge with id := pre.s.lastEffect + 1 + 1 }, ?_, ?_, ?_, ?_, ?_⟩ <;>
         simp [tail, hn, merge, ← hid, ← hp, ← hr]
-  · by_cases hn : ended.kind = "" <;>
-      simpa [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn] using
+  · let state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone
+    by_cases hn : ended.kind = "" <;>
+      simpa [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, state] using
         (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields ht rfl rfl) :
-          C5Frames.LinesFrom s (putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying }))
+          C5Frames.LinesFrom s (putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state }))
   · by_cases hn : ended.kind = "" <;> simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn, h.pull]
 
 theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl
@@ -5017,7 +5018,15 @@ theorem Judged.same {s s' : State} {r : Report} (hs : SameOwed s s') (h : Judged
 
 theorem RefusedLater.same {s s' : State} {r : Report} (hs : SameOwed s s') (h : RefusedLater s r) :
     RefusedLater s' r := by
-  rw [hs]; exact h
+  rw [hs]
+  have hj (t : Task) : joinInputs { s with lastEffect := s'.lastEffect } t = joinInputs s t :=
+    joinInputs_congr_of_parts rfl rfl rfl
+  have hc (t : Task) (p : Int64) :
+      completionInputs { s with lastEffect := s'.lastEffect } t p = completionInputs s t p := by
+    unfold completionInputs
+    rw [hj] <;> rfl
+  simp only [RefusedLater, AttestationRefused, AttestRules.attestCode, hc] at h ⊢
+  exact h
 
 /-- A run `entryRun` reads, or none. -/
 theorem entryRun_mem_or (runs : List Run) (T : String) (P : Int64) (R : String) :

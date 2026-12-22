@@ -795,7 +795,9 @@ theorem readStands_rej_done {sa sb : State} (h : Rej sa sb)
       rcases hv with hv | hv | hv
       · exact ⟨hok, Or.inl hv⟩
       · exfalso
-        have hdLocal : localInputsDone sb.tasks t = true := (Bool.and_eq_true.mp hd).1
+        have hdLocal : localInputsDone sb.tasks t = true := by
+          simp only [inputsDone, Bool.and_eq_true] at hd
+          exact hd.1
         unfold localInputsDone at hdLocal
         rw [List.all_eq_true] at hdLocal
         have hb := hdLocal id hn
