@@ -315,12 +315,11 @@ const phaseStartRow = `kind = 'supervise'
 //
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
-// task into it. Its wait for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes)
-// does not: the insert names no such column, so the row written holds none, whichever role it
-// starts. That wait was the replaced start's, and whether the new start waits is its own next
-// try's to record. Its last error may still be the text of that wait, which no reader decides on
-// (pods.StartWaitsForPodSQL tests the column), so it reads as waiting nowhere until a try of it
-// waits.
+// task into it.
+//
+// The waits for a pod and implementation approval do not ride over: the insert omits
+// both markers. A replacement has not tried yet, even if its inherited last error says
+// the previous start was waiting.
 //
 // Where the replaced row starts its working copy (SuperviseRequest.StartAt) rides over too, onto
 // a row of the same generation whose payload names no place, so the place stays on the row that

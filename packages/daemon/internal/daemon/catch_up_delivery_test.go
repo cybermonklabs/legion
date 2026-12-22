@@ -469,7 +469,7 @@ func TestACatchUpRetryPreservesAnApprovalOmittedByAnEarlierRelease(t *testing.T)
 		t.Fatalf("the old listener returned %v, want the lost reply", err)
 	}
 	d.write(t, "retry after the upgrade", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, lost.Error(), nil)
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, lost.Error(), record.OutboxRetryWait{})
 	})
 	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
 	if err := d.runner.notice(ctx, leased, queued); err != nil {

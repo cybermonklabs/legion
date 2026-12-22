@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -339,6 +340,67 @@ func TestRestoredRootApprovalWakesAWaitingChildImplementation(t *testing.T) {
 			dueAt("re-approval of the same version", now)
 		})
 	}
+}
+
+func TestRestoredMiddleAncestorApprovalWakesOnlyTheCitingChild(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	const root, ancestor, citing, unrelated = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"
+	const document = "artifact-ancestor-spec"
+	issue := func(key string) record.Issue {
+		return record.Issue{Key: key, Tree: root, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
+			DefaultBranch: "main", Title: key, Rank: "U", Phase: phase.Admitted, Generation: 1, Status: "in_progress"}
+	}
+	seedIssue(t, pool, issue(root))
+	middle := issue(ancestor)
+	middle.Parent = record.ParentOf(root)
+	seedIssue(t, pool, middle)
+	engine := stepsEngine(twoSteps(), nil)
+	apply := applyFacts(t, pool, engine)
+	now := engine.now()
+	later := now.Add(10 * time.Minute)
+	for _, key := range []string{citing, unrelated} {
+		member := issue(key)
+		member.Parent = record.ParentOf(ancestor)
+		seedAt(t, pool, member, phase.Implementing)
+		row, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
+			Generation: 1, Phase: phase.Implementing, PlanTask: plan.DefaultTask, Entry: 1, Task: "Implement the plan."}, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedRecord(t, pool, func(tx pgx.Tx) error { return engine.store.Enqueue(ctx, tx, row) })
+	}
+	seedNewsCitation(t, pool, citing, ancestor)
+	dueAt := func(key, reason string, want time.Time) {
+		t.Helper()
+		var got time.Time
+		err := pool.QueryRow(ctx, `select next_at from outbox where issue = $1 and kind = 'supervise'`, key).Scan(&got)
+		if err != nil || !got.Equal(want) {
+			t.Fatalf("%s: implementation of %s due at %s, %v; want %s", reason, key, got, err, want)
+		}
+	}
+	review := func(id string, kind intake.DispatchArtifactKind, seq int64) {
+		t.Helper()
+		fact := stepApproval(ancestor, document, 5, record.EventMark{Seq: seq, At: now})
+		fact.Kind = kind
+		fact.Issue = &dispatch.Issue{Key: ancestor, Parent: record.ParentOf(root), PrimaryArtifactID: document}
+		if result := apply(id, fact); result.Refusal != nil || result.Unspent || result.Duplicate {
+			t.Fatalf("apply %s: %+v", id, result)
+		}
+	}
+	review("approved", intake.DispatchArtifactApproved, 9)
+	dueAt(citing, "first approval", now)
+	dueAt(unrelated, "first approval", later)
+	review("withdrawn", intake.DispatchArtifactChangesRequested, 10)
+	result, err := pool.Exec(ctx, `update outbox set next_at = $1 where issue = $2 and kind = 'supervise'`, later, citing)
+	if err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("defer the citing child while the approval is withdrawn: %v (%d rows)", err, result.RowsAffected())
+	}
+	dueAt(citing, "after the child waits again", later)
+	review("re-approved", intake.DispatchArtifactApproved, 11)
+	dueAt(citing, "re-approval of the same version", now)
+	dueAt(unrelated, "re-approval of the same version", later)
 }
 
 func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder(t *testing.T) {

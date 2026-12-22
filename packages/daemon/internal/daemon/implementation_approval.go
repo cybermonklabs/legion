@@ -83,7 +83,7 @@ func (r *outbox) waitForImplementationApproval(ctx context.Context, issue record
 		return approvalReadWait("read the design documents of %s: %w", issue.Key, err)
 	}
 	if view.Key != issue.Key {
-		return approvalReadWait("read the design documents of %s: Dispatch answered for %s", issue.Key, view.Key)
+		return fmt.Errorf("read the design documents of %s: Dispatch answered for %s", issue.Key, view.Key)
 	}
 	if refs == nil && document != "" {
 		refs, err = r.readLegacyTaskCitations(ctx, view, task, document, version)
@@ -105,7 +105,7 @@ func (r *outbox) waitForImplementationApproval(ctx context.Context, issue record
 				return approvalReadWait("read tree root %s in the Dispatch ancestry of %s: %w", issue.Tree, issue.Key, err)
 			}
 			if !included {
-				return approvalReadWait("tree root %s is not in the live Dispatch ancestry of %s", issue.Tree, issue.Key)
+				return r.deferImplementationApproval(fmt.Sprintf("%s is not an ancestor of %s in Dispatch; waiting for Legion to move it to its new tree", issue.Tree, issue.Key))
 			}
 			subject = root
 		}
@@ -122,9 +122,14 @@ func (r *outbox) waitForImplementationApproval(ctx context.Context, issue record
 
 func (r *outbox) implementationApprovalWait(task, issue string, scope implementationScope, missing string) error {
 	ref := dispatch.DocumentRef(scope.Issue, scope.Slug == "", scope.Slug) + scope.pin()
+	return r.deferImplementationApproval(fmt.Sprintf("Implementation approval: task %s of %s waits for %s (scope %s)", task, issue, missing, ref))
+}
+
+type implementationApprovalWaiting struct{ routineWaiting }
+
+func (r *outbox) deferImplementationApproval(reason string) error {
 	// An approval can arrive while the start is leased; the wake skips leased starts.
-	return routineWaiting{err: wait.Until(r.now().Add(10*time.Minute),
-		fmt.Sprintf("%stask %s of %s waits for %s (scope %s)", record.ImplementationApprovalWaitPrefix, task, issue, missing, ref))}
+	return implementationApprovalWaiting{routineWaiting{err: wait.Until(r.now().Add(10*time.Minute), reason)}}
 }
 
 func approvalReadWait(format string, args ...any) error {
@@ -365,7 +370,7 @@ func (d *implementationDesign) document(ctx context.Context, issue, artifact str
 		return dispatch.DocumentVersion{}, approvalReadWait("read document %s of %s at version %d: %w", artifact, issue, version, err)
 	}
 	if doc.ArtifactID != artifact || doc.Version != version || doc.IssueKey != issue {
-		return dispatch.DocumentVersion{}, approvalReadWait("Dispatch did not return document %s of %s at version %d", artifact, issue, version)
+		return dispatch.DocumentVersion{}, fmt.Errorf("Dispatch did not return document %s of %s at version %d", artifact, issue, version)
 	}
 	return doc, nil
 }
