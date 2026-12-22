@@ -53,7 +53,7 @@ func TestTheHeldNoticeNamesTheTopicNotifyServes(t *testing.T) {
 func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	t.Parallel()
 	words := "pull request acme/widgets#42 of task a is merged at head h1, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
-		"If h1 holds your work, complete again with a report whose head is h1; otherwise your architect decides this issue's phase."
+		"If h1 holds your work, complete again with a report whose head is h1; otherwise open a pull request of the task's branch to its base and complete again."
 	intoIssue := heldPullRequest("h1")
 	intoIssue.State, intoIssue.MergedIntoIssueBase = PullRequestMerged, true
 	got, effects := Step(held(), pullRequestAt(300, intoIssue, true, true))
@@ -99,6 +99,36 @@ func TestAMergeAtAnotherHeadEndsAHeldCompletion(t *testing.T) {
 	mergedHere.State, mergedHere.MergedIntoIssueBase = PullRequestMerged, true
 	if got, _ := Step(held(), pullRequestAt(300, mergedHere, true, true)); got.Tasks[0].At != 3 {
 		t.Errorf("the merge at the completion's own head h2 into another issue's branch left task a at %d, want 3: the completion applies", got.Tasks[0].At)
+	}
+}
+
+// After an into-issue merge at another head ends a held completion, the implementer opens a new pull
+// request (#43) of the task's branch to its base at the completion's commit h2. That pull request
+// becomes the task's own (MergedAsOwn is false for an into-issue merge, so followsMerge skips it and
+// ownPullRequest picks #43), and the implementer's next completion at h2 applies.
+func TestAnIntoIssueMergeEndsThenANewPullRequestApplies(t *testing.T) {
+	t.Parallel()
+	intoIssue := heldPullRequest("h1")
+	intoIssue.State, intoIssue.MergedIntoIssueBase = PullRequestMerged, true
+	ended, _ := Step(held(), pullRequestAt(300, intoIssue, true, true))
+	if ended.Tasks[0].At != 2 {
+		t.Fatalf("the into-issue merge left task a at %d, want 2: the hold ended and the implementer is owed again", ended.Tasks[0].At)
+	}
+	if run, ok := entryRun(ended.Runs, "a", 2, Implementer); !ok || run.Entry != 2 || !run.MovedBack || !run.Given {
+		t.Fatalf("the into-issue merge raised no new implementer entry at place 2: %+v", run)
+	}
+	if row := rowAt(ended.Rows, "a", 2, Implementer); row.Commit != "" || row.Record != "" {
+		t.Fatalf("the into-issue merge left the implementer's row holding the completion: %+v", row)
+	}
+	newPR := PullRequest{State: PullRequestOpen, Head: "h2", Repo: "acme/widgets", Number: 43, Branch: "legion/LEG-7",
+		WorkingCopy: `"$LEGION_WORKSPACE"`, Task: "a", MergeState: MergeStateClean}
+	ended, _ = Step(ended, pullRequestAt(310, newPR, true, true))
+	ended.Tasks[0].PullState, ended.Tasks[0].PullHead = PullRequestOpen, "h2"
+	report := implementerReport()
+	report.Entry = 2
+	got, effects := Step(ended, NewReport(200, report))
+	if got.Tasks[0].At != 3 {
+		t.Fatalf("the completion at h2 on PR #43 left task a at %d, want 3: the completion applies; effects %s", got.Tasks[0].At, encoded(effects))
 	}
 }
 
