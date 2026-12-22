@@ -206,6 +206,7 @@ type AppContextOptions struct {
 	ResolveWriteDestinations api.WriteDestinationResolver
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	OIDC                     api.ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
@@ -397,6 +398,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ConflictWorker:           opts.ConflictWorker,
 		App:                      opts.App,
 		GitHubAPIBase:            opts.GitHubAPIBase,
+		ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource,
 		GitHubTokenKeys:          opts.SigningKey,
 		GitHubOAuth:              githubOAuth,
 		GitHubRate:               opts.GitHubRate,

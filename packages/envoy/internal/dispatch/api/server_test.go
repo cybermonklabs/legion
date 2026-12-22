@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -211,8 +212,9 @@ type testServerOptions struct {
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
-	app           *auth.AppConfig
-	githubAPIBase string
+	app                      *auth.AppConfig
+	githubAPIBase            string
+	resultsGitHubTokenSource githubapp.RepositoryTokenSource
 	// githubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth); nil
 	// is the deployment with none, which refreshes no linked account's token and revokes none.
 	githubOAuth *githuboauth.Client
@@ -675,28 +677,29 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:            database,
-		Identity:         people,
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		CIStamps:         options.ciStamps,
-		NewIssueLabel:    options.newIssueLabel,
-		NewIssueSession:  options.newIssueSession,
-		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:        testServerURL,
-		ServedOrigins:    options.servedOrigins,
-		FormerOrigins:    options.formerOrigins,
-		Docs:             documentService,
-		Events:           broker,
-		MergeWindowRepos: options.mergeWindowRepos,
-		ConflictWorker:   options.conflictWorker,
-		App:              options.app,
-		GitHubAPIBase:    options.githubAPIBase,
-		GitHubTokenKeys:  testSigningKey,
-		GitHubOAuth:      options.githubOAuth,
-		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
-		EnvoyURL:         options.envoyURL,
-		EnvoyTimeout:     options.envoyTimeout,
+		Store:                    database,
+		Identity:                 people,
+		AgentTokens:              sharedAgentTokens(t, "agent-token"),
+		CIStamps:                 options.ciStamps,
+		NewIssueLabel:            options.newIssueLabel,
+		NewIssueSession:          options.newIssueSession,
+		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:                testServerURL,
+		ServedOrigins:            options.servedOrigins,
+		FormerOrigins:            options.formerOrigins,
+		Docs:                     documentService,
+		Events:                   broker,
+		MergeWindowRepos:         options.mergeWindowRepos,
+		ConflictWorker:           options.conflictWorker,
+		App:                      options.app,
+		GitHubAPIBase:            options.githubAPIBase,
+		ResultsGitHubTokenSource: options.resultsGitHubTokenSource,
+		GitHubTokenKeys:          testSigningKey,
+		GitHubOAuth:              options.githubOAuth,
+		TestHooksEnabled:         options.testHooks,
+		StreamHeartbeat:          options.streamHeartbeat,
+		EnvoyURL:                 options.envoyURL,
+		EnvoyTimeout:             options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.

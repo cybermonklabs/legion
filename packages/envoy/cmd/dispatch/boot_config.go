@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -43,9 +44,10 @@ type bootConfig struct {
 	// SpecRoots is DISPATCH_SPEC_ROOTS: the issue keys of the roots of The Spec, separated by
 	// commas (specRootsSetting), which main builds the form of The Spec from (api.NewSpecForm).
 	// Empty names no root.
-	SpecRoots     string
-	EnvoyURL      string
-	GitHubAPIBase string
+	SpecRoots                string
+	EnvoyURL                 string
+	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	// GitHubLink is the GitHub account link's settings (readGitHubLink): the App's client id
 	// (DISPATCH_APP_CLIENT_ID), its OAuth client secret (DISPATCH_GITHUB_LINK_CLIENT_SECRET),
 	// the GitHub web origin (DISPATCH_GITHUB_WEB_ORIGIN) and the one callback the App registers
@@ -335,8 +337,8 @@ type bootConfig struct {
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
-	// Kubernetes ServiceAccount token (required when AgentSecretsURL is set). The file is read
-	// by the broker client on each call, never here: a projected token rotates.
+	// Kubernetes ServiceAccount token (required when AgentSecretsURL is set). The client reads
+	// the current projection when it needs it, not just at boot.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE=on. Unset or off leaves issue creation

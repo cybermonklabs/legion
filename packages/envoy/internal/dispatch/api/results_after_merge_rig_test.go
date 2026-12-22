@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -183,8 +184,8 @@ func afterMergePull(issue string, number int, head, headRef, base, merge, merged
 	}
 }
 
-// afterMergeRig is a Dispatch holding an App key whose GitHub is github: every repository is
-// installed and answers main as its default branch, and holds every commit asked about.
+// afterMergeRig serves Dispatch against a GitHub fixture that answers main as its default
+// branch and holds every commit asked about.
 type afterMergeRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -194,11 +195,22 @@ type afterMergeRig struct {
 
 func newAfterMergeRig(t *testing.T) *afterMergeRig {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
+	return newAfterMergeRigWithSource(t, nil)
+}
+
+const afterMergeReadToken = "test-after-merge-installation"
+
+func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSource) *afterMergeRig {
+	t.Helper()
+	options := testServerOptions{resultsGitHubTokenSource: source}
+	if source == nil {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatalf("generate fixture key: %v", err)
+		}
+		pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+		options.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
 	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	github := &afterMergeGitHub{
 		carries: map[string][]string{}, holds: map[string][]string{},
 		pulls: map[int]map[string]any{}, pullStatus: map[int]int{},
@@ -226,11 +238,20 @@ func newAfterMergeRig(t *testing.T) *afterMergeRig {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream,
-	})
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if source != nil && (r.Header.Get("Authorization") != "Bearer "+afterMergeReadToken ||
+			r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, "/installation")) {
+			t.Errorf("results-only GitHub fixture received an unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}})
+	options.githubAPIBase = upstream
+	handler, database, deps, _ := newRegisteredTestServer(t, options)
+	if source != nil && deps.GitHub != nil {
+		t.Fatal("the results token source enabled the App client")
+	}
 	return &afterMergeRig{handler: handler, database: database, github: github}
 }
 

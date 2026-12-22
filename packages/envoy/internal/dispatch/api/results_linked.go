@@ -70,7 +70,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
 		return headRepositoryOther(heads[at], *repo), nil
 	}
-	held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, *repo, sha)
+	held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
 	if err == nil && held {
 		return nil, nil
 	}
@@ -88,7 +88,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	asked := []string{*repo}
 	for _, other := range otherHeadRepositories(heads, *repo) {
 		asked = append(asked, other)
-		held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, other, sha)
+		held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), other, sha)
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
@@ -390,7 +390,7 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepositor
 			return false, false, err
 		}
 		reads.left--
-		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.deps.GitHub, link.repo, number)
+		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.deps.resultsGitHub(), link.repo, number)
 		switch {
 		case errors.Is(readErr, refs.ErrNotGitHubRepo):
 			reads.misnamedRepository(link)
@@ -405,7 +405,7 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepositor
 				err = readErr
 			}
 		case open:
-			held, err = delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, link.repo, sha)
+			held, err = delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), link.repo, sha)
 			if delivery.RepositoryUnreadable(err) {
 				reads.cannotReadCommit(link, number)
 				return false, false, nil

@@ -216,6 +216,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 			return bootConfig{}, errors.New(dispatchcipher.TokenFileSetting + " is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token")
 		}
 	}
+	if err := configureResultsGitHub(env, &boot); err != nil {
+		return bootConfig{}, err
+	}
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
 	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {

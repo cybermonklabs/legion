@@ -1,0 +1,72 @@
+package main
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+)
+
+func TestGitHubComparisonReaderRequiresBroker(t *testing.T) {
+	t.Parallel()
+	_, err := resolveBootConfig(bootEnvironment(map[string]string{
+		"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ",
+		"DISPATCH_GITHUB_READ_REPOSITORY":     "example/widgets",
+		"DISPATCH_GITHUB_READ_BROKER_SERVICE": "example-results",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "DISPATCH_AGENT_SECRETS_URL") {
+		t.Fatalf("comparison reads requested without the broker: boot error = %v, want refusal naming DISPATCH_AGENT_SECRETS_URL", err)
+	}
+}
+
+func TestGitHubComparisonReaderValidatesTheProjectedIdentityAtBoot(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, service, setting, fileContents string
+	}{
+		{name: "malformed service", service: "bad/service", setting: "DISPATCH_GITHUB_READ_BROKER_SERVICE", fileContents: comparisonPodToken("example-reader")},
+		{name: "missing projected file", service: comparisonTestService, setting: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"},
+		{name: "malformed projection", service: comparisonTestService, setting: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", fileContents: "pod-hostname"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "projected-token")
+			if row.fileContents != "" {
+				path = writeFile(t, "projected-token", row.fileContents)
+			}
+			refusedWith(t, map[string]string{
+				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
+				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       row.service,
+				"DISPATCH_AGENT_SECRETS_URL":                "http://127.0.0.1:1",
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": path,
+			}, row.setting)
+		})
+	}
+}
+
+var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_GITHUB_READ_BROKER_PROFILE": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "example/widgets"}, "DISPATCH_GITHUB_READ_BROKER_PROFILE")
+	},
+	"DISPATCH_GITHUB_READ_REPOSITORY": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ"}, "DISPATCH_GITHUB_READ_REPOSITORY")
+	},
+	"DISPATCH_GITHUB_READ_BROKER_SERVICE": func(t *testing.T) {
+		refusedWith(t, map[string]string{
+			"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ",
+			"DISPATCH_GITHUB_READ_REPOSITORY":     "example/widgets",
+		}, "DISPATCH_GITHUB_READ_BROKER_SERVICE")
+	},
+})
+
+func TestGitHubComparisonReaderIsOffWithoutSettings(t *testing.T) {
+	t.Parallel()
+	app, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{})
+	if err != nil || app == nil {
+		t.Fatalf("default configuration did not build an app: %v", err)
+	}
+	if app.GitHub() != nil || app.APIDeps().ResultsGitHub != nil {
+		t.Fatal("GitHub reads are on without either credential")
+	}
+}

@@ -165,6 +165,9 @@ type Deps struct {
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
+	// ResultsGitHub supplies repository reads for result attribution and comparison without a
+	// GitHub App key. Other GitHub work must use GitHub.
+	ResultsGitHub *githubapp.Client
 	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
 	GitHubConnections *store.GitHubConnections
 	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
@@ -530,8 +533,9 @@ type DepsInput struct {
 
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
-	App           *auth.AppConfig
-	GitHubAPIBase string
+	App                      *auth.AppConfig
+	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	// GitHubTokenKeys seal connection tokens. Empty keys disable linked-reader access.
 	GitHubTokenKeys auth.SigningKeys
 	// GitHubOAuth is the GitHub App's OAuth client of the account link, which the router builds of
@@ -680,7 +684,16 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if input.Store != nil {
 		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
 	}
-	github, err := githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
+	var github, resultsGitHub *githubapp.Client
+	var err error
+	if input.ResultsGitHubTokenSource != nil {
+		if err := RefuseMixedGitHubCredentials(input.App, input.ResultsGitHubTokenSource); err != nil {
+			return Deps{}, err
+		}
+		resultsGitHub, err = githubapp.NewRepositoryReader(input.GitHubAPIBase, input.ResultsGitHubTokenSource, githubOptions...)
+	} else {
+		github, err = githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
+	}
 	if err != nil {
 		return Deps{}, err
 	}
@@ -716,6 +729,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GitHub:                   github,
+		ResultsGitHub:            resultsGitHub,
 		GitHubConnections:        connections,
 		GitHubOAuth:              input.GitHubOAuth,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
@@ -762,6 +776,21 @@ func NewDeps(input DepsInput) (Deps, error) {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
 	return deps, nil
+}
+
+// RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.
+func RefuseMixedGitHubCredentials(app *auth.AppConfig, source githubapp.RepositoryTokenSource) error {
+	if source != nil && app != nil && app.PEM != "" {
+		return errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key")
+	}
+	return nil
+}
+
+func (d *Deps) resultsGitHub() *githubapp.Client {
+	if d.ResultsGitHub != nil {
+		return d.ResultsGitHub
+	}
+	return d.GitHub
 }
 
 // server holds the construction fields used by named composite literals and one embedded state
