@@ -3,6 +3,7 @@ import Engine.Witness
 import Engine.Stalls
 import Engine.TimerWitness
 import Engine.RulesV3
+import Engine.RulesV4
 
 #print axioms Engine.singleOwnership
 #print axioms Engine.progressFalse
@@ -29,3 +30,8 @@ import Engine.RulesV3
 #print axioms Engine.V3.staleAdmissionAndSessionRejected
 #print axioms Engine.V3.stableWorkRequestControls
 #print axioms Engine.V3.slotAndEarlyAnswerControls
+#print axioms Engine.V4.workerExtensionControls
+#print axioms Engine.V4.unboundedBackwardsCycle
+#print axioms Engine.V4.backwardAskDoesNotRefuseMove
+#print axioms Engine.V4.freshWorkCycle
+#print axioms Engine.V4.freshWorkNeverResolves

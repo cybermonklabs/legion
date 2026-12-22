@@ -45,7 +45,7 @@ theorem keepRunningPrefix :
     TimerStep liveTimer due .daemon (.stalled 1 0 0) noticed ∧
     TimerStep liveTimer noticed .agent (.resolve 0 1 0 .keepRunning) kept := by
   constructor
-  · have step := TimerStep.lifecycle liveTimer initial 1 (.report 1 .stillWorking) both
+  · have step := TimerStep.lifecycle (w := liveTimer) initial 1 (.report 1 .stillWorking) both
         (.report .stillWorking) (.reportAgain both 1 0 .worker .stillWorking rfl rfl)
     simpa [initial, marks, TimerState.lifecycle, TimerState.output, sameKey] using step
   · exact ⟨.tick initial, .tick atOne,
@@ -64,7 +64,7 @@ private def afterTick (n : Nat) : TimerState := cycle (2 + n + 1) (2 + n) (2 + n
 private def afterOutput (n : Nat) : TimerState := cycle (2 + n + 1) (2 + n) (2 + n + 1)
 
 theorem keptWorkerStartsCycle : TimerStep liveTimer kept .agent (.output 1) (keptWorkerBoundary 0) := by
-  have step := TimerStep.output liveTimer kept 1 rfl
+  have step := TimerStep.output (w := liveTimer) kept 1 rfl
   simpa [keptWorkerBoundary, cycle, kept, noticed, due, atOne, initial, marks,
     TimerState.lifecycle, TimerState.output, sameKey, architectMark] using step
 
@@ -76,9 +76,9 @@ theorem keptWorkerCycle (w : Watchdog) (n : Nat) :
     TimerStep w (afterOutput n) .agent (.lifecycle 0 (.report 0 .stillWorking))
       (keptWorkerBoundary (n + 1)) := by
   refine ⟨.tick _, ?_, ?_⟩
-  · have step := TimerStep.output w (afterTick n) 1 rfl
+  · have step := TimerStep.output (w := w) (afterTick n) 1 rfl
     simpa [afterTick, afterOutput, cycle, TimerState.output, marks, sameKey] using step
-  · have step := TimerStep.lifecycle w (afterOutput n) 0 (.report 0 .stillWorking) both
+  · have step := TimerStep.lifecycle (w := w) (afterOutput n) 0 (.report 0 .stillWorking) both
         (.report .stillWorking) (.reportAgain both 0 0 .architect .stillWorking rfl rfl)
     simpa [keptWorkerBoundary, afterOutput, cycle, TimerState.lifecycle,
       TimerState.output, architectMark, Nat.add_assoc] using step
