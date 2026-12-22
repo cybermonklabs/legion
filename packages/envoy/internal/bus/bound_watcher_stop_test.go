@@ -29,8 +29,9 @@ import (
 // every caller with the answer it gives once its stop has returned, which none of them reads as a
 // failure. At the base each stop waits out the delete's own bound, the 5 s of the legacy JetStream
 // context nats.go sends it through, and its caller with it.
+//
+//nolint:paralleltest // each row bounds its caller's answer to 100 ms after nats.go reports the drop.
 func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
-	// Not parallel: each row bounds its caller's answer to 100 ms after nats.go reports the drop.
 	const bucket, key = "envoy_watcher_stop", "key"
 	quiet := slog.New(slog.DiscardHandler)
 	for _, row := range []struct {

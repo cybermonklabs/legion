@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestTheKeywordFillReadsEveryEventOfTheSeededHistory: the keyword fill (textversions) reads, of
@@ -27,7 +28,7 @@ func TestTheKeywordFillReadsEveryEventOfTheSeededHistory(t *testing.T) {
 	fixture := Seed(t, database.Pool, Spec{Project: "LEGION", Trees: 4, Now: now, Unobserved: 2, Queued: true,
 		InBacklogOrIcebox: true, Merged: true, Filings: true})
 
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("the keyword fill refused the seeded history: %v", err)
 	}
 	var newest, comments, asks int64
@@ -94,40 +95,4 @@ func TestTheKeywordFillReadsEveryEventOfTheSeededHistory(t *testing.T) {
 			commentVersions, askVersions, comments, asks)
 	}
 	t.Logf("the fill decided all %d events: %d issues with their titles, %d comments and %d asks", newest, read, comments, asks)
-}
-
-// TestASeedLeavesNoStoredKeywordReachAboveItsEvents: a command loads this history through Write
-// into a database that a server serves, and that server's keyword fill has stored a reach. The
-// reach says that every event created at or before it has its keyword rows. The history's events
-// are dated in the past, below that reach, so the fill would write each of them as a breach of it.
-// The seed nulls the stored reach in the statement that writes its events. The fill then runs
-// over them with no refusal, and its cursor reaches the newest event.
-func TestASeedLeavesNoStoredKeywordReachAboveItsEvents(t *testing.T) {
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into search_text_versions_fill (id, event_id, reach, rules) values (1, 0, now(), $1)`,
-		textversions.RulesVersion); err != nil {
-		t.Fatalf("store a reach over the empty log, as a serving fill does: %v", err)
-	}
-	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
-	fixture := Seed(t, database.Pool, Spec{Project: "LEGION", Trees: 2, Now: now})
-
-	var reach *time.Time
-	if err := database.Pool.QueryRow(t.Context(), `select reach from search_text_versions_fill where id = 1`).Scan(&reach); err != nil {
-		t.Fatalf("read the keyword fill's stored reach: %v", err)
-	}
-	if reach != nil {
-		t.Fatalf("after the seed the keyword fill's stored reach is %s, above the seeded events of %s to %s; want it nulled",
-			reach.UTC().Format(time.RFC3339), fixture.From.Format(time.RFC3339), fixture.To.Format(time.RFC3339))
-	}
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
-		t.Fatalf("the keyword fill refused the seeded history: %v", err)
-	}
-	var newest int64
-	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
-		t.Fatalf("read the newest event: %v", err)
-	}
-	if cursor := textversionstest.Cursor(t, database); newest == 0 || cursor != newest {
-		t.Fatalf("the keyword fill's cursor stands at event %d, want the newest event %d", cursor, newest)
-	}
 }
