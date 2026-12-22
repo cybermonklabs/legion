@@ -9,6 +9,7 @@
  */
 
 import * as Y from "yjs";
+import { AnswerSeries } from "../src/answer-series";
 import type { ItemId } from "../src/item-ranges";
 import { planCarry } from "../src/structural-carry";
 import {
@@ -24,6 +25,7 @@ import { PendingMoveStore } from "../src/structural-carry-pending";
 import type { LoggedPlace } from "../src/structural-carry-place";
 import { marksKey } from "../src/structural-carry-read";
 import type { CarryPlan, Member } from "../src/structural-carry-types";
+import { updateDeletes } from "../src/update-deletes";
 
 /** An alignment's input: the unit's tokens and the target's. */
 interface Pair {
@@ -388,10 +390,169 @@ function fallback(
   return { times, tokens };
 }
 
+/** The writer of an answer's other structs (`answerBase`), and the origin its page applies it with. */
+const BULK_WRITER = 7;
+const ANSWER_ORIGIN = "the connection";
+
+/** A server's document and another writer's update of it, which `collected` builds once. */
+interface AnswerBase {
+  readonly seeded: Uint8Array;
+  readonly bulk: Uint8Array;
+}
+
+/**
+ * A server's document as `replaced` writes one, with a paragraph after the list, and another
+ * writer's update of that paragraph: `structs` letters, each typed at a place a generator picks, so
+ * that no two merge, of which every third is then deleted.
+ */
+function answerBase(structs: number): AnswerBase {
+  const server = new Y.Doc();
+  server.clientID = 3;
+  const list = new Y.XmlElement("bullet_list");
+  list.setAttribute("blockId", "L");
+  list.insert(0, [serverItem("")]);
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.setAttribute("blockId", "B");
+  paragraph.insert(0, [new Y.XmlText()]);
+  server.getXmlFragment("prosemirror").insert(0, [list, paragraph]);
+  const seeded = Y.encodeStateAsUpdate(server);
+  const writer = new Y.Doc();
+  writer.clientID = BULK_WRITER;
+  Y.applyUpdate(writer, seeded);
+  const target = writer.getXmlFragment("prosemirror").get(1);
+  const text = target instanceof Y.XmlElement ? target.get(0) : undefined;
+  if (!(text instanceof Y.XmlText)) throw new Error("the paragraph holds no text");
+  let state = 5;
+  for (let at = 0; at < structs; at++) {
+    state = (state * 1_103_515_245 + 12_345) % 2 ** 31;
+    text.insert(state % (text.length + 1), "x");
+  }
+  for (let at = text.length - 1; at >= 0; at -= 3) text.delete(at, 1);
+  return { bulk: Y.encodeStateAsUpdate(writer, Y.encodeStateVector(server)), seeded };
+}
+
+/** One run of `collected`: its plan, its time, and how often the plan asked about a token. */
+interface CollectedRun {
+  readonly plan: CarryPlan | undefined;
+  readonly elapsed: number;
+  readonly asks: number;
+  readonly answer: Uint8Array;
+}
+
+/**
+ * One reconnect, its documents built anew from `base`: the page typed `typed` into the item, which
+ * the server and another writer got, then KEPT after it while offline; that writer replaced the
+ * item with a copy of `typed` and deleted her copy of its last letter, which the server collects;
+ * and the server holds `base`'s other structs too. The page applies the server's answer to its
+ * state vector in one frame through its answer series (`AnswerSeries.arriving`), and the one
+ * `planCarry` that frame runs is timed, with the frame's delete set from the series, or, where
+ * `perToken`, decoded again at each token the plan asks about.
+ */
+function collectedRun(base: AnswerBase, typed: string, perToken: boolean): CollectedRun {
+  const server = new Y.Doc();
+  Y.applyUpdate(server, base.seeded);
+  const page = new Y.Doc();
+  page.clientID = UNIT_CLIENT;
+  Y.applyUpdate(page, base.seeded);
+  const peer = new Y.Doc();
+  peer.clientID = REPLACER;
+  Y.applyUpdate(peer, base.seeded);
+  const log = new DeliberateDeleteLog(() => Date.now());
+  const pending = new PendingMoveStore(() => Date.now());
+  const record = (transaction: Y.Transaction) => log.record(transaction, [], []);
+  page.on("afterTransaction", record);
+  page.transact(() => itemText(firstList(page).get(0)).insert(0, typed));
+  const online = Y.encodeStateAsUpdate(page, Y.encodeStateVector(server));
+  Y.applyUpdate(server, online);
+  Y.applyUpdate(peer, online);
+  page.transact(() => itemText(firstList(page).get(0)).insert(typed.length, "KEPT"));
+  page.off("afterTransaction", record);
+  const peerList = firstList(peer);
+  peer.transact(() => {
+    peerList.delete(0, 1);
+    peerList.insert(0, [serverItem(typed)]);
+  });
+  Y.applyUpdate(server, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(server)));
+  const copied = Y.encodeStateVector(server);
+  peer.transact(() => itemText(peerList.get(0)).delete(typed.length - 1, 1));
+  Y.applyUpdate(server, Y.encodeStateAsUpdate(peer, copied));
+  Y.applyUpdate(server, base.bulk);
+  const answer = Y.encodeStateAsUpdate(server, Y.encodeStateVector(page));
+  const series = new AnswerSeries(page, ANSWER_ORIGIN);
+  const own = new Set([page.clientID]);
+  let asks = 0;
+  let plan: CarryPlan | undefined;
+  let elapsed: number | undefined;
+  const listen = (transaction: Y.Transaction) => {
+    if (transaction.origin !== ANSWER_ORIGIN) return;
+    const start = performance.now();
+    const fromSeries = series.frameDeleted(transaction, false);
+    if (fromSeries === undefined) throw new Error("the series names no frame for the answer");
+    const frameDeleted = perToken
+      ? (id: ItemId) => Y.isDeleted(Y.mergeDeleteSets([updateDeletes(answer)]), id)
+      : fromSeries;
+    plan = planCarry(transaction, own, log, pending, [], undefined, undefined, false, (id) => {
+      asks += 1;
+      return frameDeleted(id);
+    });
+    elapsed = performance.now() - start;
+  };
+  page.on("afterTransaction", listen);
+  try {
+    series.arriving(true, answer);
+    Y.applyUpdate(page, answer, ANSWER_ORIGIN);
+  } finally {
+    page.off("afterTransaction", listen);
+    series.destroy();
+  }
+  if (elapsed === undefined) throw new Error("the answer's apply ran no planCarry");
+  return { answer, asks, elapsed, plan };
+}
+
+/**
+ * The whole `planCarry` of a reconnect's answer in one frame (`collectedRun`) that brings another
+ * writer's `structs` letters beside the replacement of an item that holds the page's `count`
+ * letters and KEPT: the plan asks the frame's delete set at the item's tokens, and the collected
+ * copy of the page's last letter, whose delete the answer holds, pairs with it, so the plan carries
+ * KEPT alone. Each run builds the documents anew, after one run it does not time, with `base` built
+ * once. Answers the answer's bytes and structs, the item's tokens, how often the plan asked, and
+ * each timed run's time; throws unless every run carried KEPT alone and asked.
+ */
+function collected(
+  structs: number,
+  count: number,
+  runs: number,
+  perToken: boolean
+): { readonly sizes: Readonly<Record<string, number>>; readonly times: number[] } {
+  const base = answerBase(structs);
+  const typed = Array.from({ length: count }, letters(23)).join("");
+  let sizes: Record<string, number> = {};
+  const times: number[] = [];
+  for (let run = 0; run <= runs; run++) {
+    const { answer, asks, elapsed, plan } = collectedRun(base, typed, perToken);
+    const carried = (plan?.units ?? [])
+      .flatMap((unit) => unit.runs)
+      .flatMap((placed) => placed.content)
+      .map((node) => (node.kind === "text" ? node.text : `<${node.nodeName}>`))
+      .join("");
+    if (carried !== "KEPT" || asks === 0) {
+      throw new Error(`run ${run}: the plan carried "${carried}" and asked ${asks} times`);
+    }
+    if (run === 0) {
+      const answerStructs = Y.decodeUpdate(answer).structs.length;
+      sizes = { answer_bytes: answer.length, answer_structs: answerStructs, asks, unit: count + 4 };
+    } else {
+      times.push(elapsed);
+    }
+  }
+  return { sizes, times };
+}
+
 /** What the page puts on `globalThis`. */
 export interface CarryTimingPage {
   readonly carryTiming: {
     readonly band: typeof band;
+    readonly collected: typeof collected;
     readonly embedding: typeof embedding;
     readonly evidence: typeof evidence;
     readonly fallback: typeof fallback;
@@ -399,5 +560,7 @@ export interface CarryTimingPage {
   };
 }
 
-const page: CarryTimingPage = { carryTiming: { band, embedding, evidence, fallback, full } };
+const page: CarryTimingPage = {
+  carryTiming: { band, collected, embedding, evidence, fallback, full },
+};
 Object.assign(globalThis, page);
