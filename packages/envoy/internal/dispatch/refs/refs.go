@@ -577,7 +577,8 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
+	// Every stored message is a comment with the same id, which holds its issue.
+	messages, err := resolveItemIssues(ctx, q, ItemComment, lookups["message"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}

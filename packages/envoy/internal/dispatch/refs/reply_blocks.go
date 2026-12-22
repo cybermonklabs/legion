@@ -208,17 +208,15 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // ReplyBlocks reads the block each of the replies replyIDs names in replies_to_block, keyed by
 // reply id, in one query; a reply that names no block has no entry. kind is the kind of item the
 // block belongs to, which names the table its blocks are in and the column keying them
-// (itemTables); the replies are read from the table of the kind that answers such a block
-// (repliesFrom): a comment's and an ask's replies are comments, a message's are messages. A
-// block belongs to an item in its reply's own thread, so its reference is addressed under the
-// reply's owner (as itemBlockParent addresses the reply's parent); a message is owned by its
-// issue alone, so a message reply needs neither project nor slug, and a direct message's block
-// has no reference. Text is the block's stored excerpt, which a removal keeps, so a removed
-// block reads the last text it held. A block of a comment or a message carries the post's
-// EditedAt, read from the item row the block belongs to, so a read of the reply alone says its
-// parent was edited. A block of a post its author deleted reads removed with no text, since the
-// delete clears every excerpt (TombstoneItem), and carries the post's delete mark, read from the
-// same row.
+// (itemTables); a reply is a comment, to a comment's block and to an ask's part alike, and a
+// message's replies and blocks are those of the comment with the same id. A block belongs to an
+// item in its reply's own thread, so its reference is addressed under the reply's owner (as
+// itemBlockParent addresses the reply's parent). Text is the block's stored excerpt, which a
+// removal keeps, so a removed block reads the last text it held. A block of a comment carries the
+// post's EditedAt, read from the item row the block belongs to, so a read of the reply alone says
+// its parent was edited. A block of a post its author deleted reads removed with no text, since
+// the delete clears every excerpt (TombstoneItem), and carries the post's delete mark, read from
+// the same row.
 //
 // Quote and Occurrence are the words of the block the reply quotes, as its row stores them
 // (replies_to_quote, replies_to_occurrence), and are left out of the block of a post its author
@@ -234,23 +232,22 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	if len(replyIDs) == 0 {
 		return blocks, nil
 	}
+	if kind == ItemMessage {
+		kind = ItemComment
+	}
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
 	}
-	replies, _ := repliesFrom(kind).tables()
 	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
 			left join lateral (
 				select a.project_key, a.slug from artifacts a
 				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
 			) a on true`
-	if repliesFrom(kind) == ItemMessage {
-		owner, joins = `'', ''`, ``
-	}
 	query := `
 		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
 		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
-		from ` + replies.items + ` r
+		from comments r
 		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
 		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
 		where r.id = any($1::uuid[]) and r.replies_to_block is not null

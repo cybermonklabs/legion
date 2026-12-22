@@ -425,7 +425,7 @@ var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
-			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
+			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id and ` + releaseOneEdge("r"),
 		`select 'block', b.from_node from targets t join block_refs b on b.to_kind = t.to_kind and b.to_id = t.to_id`,
 		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id and g.from_kind = 'block'`,
 	}
@@ -463,7 +463,7 @@ var keptCountKeysSQL = func() string {
 // other side before it finds the taken side empty.
 func keptPendingReach(taken string) string {
 	linked := []string{
-		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id`,
+		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id and ` + releaseOneEdge("r"),
 		`select r.to_kind, r.to_id from pending_node n join refs r on n.kind = 'block' and r.from_kind = 'lens_block' and r.from_id = n.id`,
 		`select r.to_kind, r.to_id from pending_node n join artifacts a on n.kind = 'artifact' and a.ref_key = n.id
 			join refs r on r.from_kind = 'artifact' and r.from_id = a.id::text`,

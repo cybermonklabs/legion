@@ -75,8 +75,8 @@ import (
 //     main's 49.7 ms for subjects.Issue. The in statement alone is an AfterSeries, one side that
 //     is held to no bound: it reads the links into the issue and its own content, new work that
 //     no statement of main did, so it has no before side.
-//   - The four loaders the change keys, loadCommentNodes, loadAskNodes, loadMessageNodes and
-//     loadBlockNodes, are bounded pairs (PairWithin): main's statement, held in graph_test.go
+//   - The three loaders the change keys, loadCommentNodes, loadAskNodes and loadBlockNodes, are
+//     bounded pairs (PairWithin): main's statement, held in graph_test.go
 //     letter for letter, against the head's, recorded as the loader sent it for the same ids
 //     (timedLoader.statement). They are bounded because the change keys their reads, each join
 //     a probe by key that stops at its first row, rather than making them faster, so a slower
@@ -84,11 +84,11 @@ import (
 //     1.10 plus 0.505 ms (benchtime's withinBound): the absolute term is the largest spread of a
 //     loader statement against itself below 25 ms that the earlier builds Job read at --scale 1
 //     with jit off, the block loader at 256 ids reading 3.871 against 3.366 ms, and the tenth
-//     covers the larger statements, whose spread grows with them.
+//     covers the larger statements, whose spread grows with them. A message's node is its
+//     comment's (loadMovedPostNodes), read by the comment loader.
 //     Each loader is bound to the ids a graph read of the seed passes it (loaderList):
 //     refs.Edges' in read of subjects.AnchoredDocument passes the comment, the ask and the block
-//     loader theirs, 10,581, 1,145 and 22 ids at --scale 1, and its in read of the root message
-//     with the most replies passes the message loader 2. Each is measured at 1 id, the first of
+//     loader theirs, 10,581, 1,145 and 22 ids at --scale 1. Each is measured at 1 id, the first of
 //     that list, as refs.Node passes one; at 256 ids, the most refs.TargetNames passes
 //     (contracts.ReferenceTargetsMax), the list first and then the rows of the loader's table in
 //     md5 order of their ids; and at the whole list. The comment loader is measured at the first
@@ -219,7 +219,7 @@ func TestStatementTimings(t *testing.T) {
 	}
 	runner.PairWithin(t, referencedBy.name, []benchtime.Statement{referencedByBefore}, []benchtime.Statement{referencedByAfter})
 
-	// The references read over its two subjects, and the four loaders it keys over the lists the
+	// The references read over its two subjects, and the three loaders it keys over the lists the
 	// graph read passes them. Every read is recorded, its subject or its list logged, before the
 	// first of them is measured.
 	mostLinked := timingSubject(t, runner, "the issue of "+subjects.Project+" with the most link rows into it and its own content",
@@ -232,13 +232,11 @@ func TestStatementTimings(t *testing.T) {
 		readClosure(t, runner, "the issue with the most links into it and its own content", mostLinked),
 	}
 	documentRead := recordGraphRead(t, runner, "the anchored document's read", documentQuery)
-	messageRead := recordGraphRead(t, runner, "the root message's read", messageQuery)
 	comments := commentLoader.passedBy(t, runner, documentRead)
 	lists := []loaderList{
 		comments,
 		askLoader.passedBy(t, runner, documentRead),
 		blockLoader.passedBy(t, runner, documentRead),
-		messageLoader.passedBy(t, runner, messageRead),
 	}
 	for _, closure := range closures {
 		closure.measure(t, runner)
@@ -498,7 +496,7 @@ func recordGraphRead(t *testing.T, runner *benchtime.Runner, name string, query 
 	return recordedGraphRead{name: name, query: query, sent: recorder.statements}
 }
 
-// timedLoader is one of the four loaders the change keys: its name; the node kind resolveNodes
+// timedLoader is one of the three loaders the change keys: its name; the node kind resolveNodes
 // calls it for; the function; main's statement, held in graph_test.go; and the table, with the
 // loader's id as an expression over it, that fills the loader's list of 256 ids.
 type timedLoader struct {
@@ -511,7 +509,6 @@ type timedLoader struct {
 var (
 	commentLoader = timedLoader{"loadCommentNodes", "comment", loadCommentNodes, mainLoadCommentNodes, "comments", "id::text"}
 	askLoader     = timedLoader{"loadAskNodes", "ask", loadAskNodes, mainLoadAskNodes, "asks", "id::text"}
-	messageLoader = timedLoader{"loadMessageNodes", "message", loadMessageNodes, mainLoadMessageNodes, "messages", "id::text"}
 	blockLoader   = timedLoader{"loadBlockNodes", "block", loadBlockNodes, mainLoadBlockNodes, "document_blocks", "node_id"}
 )
 

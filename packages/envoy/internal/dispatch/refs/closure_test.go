@@ -571,7 +571,7 @@ var documentBlockHeldBefore = explaintest.Part{
 //
 // Negative control: the statement with each item kind's lateral put back to the plain join it
 // replaced (ownItemBlocksJoinBefore), under each mode over this fixture, fails the check: it reads
-// comment_blocks, message_blocks and ask_blocks each by a Seq Scan under a Hash Join.
+// comment_blocks and ask_blocks each by a Seq Scan under a Hash Join.
 func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -708,28 +708,28 @@ func seedOwnItemBlocks(t *testing.T, pool *store.Pool) string {
 // The in statement of the read (linksInQuery) reads the links into the blocks of the issue's own
 // documents and items by a range of their node ids, one range for each document or item, through
 // each link table's index of the links into blocks by node id in byte order (blockRangeIndexes,
-// migrations 20261215080457 to 20261215080501), under each plan-cache mode
+// migrations 20261215080457 to 20261215080500), under each plan-cache mode
 // (explaintest.PlanCacheModes). Over the one-hop fixture (newOneHopFixture), whose every link
 // table holds oneHopMinimumRows rows or more and whose sources outside the issue link into the
 // blocks of its documents, of its ask, of its comment and of its message, the statement Closure
 // sends, explained as the planner plans it with no setting of its own
-// (explaintest.ExplainBuffered), holds a range read of each of the five link tables: a scan of
-// it whose conditions read the bounds of ranges, low and high. Every such scan is an index scan of
-// that table's index whose Index Cond names to_kind, the index's first key column, and both bounds
-// of to_id, `to_id >= <low>` and `to_id < <high>`. Each of the indexes keys to_id, its second
-// column, in "C" (pg_index.indcollation), the one collation whose order makes the ids of a
-// document's or an item's blocks a range, and an index serves a range only in its own column's
-// collation, so the index read is the "C" range.
+// (explaintest.ExplainBuffered), holds a range read of each of the four link tables (linkTables):
+// a scan of it whose conditions read the bounds of ranges, low and high. Every such scan is an
+// index scan of that table's index whose Index Cond names to_kind, the index's first key column,
+// and both bounds of to_id, `to_id >= <low>` and `to_id < <high>`. Each of the indexes keys to_id,
+// its second column, in "C" (pg_index.indcollation), the one collation whose order makes the ids
+// of a document's or an item's blocks a range, and an index serves a range only in its own
+// column's collation, so the index read is the "C" range.
 //
 // Negative controls: with the range written in the database's collation, `r.to_id >= g.low and
 // r.to_id < g.high`, each range read reads the table's index of targets with to_kind and both
 // bounds in its Index Cond, refs refs_to and block_refs block_refs_to_source by an Index Scan and
-// the three tables of items' block links ask_block_refs_to, comment_block_refs_to and
-// message_block_refs_to by a Bitmap Heap Scan, under each mode, so the test fails naming each of
-// the five reads and the index it reads. With the five indexes dropped after the read and before
-// its plans are read, each range read reads the table's index of targets by a Bitmap Heap Scan by
-// to_kind alone, with the bounds left in its Filter, under each mode, and the test fails naming
-// each; with refs_to_block_range alone dropped, it fails naming the read of refs alone.
+// the two tables of items' block links ask_block_refs_to and comment_block_refs_to by a Bitmap
+// Heap Scan, under each mode, so the test fails naming each of the four reads and the index it
+// reads. With the four indexes dropped after the read and before its plans are read, each range
+// read reads the table's index of targets by a Bitmap Heap Scan by to_kind alone, with the bounds
+// left in its Filter, under each mode, and the test fails naming each; with refs_to_block_range
+// alone dropped, it fails naming the read of refs alone.
 func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newOneHopFixture(t)
@@ -795,7 +795,7 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 }
 
 // blockRangeIndexes is each link table's index of the links into blocks by to_kind and to_id in
-// "C" (migrations 20261215080457 to 20261215080501), which the in statement reads each range of
+// "C" (migrations 20261215080457 to 20261215080500), which the in statement reads each range of
 // the node ids of a document's or an item's blocks through. rangeLow and rangeHigh match a
 // condition on to_id at each bound of such a range, as a plan writes it: the statement reads the
 // bounds from ranges, aliased g, which the plan names g, g_1 and on.
@@ -805,7 +805,6 @@ var (
 		"block_refs":         "block_refs_to_block_range",
 		"ask_block_refs":     "ask_block_refs_to_block_range",
 		"comment_block_refs": "comment_block_refs_to_block_range",
-		"message_block_refs": "message_block_refs_to_block_range",
 	}
 	rangeLow  = regexp.MustCompile(`\bto_id\)?(?:::text)? >= g(?:_\d+)?\.low\b`)
 	rangeHigh = regexp.MustCompile(`\bto_id\)?(?:::text)? < g(?:_\d+)?\.high\b`)

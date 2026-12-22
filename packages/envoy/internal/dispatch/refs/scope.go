@@ -38,9 +38,6 @@ var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text
 
 const commentSpecJoin = `left join artifacts cs on cs.issue_key = c.issue_key and cs.is_primary`
 
-// messageScopeJoin is the document an issue message (aliased m) belongs to: its issue's spec.
-const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is_primary`
-
 // ScopeOf is the document the text of one reference source belongs to, the document a `#id` in
 // that text resolves against (QuestionMap), with the owner and walk metadata the question map's
 // validator (api's question_map_etag.go) reads in the same statement. Its Document is "" when the
@@ -52,8 +49,8 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 //   - a comment: the document it is anchored to, else the one that owns it, else for a reply to an
 //     ask that ask's scope, else for a reply in a thread its parent's scope (so its thread root's),
 //     else its issue's spec;
-//   - an issue message: its issue's spec;
-//   - a direct message (no issue), any other kind, and an id that is not a uuid: none.
+//   - a message: its comment's, since every stored message is a comment with the same id;
+//   - any other kind, and an id that is not a uuid: none.
 //
 // An id written in one of uuid.Parse's other spellings is read, and answered, as the canonical
 // one (canonicalUUID).
@@ -63,7 +60,7 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 // pendingScope answers the same scope before the source's row is written, and must agree with it
 // on every shape too (TestPendingScopeAgreesWithScopeOf).
 //
-// It answers for who. An ask, a comment or a message who may not see belongs to no document, as
+// It answers for who. An ask or a comment who may not see belongs to no document, as
 // one no row holds does, and so does one whose walk passes through a comment who may not see or
 // ends at a document who may not see: a document's id is answered only to who may see it. A
 // document's own id is answered as it is given, read or not, as an id no row holds is, and
@@ -80,8 +77,8 @@ type ScopeMeta struct {
 	// none or is not visible to the reader.
 	Document string
 	// OwnerIssueKey and OwnerArtifactID name the source's own owner (exactly one is non-empty for
-	// a stored ask or comment; OwnerIssueKey alone for an issue message; both empty for kind
-	// "artifact", whose owner comes from QuestionMapMeta, or when no source row was found).
+	// a stored ask or comment on an issue or a document; both empty for kind "artifact", whose
+	// owner comes from QuestionMapMeta, or when no source row was found).
 	OwnerIssueKey   string
 	OwnerArtifactID string
 	// OwnerRev is the source's owner revision from question_owner_revisions.
@@ -173,18 +170,8 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 			from asks k `+askScopeJoin+`
 			left join artifacts s on s.id = `+askScope+`
 			where k.id = `+key+askVisible+docVisible, args.values...)
-	case "comment":
+	case "comment", "message":
 		return commentScope(ctx, q, who, id)
-	case "message":
-		messageVisible := args.andVisible(who, "message", `m.id::text`)
-		docVisible := args.andVisible(who, "artifact", `s.ref_key`)
-		row = q.QueryRow(ctx, `
-			select s.id::text,
-			       m.issue_key,
-			       null::text,
-			       `+ownerRevisionSQL(`m.issue_key`, `null::uuid`)+`
-			from messages m `+messageScopeJoin+`
-			where m.id = `+key+messageVisible+docVisible, args.values...)
 	default:
 		return ScopeMeta{}, nil
 	}
@@ -365,16 +352,11 @@ var pendingCommentScopeQuery = `
 	)
 	` + commentScopeSelect + ` from c ` + commentOwnScopeJoin + ` ` + commentSpecJoin
 
-// pendingMessageScopeQuery is the scope of a queued issue message: its issue's spec, joined as a
-// stored message's is (messageScopeJoin). A message on no issue joins nothing and has none.
-const pendingMessageScopeQuery = `
-	with m (issue_key) as (select $1::text)
-	select s.id::text from m ` + messageScopeJoin
-
 // pendingScope is ScopeOf for a source of kind kind whose row is queued and not written yet: the
 // document its text belongs to, answered from the fields that row will hold (PendingSource), or
-// "" when it belongs to none. The kinds are ScopeOf's own, "ask", "comment" and "message"; a
-// document version, which every writer of one has, and any other kind have none here.
+// "" when it belongs to none. The kinds are the two whose rows a route queues, "ask" and
+// "comment"; a document version, which every writer of one has, and any other kind have none
+// here.
 //
 // It is the same answer ScopeOf gives once the row is durable, on every shape
 // (TestPendingScopeAgreesWithScopeOf): the two read one set of SQL expressions, and what a
@@ -402,8 +384,6 @@ func pendingScope(ctx context.Context, q store.Queryer, kind string, source Pend
 		}
 		meta, err := commentScope(ctx, q, nil, next)
 		return meta.Document, err
-	case "message":
-		return scopeRow(q.QueryRow(ctx, pendingMessageScopeQuery, source.IssueKey))
 	}
 	return "", nil
 }
@@ -551,8 +531,6 @@ var scopeSourcesQuery = `
 		select 'ask', id from scoped_asks
 		union all
 		select 'comment', id from scoped_comments
-		union all
-		select 'message', m.id from messages m where m.issue_key in (select issue_key from spec)
 	) sources
 	order by kind, id`
 

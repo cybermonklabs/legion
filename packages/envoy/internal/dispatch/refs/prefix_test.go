@@ -438,9 +438,11 @@ func TestResolvePrefixNamesTheBlockWrittenExactlyAsThePrefix(t *testing.T) {
 	requireShortIDAmbiguous(t, tx, "block", Scope{Document: spec}, "DEADbeef")
 }
 
-// A direct message's first line is answered to a human and to a session in the conversation - the
-// one its root targets, or one that has replied in it - and left out for any other session and
-// for the index-time resolver. An issue message's is answered to all of them.
+// A message the base stored is a comment with the same id, so a message's short id names that
+// comment, read under the comment's session rule: a direct post's first line is answered to a
+// human and to a session in the conversation - the one it is to, or one that has replied in it -
+// and left out for any other session and for the index-time resolver. An issue post's is answered
+// to all of them.
 func TestResolvePrefixAnswersADirectMessageFirstLineOnlyToTheConversation(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -461,7 +463,7 @@ func TestResolvePrefixAnswersADirectMessageFirstLineOnlyToTheConversation(t *tes
 		"the index-time resolver": {},
 	} {
 		viewer.Projects = everyProject
-		want := Candidate{Kind: "message", ID: root, FirstLine: "The secret plan."}
+		want := Candidate{Kind: "comment", ID: root, FirstLine: "The secret plan."}
 		if name == "another session" || name == "the index-time resolver" {
 			want.FirstLine = ""
 		}
@@ -469,11 +471,47 @@ func TestResolvePrefixAnswersADirectMessageFirstLineOnlyToTheConversation(t *tes
 			t.Fatalf("the direct message %s reads = %#v, want %#v", name, got, want)
 		}
 		wantIssue := Candidate{
-			Kind: "message", ID: onIssue, Ref: "dispatch://CORE-1/message/" + onIssue,
+			Kind: "comment", ID: onIssue, Ref: "dispatch://CORE-1/comment/" + onIssue,
 			IssueKey: "CORE-1", FirstLine: "Status?",
 		}
 		if got := resolvedPrefix(t, tx, "message", Scope{}, "5c000000", viewer); !reflect.DeepEqual(got, wantIssue) {
 			t.Fatalf("the issue message %s reads = %#v, want %#v", name, got, wantIssue)
+		}
+	}
+}
+
+// A message's short id that a direct post and an issue post share is refused with both listed,
+// and the direct post's first line is left out for a session outside its conversation, as a
+// message's was, while the issue post's stands.
+func TestAnAmbiguousMessagePrefixLeavesOutTheFirstLineOfADirectPostOutsideTheConversation(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	const direct = "6e000000-0000-4000-8000-000000000001"
+	const onIssue = "6e000000-0000-4000-8000-000000000002"
+	target := "session:sess-one"
+	issueKey := "CORE-1"
+	insertPrefixMessage(t, tx, direct, nil, `{"kind":"user","id":"alice"}`, "The secret plan.", &target, nil)
+	insertPrefixMessage(t, tx, onIssue, &issueKey, `{"kind":"user","id":"alice"}`, "Status?", nil, nil)
+	for name, viewer := range map[string]Viewer{
+		"the session it is to": {Session: "sess-one"},
+		"another session":      {Session: "sess-nine"},
+	} {
+		viewer.Projects = everyProject
+		_, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "message", Scope{}, "6e000000", viewer)
+		var ambiguous *ErrPrefixAmbiguous
+		if !errors.As(err, &ambiguous) {
+			t.Fatalf("%s: two posts under one message prefix = %v, want ErrPrefixAmbiguous", name, err)
+		}
+		secret := "The secret plan."
+		if name == "another session" {
+			secret = ""
+		}
+		want := []Candidate{
+			{Kind: "comment", ID: direct, FirstLine: secret},
+			{Kind: "comment", ID: onIssue, Ref: "dispatch://CORE-1/comment/" + onIssue, IssueKey: "CORE-1", FirstLine: "Status?"},
+		}
+		if !reflect.DeepEqual(ambiguous.Candidates, want) {
+			t.Errorf("%s: the refusal lists %#v, want %#v", name, ambiguous.Candidates, want)
 		}
 	}
 }
@@ -678,7 +716,7 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	requireNoPrefixMatch(t, tx, "block", Scope{Document: plan, Version: 3}, "cccc1111", Viewer{Projects: everyProject})
 
 	// The direct message carries the prefix of the message of CORE-1 and is no candidate within
-	// CORE-1, and WEB-1 holds neither.
+	// CORE-1, and WEB-1 holds neither. A message's short id names the comment with its id.
 	createReferenceProject(t, tx, "WEB")
 	createReferenceIssue(t, tx, "WEB-1", "WEB")
 	const message = "b2000000-0000-4000-8000-000000000001"
@@ -687,7 +725,7 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	insertPrefixMessage(t, tx, message, &issueKey, `{"kind":"user","id":"alice"}`, "A word on the issue.", nil, nil)
 	insertPrefixMessage(t, tx, direct, nil, `{"kind":"user","id":"alice"}`, "A word in private.", &target, nil)
 	wantMessage := Candidate{
-		Kind: "message", ID: message, Ref: "dispatch://CORE-1/message/" + message,
+		Kind: "comment", ID: message, Ref: "dispatch://CORE-1/comment/" + message,
 		IssueKey: "CORE-1", FirstLine: "A word on the issue.",
 	}
 	if got := resolvedPrefix(t, tx, "message", Scope{IssueKey: "CORE-1"}, "b2000000", Viewer{Projects: everyProject}); !reflect.DeepEqual(got, wantMessage) {

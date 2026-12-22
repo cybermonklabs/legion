@@ -237,17 +237,22 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 // issueOfSQL is the issue key of the node of no standing kind whose kind and store id are the
 // SQL kindExpr and idExpr, as every loader of those kinds answers its IssueKey: an issue is its
 // own key; a document (by its ref_key, as the store keys it) belongs to its issue; a recorded
-// result to its check's issue, read by the text of its id through check_results_id_text; an ask, a
-// comment or a message to its issue; and a block, named `<owner>#<block id>`, belongs to its
-// owner's issue, the item whose kind and uuid the owner spells (`comment/<uuid>`) or else the
-// document whose ref_key it is, whichever block kind names it, each document's issue read through
-// documentIssue, which is given the SQL address of the document (documentIssueSQL or
-// spelledDocumentIssueSQL). A kind of no node that stands under an issue answers null.
+// result to its check's issue, read by the text of its id through check_results_id_text; an ask or
+// a comment to its issue, and a message to the issue of the comment with its id, which every
+// stored message is; and a block, named `<owner>#<block id>`, belongs to its owner's issue, the
+// item whose kind and uuid the owner spells (`comment/<uuid>`) or else the document whose ref_key
+// it is, whichever block kind names it, each document's issue read through documentIssue, which
+// is given the SQL address of the document (documentIssueSQL or spelledDocumentIssueSQL). A kind
+// of no node that stands under an issue answers null.
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
 	var items, blocks strings.Builder
-	for _, item := range itemKinds {
-		tables, _ := item.tables()
+	for _, item := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
+		read := item
+		if item == ItemMessage {
+			read = ItemComment
+		}
+		tables, _ := read.tables()
 		items.WriteString(` when '` + string(item) + `' then (select owner_item.issue_key from ` + tables.items +
 			` owner_item where owner_item.id::text = ` + idExpr + `)`)
 		blocks.WriteString(` when ` + owner + ` like '` + string(item) + `/%' then (select owner_item.issue_key from ` + tables.items +

@@ -77,7 +77,9 @@ func insertScopeBlockAsk(t *testing.T, tx pgx.Tx, issueKey any, artifactID, bloc
 
 // One fixture of every shape ScopeOf names, each with the document it belongs to; ScopeSources of
 // each document lists exactly the sources ScopeOf puts in it, and a direct message, like a reply
-// whose thread loops back on itself before naming a document, belongs to none.
+// whose thread loops back on itself before naming a document, belongs to none. A message the
+// base writes is a comment with the same id, which the mirror carries: its scope is its comment's,
+// read by either kind, and ScopeSources lists its comment alone.
 func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -162,8 +164,8 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 		{"an issue comment", Target{"comment", issueComment}, spec},
 		{"a reply to an issue comment", Target{"comment", issueThreadReply}, spec},
 		{"a reply looping on itself", Target{"comment", loopingReply}, ""},
-		{"an issue message", Target{"message", issueMessage}, spec},
-		{"a direct message", Target{"message", directMessage}, ""},
+		{"an issue message, as its comment", Target{"comment", issueMessage}, spec},
+		{"a direct message, as its comment", Target{"comment", directMessage}, ""},
 	}
 	want := map[string][]Target{spec: {}, notes: {}, project: {}}
 	for _, shape := range shapes {
@@ -190,6 +192,13 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 			t.Errorf("scope sources of %s = %v; want %v", doc, got, sources)
 		}
 	}
+	for _, message := range []struct {
+		name, id, scope string
+	}{{"an issue message", issueMessage, spec}, {"a direct message", directMessage, ""}} {
+		if got, err := ScopeOf(ctx, tx, model.Actor{}, "message", message.id); err != nil || got.Document != message.scope {
+			t.Errorf("scope of %s read as a message = %q, %v; want its comment's, %q", message.name, got.Document, err, message.scope)
+		}
+	}
 	if got, err := ScopeOf(ctx, tx, model.Actor{}, "comment", "c1"); err != nil || got.Document != "" {
 		t.Fatalf("scope of a source that is not a uuid = %q, %v; want none", got.Document, err)
 	}
@@ -200,7 +209,7 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 // named here. A route's own row is only queued while it indexes the text it writes (INFRA-636),
 // so a `#id` in that text is resolved through PendingDocument; were the two to drift - a coalesce
 // order changed on one side, a field the pending shape stops carrying - the edges a new ask,
-// comment, reply or message stores would stop matching the ones its stored row says it should.
+// comment or reply stores would stop matching the ones its stored row says it should.
 func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -270,16 +279,6 @@ func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 			PendingSource{IssueKey: &issue}, issueComment, spec},
 		{"a reply to a comment whose thread loops", "comment",
 			PendingSource{IssueKey: &issue, ReplyTo: &loopingReply}, replyToOf(t, tx, loopingReply), ""},
-		{"a message on an issue", "message",
-			PendingSource{IssueKey: &issue}, insertScopeRow(t, tx, "issue message", `
-				insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello')
-				returning id::text
-			`), spec},
-		{"a message on no issue", "message",
-			PendingSource{}, insertScopeRow(t, tx, "direct message", `
-				insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'hello', 'session:s1')
-				returning id::text
-			`), ""},
 	} {
 		pending, err := NewPendingDocument(shape.kind, shape.pending).Scope(ctx, tx)
 		if err != nil {
@@ -297,7 +296,7 @@ func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 		}
 	}
 	// A document version is no pending source: every writer of one holds its id already, and
-	// a pending document takes the three kinds whose rows a route queues.
+	// a pending document takes the two kinds whose rows a route queues.
 	if got, err := NewPendingDocument("artifact", PendingSource{IssueKey: &issue}).Scope(ctx, tx); err != nil || got != "" {
 		t.Fatalf("pending scope of a kind it does not take = %q, %v; want none", got, err)
 	}

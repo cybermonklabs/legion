@@ -80,11 +80,12 @@ type EventPostMarks struct {
 }
 
 // ReadEventPostMarks reads the marks of each post of ids that is edited or deleted, in one
-// statement over the table of each kind that has an id to read (ItemKind.ItemTable), with whether
-// a comment's stored anchor quote is empty (EventPostMarks.quoteCleared). Each id is matched as
-// text, through the comments_id_text and messages_id_text indexes, so a payload id that is not a
-// uuid cannot fail the read, as it would under a cast of the parameter. Each row names the kind it
-// came from, which the id alone does not say.
+// statement, a select over comments for each kind that has an id to read: every stored message is
+// a comment with the same id, which carries its marks. A comment's select also reads whether its
+// stored anchor quote is empty (EventPostMarks.quoteCleared). Each id is matched as text, through
+// the comments_id_text index, so a payload id that is not a uuid cannot fail the read, as it would
+// under a cast of the parameter. Each row names the kind it was asked for, which the id alone does
+// not say.
 func ReadEventPostMarks(ctx context.Context, q store.Queryer, ids map[ItemKind][]string) (map[EventPost]EventPostMarks, error) {
 	marks := map[EventPost]EventPostMarks{}
 	// One select per kind that has an id to read, in a fixed order rather than a map's, each with
@@ -94,18 +95,14 @@ func ReadEventPostMarks(ctx context.Context, q store.Queryer, ids map[ItemKind][
 		if len(ids[kind]) == 0 {
 			continue
 		}
-		items, _, err := kind.ItemTable()
-		if err != nil {
-			return nil, err
-		}
 		quoteCleared := "false"
 		if kind == ItemComment {
 			quoteCleared = "coalesce(anchor->>'quote' = '', false)"
 		}
 		arguments = append(arguments, ids[kind])
 		selects = append(selects, fmt.Sprintf(`
-		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from %s
-		where id::text = any($%d::text[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, items, len(arguments)))
+		select '%s'::text, id::text, edited_at, deleted_at, deleted_by, %s from comments
+		where id::text = any($%d::text[]) and (edited_at is not null or deleted_at is not null)`, kind, quoteCleared, len(arguments)))
 	}
 	if len(selects) == 0 {
 		return marks, nil
