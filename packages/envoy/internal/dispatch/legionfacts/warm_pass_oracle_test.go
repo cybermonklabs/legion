@@ -109,7 +109,25 @@ type warmStep struct {
 // which the status-event step's comparison fails; the pull request records that run.
 func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 	t.Parallel()
-	run, cases := newOneTree(t)
+	everyPassWritesTheWholeComputation(t, testBuild)
+}
+
+// TestEveryPassOfAStampedProcessWritesTheWholeComputation is TestEveryPassOfAProcessWritesTheWholeComputation
+// under a build a release stamped, whose passes are idle where every feed stands at its head and
+// nothing else moved (idlePass): after each step's pass, the passes until one is idle (untilIdle)
+// leave the stored rows and filings the whole computation too, so no step's input waits behind an
+// idle pass, and the step's own pass, the first after its write, is never idle, since it changes
+// the rows the step names.
+func TestEveryPassOfAStampedProcessWritesTheWholeComputation(t *testing.T) {
+	t.Parallel()
+	everyPassWritesTheWholeComputation(t, stampedTestBuild)
+}
+
+// everyPassWritesTheWholeComputation runs the steps of TestEveryPassOfAProcessWritesTheWholeComputation
+// on a process of build; under stampedTestBuild it also runs the passes after each step's until one
+// is idle, and compares again.
+func everyPassWritesTheWholeComputation(t *testing.T, build string) {
+	run, cases := newOneTreeAs(t, build)
 	feed, stopFeed := workflowFeed(t, run)
 	run.deps.Workflow = feed
 	if changed := run.pass(t); len(changed) == 0 {
@@ -119,6 +137,17 @@ func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 	if difference := wholeDifference(t, run); difference != "" {
 		t.Fatalf("after the narrow pass, the stored rows are not the whole computation:\n%s", difference)
 	}
+	settle := func(what string) {
+		t.Helper()
+		if build != stampedTestBuild {
+			return
+		}
+		untilIdle(t, run, what)
+		if difference := wholeDifference(t, run); difference != "" {
+			t.Errorf("once a pass was idle %s, the stored rows and filings are not the whole computation:\n%s", what, difference)
+		}
+	}
+	settle("after the narrow pass")
 
 	unseen, otherUnseen := treeIssue(run.fixture, secondUnseenTree, openChild), treeIssue(run.fixture, thirdUnseenTree, openChild)
 	seen, otherSeen, thirdSeen := treeIssue(run.fixture, 1, openChild), treeIssue(run.fixture, 2, openChild), treeIssue(run.fixture, 3, openChild)
@@ -195,6 +224,7 @@ func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 		if difference := wholeDifference(t, run); difference != "" {
 			t.Errorf("after %s, the stored rows and filings are not the whole computation:\n%s", step.name, difference)
 		}
+		settle("after " + step.name)
 	}
 
 	// A run write while no listener holds a connection signals nobody; the listener of the next
@@ -212,6 +242,7 @@ func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 	if difference := wholeDifference(t, run); difference != "" {
 		t.Errorf("after the compare of a run write no listener heard, the stored rows are not the whole computation:\n%s", difference)
 	}
+	settle("after the compare of a run write no listener heard")
 }
 
 // TestAProcessThatDidNotRunTheLastPassReadsCold (constraint 4, restart and lease move): a process

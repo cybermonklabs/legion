@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":defs.bzl", "bun_test")
 
 exports_files(
     [
@@ -29,6 +30,28 @@ fi
 cp -L "$$work/node_modules/typescript/lib/typescript.js" $@
 """,
     visibility = ["//visibility:public"],
+)
+
+# A `git_index = "objects"` target whose `before` commits its copy, as pi-legion's lanes do
+# (git-index-commit.test.ts): the commit holds every file the index lists, which needs the objects
+# git add writes.
+bun_test(
+    name = "git_index_commit_test",
+    srcs = ["git-index-commit.test.ts"],
+    before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
+    git_index = "objects",
+    install = False,
+    script = None,
+)
+
+# A `git_index = "ids"` target (git-index-ids.test.ts): its index lists the declared files with
+# their object ids, a work-tree grep reads them, and the repository holds no object.
+bun_test(
+    name = "git_index_ids_test",
+    srcs = ["git-index-ids.test.ts"],
+    git_index = "ids",
+    install = False,
+    script = None,
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
