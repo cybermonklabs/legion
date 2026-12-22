@@ -61,6 +61,7 @@ A failed MCP handshake still refuses startup.
 | `NATS_CALLOUT_SESSIONS_CONTROL` | unset | `seedless`, `withhold-ack`, `withhold-ack-codex` or `manifest-drops-nats-auth`, the negative controls |
 | `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `dev-stack.log`, `stack-logs/` (every server's log, each restarted one's earlier log beside it), `client-logs/` (each client's stdout and stderr and the channel server's stderr), `answers/` (each send's answer, each acking consumer's state and the probe's output) and, with `--real-hosts`, `sessions/` (each host's transcript and logs) |
 
-The default needs `go` (unless `--binaries` names the stack's binaries), Bun with the checkout's dependencies, `psql`, `curl`, `jq` and `python3`. `--real-hosts` also needs `npm` and `tmux`.
+The default needs `go` (unless `--binaries` names the stack's binaries), Bun with the checkout's dependencies, `psql`, `curl`, `jq` and `python3`.
+`--real-hosts` also needs `npm` and `tmux`.
 No `AGENT_SECRETS_*`, `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*` or `OPENAI_*` variable of the caller reaches anything the run starts; with `--real-hosts` each model key reaches its hosts' environments alone, never an argv.
 Exit status: 0 every check passed; 1 a check failed (`FAIL <check>: …`); 2 refused (an input or tool is missing, a pin does not match, or the stack or a client did not start).

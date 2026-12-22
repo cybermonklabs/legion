@@ -252,7 +252,8 @@ It carries:
   The build fails unless the image's `tar` is that binary, by path and by SHA-256, the diversion holds, and the checks in `packages/daemon/docker/tar/` pass (the tar gate, which the Dockerfile's header describes).
   `tar-check.sh` runs the tar commands and link cases both where `openat2` answers and where it answers `ENOSYS`.
   `tar-options.sh` runs its fixed option-compatibility cases, the tar options this repository called when each case was written, where `openat2` answers `ENOSYS`.
-  Run `scripts/e2e/tar-pin.sh` when changing the tar pin. It reports newer Ubuntu security fixes and checks whether a distribution's stock tar can replace the custom build.
+  Run `scripts/e2e/tar-pin.sh` when changing the tar pin.
+  It reports newer Ubuntu security fixes and checks whether a distribution's stock tar can replace the custom build.
 
 - `busybox` from Debian trixie's archive, `/usr/bin/busybox` alone:
   the `broker/` tests of example-org/deployment run their scripts under `busybox sh`, and without it they fail with "busybox is not on PATH".

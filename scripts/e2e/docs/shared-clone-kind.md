@@ -20,7 +20,8 @@ The pods run the worker image of the checkout's own commit, since the image's `l
 pod's `workspace-init`:
 `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives
 `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of `worker-image.yaml`
-on the branch publishes. The run fails naming the tag if it is absent.
+on the branch publishes.
+The run fails naming the tag if it is absent.
 The driver's `legion.yaml` reserves little for the pods (`sharedCloneLiveResources`,
 `internal/daemon/shared_clone_kind_test.go`), so two issue pods and the repository cache fit on one
 node of a hosted runner.

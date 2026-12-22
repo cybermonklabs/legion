@@ -17,7 +17,8 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 ```
 
 dispatch://INFRA-956's live proof that a turn ending in a provider error keeps the worker's task (its R2) and that the operator restarts the claims such turns leave (its R3), with real agents rather than a fake runtime.
-It runs on Linux with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, Bun with the checkout's dependencies, and `python3`. It needs no Docker or cluster.
+It runs on Linux with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, Bun with the checkout's dependencies, and `python3`.
+It needs no Docker or cluster.
 `LEGION_OMP_PATH` is required and names the Oh My Pi every pane runs, an absolute executable:
 the proof launches real agents and guesses no build, and in a Legion worker pod that binary is the fleet's build rather than the branch's fetch, which the driver prints.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;

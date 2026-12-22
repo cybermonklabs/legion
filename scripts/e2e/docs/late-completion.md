@@ -30,7 +30,8 @@ A finished implementer that completes again with its report while the issue is i
 A finished tester that completes again is answered the same in one request, and a reviewer whose own approval moved the issue to `accepting` before it completed has its completion taken, and the daemon writes its review record.
 Unit tests already hold each half: `packages/pi-shared/src/handoff-record.test.ts` the commit the tool sends for a phase its claim has left, and `internal/api/handoff_test.go` and `internal/workflow/handoff_test.go` what the route and the engine answer such a completion.
 None of them runs the tool a pane loads against the daemon a pane talks to, and that is what this proof is for.
-It runs on Linux with `go`, `awk`, `tar`, `jj`, `git`, Bun with the checkout's dependencies, and `python3`. It needs no Docker, cluster, GitHub or tmux.
+It runs on Linux with `go`, `awk`, `tar`, `jj`, `git`, Bun with the checkout's dependencies, and `python3`.
+It needs no Docker, cluster, GitHub or tmux.
 `LEGION_OMP_PATH` is required and means what it means for [`claim-compaction.sh`](./claim-compaction.md#claim-compactionsh).
 `--claude` also needs `LEGION_TEST_CLAUDE`, an executable Claude Code, and takes `LEGION_TEST_OMP` as `LEGION_OMP_PATH` only when `LEGION_OMP_PATH` is unset.
 `LEGION_TEST_PG_DSN` is required, its host must be loopback, and, as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh), the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`.

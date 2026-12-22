@@ -36,7 +36,8 @@ Where the merge base is the checkout itself, as in a run on `main`, only `base-a
 The script stops qualification if either matched arm misses its target, after waiting for that arm's Docker cleanup report; it starts no later arm.
 It prints each condition line under its run's name, one line for each run saying whether that run ended as K9 expects, and one verdict line.
 
-Run from a checkout with a distinct merge base. Each timeline arm still observes 1,920 seconds; a timeout or incomplete cleanup is not a pass.
+Run from a checkout with a distinct merge base.
+Each timeline arm still observes 1,920 seconds; a timeout or incomplete cleanup is not a pass.
 
 One run by hand takes `--case restart|replace|all|upgrade|stall|cancel`, with `--legion-under-test <dir>`, `--nginx-cpu <cores>` and `--nginx-workers <n|auto>` beside it.
 `--legion-under-test` names the checkout whose daemon code the run drives, by default the script's own.
