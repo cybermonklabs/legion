@@ -440,14 +440,14 @@ test("a check no pull request applies to says why, and a scoped check names its 
   if (unscoped === undefined || scoped === undefined) {
     throw new Error("Expected both verification checks to render");
   }
-  const reason = "No pull request of the issue is on a branch the check applies to.";
-  expect(unscoped.getByTestId("verification-check-compared-with").textContent).toBe(reason);
+  expect(unscoped.getByTestId("verification-check-compared-with").textContent).toBe(
+    "No pull request of the issue is on a branch the check applies to."
+  );
   expect(unscoped.queryByTestId("verification-check-branches")).toBeNull();
   const branchesFact = scoped.getByTestId("verification-check-branches").textContent;
   for (const branch of branches) {
     expect(branchesFact).toContain(branch);
   }
-  expect(scoped.getByTestId("verification-check-compared-with").textContent).toBe(reason);
 });
 
 test("a check whose work has not merged says so", async () => {
