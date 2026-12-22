@@ -114,12 +114,18 @@ func (e *Engine) handLostStart(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // death asks it before it launches, and launches nothing where it answers true, so a relaunch of a
 // lost role fails into no hold and one of a lost model does not start, whether the boot's own fact
 // (startQueuedOwners) or this comes first: the second finds the start refused already
-// (CoreEvents.Refused) and hands nothing again. An issue the record does not hold, one out of the
-// workflow or held, and a role that works none of its issue's steps hand nothing. It runs in a
-// fact's transaction (OpenFact), whose settle hands the start to the core.
+// (CoreEvents.Refused) and hands nothing again. It hands nothing where the failure of the same
+// claim would hand nothing either (claimFailed): an issue the record does not hold, one out of
+// the workflow or held, a member of a tree that lingers (record.TreeLingers), a role that works
+// none of its issue's steps, and a claim that is not the worker on the step of its role
+// (claimWorksOn). It runs in a fact's transaction (OpenFact), whose settle hands the start to the
+// core.
 func (e *Engine) HandLostLaunch(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token) (bool, error) {
 	stood, err := e.store.Issue(ctx, tx, issue)
 	if err != nil || stood == nil || record.OutOfWorkflow(stood.Status) {
+		return false, err
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, stood.Tree); err != nil || lingers {
 		return false, err
 	}
 	s, err := e.scopeOfRole(ctx, tx, *stood, role, token)
@@ -128,6 +134,9 @@ func (e *Engine) HandLostLaunch(ctx context.Context, tx pgx.Tx, issue string, ro
 	}
 	if s.at() == phase.Held || !slices.Contains(s.issue.RolesAt(s.standsAt()), role) {
 		return false, nil
+	}
+	if works, err := e.claimWorksOn(ctx, tx, s, role, token); err != nil || !works {
+		return false, err
 	}
 	return e.handLostStart(ctx, tx, s.of(role), role, s.workPhase(), taskPull{})
 }
