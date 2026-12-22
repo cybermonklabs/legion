@@ -1,6 +1,7 @@
 -- 20261101182508_search_term_queue.up.sql
 -- replaces: 20261101182508_search_term_queue.up.sql sha256:d28661f9d48152e8ce7c1b7f889b7e0c3ac59ad1fee01aa6a44da1badb4756f5
 -- replaces: 20261101182508_search_term_queue.up.sql sha256:46b9c032194c58d6f4c3b20bea060fdd4cba35c3d63b4691006e7f42d57a8b64
+-- replaces: 20261101182508_search_term_queue.up.sql sha256:a388e2adb8851a09a7565ba49d48b8bfa1e3158400d08fe5148b2efc355433f5
 -- The items whose search text has changed since each project's word counts were last written,
 -- which the related-terms refresh applies instead of counting every item of every project again
 -- (api/related_terms.go). In the 24 hours to 2026-10-30 that refresh used 1,882 s of database
@@ -28,7 +29,7 @@
 -- REFERENCES clause would also have held the referenced table to its then-current size limit.
 --
 -- The one statement locks only the table it creates, which no other session can reach before the
--- commit. The table is new and the migration reads no other.
+-- commit, so it takes milliseconds. The table is new and the migration reads no other.
 --
 -- No operator follow-up: the queue starts empty, and the first pass of the release that shipped it
 -- counted every project in full, so nothing was owed for writes made earlier.

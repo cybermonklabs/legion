@@ -1002,9 +1002,6 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // reviewer has completed no other fact settles the round. An approval of a head other than the
 // one the merge names ends no round: once its reviewer has completed, the round is stuck on other
 // code (stuckApprovedOtherCode), and the architect is told once.
-//
-// The merge of a row its issue left on another repository is written to that row alone
-// (writeLeftRow): merged, with the merge commit and merged_at, and nothing more.
 func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMerged) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1015,7 +1012,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			if left.State == record.PullRequestMerged {
 				return false
 			}
-			left.State, left.MergeSHA, left.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+			markMerged(left, fact)
 			return true
 		})
 		if err != nil || left {
@@ -1036,7 +1033,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		pr.Pushes = nil
 	}
-	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	markMerged(pr, fact)
 	if fact.Base != "" {
 		pr.Base = fact.Base
 	}
@@ -1198,6 +1195,13 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+}
+
+// markMerged is the only write that makes a record merged. It discards the record's conflict
+// evidence because a completed merge has nothing left to block or confirm.
+func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
+	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	pr.ConflictingHead, pr.ConflictRead = "", nil
 }
 
 // closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
@@ -1822,13 +1826,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err != nil {
 		return nil, err
 	}
-	// Choose the row from the whole issue entering verifying with no hold, as storeEnteredWait
-	// reads it after the move's write. In merging it is still accepted (record.Accepted), which
-	// hides an admitted descendant (record.HeldUnderAccepted) that must count on entry into verifying.
-	// Read from this entry's time, so no read made before the merge counts (D4).
-	entering := s.issue
-	entering.Phase, entering.Hold = phase.Verifying, nil
-	chosen, err := e.closeWaitFrom(ctx, tx, entering, now)
+	chosen, err := e.closeWaitFrom(ctx, tx, s.issue, now)
 	if err != nil {
 		return nil, err
 	}
