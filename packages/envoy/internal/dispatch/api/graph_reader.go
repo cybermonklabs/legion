@@ -162,7 +162,11 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 // VisibleProjectsSQL also names public.projects explicitly so other callers of Resolve read
 // present projects even under a cut.
 func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+	pool, err := s.readyPool()
+	if err != nil {
+		return model.Viewer{}, err
+	}
+	return access.Resolve(asof.WithoutCut(ctx), pool, caller)
 }
 
 // requestViewerKey is the request-context key of the projects the request's caller reads
