@@ -1504,6 +1504,17 @@ describe("follow filter", () => {
     expect(handed).toEqual([]);
   });
 
+  test("a short follow receives the canonical GitHub checks subject", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed(["github.acme.widgets.pr.7.>"]);
+    delivery.receive(
+      relay({ seq: 1, subject: "notifications.github.acme.widgets.pr.7.checks", reply: "_INBOX.1" })
+    );
+
+    expect(seqs(handed)).toEqual([1]);
+    expect(repliesTo(replies, "_INBOX.1")).toEqual(["received"]);
+  });
+
   test("a frame stored before its topic was followed is dropped; one stored after is shown", () => {
     const { delivery, handed, replies, clock } = setup();
     clock.now = T0 + 10 * MINUTE;
