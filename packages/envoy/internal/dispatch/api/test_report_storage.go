@@ -99,7 +99,7 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 		for _, subject := range subjects {
 			owners[subject.issue] = struct{}{}
 		}
-		for _, issue := range merged {
+		for _, issue := range merged.issues {
 			owners[issue] = struct{}{}
 		}
 		locks := make([]store.Owner, 0, len(owners))
@@ -117,7 +117,7 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 			}
 			checks[issue] = set
 		}
-		bindings, err := s.testReportBindings(ctx, tx, identity, input.Tests, checks, &answer)
+		bindings, err := s.testReportBindings(ctx, tx, identity, merged.heads, input.Tests, checks, &answer)
 		if err != nil {
 			return err
 		}
@@ -150,6 +150,11 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 		if err != nil {
 			return err
 		}
+		if len(merged.issues) != 0 {
+			if _, err := tx.Exec(ctx, `select check_states_owe(target.issue) from unnest($1::text[]) as target(issue)`, merged.issues); err != nil {
+				return err
+			}
+		}
 		payload := testReportRecordedPayload{id, report.Repository, report.Commit, report.RunID, report.RunAttempt, report.RunKind}
 		actor := model.Actor{Kind: "system", ID: "test-report"}
 		emitted := make(map[[2]string]bool)
@@ -167,7 +172,7 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 			emitted[key] = true
 		}
 		payload.Commit = report.Commit
-		for _, issue := range merged {
+		for _, issue := range merged.issues {
 			event, err := s.appendEvent(ctx, tx, issueOwner(issue).event(testReportRecorded, actor, payload))
 			if err != nil {
 				return err
@@ -192,7 +197,12 @@ func (rows *testReportPullRows) add(repo string, number int) {
 	rows.numbers = append(rows.numbers, number)
 }
 
-func testReportConsumers(ctx context.Context, q queryer, identity testReportIdentity) (testReportPullRows, []testReportSubject, []string, error) {
+type testReportMergedHeads struct {
+	heads  map[testReportHeadKey]struct{}
+	issues []string
+}
+
+func testReportConsumers(ctx context.Context, q queryer, identity testReportIdentity) (testReportPullRows, []testReportSubject, testReportMergedHeads, error) {
 	rows, err := q.Query(ctx, `
 		select distinct h.repo, coalesce(nullif(h.read_via, ''), h.repo), h.number, h.head_sha, coalesce(holder.issue, '')
 		from pull_request_heads h
@@ -204,7 +214,7 @@ func testReportConsumers(ctx context.Context, q queryer, identity testReportIden
 			where lower(f.repo) = lower(h.repo) and f.number = h.number and f.head_sha = $2))
 		order by 1, 2, 3, 4, 5`, identity.Repository, identity.Commit, identity.Members)
 	if err != nil {
-		return testReportPullRows{}, nil, nil, err
+		return testReportPullRows{}, nil, testReportMergedHeads{}, err
 	}
 	defer rows.Close()
 	var pulls testReportPullRows
@@ -216,7 +226,7 @@ func testReportConsumers(ctx context.Context, q queryer, identity testReportIden
 		var row testReportSubject
 		var repo string
 		if err := rows.Scan(&repo, &row.head.Repo, &row.head.Number, &row.head.HeadSHA, &row.issue); err != nil {
-			return testReportPullRows{}, nil, nil, err
+			return testReportPullRows{}, nil, testReportMergedHeads{}, err
 		}
 		if !strings.EqualFold(repo, row.head.Repo) {
 			row.head.PullRepo = repo
@@ -227,21 +237,40 @@ func testReportConsumers(ctx context.Context, q queryer, identity testReportIden
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return testReportPullRows{}, nil, nil, err
+		return testReportPullRows{}, nil, testReportMergedHeads{}, err
 	}
-	var merged []string
+	var merged testReportMergedHeads
 	if identity.RunKind == "main" {
-		rows, err := q.Query(ctx, `select distinct holder.issue from pull_request_heads h
-			cross join lateral check_states_head_holders(check_states_repo_spellings($1), h.number, true) as holder(issue)
-			where lower(h.repo) = any(check_states_repo_spellings($1)) and h.state = 'merged' and h.merge_commit_sha = $2
-			order by holder.issue`, identity.Repository, identity.Commit)
+		rows, err := q.Query(ctx, `
+			select distinct h.repo, coalesce(h.read_via, h.repo), h.number, h.head_sha, coalesce(holder.issue, '')
+			from pull_request_heads h
+			left join lateral check_states_head_holders(check_states_repo_spellings(h.repo), h.number, h.read_via is null) as holder(issue) on true
+			where h.state = 'merged' and h.merge_commit_sha = $2 and
+				lower(coalesce(h.read_via, h.repo)) = any(check_states_repo_spellings($1))
+				and `+delivery.HeadWinsItsSpellings+`
+			order by 1, 2, 3, 4, 5`, identity.Repository, identity.Commit)
 		if err != nil {
-			return testReportPullRows{}, nil, nil, err
+			return testReportPullRows{}, nil, merged, err
 		}
-		merged, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return testReportPullRows{}, nil, nil, err
+		defer rows.Close()
+		merged.heads = make(map[testReportHeadKey]struct{})
+		for rows.Next() {
+			var head testReportHeadKey
+			var issue string
+			if err := rows.Scan(&head.rowRepo, &head.repo, &head.number, &head.commit, &issue); err != nil {
+				return testReportPullRows{}, nil, merged, err
+			}
+			head.rowRepo, head.repo = strings.ToLower(head.rowRepo), strings.ToLower(head.repo)
+			merged.heads[head] = struct{}{}
+			if issue != "" {
+				merged.issues = append(merged.issues, issue)
+			}
 		}
+		if err := rows.Err(); err != nil {
+			return testReportPullRows{}, nil, merged, err
+		}
+		slices.Sort(merged.issues)
+		merged.issues = slices.Compact(merged.issues)
 	}
 	return pulls, subjects, merged, nil
 }
@@ -317,7 +346,7 @@ func testReportChecks(ctx context.Context, q queryer, issue, project string) (te
 	return testReportCheckSet{blocks: indexed, scope: reportCheckDoc(scope), project: scopeProject}, rows.Err()
 }
 
-func (s *server) testReportBindings(ctx context.Context, q queryer, identity testReportIdentity, tests []testReportTest,
+func (s *server) testReportBindings(ctx context.Context, q queryer, identity testReportIdentity, merged map[testReportHeadKey]struct{}, tests []testReportTest,
 	checks map[string]testReportCheckSet, receipt *testReportReceipt) ([]testreport.Binding, error) {
 	var accepted []testreport.Binding
 	branches := make(map[string][]string)
@@ -333,7 +362,7 @@ func (s *server) testReportBindings(ctx context.Context, q queryer, identity tes
 			refs, loaded := branches[ref.Issue]
 			if !loaded {
 				var err error
-				refs, err = s.testReportBranches(ctx, q, identity, ref.Issue)
+				refs, err = s.testReportBranches(ctx, q, identity, merged, ref.Issue)
 				if err != nil {
 					return nil, err
 				}
@@ -379,7 +408,7 @@ func reportRepositoryInCheckScope(block displaymodel.CheckBlock, repository stri
 	return false
 }
 
-func (s *server) testReportBranches(ctx context.Context, q queryer, identity testReportIdentity, issue string) ([]string, error) {
+func (s *server) testReportBranches(ctx context.Context, q queryer, identity testReportIdentity, merged map[testReportHeadKey]struct{}, issue string) ([]string, error) {
 	if identity.RunKind == "pull_request" {
 		return []string{identity.Branch}, nil
 	}
@@ -388,19 +417,11 @@ func (s *server) testReportBranches(ctx context.Context, q queryer, identity tes
 		return nil, err
 	}
 	var branches []string
-	if identity.RunKind == "main" {
-		rows, err := q.Query(ctx, `select number from pull_request_heads
-			where lower(repo) = any(check_states_repo_spellings($1)) and state = 'merged' and merge_commit_sha = $2`, identity.Repository, identity.Commit)
-		if err != nil {
-			return nil, err
-		}
-		identity.Members, err = pgx.CollectRows(rows, pgx.RowTo[int])
-		if err != nil {
-			return nil, err
-		}
-	}
 	for _, head := range heads {
-		if strings.EqualFold(head.Repo, identity.Repository) && slices.Contains(identity.Members, head.Number) {
+		_, mergedHead := merged[reportHeadKey(head)]
+		groupMember := identity.RunKind == "group" && strings.EqualFold(head.RowRepo(), identity.Repository) &&
+			strings.EqualFold(head.Repo, identity.Repository) && slices.Contains(identity.Members, head.Number)
+		if (mergedHead && !head.Open) || groupMember {
 			branches = append(branches, head.ApplicabilityBranch())
 		}
 	}

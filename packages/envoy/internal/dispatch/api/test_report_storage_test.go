@@ -327,6 +327,36 @@ func TestAMainReportAtAMergeCommitAppendsTheIssuesEvent(t *testing.T) {
 	requireReportEvents(t, r, want)
 }
 
+func TestAMainForkReportFindsTheParentMergeByItsRowKey(t *testing.T) {
+	t.Parallel()
+	r, marks := testReportStorageRig(t, 2)
+	const parent, fork, branch = "acme-upstream/widgets", "acme/widgets", "feature/parent"
+	testReportVerification(t, r, "ACME-1", checkStatesBlock("k1",
+		ciCheckOrdinary+` when="after_merge" branches="`+branch+`"`, "The merged tree passes."))
+	marks.head(t, parent, 70, testReportOtherCommit, "merged", "ACME-1")
+	marks.head(t, fork, 70, testReportHead, "merged", "ACME-2")
+	marks.exec(t, `update pull_request_heads set read_via = $1, head_ref = $2, merge_commit_sha = $3, merged_at = now()
+		where repo = $4 and number = 70`, fork, branch, testReportCommit, parent)
+	marks.exec(t, `update pull_request_heads set head_ref = 'feature/unrelated', merge_commit_sha = $1, merged_at = now()
+		where repo = $2 and number = 70`, testReportMerge, fork)
+	marks.exec(t, `delete from check_states_owed where issue_key in ('ACME-1', 'ACME-2')`)
+
+	receipt := requireTestReport(t, r, storageFixture("main"), reportTest("one", "ACME-1", "k1"))
+	if len(receipt.Refused) != 0 {
+		t.Errorf("fork main report refused the parent merge's branch-scoped binding: %+v", receipt.Refused)
+	}
+	var owed []string
+	if err := r.db.Pool.QueryRow(t.Context(), `select array_agg(distinct issue_key order by issue_key)
+		from check_states_owed where issue_key in ('ACME-1', 'ACME-2')`).Scan(&owed); err != nil || !slices.Equal(owed, []string{"ACME-1"}) {
+		t.Errorf("fork main report marked %v, want only the parent merge's issue ACME-1: %v", owed, err)
+	}
+	requireReportEvents(t, r, []string{fmt.Sprintf("ACME-1:%d:%s:100:1:main", receipt.ReportID, testReportCommit)})
+	check := checkOf(t, readResults(t, r.handler, "ACME-1"), "k1")
+	if check.PassStands.Answer != "yes" || check.Report == nil || check.Report.RunID != 100 {
+		t.Fatalf("parent merge's result = %+v / %+v, want fork run 100 passing", check.PassStands, check.Report)
+	}
+}
+
 func requireReportPass(t *testing.T, r *testReportRig, issue string, basis testreport.Basis) {
 	t.Helper()
 	answer, err := testreport.Decide(t.Context(), r.db.Pool, issue, "k1", 1, basis)

@@ -48,6 +48,7 @@ A pass and a failure that both count at the same commit make the result unknown,
 A failure at an older revision stays in history without vetoing a current-revision pass.
 
 Dispatch uses the declaration inventory at the merge commit first, then the staging commit, then the newest pull request head with an accepted report, in push order.
+For a pull request in a parent repository that Dispatch learned through a fork, Dispatch matches reports from the fork by exact commit and uses the parent's pull request record for its branch, former heads, and merge commit.
 A late report at an older head cannot replace a newer inventory.
 Until a newer report removes a declaration, Dispatch retains agent results for that check in history but does not count them.
 

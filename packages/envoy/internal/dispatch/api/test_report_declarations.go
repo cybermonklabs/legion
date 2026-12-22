@@ -103,6 +103,7 @@ func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.Attrib
 			select p.idx, h.merge_commit_sha, 'main', null, false, h.merged_at
 			from pulls p join pull_request_heads h on lower(h.repo) = any(p.row_spellings) and h.number = p.number
 			where not p.open and h.state = 'merged' and h.head_sha = p.head and h.merge_commit_sha <> ''
+				and `+delivery.HeadWinsItsSpellings+`
 			union all
 			select p.idx, st.sha, 'group', push.run, false, push.intended_at
 			from pulls p
