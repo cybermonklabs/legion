@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
     "scopes": {
       "items": {
         "type": "string"

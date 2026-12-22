@@ -48,7 +48,7 @@ go_test(
         "approve_grant_test.go",
         "bounded_reads_test.go",
         "broker_refused_test.go",
-        "claims_doc_test.go",
+        "claims_fixture_test.go",
         "decide_carry_test.go",
         "dpop_proof_unstorable_test.go",
         "ended_request_test.go",
@@ -91,7 +91,6 @@ go_test(
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
-        "claims_doc_extract.txt",  # keep
         "//packages/envoy/cmd/natsprobe",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
         "//packages/envoy/internal/cipher/exchange:all_files",  # keep
