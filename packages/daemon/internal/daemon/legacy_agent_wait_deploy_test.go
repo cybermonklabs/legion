@@ -31,11 +31,9 @@ const attestationBlockIdentityStamp = 20261221211005
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0, and the
-// additive block identity migration (attestationBlockIdentityStamp) the fixture's record writes
-// name. Its Migrate is the deploy of this release: it applies what the binary embeds at or above
-// that stamp and has not applied, and a release that ships no conversion of legacy waits embeds none
-// there.
+// one transaction). 20261217084907_core_agent_wait has marked each wait for an agent 0.
+// Apply the later block identity, take-in and takeover migrations that current record writes
+// require, but do not apply the legacy wait conversion until the deploy.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -50,7 +48,10 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != attestationBlockIdentityStamp {
+		if migration.Version >= legacyAgentWaitsMigration &&
+			migration.Version != attestationBlockIdentityStamp &&
+			migration.Version != 20261221135801 && // take_ins, required by the takeover migration
+			migration.Version != 20261222010854 { // issue_managers and handoff_tree_run, used to seed the issue and runs
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

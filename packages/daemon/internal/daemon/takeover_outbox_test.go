@@ -67,8 +67,7 @@ func TestArchitectRetroWaitsForLateTakeoverForget(t *testing.T) {
 			}
 
 			start := retroStart(t, moved, claim.RoleArchitect, run, 72)
-			var waiting routineWaiting
-			if err := r.runner.execute(r.ctx, start); !errors.As(err, &waiting) || !errors.Is(err, wait.ErrWaiting) {
+			if err := r.runner.execute(r.ctx, start); !wait.OnlyRoutine(err) || !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("retro start before forget = %v, want a routine wait for the former architect's session", err)
 			}
 			machine.Wait()

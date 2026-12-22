@@ -5254,7 +5254,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 			if ending {
-				return routineWaiting{err: wait.Errorf("architect retro of %s waits for its former manager's session to end", issue.Key)}
+				return wait.Routine(wait.Errorf("architect retro of %s waits for its former manager's session to end", issue.Key))
 			}
 		}
 		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, held)

@@ -47,10 +47,10 @@ const (
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
 // signOffTimeMigration, noRoundCountMigration, ownerPlanSelectionMigration,
-// attestationBlockIdentityStamp and treeFenceMigration. The step runs depend on the rekey.
-// Generation bounds, sign-off time, round-count cleanup, owner-plan backfill and attestation
-// block identity backfill depend on the step runs. The tree fence protects tables the missing
-// migrations create. The daemon's boot applies the missing migrations in version order.
+// attestationBlockIdentityStamp and the takeover and tree fence migrations. The step runs
+// depend on the rekey. Generation bounds, sign-off time, round-count cleanup, owner-plan
+// backfill and attestation block identity backfill depend on the step runs. Boot applies the
+// deferred table and fence migrations in version order.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -67,7 +67,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration, attestationBlockIdentityStamp, treeFenceMigration:
+			ownerPlanSelectionMigration, attestationBlockIdentityStamp, 20261222010854, treeFenceMigration, takeoverFencesMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
