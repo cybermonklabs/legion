@@ -25,6 +25,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
     ],
 )
 
@@ -34,6 +35,7 @@ go_test(
         "approval_frame_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
+        "ci_unattributed_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
         "envelope_size_test.go",
@@ -47,7 +49,6 @@ go_test(
         "message_envelope_test.go",
         "normalize_pushed_at_test.go",
         "normalize_test.go",
-        "parallel_rule_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
         "step_answers_test.go",
@@ -74,7 +75,6 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
-        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )
