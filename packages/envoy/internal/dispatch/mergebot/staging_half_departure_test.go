@@ -400,7 +400,7 @@ func TestStagingHalfMemberOnAnotherTrunkNamesBothBranches(t *testing.T) {
 	t.Parallel()
 	in := botInput(readyPulls(2), 4)
 	other := &in.Snapshot.PullRequests[1]
-	other.BaseRef = "release"
+	other.BaseRef, other.StackKnown = "release", true
 	in.EvidenceFor = []int{other.Number}
 	in.Evaluation.Admissions = in.Evaluation.Admissions[:1]
 	in.Evaluation.Heads = nil
