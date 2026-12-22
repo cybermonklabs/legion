@@ -43,7 +43,7 @@ import {
 } from "./issue-page-g";
 import { historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { listedRequests, scannedRoutes, waitForRouteSettled } from "./review-routes";
+import { scannedRoutes, waitForRouteDrawn } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import {
   expectBoxIsNamedStop,
@@ -65,14 +65,15 @@ const SWEEP_SIZES = [
 ] as const;
 
 // @firefox: the engine makes a box that scrolls a Tab stop of its own, holding controls or not.
-// SLOW(>=2s): the review corpus seeded once, then every scanned page loaded, settled and swept at
+// SLOW(>=2s): the review corpus seeded once, then every scanned page loaded, drawn and swept at
 // two widths, then three pages of an issue of its own at the same two widths.
 test("on each page, every box that scrolls, found by computed style, has a name or no Tab stop @firefox", async ({
   browser,
 }) => {
-  // Measured at 118 s in Firefox in an issue pod of two cores, on the base build, which fails
-  // only after the whole sweep: sixty loads, thirty pages at two widths, each settled for the
-  // Inbox number's half second; the issue's own pages add six loads.
+  // Measured at 54 s in Firefox and 27 s in Chromium in a build pod of 8 CPUs running 4 workers,
+  // where it took 99 s and 72 s while each page waited out the Inbox number's half second; it
+  // took 118 s in Firefox in an issue pod of two cores then. The base build fails only after the
+  // whole sweep: sixty loads, thirty pages at two widths; the issue's own pages add six loads.
   test.setTimeout(600_000);
   const seed = await seedReviewRoutes({ boundMs: expectTimeout });
   await withAlice(browser, async (page) => {
@@ -85,7 +86,11 @@ test("on each page, every box that scrolls, found by computed style, has a name 
       for (const route of scannedRoutes) {
         const where = `${route.name} at ${size.width}`;
         await page.goto(route.path(seed));
-        await waitForRouteSettled(page, route, listedRequests(page));
+        // The page as its row names it drawn, with no Markdown body still owed its formatting
+        // (`waitForRouteDrawn`): the sweep reads boxes, their roles and their names, and what
+        // `waitForRouteSettled` waits for after that, an artifact header's ring and the Inbox
+        // number's half second of quiet, moves none of them.
+        await waitForRouteDrawn(page, route);
         const sweep = await sweepScrollBoxes(page, where);
         logSweep(where, sweep);
         holdingControl += sweep.holdingControl;

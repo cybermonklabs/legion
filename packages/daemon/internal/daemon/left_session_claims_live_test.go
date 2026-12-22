@@ -671,6 +671,7 @@ func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[s
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	if contract > 0 {
 		request.Header.Set(leftClaimsContractHeader, strconv.Itoa(contract))
 	}

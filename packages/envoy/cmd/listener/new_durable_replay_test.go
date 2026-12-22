@@ -209,9 +209,10 @@ func deliverPolicyName(policy natsgo.DeliverPolicy) string {
 // stored any wake report of it first. So once the row has read the listener's answer to the
 // marker, a durable that took either message stored before the start has been answered for it,
 // and the row reads no such answer, no line of the listener's for the agent message and no wake
-// report of its session. A durable that took the stored role message would write no line for it:
-// its handler acknowledges a stored forward copy before it logs anything
-// (listenerDeliveryHandler), so the durable's answers are what show it took neither message.
+// report of its session. A durable that took the stored role message need write no line for it:
+// a copy whose holder's consumer holds it is held for that consumer and decided before the
+// handler logs anything (decideConsumerCopy), so the durable's answers are what show it took
+// neither message.
 // Row b stores an agent message for another session with no record and sends a role message to
 // the role's holder after the start: the listener sends the agent message back for the wait,
 // reports the wake at the delivery after it and forwards the role message, as any listener does,
@@ -290,10 +291,13 @@ func TestANewListenerDurableDoesNotReplayTheStream(t *testing.T) {
 		// (noneThroughMarkerOnceAcked).
 		marker := rig.noneThroughMarkerOnceAcked(t, holder, replayHolder, frame.seq, "a marker after "+staleRole.EventID)
 		// The listener's durable delivers the marker after any message stored before it that the
-		// durable delivers at all, and the holder is live, so the listener acknowledges it at once.
-		// Once that answer is read, so is any answer to a message stored before the start, and the
-		// lines and wake reports the listener wrote for one are in (awaitOutput, storedWakes).
-		rig.requireAcknowledged(t, listener, marker.seq, 1)
+		// durable delivers at all, and the holder is live, so the listener holds it for the
+		// holder's consumer (decideConsumerCopy), and at the delivery the server makes after the
+		// hold, that consumer having taken it, acknowledges it. Once the hold's answer is read, so
+		// is any answer to a message stored before the start, and the lines and wake reports the
+		// listener wrote for one are in (awaitOutput, storedWakes).
+		rig.requireHeld(t, listener, marker.seq, 1)
+		rig.requireAcknowledged(t, listener, marker.seq, 2)
 		rig.requireNoAnswers(t, listener, storedBefore)
 		listener.awaitOutput(t)
 		if got := countRecords(listener.listenerProcess, "listener agent wake reported", func(record map[string]any) bool {

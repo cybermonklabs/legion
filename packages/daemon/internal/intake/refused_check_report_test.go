@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // decidingHandler answers every fact with refusal, nil for none, and counts the facts it was
@@ -29,7 +31,7 @@ func (h *decidingHandler) Apply(context.Context, pgx.Tx, Fact) (Result, error) {
 // apply on its next delivery.
 func TestARefusedCheckReportAppliesWhenItIsSentAgain(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
+	pool := store.NewPool(migratedPool(t))
 	ctx := context.Background()
 	const reportID = "check:LEGION-209:2026-10-30T00:00:00Z:1:pass"
 	report := CheckReport{Issue: "LEGION-209", Claim: "legion-legion-legion-209-implementer", Look: 1, Verdict: "pass", Summary: "driven in production"}
@@ -67,7 +69,7 @@ func TestARefusedCheckReportAppliesWhenItIsSentAgain(t *testing.T) {
 // completion of an ended run from being taken on its redelivery.
 func TestARefusedFactThatIsNoCheckReportStaysRecorded(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
+	pool := store.NewPool(migratedPool(t))
 	ctx := context.Background()
 	refusing := &decidingHandler{refusal: &Refusal{Status: http.StatusConflict, Code: "HANDOFF_STALE_GENERATION", Message: "the run it reports is over"}}
 	handoff := HandoffComplete{Issue: "LEGION-209", Role: "implementer", Generation: 3}

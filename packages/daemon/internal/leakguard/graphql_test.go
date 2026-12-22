@@ -13,6 +13,7 @@ import (
 // are none. The endpoint is found past `-X POST`, a cluster's `-iX POST`, a bare `--`, and options
 // whose value it is not: a field given before it and a template whose value is itself `-X`.
 func TestGhAPIGraphQLIsTheEndpointsPath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		endpoint string
 		want     bool
@@ -56,6 +57,7 @@ func TestGhAPIGraphQLIsTheEndpointsPath(t *testing.T) {
 // specification decodes it, which is the value GitHub stores, and every text the specification
 // does not lex refused, so that the guard reads that text as written (graphQLRecords).
 func TestGraphQLStringsAreTheValuesGitHubStores(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, source string
 		want         []string

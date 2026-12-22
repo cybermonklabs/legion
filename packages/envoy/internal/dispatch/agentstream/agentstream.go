@@ -171,7 +171,8 @@ func NewNATS(conn *nats.Conn) *NATS {
 }
 
 // Disconnected is the channel closed when the current life of n's connection ends
-// (bus.CurrentLife): nats.go reports the connection reconnecting, disconnected or closed, the last
+// (bus.CurrentLife): nats.go reports the connection reconnecting (not a failed reconnect
+// handshake's), disconnected or closed, the last
 // also straight from connected, as it closes it for a server error it does not know. Over a
 // connection already closed it is closed from the start. nats.go reports a loss before it redials,
 // so the channel closes before any frame of the new connection arrives unless the goroutine that

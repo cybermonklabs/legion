@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A read of several records, GET /api/v1/reference-reads and GET /api/v2/reference-reads: a page
@@ -59,7 +59,7 @@ var referenceReadRoutes = []string{
 }
 
 // referenceReadsAtOnce is how many of one request's reads run at one time, each on a connection
-// of its own (store.ForConcurrentRead). It is the most requests a browser keeps open to one origin
+// of its own (poolguard.ForConcurrentRead). It is the most requests a browser keeps open to one origin
 // over HTTP/1.1, so one read of several holds no more reads at once than a page sending each read
 // as a request of its own could.
 const referenceReadsAtOnce = 6
@@ -122,7 +122,7 @@ type referenceRead struct {
 // requireAuthenticated writes, before any member is read. It resolves the caller once and hands
 // that decision to every member (resolvedCallerKey), as the layers of one route hand it on, so no
 // member resolves a credential again: a broker token's DPoP proof is spent once. The reads run
-// referenceReadsAtOnce at a time, each on a hold mark of its own (store.ForConcurrentRead), so each
+// referenceReadsAtOnce at a time, each on a hold mark of its own (poolguard.ForConcurrentRead), so each
 // takes one connection and the pool refuses it a second as it refuses any request.
 func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
@@ -194,7 +194,7 @@ func (s *server) referenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 	if refusal != nil {
 		s.writeHandlerError(answer, r, refusal)
 	} else {
-		if readCtx, err := store.ForConcurrentRead(sub.Context()); err != nil {
+		if readCtx, err := poolguard.ForConcurrentRead(sub.Context()); err != nil {
 			s.writeHandlerError(answer, r, err)
 		} else {
 			s.referenceReads.ServeHTTP(answer, sub.WithContext(readCtx))

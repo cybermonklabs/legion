@@ -1,0 +1,22 @@
+package main
+
+import (
+	"context"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+// newEngine passes workflowtest.Core as the engine's CoreDoor: New calls the door at once, and the
+// core it builds applies each event in its fact's transaction, the one transaction the seed opens.
+func newEngine(records *record.Postgres, project string) *workflow.Engine {
+	return workflow.New(records, workflow.Config{Project: project}, nil, workflowtest.Core)
+}
+
+// factContext counts the seed's transaction in facts: the core takes the fact lock as the fact
+// settles, and the lock refuses a connection counted in any other class.
+func factContext(ctx context.Context) context.Context {
+	return pg.InClass(ctx, pg.ClassFacts)
+}

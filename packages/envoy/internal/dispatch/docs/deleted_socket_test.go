@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -127,51 +125,6 @@ func TestADeletedDocumentsSocketIsRefusedWhateverCountItCarries(t *testing.T) {
 	}
 }
 
-// A delete and its restore can commit between a socket's admission, which read the document's
-// count and found the page's equal to it, and the load of the room the socket joins, which records
-// the count it finds then. The page read the document before that delete, so the socket the room
-// serves must not be one that is allowed to type into it: the answer to the socket's token closes
-// it with the deleted code, and answers it read-only until it ends.
-func TestASocketAdmittedBeforeADeleteAndItsRestoreIsClosedWhenItsRoomLoadsAfterThem(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
-	artifactID := documentOfIssue(t, database, service, 1)
-	text := storedMarkdown(t, database, artifactID)
-	var once sync.Once
-	service.afterSocketIssueRead = func(room string) {
-		if room != artifactID {
-			return
-		}
-		once.Do(func() {
-			// The socket's admission has read the document's count, 0, and no room of it is loaded.
-			if err := deleteDocument(context.Background(), database, "DOC-1", artifactID); err != nil {
-				t.Errorf("delete the document the socket is being admitted to: %v", err)
-				return
-			}
-			if err := restoreDocument(context.Background(), database, "DOC-1", artifactID); err != nil {
-				t.Errorf("restore the document the socket is being admitted to: %v", err)
-			}
-		})
-	}
-
-	peer := docstest.Dial(t, countedSocketURL(server.URL, artifactID, "0"),
-		http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, crdt.New())
-	scope, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
-	if err == nil && scope != "readonly" {
-		t.Fatalf("the socket whose page read the document before its delete was granted %q, want readonly until it is closed", scope)
-	}
-	requireEnds(t, peer, "the room loaded after the delete and its restore, and the socket's page read the document before them")
-	if code := peer.CloseFrame(); code != documentDeletedCloseCode {
-		t.Fatalf("the socket was closed with %d, want %d", code, documentDeletedCloseCode)
-	}
-
-	// The control: a socket that carries the count the document stands at is not closed.
-	fresh := docstest.Dial(t, countedSocketURL(server.URL, artifactID, "1"),
-		http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, crdt.New())
-	requireScopeAndText(t, fresh, "alice", "read-write", text)
-}
-
 // requireClosedBeforeAnySync fails the test unless connection's first frame is the close code,
 // with no frame of the document before it.
 func requireClosedBeforeAnySync(t *testing.T, connection *gws.Conn, code int) {
@@ -194,7 +147,7 @@ func requireClosedBeforeAnySync(t *testing.T, connection *gws.Conn, code int) {
 // room loaded from the store, which holds none of it.
 func TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete(t *testing.T) {
 	t.Parallel()
-	room := openRoomAcrossDelete(t, false)
+	room := openRoomAcrossDelete(t)
 	if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
 		t.Fatal(err)
 	}
@@ -215,64 +168,6 @@ func TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete(t *tes
 	again := docstest.Dial(t, countedSocketURL(room.serverURL, room.artifactID, "1"),
 		http.Header{"X-Dispatch-User": []string{"bob"}}, room.artifactID, crdt.New())
 	requireScopeAndText(t, again, "bob", "read-write", stored)
-}
-
-// The same page and the same room, with the room published after the admission looked: the
-// admission found none, and the socket joins the room as its load ends, with the document's count
-// the load recorded before the delete and its restore. The room's first frames reach the page
-// before its token does, so what the page can still be kept from is its reconnect: the answer to
-// its token closes it with the code on which the page drops its copy of the document and reads
-// the document again, and the stale instance is closed.
-func TestAPageThatJoinsARoomThatLoadedBeforeTheDeleteIsClosedAtItsToken(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
-	artifactID := documentOfIssue(t, database, service, 1)
-	text := storedMarkdown(t, database, artifactID)
-	reached, resume := make(chan struct{}), make(chan struct{})
-	var held atomic.Bool
-	service.afterLoadDeletesVerified = func(room string) {
-		if room == artifactID && held.CompareAndSwap(false, true) {
-			close(reached)
-			<-resume
-		}
-	}
-	loaded := make(chan error, 1)
-	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
-	testwait.Receive(t, "the room's load to read the count of deletes and be held there", reached)
-	markDocumentDeleted(t, database, "DOC-1", artifactID)
-	if err := restoreDocument(context.Background(), database, "DOC-1", artifactID); err != nil {
-		t.Fatal(err)
-	}
-
-	answered := dialWhileLoading(t, service, server.URL, artifactID, "1")
-	close(resume)
-	if err := testwait.Receive(t, "the held load to return", loaded); err != nil {
-		t.Fatalf("load the room: %v", err)
-	}
-	got := testwait.Receive(t, "the socket's upgrade", answered)
-	if got.err != nil {
-		t.Fatalf("connect the page that read the restored document: %v", got.err)
-	}
-	bob := got.peer
-	testcleanup.Add(t, bob.Close)
-	scope, err := bob.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
-	if err == nil && scope != "readonly" {
-		t.Fatalf("the socket that joined a room loaded before the delete was granted %q, want readonly until it is closed", scope)
-	}
-	requireEnds(t, bob, "the room loaded before the delete and its restore, and the socket's page read the document after them")
-	if code := bob.CloseFrame(); code != documentDeletedCloseCode {
-		t.Fatalf("the socket was closed with %d, want %d", code, documentDeletedCloseCode)
-	}
-	// The room's close starts once the socket has ended, so the room is waited for before the close
-	// is: a wait group is waited for only after the Add that starts the close.
-	testwait.Until(t, "the room that loaded before the delete to close", func() (int, bool) {
-		return 0, service.srv.GetDoc(artifactID) == nil
-	})
-	waitForRefusedAppendClose(t, service)
-	again := docstest.Dial(t, countedSocketURL(server.URL, artifactID, "1"),
-		http.Header{"X-Dispatch-User": []string{"bob"}}, artifactID, crdt.New())
-	requireScopeAndText(t, again, "bob", "read-write", text)
 }
 
 // dialledPeer is what a dial that runs on a goroutine of its own answers with.

@@ -84,7 +84,7 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 					}); err != nil {
 						t.Fatalf("subscribe the direct responder on %s: %v", subject, err)
 					}
-					if err := responder.Flush(); err != nil {
+					if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 						t.Fatalf("flush the direct responder on %s: %v", subject, err)
 					}
 

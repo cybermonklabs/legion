@@ -45,13 +45,12 @@ import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__
  * argument of the hook - and so does every mount of a component that hands one a text and its
  * tree from its own props (`ReplyQuote`'s `excerpt` and `excerptTree`, `ReplyTurn`'s `quote`),
  * however many components hand it on. The one excuse is a row whose text reaches the page with
- * no tree (`UNTREED_ROWS`), named by its id: a live turn and its reasoning, a write the server
- * has not stored (a held message, and the draft a broadcast's send row draws until Dispatch has
- * made the broadcast), a GitHub body, and a suggestion's two sides, which
- * `margin/ThreadCard.tsx` - main's own mounts - draws inside a diff, where the renderer writes
- * characters and parses nothing. A row that names its text (`UntreedRow.text`) excuses that text
- * alone, so a made broadcast's row, drawn from the body Dispatch stored, is held to that body's
- * tree.
+ * no tree (`UNTREED_ROWS`), named by its id: a live turn and its reasoning, live event words,
+ * a write the server has not stored (a held message or a broadcast draft), a GitHub body, and a
+ * suggestion's two sides (`margin/ThreadCard.tsx`). The diff host draws the characters of live
+ * event words and suggestion sides without parsing them. A row that names its text
+ * (`UntreedRow.text`) excuses that text alone, so a made broadcast's row is held to the tree of
+ * the body Dispatch stored.
  *
  * The stored texts are the contract's: a field of a schema that declares a tree beside it
  * (`<field>_tree`) is one, named by the schema and the field (`TREE_PAIRS`, the one list the
@@ -2231,6 +2230,28 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "submitReason",
   },
   {
+    file: `${FEATURES}/going/card/AnswerPanel.tsx`,
+    holds: "the dashboard's error explanation for a short answer",
+    written: "errorText(answer.error, offered)",
+  },
+  {
+    file: `${FEATURES}/going/card/AnswerPanel.tsx`,
+    holds: "the dashboard's status message for a short answer's failure",
+    written: "text",
+  },
+  {
+    file: `${FEATURES}/search/blocks/AgentStatusBlock.tsx`,
+    holds:
+      "an agent session's title in a roster block of the bar's answer, beside which no schema of the contract declares a tree (`TREE_PAIRS`)",
+    written: "cellText(row.title)",
+  },
+  {
+    file: `${FEATURES}/search/blocks/IssueListBlock.tsx`,
+    holds:
+      "an issue's title in an issue-list block of the bar's answer, beside which no schema of the contract declares a tree (`TREE_PAIRS`)",
+    written: "cellText(row.title)",
+  },
+  {
     file: `${FEATURES}/conversation/held-sends.ts`,
     holds: "the words a mention was typed as, matched against the draft and drawn nowhere",
     written: "mention.text",
@@ -2425,6 +2446,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
       "the reader's own unsent text a write in this tab kept (an edit an older page kept, or a conflict's draft), which no server stored, offered to copy as they wrote it",
     written: "text",
   },
+  {
+    file: `${FEATURES}/writes/write-groups.ts`,
+    holds:
+      "the surface subject a reader picks writes by (`WritePick`), the dashboard's own key for a surface such as `answer:<ask id>`, which names the group of those writes (`groupOf`), drawn nowhere",
+    written: "pick.subject",
+  },
 ];
 
 /** Whether `draw` is one the list of fields that hold no stored text names. */
@@ -2496,11 +2523,15 @@ interface UntreedRow {
 const UNTREED_ROWS: readonly UntreedRow[] = [
   {
     surface: "agent-turn-text",
-    why: "A session's live transcript, which Dispatch stores nothing of, so the server has no text to read a tree of.",
+    why: "A model turn or answer handled as a live transcript: the renderer reads the text as frames arrive, before a stored tree could exist.",
   },
   {
     surface: "agent-turn-reasoning",
     why: "The reasoning beside a live turn, which is that same transcript.",
+  },
+  {
+    surface: "agent-event-words",
+    why: "The stream supplies the event heading and body without a stored tree. The literal host draws their characters without parsing them.",
   },
   {
     surface: "agent-held-send",

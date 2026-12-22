@@ -166,6 +166,7 @@ func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 		{"a curve key for the issuer", withCallout, issuer(calloutXKey), callouts, "callout.issuer is not an account public key"},
 		{"an issuer whose checksum fails", withCallout, issuer(calloutIssuer[:55] + "A"), callouts, "callout.issuer is not an account public key"},
 		{"a lower-case issuer", withCallout, issuer(strings.ToLower(calloutIssuer)), callouts, "callout.issuer is not an account public key"},
+		{"an issuer of small order", withCallout, issuer(smallOrderAccount(t)), callouts, "callout.issuer is not an account public key"},
 		{"a user key for the xkey", withCallout, xkey(userKey), callouts, "callout.xkey is not a curve public key"},
 		{"an account key for the xkey", withCallout, xkey(calloutIssuer), callouts, "callout.xkey is not a curve public key"},
 		{"an xkey of another length", withCallout, xkey(calloutXKey[:55]), callouts, "callout.xkey is not a curve public key"},
@@ -262,4 +263,15 @@ func TestValidateAcceptsACallout(t *testing.T) {
 			require.NoError(t, r.a().Validate())
 		})
 	}
+}
+
+// smallOrderAccount is the all-zero ed25519 key, of small order, spelled as nkeys writes an account
+// key, with a checksum that holds: nats-server 2.15.4 refuses it as the callout's issuer when it
+// loads its configuration (server/opts.go:4989-4992), through nkeys' own check.
+func smallOrderAccount(t *testing.T) string {
+	t.Helper()
+	key, err := nkeys.Encode(nkeys.PrefixByteAccount, make([]byte, 32))
+	require.NoError(t, err)
+	require.False(t, nkeys.IsValidPublicAccountKey(string(key)), "nkeys takes the small-order account key")
+	return string(key)
 }

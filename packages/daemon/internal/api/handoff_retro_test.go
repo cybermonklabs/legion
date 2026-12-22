@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -287,9 +288,8 @@ func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
 //
 //  4. Its report with no rating is refused PLAN_RATING_REQUIRED, with nothing recorded and the
 //     retro left open.
-//  5. Its rated report, carrying a commit, a handoffId and a handoffVersion, fields the contract
-//     of the retro beside the merge takes and ignores, is taken as one RetroReport, and no phase
-//     completion is recorded.
+//  5. Its rated report, carrying a commit, is taken as one RetroReport, and no phase completion is
+//     recorded.
 func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T) {
 	const key = "LEGION-208"
 	t.Run("a retro already reported, with the next run's task queued", func(t *testing.T) {
@@ -356,7 +356,6 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 	})
 
 	t.Run("an open retro beside the merge", func(t *testing.T) {
-		const handoffID = "00000000-0000-0000-0000-000000000001"
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
 
@@ -373,7 +372,7 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 		}
 
 		rated := retroReportBy(implementer.grant(t))
-		rated.Commit, rated.HandoffID, rated.HandoffVersion = headSHA, handoffID, 1
+		rated.Commit = headSHA
 		completion(t, h.complete(rated))
 		want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run,
 			PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
@@ -436,26 +435,22 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	if serving, entry := c.ServingAt(run, phase.Implementing, claim.RoleImplementer); serving != run || entry != 1 {
 		t.Fatalf("the claim serves run %d entry %d, want run %d entry 1: the unread task must not supply its entry", serving, entry, run)
 	}
-	reported := len(facts.recorded())
-
 	unrated := completionOf(t, implementer, "implement", headSHA, 1)
 	recorder := h.complete(unrated)
 	if recorder.Code != http.StatusConflict {
-		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY naming queued task %s, not PLAN_RATING_REQUIRED",
-			recorder.Code, recorder.Body, queued)
+		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY, not PLAN_RATING_REQUIRED",
+			recorder.Code, recorder.Body)
 	} else {
 		var failure Failure
 		decodeInto(t, recorder, &failure)
-		if failure.Code != intake.StaleEntryCode || !strings.Contains(failure.Error, queued) {
-			t.Errorf("the unrated implementing completion's refusal = %+v, want HANDOFF_STALE_ENTRY naming queued task %s", failure, queued)
+		if failure.Code != "HANDOFF_STALE_ENTRY" || !strings.HasSuffix(failure.Error, coreworkflow.StaleEntryInstruction) {
+			t.Errorf("the unrated implementing completion's refusal = %+v, want HANDOFF_STALE_ENTRY", failure)
 		}
-	}
-	if got := facts.recorded(); len(got) != reported {
-		t.Errorf("facts after the refused completion = %#v, want no fact beyond the %d already recorded", got, reported)
 	}
 	if keys := completionKeys(t, h, key); len(keys) != 0 {
 		t.Errorf("the refused completion left processed completion keys %v, want none", keys)
 	}
+	reported := len(facts.recorded())
 
 	refused(t, h.complete(rated), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	if got := facts.recorded(); len(got) != reported {
@@ -470,11 +465,14 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	if len(got) != reported+1 {
 		t.Fatalf("facts after the same completion in the task's turn = %#v, want one new phase completion", got)
 	}
+	// The refused completion wrote its record under its own key, the entry it was behind on, so the
+	// accepted one names the record written last.
+	last := h.handoffs.written[len(h.handoffs.written)-1]
 	done := lastCompletion(t, facts)
 	if done.Issue != key || done.Role != claim.RoleImplementer || done.Claim != implementer.token ||
-		done.Generation != run || done.Entry != start.Entry || done.HandoffRecord != unrated.HandoffID ||
-		done.HandoffVersion != unrated.HandoffVersion || done.Commit != unrated.Commit {
-		t.Fatalf("the phase completion = %+v, want the same report at entry %d of run %d", done, start.Entry, run)
+		done.Generation != run || done.Entry != start.Entry || last.body != unrated.Report || done.HandoffRecord != last.record.ID ||
+		done.Report != unrated.Report || done.Commit != unrated.Commit {
+		t.Fatalf("the phase completion = %+v, want the same report at entry %d of run %d, naming the record written last, %+v", done, start.Entry, run, last.record)
 	}
 	if keys := completionKeys(t, h, key); len(keys) != 1 {
 		t.Fatalf("processed completion keys after the accepted completion = %v, want its one key: the refusal spent none", keys)

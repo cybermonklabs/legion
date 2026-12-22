@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -234,18 +235,18 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 // reads send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and
 // its hash on every read. The test holds that each row names NoETag, that two reads of it a while
 // apart both answer 200 with no ETag, and that their computed_at differs, which is the reason the
-// row names.
+// row names, each the server clock's moment at its read.
 func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 	t.Parallel()
-	// readsApart is how long each route's second read waits after its first. The four handlers
-	// take computed_at from time.Now().UTC() (getDeliveryTimeline, getDeliveryMeasures,
-	// getDeliveryPipeline, getLegionBoard), and encoding/json writes it in RFC 3339 to the
-	// nanosecond, so two reads share it only where the host's clock does not tick between them.
-	// 1.1 s is more than a whole second, so the two differ even on a clock that ticks no finer
-	// than the second, and the tenth over it keeps them apart under a wall clock that time sync
-	// slows.
-	const readsApart = 1100 * time.Millisecond
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	// readsApart is how far the server's clock moves between each route's two reads. The four
+	// handlers take computed_at from the server's clock (getDeliveryTimeline, getDeliveryMeasures,
+	// getDeliveryPipeline, getLegionBoard), as the delivery hub computing the same bodies does, so
+	// the test runs the server on a fake and moves it between the reads rather than waiting for
+	// the wall clock to tick. The routes are read one after another, since each moves the clock
+	// the others read.
+	const readsApart = time.Second
+	fake := clocktest.New(fakeClockEpoch)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	// Without the delivery settings row the delivery reads answer 404 DELIVERY_NOT_CONFIGURED, and
 	// without a daemon the board answers 404 LEGION_NOT_CONFIGURED.
 	seedMeasuresSettings(t, database)
@@ -263,8 +264,6 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 		{"/api/v2/projects/{key}/legion/board", "/api/v2/projects/NOETAG/legion/board", []string{"computed_at"}},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {
-			// The four routes wait side by side, so the test waits readsApart once.
-			t.Parallel()
 			index := slices.IndexFunc(routes, func(route apiRoute) bool {
 				return route.Method == http.MethodGet && route.Pattern == read.pattern
 			})
@@ -280,8 +279,11 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 			if route.Shape.NoETag == "" {
 				t.Errorf("%s names no NoETag, want a reason: its %s is the clock", name, member)
 			}
+			var at [2]time.Time
+			at[0] = fake.Now()
 			first := listRead(t, handler, read.target, listReadOptions{})
-			time.Sleep(readsApart)
+			fake.Advance(readsApart)
+			at[1] = fake.Now()
 			again := listRead(t, handler, read.target, listReadOptions{})
 			var computedAt [2]string
 			for index, answer := range []*httptest.ResponseRecorder{first, again} {
@@ -305,6 +307,9 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 				computedAt[index], _ = value.(string)
 				if computedAt[index] == "" {
 					t.Errorf("%s: read %d answers %s %v, want the time it was computed", name, index+1, member, value)
+				} else if when, err := time.Parse(time.RFC3339Nano, computedAt[index]); err != nil || !when.Equal(at[index]) {
+					t.Errorf("%s: read %d answers %s %s (%v), want %s, the server clock's moment at the read",
+						name, index+1, member, computedAt[index], err, at[index].Format(time.RFC3339Nano))
 				}
 			}
 			t.Logf("%s NoETag=%t reads %d %d %s apart, ETag %q %q, %s %s then %s", name, route.Shape.NoETag != "",

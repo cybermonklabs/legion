@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Dispatch takes the commits of a SHA-256 repository, which GitHub and git name in 64 hex digits,
+  wherever it takes a commit, as it takes a SHA-1 repository's 40: a result recorded at a commit
+  and the results and checks reads at one (`at=`), a spec check's result and its read, a deploy, a
+  Legion run's start and end commits, a snippet link at a commit, the GitHub proxy's workflow-runs
+  read, the CI-results token of a run, every commit, tree and merge base the GitHub App reads,
+  `ci-report` in a SHA-256 checkout and the merge bot's merge group refs. A `synchronize` push of
+  a SHA-256 repository records the head it replaced, and a
+  push deleting a branch there, whose zero commit is 64 zeros, is read as a deletion. Migrations
+  `20261221052955` to `20261221052958` widen the checks of `check_results`, `spec_check_results`,
+  `deploys` and `spec_check_run_reads` to 40 or 64 digits, one table each; the one rule is the
+  package `commitid`. The merge window's conflict worker makes its clone of a repository in the
+  object format its commits are named in, so it answers a SHA-256 repository's questions, and
+  replaces an empty clone a request that named no commit made in SHA-1; the forward-merge read and
+  the merge bot's acceptance carry send it either length.
+time: 2026-12-17T19:41:03Z
+custom:
+  Issue: INFRA-9171

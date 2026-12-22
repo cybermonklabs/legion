@@ -52,8 +52,9 @@ import (
 // role, and sends its sender a dead letter or Dispatch an expiry notice (judgeKeptRoleCopy).
 const roleKeepWindow = roleholder.KeptRoleWindow
 
-// maxRoleKeepWindow is the longest window Dispatch may ask for in keep_for. It is the same
-// bound the bus applies when reading a kept copy (bus.KeptRoleWindowMax).
+// maxRoleKeepWindow is the longest window Dispatch may ask for in keep_for; a Legion daemon's token
+// may ask for no more than roleKeepWindow (parseKeepFor). It is the same bound the bus applies when
+// reading a kept copy (bus.KeptRoleWindowMax).
 const maxRoleKeepWindow = bus.KeptRoleWindowMax
 
 // keptCopyWindow returns the stored copy's requested keep time, or roleKeepWindow for an older
@@ -99,13 +100,14 @@ const roleKeepDrainMax = 20
 const roleKeepScanMax = 200
 
 // roleKeepStaleAfter is how long after its keep window a copy with no requested keep time that
-// no walk has claimed may still get a dead letter when a walk drops it: one hour. An older copy
-// of that kind is dropped as stale with no dead letter (judgeKeptRoleCopy): its sender no longer
-// has a send it can act on, and the copies a lane gathered while no listener walked it end in one
-// sweep without a message each. A copy a walk has claimed is never stale, whatever its age: that
-// walk began to end it, and the walk that takes the claim over finishes what it began.
-// A copy Dispatch answers for gets an expiry
-// notice regardless of age.
+// no walk has claimed may end before the walk that drops it marks it stale: one hour. A stale copy
+// is named stale on the drop line and on envoy_role_kept_expired_total (keptRoleDroppedReport), so
+// the copies a lane gathered while no listener walked it are told apart from the ones a walk ended
+// on time. Its sender still gets a dead letter, as for every other ended session copy
+// (keptDropStep): a first message to a reviewer that waits for its pull request can end this way,
+// and its sender must learn that it was not delivered. A copy a walk has claimed is never stale,
+// whatever its age: that walk began to end it, and the walk that takes the claim over finishes
+// what it began. A copy Dispatch answers for gets an expiry notice regardless of age.
 const roleKeepStaleAfter = time.Hour
 
 // The values of the kept_by label of envoy_role_kept_expired_total and of the drop line's kept_by
@@ -113,7 +115,9 @@ const roleKeepStaleAfter = time.Hour
 const (
 	keptByListener       = "listener"
 	keptByDispatchOutbox = "dispatch_outbox"
-	// keptByDispatchKeepFor labels a copy Dispatch asked the listener to keep for a chosen time.
+	// keptByDispatchKeepFor labels a copy Dispatch asked the listener to keep for a chosen time
+	// (bus.KeptCopyDispatchKept). A copy a Legion daemon's token asked a keep time for is the
+	// listener's, a session copy of the daemon's own session.
 	keptByDispatchKeepFor = "dispatch_keep_for"
 )
 
@@ -861,18 +865,50 @@ func (g *roleKeepGuards) tryHold(role string) (func(), bool) {
 // took it (roleKeepGuards.hold, or roleKeepGuards.tryHold for the sweep's). A handover lets the
 // guard go across each wait for the main client's connection (awaitReconnect), so another handover
 // of the role, or the sweep, takes it while the connection is down, and none of its locked scopes
-// waits for a reconnect's handshake.
+// waits for a reconnect's handshake. A report of its walks' that publishes, which waits for that
+// connection within the publish's own bound, runs off the guard (owe), and the handover waits for
+// it only with the guard let go (letGo, awaitReconnect).
 type keptRoleGuard struct {
 	release func()
 	take    func(ctx context.Context) (func(), bool)
 	held    bool
+	// reported closes once every report owed so far has run (owe), nil while none is owed. Only
+	// the handover's own goroutine reads or writes it.
+	reported chan struct{}
 }
 
-// letGo gives the guard back where the handover holds it.
+// letGo gives the guard back where the handover holds it, and then waits for the reports it owes
+// (awaitReports): a handover that ends, or that waits for the connection, has every report its
+// walks owed run by then.
 func (g *keptRoleGuard) letGo() {
 	if g.held {
 		g.held = false
 		g.release()
+	}
+	g.awaitReports()
+}
+
+// owe runs report, a report of a copy a walk ended that publishes (keptCopyVerdict.publishes), in
+// a goroutine of its own once every report owed before it has run, so the reports keep the order
+// of their copies and the walk goes on under the guard while the publish waits for the main
+// client's connection.
+func (g *keptRoleGuard) owe(report func()) {
+	previous, reported := g.reported, make(chan struct{})
+	g.reported = reported
+	go func() {
+		defer close(reported)
+		if previous != nil {
+			<-previous
+		}
+		report()
+	}()
+}
+
+// awaitReports waits for every report owed so far (owe) to have run.
+func (g *keptRoleGuard) awaitReports() {
+	if g.reported != nil {
+		<-g.reported
+		g.reported = nil
 	}
 }
 
@@ -888,16 +924,17 @@ func (g *keptRoleGuard) retake(ctx context.Context) bool {
 // the loss of the main client's connection (bus.ErrRequestLostWithConnection): it lets the guard
 // go, waits for that connection within ctx (bus.Reconnected), sends again a cursor write the call
 // left unsent (unsentCursorWrite), settles a cursor write the call or that send left unsettled
-// (settleConfirm), and takes the guard again. The write is sent before the guard is taken again:
-// the claim it gives up or confirms holds the lane against every walk until it lands, the walks
-// of a handover that took the guard meanwhile and holds it now among them, and a sweep's handover
-// whose guard was taken so does not take it again at all. Where the bus refuses that send unsent
-// too, or its read back answers the loss, it waits again. It reports whether the connection is
-// back with the guard taken again, so the caller makes the call again. A handover goes on only
-// while it holds the guard (held): one whose wait found no connection, its client stopped or its
-// dial of a replacement failed, goes on as after any failed call, with an unsent write not sent;
-// one whose ctx ended, or a sweep's whose guard another handover of the role took meanwhile, which
-// hands the lanes over in its place, does not take the guard again and ends.
+// (settleConfirm), waits for the reports that settling owed (awaitReports), and takes the guard
+// again. The write is sent before the guard is taken again: the claim it gives up or confirms
+// holds the lane against every walk until it lands, the walks of a handover that took the guard
+// meanwhile and holds it now among them, and a sweep's handover whose guard was taken so does not
+// take it again at all. Where the bus refuses that send unsent too, or its read back answers the
+// loss, it waits again. It reports whether the connection is back with the guard taken again, so
+// the caller makes the call again. A handover goes on only while it holds the guard (held): one
+// whose wait found no connection, its client stopped or its dial of a replacement failed, goes on
+// as after any failed call, with an unsent write not sent; one whose ctx ended, or a sweep's whose
+// guard another handover of the role took meanwhile, which hands the lanes over in its place, does
+// not take the guard again and ends.
 func (g *keptRoleGuard) awaitReconnect(ctx context.Context, cfg listenerDeliveryHandlerConfig, err error) bool {
 	var unsent *unsentCursorWrite
 	errors.As(err, &unsent)
@@ -913,6 +950,7 @@ func (g *keptRoleGuard) awaitReconnect(ctx context.Context, cfg listenerDelivery
 			}
 		}
 		settleConfirm(ctx, cfg, err)
+		g.awaitReports()
 		return g.retake(ctx) && back
 	}
 }
@@ -1455,12 +1493,13 @@ func roleKeepDrainBackoff(last time.Duration) time.Duration {
 // whose context ended while it waited gives that wait up and walks nothing (roleKeepGuards.hold).
 //
 // The guard is let go across every wait for the main client's connection (keptRoleGuard,
-// awaitReconnect). The handover's context-taking calls on that client carry the guard mark
-// (bus.WithLockHeld, handOverKeptRole), so a call made while the connection is down sends nothing
-// and answers the loss at once; the handover then lets the guard go, so another handover or the
-// sweep can take it during the wait, and once the connection is back takes it again and goes on
-// as after any failed call, within the same window. The role forward is the bounded exception
-// described by handOverKeptRole.
+// awaitReconnect). The handover's context-taking calls on that client, its forwards among them,
+// carry the guard mark (bus.WithLockHeld, handOverKeptRole), so a call made while the connection
+// is down sends nothing and answers the loss at once; the handover then lets the guard go, so
+// another handover or the sweep can take it during the wait, and once the connection is back takes
+// it again and goes on as after any failed call, within the same window. A report of a walk's that
+// publishes runs off the guard (keptRoleGuard.owe), and the handover waits for it with the guard
+// let go.
 //
 // An edge listener hands no lane over (cfg.edge): a handover writes the lane's drain cursor, which
 // its grant may not publish (natsgrant.Edge). The shared listeners' sweeps hand the lane of a role
@@ -1625,16 +1664,22 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (k
 // A forward's whole answer is the stream's acknowledgement that it stored the copy on the
 // holder's agent subject (startRoleForward), which the holder's own session consumer delivers:
 // no holder answers a receipt, so a forward is acknowledged or it failed, and there is no third
-// outcome the walk goes on past. A duplicate acknowledgement names a frame the stream already
-// held under the forward's id, which reaches the holder unless a late send withdrew it, so it is
-// settled as the publish route settles its own (forwardPastLateFrame). A forward that failed, or
-// a duplicate that could not be settled, ends the walk and is returned, with its copy released for
-// the role's next walk and the rest of the lane behind it. A cursor write the stream refused
-// because another listener's walk has the lane (bus.ErrCursorMoved) is nothing wrong: that
-// listener owns this role's lane now, and this walk stops. A read or a write the listener's
-// shutdown cancelled ends the walk with its error all the same, which the handover around it is
-// what quiets (keptLaneHandover.pass).
-func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLane keptLane, holder string, entry session.SessionEntry, head keptLaneHead, now func() time.Time) (roleKeepDrainResult, error) {
+// outcome the walk goes on past. The forward carries ctx's mark of a call made under the role's
+// guard (bus.WithLockHeld), as every other call of the walk does, so a forward made while the main
+// connection is down sends nothing and answers the loss at once. A duplicate acknowledgement names
+// a frame the stream already held under the forward's id, which reaches the holder unless a late
+// send withdrew it, so it is settled as the publish route settles its own (forwardPastLateFrame).
+// A forward that failed, or a duplicate that could not be settled, ends the walk and is returned,
+// with its copy released for the role's next walk and the rest of the lane behind it. A cursor
+// write the stream refused because another listener's walk has the lane (bus.ErrCursorMoved) is
+// nothing wrong: that listener owns this role's lane now, and this walk stops. A read or a write
+// the listener's shutdown cancelled ends the walk with its error all the same, which the handover
+// around it is what quiets (keptLaneHandover.pass).
+//
+// A copy's report that publishes (keptCopyVerdict.publishes), which waits for the main connection
+// within the publish's own bound and not under ctx, is handed to owe once the copy's last cursor
+// write has landed: the handover's keptRoleGuard.owe runs it off the role's guard.
+func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLane keptLane, holder string, entry session.SessionEntry, head keptLaneHead, now func() time.Time, owe func(report func())) (roleKeepDrainResult, error) {
 	role := keptLane.role
 	// On the machine's clock: the walk stays inside the span the server's clock measures
 	// (roleKeepDrainWindow's doc says why).
@@ -1732,6 +1777,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
+		if judged.publishes {
+			report := judged.report
+			judged.report = func() { owe(report) }
+		}
 		switch judged.step {
 		case keptCopyWait:
 			result.end, result.waiting = roleKeepCopyWaits, stored.Sequence
@@ -1766,7 +1815,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		// walks forward it; a takeover's copy carries a dedupe key of its own
 		// (takenFrameDedupeKey), so its forward takes no id an earlier forward took.
 		msgID := handed.msgID(subject)
-		ack, forwarded := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound(), stored.Keep)
+		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), stored.Keep)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
@@ -1857,7 +1906,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return err
 		}
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		ack, err := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound(), stored.Keep)
+		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), stored.Keep)
 		if err != nil || !ack.Duplicate {
 			return err
 		}
@@ -1923,7 +1972,8 @@ func (c leaderRoleClaims) RoleClaim(ctx context.Context, role string) (store.Rol
 // keptCopyKeptBy is who kept a copy of kind, as the kept_by label and attribute name it:
 // keptByDispatchOutbox for an outbox copy (bus.KeptCopyOutbox), keptByDispatchKeepFor for a
 // copy Dispatch asked the listener to keep for a chosen time, and keptByListener for every
-// other, a copy of Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery) among them.
+// other, a copy of Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery) and a copy a Legion
+// daemon asked a keep time for among them.
 func keptCopyKeptBy(kind bus.KeptCopyKind) string {
 	switch kind {
 	case bus.KeptCopyOutbox:
@@ -2052,6 +2102,11 @@ type keptCopyVerdict struct {
 	// report runs after the final cursor write so a drop's log and count are not repeated.
 	// A copy can need no report beyond its dead letter or notice.
 	report func()
+	// publishes is whether report publishes: the delivery_failed exception of a copy whose
+	// delivery mode the holder does not take (keptRoleRefusalReport), which waits for the main
+	// connection within the publish's own bound, so the walk owes it to the handover to run off the
+	// role's guard (walkKeptRole, keptRoleGuard.owe).
+	publishes bool
 	// drop is why a copy the walk ends with a dead letter or an expiry notice is dropped: its
 	// reason, and whether its forward may have reached the holder, which the claim written for the
 	// end (keptRoleDrop.claimReason) and the notice (bus.KeptCopyExpiry.ForwardUnconfirmed) carry.
@@ -2085,20 +2140,19 @@ type keptCopyVerdict struct {
 //     this walk takes over (keptCopyExpiryClaimed) whatever its age by this walk's clock, since
 //     the walk that made the claim found its keep window ended, is dropped, counted and logged
 //     (keptRoleDroppedReport). It is owed a dead letter when the listener kept it and its publish
-//     named a sender session (bus.KeptCopySession), unless no walk claimed it and its window ended
-//     more than an hour before (roleKeepStaleAfter): a copy a walk claimed is owed one whatever its
-//     age. A walk for a holder names that holder in the dead letter as the session that holds the
-//     role now (keptRoleDrop.holder), since telling the sender no session held the role would be
-//     false; the dead letter of a copy whose forward may have reached the holder (below) says that
-//     instead. A copy Dispatch's outbox kept (bus.KeptCopyOutbox) is owed an expiry notice to
+//     named a sender session (bus.KeptCopySession), whatever its age. A walk for a holder names
+//     that holder in the dead letter as the session that holds the role now (keptRoleDrop.holder),
+//     since telling the sender no session held the role would be false; the dead letter of a copy
+//     whose forward may have reached the holder (below) says that instead. A copy Dispatch's
+//     outbox kept (bus.KeptCopyOutbox) is owed an expiry notice to
 //     Dispatch in place of a dead letter (keptCopyExpiry, endKeptCopyWithExpiryNotice),
-//     whatever its age: Dispatch decides what becomes of the event, and a copy no walk reached
-//     for hours is the very one it must hear of, where a stale dead letter would tell a session
-//     of a message it sent hours ago. So is a copy of Dispatch's delivery of a post, whatever
+//     whatever its age. So is a copy of Dispatch's delivery of a post, whatever
 //     its age: Dispatch settles the delivery attempt by the notice, however late the walk that
 //     reads the copy is. A copy kept for a time Dispatch chose (bus.KeptCopyDispatchKept) is
 //     owed a notice on the same terms, naming its dedupe key and the duration Dispatch asked
-//     for. A copy the listener kept whose publish named no sender session
+//     for. A copy kept for a time a Legion daemon's token chose names the daemon's own session as
+//     its sender, so it is a session copy owed a dead letter to that session. A copy the listener
+//     kept whose publish named no sender session
 //     (bus.KeptCopyUnanswered) is owed neither, so its end tells no one: its drop line is an
 //     ERROR, and it is counted on envoy_role_kept_expired_unaccounted_total too.
 //  5. A walk with no holder stops at every other copy.
@@ -2155,25 +2209,25 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	}
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
-	endDrop := func(report func(), drop keptRoleDrop, stale bool) keptCopyVerdict {
+	endDrop := func(report func(), drop keptRoleDrop) keptCopyVerdict {
 		drop.forwarded = claim.forwardUnconfirmed()
-		return keptCopyVerdict{step: keptDropStep(kind, stale), item: item, at: at, report: report, drop: drop}
+		return keptCopyVerdict{step: keptDropStep(kind), item: item, at: at, report: report, drop: drop}
 	}
 	if claim.kind == keptCopyModeClaimed {
 		switch {
 		case kind == bus.KeptCopySession:
 			// The cursor does not retain the holder that refused the copy.
 			mode, err := payloadDeliveryMode(item.Payload)
-			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode, mode: mode, unreadable: err != nil}, false)
+			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode, mode: mode, unreadable: err != nil})
 		case kind.IsDispatch():
-			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode}, false)
+			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode})
 		}
 	}
 	if claim.kind == keptCopyExpiryClaimed || keptCopyExpired(at, stored) {
 		age := at.Sub(stored.Time)
 		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && age > keptCopyWindow(stored)+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
-		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder}, stale)
+		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder})
 	}
 	if holder == "" {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
@@ -2184,16 +2238,22 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
 	case forwardModeUnadvertised, forwardModeUnreadable:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, untold)
-		return endDrop(report, keptRoleDrop{reason: deadLetterDeliveryMode, holder: holder, mode: verdict.mode, unreadable: verdict.kind == forwardModeUnreadable}, false)
+		judged := endDrop(report, keptRoleDrop{reason: deadLetterDeliveryMode, holder: holder, mode: verdict.mode, unreadable: verdict.kind == forwardModeUnreadable})
+		judged.publishes = true
+		return judged
 	default:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, keptCopyUntold{})
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
 	}
 }
 
-func keptDropStep(kind bus.KeptCopyKind, stale bool) keptCopyStep {
+// keptDropStep is how a dropped copy of kind ends: a session copy with a dead letter to its sender,
+// whatever its age, and a copy Dispatch answers for with an expiry notice. A copy that names no
+// sender session (bus.KeptCopyUnanswered) ends with its own report alone, since it has nobody to
+// tell (keptCopyEnd).
+func keptDropStep(kind bus.KeptCopyKind) keptCopyStep {
 	switch {
-	case kind == bus.KeptCopySession && !stale:
+	case kind == bus.KeptCopySession:
 		return keptCopyDeadLetter
 	case kind.IsDispatch():
 		return keptCopyExpiryNotice
@@ -2205,7 +2265,7 @@ func keptDropStep(kind bus.KeptCopyKind, stale bool) keptCopyStep {
 func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	verdict := keptCopyVerdict{
-		step: keptDropStep(kind, false),
+		step: keptDropStep(kind),
 		item: item, at: at,
 		drop: keptRoleDrop{reason: deadLetterKeyConflict, forwarded: forwarded},
 	}
@@ -2780,7 +2840,11 @@ var keptRoleRefusalLines = roleForwardRefusalLines{
 // moves past the copy. A walk that loses the cursor write does not report the refusal.
 //
 // The exception names the original message of a takeover copy (takenFrameOriginal). The caller
-// gives the report untold only for a drop; an echo or repeat is not an unaccounted end.
+// gives the report untold only for a drop; an echo or repeat is not an unaccounted end. The report
+// of a delivery mode the holder does not take publishes that exception (applyDeliveryOutcome),
+// which waits for the main connection within the publish's own bound, so the walk runs it off the
+// role's guard (keptCopyVerdict.publishes, keptRoleGuard.owe); an echo's or a repeat's publishes
+// nothing.
 func keptRoleRefusalReport(cfg listenerDeliveryHandlerConfig, role, holder string, item contracts.Envelope, msgID string, verdict forwardVerdict, untold keptCopyUntold) func() {
 	reported := takenFrameOriginal(item, msgID, role)
 	attrs := []slog.Attr{slog.String("role", role), slog.String("source_session", item.SourceSession)}

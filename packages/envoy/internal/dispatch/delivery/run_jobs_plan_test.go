@@ -40,7 +40,7 @@ func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 		for i, name := range held {
 			jobs[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: id, Name: name, StartedAt: &started, CompletedAt: &started, Conclusion: &success}
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, jobs, true); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, jobs, true); err != nil {
 			t.Fatalf("UpsertRunJobs %d: %v", id, err)
 		}
 	}
@@ -131,7 +131,7 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 		for j := range held[id] {
 			held[id][j].Repo, held[id][j].RunID = "acme/widgets", id
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, held[id], true); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, held[id], true); err != nil {
 			t.Fatalf("UpsertRunJobs %d: %v", id, err)
 		}
 	}
@@ -494,7 +494,7 @@ func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *te
 		}
 	}
 	slices.Sort(want)
-	if err := UpsertRunJobs(ctx, pool, repo, id, jobs, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, repo, id, nil, jobs, false); err != nil {
 		t.Fatal(err)
 	}
 	failed, err := listRunJobsFailedForRuns(ctx, pool, repo, []int64{id}, nil)
@@ -581,7 +581,7 @@ func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
 				if err := UpsertRun(ctx, pool, run); err != nil {
 					t.Fatal(err)
 				}
-				if err := UpsertRunJobs(ctx, pool, repo, id, []DeliveryRunJob{job}, true); err != nil {
+				if err := UpsertRunJobs(ctx, pool, repo, id, nil, []DeliveryRunJob{job}, true); err != nil {
 					t.Fatal(err)
 				}
 				runs = append(runs, run)

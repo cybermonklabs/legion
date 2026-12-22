@@ -22,19 +22,28 @@ go_test(
     name = "architecture-check_test",
     srcs = ["main_test.go"],
     data = [
+        ":architecture-check",  # keep
         "//packages/envoy/internal/dispatch/architecture/notes:files_testdata_all",  # keep
     ],
     deadline = 600,  # keep
     embed = [":architecture-check_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    # Its tests run the command Bazel built (cmdtest's ENVOY_TEST_BINARIES) over the notes
+    # package's testdata in the tree of the files declared here (source_tree, testcheckout): the
+    # runfiles hold links, which notes.ReadSet refuses. So they run in the sandbox and Bazel can
+    # reuse their result.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "architecture-check",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :architecture-check)",
+        }],
+    })},  # keep
+    tags = ["x86_64"],  # keep
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/architecture/notes/notestest",
         "//packages/envoy/testcheckout",
     ],
 )

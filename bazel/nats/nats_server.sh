@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The NATS server of //bazel/nats:server and :server_jetstream (itest_service), on 127.0.0.1 alone,
 # with the client port and the HTTP monitoring port svcinit assigned and no users:
-# - :server, nats-server 2.15.1 with no JetStream, as CI's jobs ran their NATS service for the Bun
+# - :server, nats-server 2.15.4 with no JetStream, as CI's jobs run their NATS service for the Bun
 #   suites that read LEGION_TEST_NATS_URL, and as that image's default configuration has it. Its
 #   cluster port, which that configuration also opens, is left off: no test routes to it.
-# - :server_jetstream, nats-server 2.15.3 with JetStream (NATS_JETSTREAM=1), its store a new
+# - :server_jetstream, nats-server 2.15.4 with JetStream (NATS_JETSTREAM=1), its store a new
 #   directory in $TEST_TMPDIR: the pool of the daemon's NATS fixture for a target that names it
 #   (packages/daemon/internal/testnats, which empties it for each test).
 #

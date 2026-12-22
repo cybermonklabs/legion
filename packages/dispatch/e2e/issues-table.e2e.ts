@@ -277,7 +277,7 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
       "true"
     );
     // The shared label parameter remains readable by the Board strip. The chip is read in the
-    // Board's bar: its Filters panel, open by itself while a narrowing is on, lists it again (R8).
+    // Board's bar: its Filter panel, open by itself while a narrowing is on, lists it again (R8).
     await page.getByRole("button", { name: "Board", exact: true }).click();
     await expect(
       controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" })
@@ -1138,13 +1138,13 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   }
 });
 
-// End room that moves nothing a float lies over (`web/src/hooks/useFootInset.ts`). From the xl
-// width up, Pending changes sits at the window's lower right, over the issue page's Review margin,
-// a box of the screen's height whose content does not overflow it. End room in the document's
-// own scroller lets none of that content scroll clear, and only lengthens the page past the
-// shell: at the end of its scroll, the shell's Navigation, sticky at the top, slides up off the
-// screen and leaves an empty band at the foot. So with a refused change pending, an issue page
-// scrolled to its end must keep the Navigation's top on the screen.
+// End room that moves nothing a float lies over (`web/src/hooks/useFootInset.ts`). End room in
+// `body` lies below the shell and only lengthens the page past it: at the end of its scroll, the
+// shell's Navigation, sticky at the top, slides up off the screen and leaves an empty band at the
+// foot. From the xl width up Pending changes stands at the right edge of the page's column
+// (`hooks/useColumnEdges.ts`), whose room is `main`'s own padding, inside the shell. So with a
+// refused change pending, an issue page scrolled to its end must keep the Navigation's top on the
+// screen.
 test("with a refused change pending, an issue page scrolled to its end keeps the shell's Navigation on the screen @foot", async ({
   browser,
 }) => {
@@ -1379,7 +1379,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     // The row holds the search box waited for above, so it is drawn and has a box too.
     const row = await controlRow(page).boundingBox();
     // `ControlRow` draws the trigger in the one commit that draws the search box waited for.
-    const trigger = await page.getByRole("button", { name: /^Filters/ }).boundingBox();
+    const trigger = await page.getByRole("button", { name: /^Filter( · \d+)?$/ }).boundingBox();
     if (!search || !row || !trigger) throw new Error("The control row could not be measured");
     expect(search.x).toBeCloseTo(row.x, 0);
     expect(trigger.x).toBeGreaterThanOrEqual(search.x + search.width);

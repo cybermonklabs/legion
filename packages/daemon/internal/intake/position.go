@@ -13,10 +13,10 @@ import (
 )
 
 // streamPosition is where a durable consumer's message sits on the notification stream: the
-// project whose consumer delivered it, that consumer, its stream sequence and the time JetStream
-// stored it. openFailure says the message may have an open failure (consumerRun.mayHaveFailed),
-// which the position's record deletes in the same transaction, so a fact that applies never
-// leaves one behind.
+// project whose consumer delivered it, that consumer by its logical name (logicalConsumer), its
+// stream sequence and the time JetStream stored it. openFailure says the message may have an open
+// failure (consumerRun.mayHaveFailed), which the position's record deletes in the same
+// transaction, so a fact that applies never leaves one behind.
 type streamPosition struct {
 	project     string
 	consumer    string
@@ -29,7 +29,10 @@ type streamPositionKey struct{}
 
 // withStreamPosition is ctx carrying position, a delivery's stream position, for ApplyFact to
 // record in the fact's transaction (recordStreamPosition). A delivery whose metadata did not parse
-// has no position (nil) and carries none.
+// has no position (nil) and carries none. The consumer is kept by its logical name
+// (consumerRun.position): on fresh names each creation of a durable is a name of its own, and its
+// checkpoint is the durable's, whichever creation applied the message; a fixed name is its own
+// logical name, so a checkpoint written on fixed names is the same row.
 func withStreamPosition(ctx context.Context, position *streamPosition) context.Context {
 	if position == nil {
 		return ctx
@@ -66,11 +69,7 @@ func recordStreamPosition(ctx context.Context, tx pgx.Tx) error {
 // message, never after it. A give-up records its message's position too, so a consumer made again
 // later starts past it.
 func (p streamPosition) record(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, $2, $3)
-		on conflict (consumer) do update set
-			stream_seq = greatest(consumer_positions.stream_seq, excluded.stream_seq),
-			stream_time = greatest(consumer_positions.stream_time, excluded.stream_time)`,
-		p.consumer, int64(p.seq), p.time.Truncate(time.Microsecond)); err != nil {
+	if err := record.RecordStreamPosition(ctx, tx, p.consumer, p.seq, p.time); err != nil {
 		return fmt.Errorf("record the position of durable consumer %s at stream sequence %d: %w", p.consumer, p.seq, err)
 	}
 	if !p.openFailure {
@@ -100,7 +99,9 @@ func (p *streamPosition) clearFailure(ctx context.Context, pool store.TxPool) er
 func storedStreamTime(ctx context.Context, pool store.TxPool, consumer string) (time.Time, bool, error) {
 	var at time.Time
 	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select stream_time from consumer_positions where consumer = $1`, consumer).Scan(&at)
+		var err error
+		at, err = record.StoredStreamPosition(ctx, tx, consumer)
+		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil

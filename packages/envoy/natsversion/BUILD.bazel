@@ -16,7 +16,6 @@ go_test(
         "parallel_rule_test.go",
     ],
     embed = [":natsversion"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

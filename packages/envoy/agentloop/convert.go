@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/grafana/ai-sdk/providers/anthropic"
-	"github.com/grafana/ai-sdk/providers/openai"
 )
 
 // toProvider is a run's messages as the SDK's provider messages for the endpoint's protocol,
@@ -181,6 +179,7 @@ func anthropicRaw(key, value string) provider.ProviderOptions {
 // Reasoning that holds neither an item id nor encrypted content cannot go back to a stateless
 // call and is left out, as is Anthropic thinking.
 func openaiResponsesParts(blocks []Block) ([]provider.ContentPart, error) {
+	sdk := responsesSDK()
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
 		switch b.Kind {
@@ -188,14 +187,13 @@ func openaiResponsesParts(blocks []Block) ([]provider.ContentPart, error) {
 			if b.ItemID == "" || b.Encrypted == "" {
 				continue
 			}
-			encrypted := b.Encrypted
 			part := provider.ReasoningPart(b.Text)
-			part.ProviderOptions = provider.BuildProviderOptions(openai.OpenAIPartOptions{ItemID: b.ItemID, ReasoningEncryptedContent: &encrypted})
+			part.ProviderOptions = sdk.ReasoningOptions(b.ItemID, b.Encrypted)
 			parts = append(parts, part)
 		case TextBlock:
 			part := provider.TextPart(b.Text)
 			if b.Phase != "" {
-				part.ProviderOptions = provider.BuildProviderOptions(openai.OpenAIPartOptions{Phase: b.Phase})
+				part.ProviderOptions = sdk.PhaseOptions(b.Phase)
 			}
 			parts = append(parts, part)
 		case ToolCallBlock:
@@ -287,7 +285,7 @@ func markAnthropicHistory(messages []provider.Message, history int) {
 
 // markCache puts Anthropic's ephemeral cache mark on the message at index.
 func markCache(messages []provider.Message, index int) {
-	messages[index].ProviderOptions = withOption(messages[index].ProviderOptions, anthropic.CacheControl("ephemeral"))
+	messages[index].ProviderOptions = withOption(messages[index].ProviderOptions, anthropicSDK().CacheMark())
 }
 
 // markable is the last message before limit that can carry a cache mark, and -1 where no
@@ -363,7 +361,7 @@ func dataChars(d *provider.DataContent) int {
 // result an output of its own, so the mark goes on the part as it stands. The run places it
 // unless the caller turns the marks off with Request.NoCache.
 func markOpenAIHistory(messages []provider.Message, history int) {
-	breakpoint := openai.OpenAIPartOptions{PromptCacheBreakpoint: &openai.PromptCacheBreakpoint{Mode: "explicit"}}
+	breakpoint := responsesSDK().Breakpoint()
 	for i := history - 1; i >= 0; i-- {
 		m := messages[i]
 		if m.Role != provider.RoleUser && m.Role != provider.RoleTool {

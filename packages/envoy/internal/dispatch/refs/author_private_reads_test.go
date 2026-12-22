@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -212,9 +213,9 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	reserveForAuthor(t, tx, "artifact", privateTarget)
 	reserveForAuthor(t, tx, "artifact", privateSourceKey)
 
-	targets := func(who model.Actor, document string) []string {
+	targets := func(read func(context.Context, store.Queryer, model.Actor, string) ([]model.OutgoingReference, error), who model.Actor, document string) []string {
 		t.Helper()
-		outgoing, err := Outgoing(ctx, tx, who, document)
+		outgoing, err := read(ctx, tx, who, document)
 		if err != nil {
 			t.Fatalf("read the mentions of %s as %s: %v", document, who.ID, err)
 		}
@@ -226,18 +227,26 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	}
 	both := []string{privateTarget, publicTarget}
 	slices.Sort(both)
-	for _, read := range []struct {
-		who      model.Actor
-		document string
-		want     []string
+	for _, reader := range []struct {
+		name string
+		fn   func(context.Context, store.Queryer, model.Actor, string) ([]model.OutgoingReference, error)
 	}{
-		{privateReader, source, []string{publicTarget}},
-		{privateReader, privateSource, []string{}},
-		{privateAuthor, source, both},
-		{privateAuthor, privateSource, []string{publicTarget}},
+		{"Outgoing", Outgoing},
+		{"OutgoingRows", OutgoingRows},
 	} {
-		if got := targets(read.who, read.document); !reflect.DeepEqual(got, read.want) {
-			t.Errorf("the mentions of %s read as %s = %v; want %v", read.document, read.who.ID, got, read.want)
+		for _, read := range []struct {
+			who      model.Actor
+			document string
+			want     []string
+		}{
+			{privateReader, source, []string{publicTarget}},
+			{privateReader, privateSource, []string{}},
+			{privateAuthor, source, both},
+			{privateAuthor, privateSource, []string{publicTarget}},
+		} {
+			if got := targets(reader.fn, read.who, read.document); !reflect.DeepEqual(got, read.want) {
+				t.Errorf("%s of %s read as %s = %v; want %v", reader.name, read.document, read.who.ID, got, read.want)
+			}
 		}
 	}
 }
@@ -267,7 +276,7 @@ func TestResolvePrefixAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 	reserveForAuthor(t, tx, "block", documentKey+"#"+privateBlock)
 
 	resolve := func(who model.Actor, kind string, scope Scope, prefix string) (Candidate, error) {
-		return ResolvePrefix(ctx, tx, who, kind, scope, prefix, Viewer{Human: true})
+		return ResolvePrefix(ctx, tx, who, kind, scope, prefix, Viewer{Human: true, Projects: everyProject})
 	}
 	if got, err := resolve(privateReader, "comment", Scope{}, shared); err != nil || got.ID != publicID {
 		t.Errorf("another person's comment prefix %q = %#v, %v; want the public comment alone", shared, got, err)
@@ -337,7 +346,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 		{privateAuthor, map[int]string{1: privateID, 2: privateBlock, 3: privateBlock}, []int{0}},
 	} {
 		who := read.who
-		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, ids, text.Origins{})
+		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, Viewer{Projects: everyProject}, ids)
 		if err != nil {
 			t.Fatalf("ResolvePrefixes as %s: %v", who.ID, err)
 		}
@@ -350,7 +359,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 				t.Errorf("ResolvePrefixes as %s marks the %s prefix %q in %+v ambiguous %t; want %t", who.ID, id.Kind, id.Prefix, id.Scope, ambiguous[id], want)
 			}
 			// The same id through ResolvePrefix, as the same reader, names the same item.
-			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Human: true})
+			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Human: true, Projects: everyProject})
 			var many *ErrPrefixAmbiguous
 			switch {
 			case err == nil:

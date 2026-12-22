@@ -5,6 +5,8 @@ package docs
 // tree. It has the API of the head's delivery_record_test.go: it wraps the room's drainClassifier,
 // which the base's replica calls for every entry its drain takes, so it runs on a tree that has no
 // commit note of its own and gives a replay a position as the base does (replayTakesAPosition).
+// It leaves recordedLoad.classified nil: it records each delivery from inside the classifier and
+// reads no class a delivery queued (deliveredClass.queued stays nil), so no wait needs it.
 // Its room's tree read (classifiedRoom.liveTree) passes the room's id to the base's
 // Service.liveTree, which takes it beside the resident document.
 

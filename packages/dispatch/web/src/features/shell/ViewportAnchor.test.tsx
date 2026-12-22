@@ -2835,7 +2835,7 @@ test("a row the host does not name, going in the same commit as a row it names, 
 });
 
 // The bar's Snooze: the host names its rows while the write is out and holds them in their group,
-// then moves them into Later, after the focused row, in the commit in which it stops naming them.
+// then moves them into Snoozed, after the focused row, in the commit in which it stops naming them.
 test("named rows that move to a group after the focused row, in a commit that no longer names them, let it move up all the same", () => {
   const going = (id: string) => id === "r3" || id === "r4";
   const view = render(<List leaving={going} rows={ids(12)} />);
@@ -3464,7 +3464,6 @@ function NarrowedByControlRow(): ReactNode {
         trigger={{
           children: () => null,
           count: narrowed ? 1 : 0,
-          label: "Filter",
           onOpenChange: () => undefined,
           open: false,
         }}

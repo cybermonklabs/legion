@@ -61,6 +61,12 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 // (editAskV2) reads its own answer on the write's transaction (readBack) and is answered the zero
 // ask. It writes a refusal itself and answers false.
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
+	// Handing the ask on is the person's own decision, as an answer is: a person's pod's agent
+	// acts for the person but does not hand their question to somebody else
+	// (refusePersonPodDecision), on both routes that hand one on.
+	if refusePersonPodDecision(w, r, "handing the ask to another person") {
+		return model.Ask{}, false
+	}
 	if named == "" {
 		writeError(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
 		return model.Ask{}, false
@@ -68,7 +74,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	// Who the ask is handed to, canonicalised and held to having signed in
 	// (400 ASSIGNEE_NOT_ALLOWED), resolved before the transaction opens: allowedLogin reads the
 	// shared pool, which refuses a second connection to a caller already holding one
-	// (store.ErrNestedAcquire), so it cannot run under the transaction below - the reason
+	// (poolguard.ErrNestedAcquire), so it cannot run under the transaction below - the reason
 	// rewordAsk resolves its acting person before it begins. A caller naming nobody who has
 	// signed in is therefore told so before the ask is read.
 	askedOf, err := s.allowedLogin(r.Context(), named)

@@ -1,0 +1,17 @@
+A probe made while a click waits for its trial keeps the suite's 15 s bound whatever bounds the
+caller passes. It fails, at `fast`'s bounds, the two rows of
+issue-details.diagnostic.stub.e2e.ts that time a renderer stopped before the click: "Details
+reports a renderer that stopped answering before its click, before the action timeout" and
+"... before its state is read, before the action timeout".
+
+--- a/packages/dispatch/e2e/settled.ts
++++ b/packages/dispatch/e2e/settled.ts
+@@ -160,7 +160,7 @@ async function waitBeforeClick<Value>(
+ ): Promise<Value> {
+   let settled = await settlesWithin(action, bounds.preflightWindowMs);
+   while (settled.state === "timed-out") {
+-    const probe = await rendererProbe(page, bounds.rendererProbeTimeoutMs);
++    const probe = await rendererProbe(page, clickBounds.rendererProbeTimeoutMs);
+     if (probe.state === "timed-out") {
+       throw new Error(
+         `${what}: the renderer stopped answering before its click; page.evaluate(() => 1 + 1) ` +

@@ -227,7 +227,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	otherJoin := h.wantJoinLine(other, "other", 0, 0, 0, 1)
 	messageWake := func(token claim.Token) *Machine {
 		m := h.machineFor(wakeClaim(token, StateSuspended))
-		h.mustPostTo(m, MessageMarked{Claim: token, At: h.clock.Now()})
+		h.markMessage(m, h.clock.Now())
 		h.mustPostTo(m, RequestRuleResume{Claim: token, Reason: "an Envoy message waits for its role"})
 		return m
 	}

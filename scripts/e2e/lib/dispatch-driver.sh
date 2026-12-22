@@ -33,6 +33,15 @@ dispatch_driver_record() {
 dispatch_driver_isolate_work() {
   work=$out/work
   mkdir -p "$work"/{home,tmp,cache,config,state,data,go-build,go-mod,bun-cache,ms-playwright}
+  # Every step below runs under the run's own HOME and starts bun, bunx and python3 by name, the
+  # builds, Playwright and the harness's port keepers among them; so those go first on PATH, each
+  # by its own path, read while HOME is still the caller's (lib/host-tools.sh).
+  local host_bin
+  # shellcheck source-path=SCRIPTDIR source=host-tools.sh
+  . "$root/scripts/e2e/lib/host-tools.sh"
+  host_bin=$(host_tools "$work/host-bin" bun bunx python3) ||
+    dispatch_driver_refuse dispatch-driver 'bun, bunx or python3 has no path of its own; host_tool said why above'
+  export PATH="$host_bin:$PATH"
   export HOME="$work/home" TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/cache"
   export XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_DATA_HOME="$work/data"
   export GOCACHE="$work/go-build" GOMODCACHE="$work/go-mod" BUN_INSTALL_CACHE_DIR="$work/bun-cache"

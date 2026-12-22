@@ -5,8 +5,11 @@ import { join, resolve } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import pkg from "../package.json" with { type: "json" }
@@ -25,6 +28,7 @@ const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
 beforeEach(rowStarted)
 setDefaultTimeout(ROW_GUARD_MS)
+beforeEach(() => useRowGuard(ROW_GUARD_MS))
 
 // The run's root holds the inbox socket, which stands in for the bridge's: Go binds that one
 // (packages/daemon/internal/claudebridge/inbox.go), so it holds to the 107 bytes a socket path holds
@@ -45,25 +49,28 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
 // environment. It registers once the transcript exists, claims the claim token's role, says
 // ready, offers the `legion` tool beside the Envoy tools, advertises the Send (steer) the bridge
 // serves, and hands an Envoy delivery to the inbox. The server runs with Bun's transpiler cache off
-// (`./transpiler-cache.ts`), and each wait on it, its MCP requests included, gives up by name 5 s
-// inside the row's hang guard, this file's default (`ROW_GUARD_MS`, 120 s; `untilTheGuard`,
-// `./row-deadline.ts`), where a fixed 20 s and
-// 5 s waits stood before: the start that writes that cache into an empty HOME first is what failed
-// the other server rows (`envoy-channel-mcp.test.ts`).
+// (`./transpiler-cache.ts`). Its MCP requests give up by name 5 s inside the row's hang guard, this
+// file's default (`ROW_GUARD_MS`, 120 s; `untilTheGuard`, `./row-deadline.ts`), and each `waitFor`
+// at the guard's own deadline (`useRowGuard`), where a fixed 20 s and 5 s waits stood before: the
+// start that writes that cache into an empty HOME first is what failed the other server rows
+// (`envoy-channel-mcp.test.ts`).
 test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
   const root = await mkdtemp(join(rootParent, rootPrefix))
   const configDir = join(root, "claude")
   const registered = await daemonFixture("register.json")
   const claimToken = String(registered["claimToken"])
   const daemonCalls: { path: string; body: unknown }[] = []
+  // Each stand-in listens at an address of its own, out of reach on Linux of a client of another
+  // test that still dials its port at 127.0.0.1, and refuses by name a POST body that is no JSON
+  // object before it records the request (`loopbackHost`, `readStandinBody`).
   const daemon = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
       const path = new URL(request.url).pathname
-      daemonCalls.push({
-        path,
-        body: request.method === "GET" ? undefined : await request.json(),
-      })
+      const { body, refusal } = await readStandinBody(request)
+      if (refusal !== undefined) return refusal
+      daemonCalls.push({ path, body: request.method === "GET" ? undefined : body })
       if (path === "/legion/v1/claims/register") return Response.json(registered)
       if (path === "/legion/v1/claims/ready") return new Response(null, { status: 204 })
       if (path === "/legion/v1/state") return Response.json(await daemonFixture("state.json"))
@@ -82,11 +89,14 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
   const holders = new Map<string, string>()
   const listener = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
       const url = new URL(request.url)
       const interest = { session_id: SESSION, machine_id: "test", dir: root, topics: [] }
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        const registration = (await request.json()) as {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const registration = read.body as {
           readonly capabilities?: unknown
           readonly client_instance_id?: string
         }
@@ -99,7 +109,9 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
         })
       }
       if (request.method === "POST" && url.pathname === "/v1/roles/set") {
-        const claim = (await request.json()) as { session_id: string; role: string }
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const claim = read.body as { session_id: string; role: string }
         roles.push(claim)
         holders.set(claim.role, claim.session_id)
         return Response.json(interest)
@@ -137,19 +149,19 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
 
   const client = new Client({ name: "test", version: "0" })
   const transport = new StdioClientTransport({
-    command: "bun",
+    command: process.execPath,
     args: [entry],
     cwd: root,
     env: {
       PATH: process.env["PATH"] ?? "",
       HOME: root,
       ENVOY_NATS_URL: broker.url,
-      ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      ENVOY_URL: listener.url.origin,
       CLAUDE_CODE_SESSION_ID: SESSION,
       CLAUDE_CONFIG_DIR: configDir,
       CLAUDE_PLUGIN_DATA: join(root, "plugin-data"),
       LEGION_BOOT_TOKEN_FILE: tokenFile,
-      LEGION_DAEMON_URL: `http://127.0.0.1:${daemon.port}`,
+      LEGION_DAEMON_URL: daemon.url.origin,
       LEGION_CLAUDE_INBOX: inboxPath,
       // Ten minutes, so the role below can only have been claimed by the turn this case
       // submits and never by the claim's own bound (INFRA-1573).
@@ -198,7 +210,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
       "the pane to say it is ready",
       () => stderr,
-      untilTheGuard(),
     )
     expect(daemonCalls).toEqual([
       {
@@ -239,7 +250,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => roles.length > 0,
       "the pane to claim its role at its first turn",
       () => stderr,
-      untilTheGuard(),
     )
     // The claim names the process that made it — the one id this server minted and registers
     // with — so the listener holds the role for this `claude` alone (dispatch://INFRA-783).
@@ -297,7 +307,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => inboxLines.length > 0,
       "the delivery to reach the inbox",
       () => stderr,
-      untilTheGuard(),
     )
     expect(inboxLines[0]?.id).toBe("evt-legion-1")
     expect(inboxLines[0]?.content).toContain("Start implementing")

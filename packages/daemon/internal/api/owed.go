@@ -72,8 +72,7 @@ type OwedResponse struct {
 // the reminder reads it as a daemon that could not say what the claim owes (UNREAD_CHECK in
 // packages/pi-shared/src/phase-reminder.ts), where this daemon can. So a claim this daemon holds
 // failed, asked from the session it records, is answered that nothing is owed without the secret:
-// the answer names no work, and that the claim is failed is what the unauthenticated
-// GET /legion/v1/state already serves. That is the answer that ends the reminding of a session
+// the answer names no work or architect. That is the answer that ends the reminding of a session
 // whose provider refuses its turns with a status that cannot clear: the daemon fails the claim on
 // the first such turn, a reminder's own included, which it judges from the turn-outcome report
 // (`POST /legion/v1/claims/turn-outcome`, dispatch://INFRA-4508), and the one delayed reminder
@@ -136,7 +135,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if look := c.ServingCheck(); look.Look > 0 {
 		openedAt = &look.OpenedAt
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil)
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil, true)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -201,10 +200,16 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // completion would have that completion taken by the completion route (answerCompletion), the
 // work done, at the head the pull request stands at: it is never refused as of no run
 // (HANDOFF_NO_RUN), of a run the issue has left (HANDOFF_STALE_GENERATION), of an entry the phase
-// has moved past (HANDOFF_STALE_ENTRY) or of a phase the role does not work
-// (HANDOFF_NOT_CURRENT_PHASE). The other way does not hold, and it is not wanted: the route also
-// records a completion that arrives after the daemon moved the issue out of the role's phase
-// (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
+// has moved past (HANDOFF_STALE_ENTRY), of a phase the role does not work
+// (HANDOFF_NOT_CURRENT_PHASE), of a run a refused start the core owes supersedes
+// (HANDOFF_RUN_SUPERSEDED: the workflow core's rule 7a, whose refused starts belong to a plan's
+// task) or of a run that is not its task's own current run at the step the task stands at
+// (HANDOFF_NOT_CURRENT_STEP: rule 9a, which can refuse only a plan's task at a step). The route
+// reads rules 7a and 9a through the core's own test, coreworkflow.StepStands, where each can refuse
+// (completionPosition.stands says why nowhere else). The other way does not hold, and it is not
+// wanted: the route also records a completion that arrives after the daemon moved the issue out of
+// the role's phase (the workflow core's left-phase rule), and a phase the daemon ended is not
+// reminded (R8).
 //
 // A step is owed only by its stored run's claim. A keyed agent can work a run of another
 // role, and an owner can work an implementer's retro; stepRole reads that immutable run role.
@@ -246,8 +251,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //
 //   - The claim serves a run, and that run is the issue's current generation. The run and the
 //     entry are claimServes's, the one function the completion route (answerCompletion) reads for
-//     its HANDOFF_NO_RUN and HANDOFF_STALE_GENERATION refusals and for its entry fence, so the two
-//     routes read one rule; it reads them as the reminder hold and the backstop read them too
+//     the run and the entry its completion names to the workflow core, and for its own
+//     HANDOFF_STALE_GENERATION refusal, so the two routes read one rule; it reads them as the
+//     reminder hold and the backstop read them too
 //     (supervise.Claim.ServingAt). The daemon's own delivery of a relaunch's record
 //     (supervise.HoldsTask) carries no run, no entry and no look, so a claim that holds it and was
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
@@ -264,9 +270,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     not merged owes the merge, since the merger merges.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
-//     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).
-//     A claim behind its entry owes nothing: the route refuses its completion
-//     HANDOFF_STALE_ENTRY wherever intake.BehindEntryClause gives a clause, and the daemon sends
+//     workflow core's entry rule compares the entry a completion names with its run's the same
+//     way. A claim behind its entry owes nothing: the core refuses its completion
+//     HANDOFF_STALE_ENTRY wherever its behind-entry clause gives one, and the daemon sends
 //     that entry's task itself (the delivery it already queued, the owed-entry repair, the
 //     silence sweep), so the claim stands level once a turn confirms that task. The entry read is
 //     the one the claim serves, not the one it was given (supervise.Claim.GivenEntry): a task
@@ -282,7 +288,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     the role of the open run of the pull request's task (record.MergeForwardWorker), for an ask
 //     of the implementer made after implementing, in that phase or carried into it, one that
 //     records no asked role included, and not once the implementer was told the ask is withdrawn.
-//     The completion fence of a merge forward (workflow's mergedForwardRefusal) reads that rule
+//     The completion fence of a merge forward (the workflow core's merged-forward rule) reads that rule
 //     too, and so does every start of the phase's worker, which holds that worker by it rather
 //     than asking it (workflow's holdStartedWorker, mergeForwardOnEntry). The hold never reaches
 //     the role the daemon asked to make the merge (record.MergeForward.Asked): the implementer, in
@@ -324,6 +330,9 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 		return nothing
 	}
 	entered := position.roleEntry(role).Entry.Entry
+	if !position.stands(role, entered) {
+		return nothing
+	}
 	serving, entry, _ := position.claimServes(c, role, entered)
 	row := position.roleRow(role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),

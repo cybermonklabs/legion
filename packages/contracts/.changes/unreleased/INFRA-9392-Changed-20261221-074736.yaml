@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The command descriptions explain the `dispatch ask` question limit and show how to supply
+  selectable choices. The ask argument schema and server size limits are unchanged.
+time: 2026-12-21T07:47:36Z
+custom:
+  Issue: INFRA-9392

@@ -33,7 +33,7 @@
 # that trapped the TERM, asleep in its poll, would not be.
 #
 # Run from anywhere: .github/scripts/harness-pool.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:harness_pool_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

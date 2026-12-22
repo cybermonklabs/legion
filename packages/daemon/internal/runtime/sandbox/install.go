@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -17,6 +16,8 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // crdGVR is CustomResourceDefinitions, read through the dynamic client: the typed
@@ -41,7 +42,7 @@ func checkInstalled(ctx context.Context, dyn dynamic.Interface, kube kubernetes.
 	var errs []error
 	crd, err := dyn.Resource(crdGVR).Get(ctx, ref.CRD, metav1.GetOptions{})
 	if err != nil {
-		errs = append(errs, refusal("the Sandbox CRD "+ref.CRD, err))
+		errs = append(errs, refusal(fault.KubeGetCRD, "the Sandbox CRD "+ref.CRD, err))
 	} else if !servesVersion(crd, sandboxGVR.Version) {
 		errs = append(errs, fmt.Errorf("agent sandbox: the Sandbox CRD %s does not serve %s, the version this runtime speaks",
 			ref.CRD, sandboxGVR.Version))
@@ -49,7 +50,7 @@ func checkInstalled(ctx context.Context, dyn dynamic.Interface, kube kubernetes.
 	piece := "the Agent Sandbox controller Deployment " + ref.ControllerNamespace + "/" + ref.ControllerName
 	deployment, err := kube.AppsV1().Deployments(ref.ControllerNamespace).Get(ctx, ref.ControllerName, metav1.GetOptions{})
 	if err != nil {
-		errs = append(errs, refusal(piece, err))
+		errs = append(errs, refusal(fault.KubeGetControllerDeployment, piece, err))
 	} else if deployment.Status.AvailableReplicas < 1 {
 		errs = append(errs, fmt.Errorf("agent sandbox: %s has %d available replicas; the controller is not running",
 			piece, deployment.Status.AvailableReplicas))
@@ -58,11 +59,11 @@ func checkInstalled(ctx context.Context, dyn dynamic.Interface, kube kubernetes.
 }
 
 // refusal names piece and why it could not be read.
-func refusal(piece string, err error) error {
-	switch {
-	case apierrors.IsNotFound(err):
+func refusal(op fault.Op, piece string, err error) error {
+	switch fault.Kubernetes(op, err).Class {
+	case fault.Gone:
 		return fmt.Errorf("agent sandbox: %s is not installed (404): %w", piece, err)
-	case apierrors.IsForbidden(err):
+	case fault.Permanent:
 		return fmt.Errorf("agent sandbox: %s cannot be read (403): it is absent, or this identity may not get it: %w", piece, err)
 	default:
 		return fmt.Errorf("agent sandbox: %s could not be read: %w", piece, err)
@@ -213,7 +214,7 @@ func rejectLegacyIssueSandboxes(ctx context.Context, sandboxes dynamic.ResourceI
 // before per-issue volumes gave only the tree root's Sandbox a template, named
 // `tree`, which every child of the tree mounted, and its controller's Sandbox a `tree` template of
 // its own; a controller owning no volume comes from that layout too. A root's volume holds every
-// clone and workspace of its tree, which only the drained cutover docs/kubernetes.md describes may
+// clone and workspace of its tree, which only the drained cutover docs/kubernetes/upgrading-a-deployment-with-running-trees.md describes may
 // take apart, so a Sandbox owning a `tree` template is never adopted.
 //
 // What the fence no longer catches is a **child** of that layout: it owned no template either, so
@@ -223,7 +224,7 @@ func rejectLegacyIssueSandboxes(ctx context.Context, sandboxes dynamic.ResourceI
 // root's `tree` template and the old controller alone. There is no narrower test: a child of that
 // layout and a Sandbox this runtime makes now are the same object.
 func treeVolumeLayout(object unstructured.Unstructured, kind podKind, project string, disks IssueDisks) (reason string, replacement sandboxReplacement) {
-	const upgrade = "; it is of the tree-volume layout before per-issue volumes, so drain and remove it as docs/kubernetes.md's \"Upgrading a deployment with running trees\" says"
+	const upgrade = "; it is of the tree-volume layout before per-issue volumes, so drain and remove it as docs/kubernetes/upgrading-a-deployment-with-running-trees.md's \"Upgrading a deployment with running trees\" says"
 	const unreadable = " has an unreadable volume claim template" + upgrade
 	_, issue := kind.(issuePod)
 	templates, found, err := unstructured.NestedSlice(object.Object, "spec", "volumeClaimTemplates")

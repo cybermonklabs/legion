@@ -5,8 +5,9 @@
 # $RUNNER_TEMP/leg/<run>/bep.json with --nobuild_event_json_file_path_conversion, so each file the
 # BEP names is a file:// path even when the remote cache served the result, and with
 # --nozip_undeclared_test_outputs, so each target's test.outputs is a directory. The evidence step
-# after the ordinary run calls this with `ordinary`; on a scheduled main run the daily step calls it
-# with `fresh` for its own run. Into $RUNNER_TEMP/leg/<run>/ it writes:
+# after the ordinary run calls this with `ordinary`; on a run that owes the daily pair the daily step
+# calls it with `fresh` for its run from nothing. Into $RUNNER_TEMP/leg/<run>/ it writes:
+#   cache-hits.txt      for the fresh run alone: each way a cache served it, a line each;
 #   test-results.jsonl  one line per testResult event: its BEP id, its native status and where the
 #                       result came from (`executed`, `reused-local` for cachedLocally,
 #                       `reused-remote` for executionInfo.cachedRemotely);
@@ -17,13 +18,22 @@
 #                       holds whatever configuration the run chose. A path with no testlogs
 #                       directory in it, or one that is gone (a remote hit Bazel did not download),
 #                       is named on stderr and not copied;
+#   action-stderr/<name>
+#                       the stderr file of each action the BEP's ActionExecuted events name (Bazel
+#                       posts one for each failed action), by its own base name, copied before the
+#                       next Bazel command of the output base empties bazel-out/_tmp/actions, where
+#                       Bazel writes it: the verdict reads each failed build's log line from here
+#                       (bazel-cache verdict --action-logs). A URI that is no file path, or a file
+#                       that is gone, is named on stderr and not copied;
 #   go-test-events/     the test2json events of each Go test result this run executed (not one
 #                       a cache served), as the bazel-test action's step "Keep each Go test
 #                       target's test2json events" wrote them: one file per result,
 #                       bazel-<job>-<leg>-<package, / as ->-<target>-<run>-<shard>-<attempt>.jsonl
 #                       (the job in the unit's place, as each test job is one unit), converted
-#                       from the result's own test.log with go tool test2json -t -p <its import
-#                       path>, with no Time, and the package's Elapsed the result's BEP attempt
+#                       from the result's own test.log with the Go SDK's test2json -t -p <its
+#                       import path> (the binary whose path ci-leg.sh prepare wrote to
+#                       $RUNNER_TEMP/leg/test2json, //bazel/go:test2json), with no Time, and the
+#                       package's Elapsed the result's BEP attempt
 #                       duration; and bazel/<job>-<leg>/executed.jsonl, one {id, events} line per
 #                       file, its BEP id and its name. A Go test is a label of
 #                       $RUNNER_TEMP/leg/go-tests, which ci-leg.sh prepare wrote from the graph:
@@ -37,7 +47,7 @@
 #                       go-targets.txt, the labels of leg/go-tests the BEP configured (executed or
 #                       reused); with no leg/go-tests it says so and writes no go-targets.txt.
 # leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>: the run's Go ledger before Bazel
-# starts, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads from the run's
+# starts, which tools/bazelci/cmd/ci-test-results reads from the run's
 # go-test-events/: bazel/invocations.jsonl names the one invocation, `{"name": "<job>-<leg>"}`, and
 # bazel/<job>-<leg>/ holds targets.txt, a copy of the labels file (the labels the run requests),
 # and an empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
@@ -46,8 +56,9 @@
 # so the events before it are still kept; the leg's verdict reads the BEP itself and calls such a
 # file incomplete. A run that left no BEP has nothing to keep: the script exits 0 and the leg's
 # verdict names the missing file. With no leg/go-tests it says so and converts nothing. An executed
-# Go result whose test.log is not on the runner, one with no attempt duration, no go on PATH, or a
-# conversion that fails exits 1, as the action's step did; the rest of the Go ledger is kept on
+# Go result whose test.log is not on the runner, one with no attempt duration, no executable
+# test2json named by leg/test2json, or a conversion that fails exits 1, as the action's step did;
+# it runs no go command. The rest of the Go ledger is kept on
 # every exit after the usage is checked, and a failure to keep it exits 1. A usage it does not know
 # exits 2.
 set -euo pipefail
@@ -82,12 +93,15 @@ esac
 out="$temp/leg/$run"
 bep="$out/bep.json"
 gotests=$temp/leg/go-tests
+test2json_record=$temp/leg/test2json
 
 # The rest of the run's Go ledger (the header says what): 0 where it is kept or the run has no
-# ledger or no BEP, 1, naming the reason, where it cannot be written.
+# ledger or no BEP, 1, naming the reason, where it cannot be written. A run has a ledger where the
+# ledger form wrote its targets.txt: the evidence form makes the same directory for an executed
+# result's index (executed.jsonl), which is no ledger.
 keep_ledger() {
   local ledger="$out/go-test-events/bazel/$job-$leg" configured
-  if [ ! -d "$ledger" ] || [ ! -f "$bep" ]; then
+  if [ ! -f "$ledger/targets.txt" ] || [ ! -f "$bep" ]; then
     return 0
   fi
   if ! cp -- "$bep" "$ledger/bep.json"; then
@@ -120,6 +134,31 @@ finish() {
   exit "$status"
 }
 trap finish EXIT
+
+# A BEP with no build metrics gets a line too, so an unreadable run never reads as one from nothing.
+cache_hits() {
+  local metrics
+  if [ ! -s "$bep" ]; then
+    echo "the run from nothing left no BEP at $bep"
+    return 0
+  fi
+  metrics=$(jq -R -c 'fromjson? | select(.id.buildMetrics != null) | .buildMetrics' "$bep")
+  if [ -z "$metrics" ]; then
+    echo "the run from nothing left no build metrics in $bep"
+    return 0
+  fi
+  jq -r 'if (.actionSummary | type) != "object" then "the run from nothing left no action summary in its build metrics"
+    else .actionSummary
+      | ((.runnerCount // [])[] | select((.name // "") | test("cache hit")) | select(((.count // 0) | tonumber) > 0)
+          | "\(.count) action(s) from a \(.name)"),
+        (((.actionCacheStatistics.hits // 0) | tonumber) as $hits | select($hits > 0)
+          | "\($hits) hit(s) in the action cache of its output base")
+    end' <<< "$metrics"
+}
+if [ "$run" = fresh ]; then
+  mkdir -p "$out"
+  cache_hits > "$out/cache-hits.txt"
+fi
 
 if [ ! -f "$bep" ]; then
   echo "leg-evidence.sh: $job leg $leg: the $run run left no $bep, so there is no evidence to keep"
@@ -158,6 +197,25 @@ while IFS= read -r uri; do
   cp -RL -- "$dir/." "$out/testlogs/$relative/"
   copied=$((copied + 1))
 done <<< "$logs"
+
+stderrs=$(jq -R -r 'fromjson? | select(.id.actionCompleted) | .action.stderr.uri? // empty' "$bep")
+kept_stderr=0
+while IFS= read -r uri; do
+  [ -n "$uri" ] || continue
+  file=${uri#file://}
+  if [ "$file" = "$uri" ]; then
+    echo "leg-evidence.sh: $job leg $leg: $run action stderr $uri is no file:// path; not copied" >&2
+    continue
+  fi
+  if [ ! -f "$file" ]; then
+    echo "leg-evidence.sh: $job leg $leg: $run action stderr $file is not on this runner; not copied" >&2
+    continue
+  fi
+  mkdir -p "$out/action-stderr"
+  cp -L -- "$file" "$out/action-stderr/$(basename -- "$file")"
+  kept_stderr=$((kept_stderr + 1))
+done <<< "$stderrs"
+echo "leg-evidence.sh: $job leg $leg: kept $kept_stderr $run action stderr file(s) in $out/action-stderr"
 
 events=0
 if [ ! -f "$gotests" ]; then
@@ -203,15 +261,19 @@ else
       echo "::error::leg-evidence.sh: $job leg $leg: executed result $label ($bazel_run/$shard/$attempt) has no test.log on this runner at $uri" >&2
       exit 1
     fi
-    if ! command -v go > /dev/null; then
-      echo "::error::leg-evidence.sh: $job leg $leg: converting $label's test.log requires go on PATH" >&2
+    test2json= held="is missing"
+    if [ -f "$test2json_record" ]; then
+      test2json=$(< "$test2json_record")
+      held="holds \"$test2json\""
+    fi
+    if [ -z "$test2json" ] || [ ! -x "$test2json" ]; then
+      echo "::error::leg-evidence.sh: $job leg $leg: converting $label's test.log needs the Go SDK's test2json, and $test2json_record names no executable (it $held; ci-leg.sh prepare builds //bazel/go:test2json and writes it, and its log says why it did not)" >&2
       exit 1
     fi
     path=$(awk '$1 == "module" { print $2; exit }' "$root/$module/go.mod")
     file="bazel-$job-$leg-${package//\//-}-$name-$bazel_run-$shard-$attempt.jsonl"
     mkdir -p "$out/go-test-events/bazel/$job-$leg"
-    # GOTOOLCHAIN=local: the conversion is the same in any Go, so it downloads none.
-    if ! GOTOOLCHAIN=local go tool test2json -t -p "$path${package#"$module"}" < "$log" |
+    if ! "$test2json" -t -p "$path${package#"$module"}" < "$log" |
       jq -c --argjson elapsed "$elapsed" '
         del(.Time) |
         if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")

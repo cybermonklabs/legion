@@ -54,7 +54,7 @@ func newVolumeRig(t *testing.T) *volumeRig {
 	clock := &checkClock{now: volumeAt}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		Pods: wakePods(t, pool), Linger: time.Hour, Clock: clock.Now},
-		slog.New(slog.NewTextHandler(logged, nil)))
+		slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7,
 		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
@@ -395,7 +395,7 @@ func TestTheBoundsHoldAcrossARestartOfTheDaemon(t *testing.T) {
 	restarted := &volumeRig{pool: rig.pool, clock: &checkClock{now: volumeAt.Add(24 * time.Hour)}, logged: &bytes.Buffer{}}
 	restarted.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		Pods: wakePods(t, rig.pool), Linger: time.Hour, Clock: restarted.clock.Now},
-		slog.New(slog.NewTextHandler(restarted.logged, nil)))
+		slog.New(slog.NewTextHandler(restarted.logged, nil)), testCore)
 	restarted.apply = applyFacts(t, rig.pool, restarted.engine)
 	restarted.reports = rig.reports + 100
 

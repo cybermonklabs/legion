@@ -4,19 +4,19 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"time"
 )
 
 // The task progress worker's test hooks let a test of real server processes
-// (cmd/dispatch's twobuild_task_progress_test.go) hold this process's task progress reconciliation
-// (RunTaskProgressReconciliation) at rest while a process of another build writes beside it, let
-// it go again, and read what its loop has done, so the test waits on the loop's own barriers
-// rather than on time. Each acts on the process the call reaches alone. Beside them stands one
-// option the service takes from Deps, a shorter maintenance period (Deps.TaskProgressMaintenance),
-// so such a test reaches the rounds of the real maintenance tick without a minute's wait. A
-// service built without Deps.TestHooks holds none of this: its worker is nil, every seam below is
-// a nil check, the loop ticks every taskProgressMaintenance whatever Deps names, and every
-// exported hook answers ErrTestHooksOff.
+// (cmd/dispatch's twobuild_task_progress_test.go) read what this process's task progress
+// reconciliation (RunTaskProgressReconciliation) has done, so the test waits on its own barrier,
+// the end of its boot round, rather than on time, and hold it at rest after that round and let it
+// go again. Each acts on the process the call reaches alone. This build runs no round after the
+// boot round (RunTaskProgressReconciliation runs the boot round only, until a trigger-fed
+// replacement lands), so a pause holds a rest no round ends; the hooks keep the routes and
+// the answer's shape of the contract (packages/contracts/schemas), which still names a maintenance
+// round, as the comments of the types below say. A service built without Deps.TestHooks holds
+// none of this: its worker is nil, every seam below is a nil check, and every exported hook
+// answers ErrTestHooksOff.
 
 var (
 	// ErrTaskProgressPauseArmed refuses a pause of the task progress worker while another is asked
@@ -27,28 +27,27 @@ var (
 	ErrTaskProgressPauseNotArmed = errors.New("no pause of the task progress worker is asked or held")
 )
 
-// TaskProgressCause is what started a round of the task progress reconciliation's loop
-// (runTaskProgressReconciliation).
+// TaskProgressCause is what started a round of the task progress reconciliation
+// (RunTaskProgressReconciliation).
 type TaskProgressCause string
 
-const (
-	// TaskProgressBoot is the round the loop runs as it starts.
-	TaskProgressBoot TaskProgressCause = "boot"
-	// TaskProgressMaintenance is a round the loop's maintenance tick started.
-	TaskProgressMaintenance TaskProgressCause = "maintenance"
-)
+// TaskProgressBoot is the round the reconciliation runs as it starts, the one round of this
+// build: the contract's other cause, "maintenance", names a round a maintenance tick starts, and
+// this build runs no such tick, so no round carries it.
+const TaskProgressBoot TaskProgressCause = "boot"
 
 // TaskProgressPause is where a pause of the task progress worker stands.
 type TaskProgressPause string
 
 const (
-	// TaskProgressRunning is a worker no pause is asked of: it runs rounds and waits between them.
+	// TaskProgressRunning is a worker no pause is asked of: it runs its boot round, or rests after
+	// it.
 	TaskProgressRunning TaskProgressPause = "running"
 	// TaskProgressPausing is a worker a pause is asked of that has not yet come to rest under it:
-	// a round it runs has not ended.
+	// its boot round has not ended.
 	TaskProgressPausing TaskProgressPause = "pausing"
-	// TaskProgressPaused is a worker held at rest: its last round has ended, it holds no
-	// transaction and no owner lock, and it takes no tick until it is resumed.
+	// TaskProgressPaused is a worker held at rest: its boot round has ended, it holds no
+	// transaction and no owner lock, and it stays held until it is resumed.
 	TaskProgressPaused TaskProgressPause = "paused"
 )
 
@@ -56,21 +55,24 @@ const (
 // started, as ReadTaskProgressWorker, PauseTaskProgressWorker and ResumeTaskProgressWorker answer
 // it.
 type TaskProgressWorkerState struct {
-	// BootDone is whether the round the loop runs as it starts has ended.
+	// BootDone is whether the round the reconciliation runs as it starts has ended.
 	BootDone bool `json:"boot_done"`
 	// Pause is where a pause of the worker stands.
 	Pause TaskProgressPause `json:"pause" enum:"running,pausing,paused"`
-	// Rounds is how many rounds the loop has ended, the boot round among them.
+	// Rounds is how many rounds the reconciliation has ended: 0 or 1 in this build, which runs the
+	// boot round alone.
 	Rounds int `json:"rounds"`
-	// LastRound is the last round the loop ended, null before the boot round ends.
+	// LastRound is the last round the reconciliation ended, null before the boot round ends.
 	LastRound *TaskProgressRound `json:"last_round"`
-	// Maintenance is the period of the loop's maintenance tick, a Go duration.
+	// Maintenance names the period of a maintenance tick, a Go duration. This build runs no such
+	// tick, so it is always the empty string, kept so the answer keeps the contract's shape.
 	Maintenance string `json:"maintenance"`
 }
 
-// TaskProgressRound is one round the loop ended: its number among the rounds since the service
-// started, counting from 1, what started it, and whether it gave up with drift it could not lock
-// or record left (reconcileTaskProgressRound).
+// TaskProgressRound is one round the reconciliation ended: its number among the rounds since the
+// service started, counting from 1, what started it, and whether it gave up with drift it could
+// not lock or record left (reconcileTaskProgressRound). In this build it is the boot round alone:
+// Number is 1 and Cause boot, though the contract's enum still names the maintenance cause.
 type TaskProgressRound struct {
 	Number    int               `json:"number"`
 	Cause     TaskProgressCause `json:"cause" enum:"boot,maintenance"`
@@ -79,12 +81,9 @@ type TaskProgressRound struct {
 
 // taskProgressWorker is the test hooks' state of the task progress worker (testHooks.taskProgress).
 type taskProgressWorker struct {
-	// maintenance is Deps.TaskProgressMaintenance, which New sets before the loop can start and
-	// nothing writes after.
-	maintenance time.Duration
-	// asked tells a loop waiting at rest that a pause was asked of it. It holds one signal, and a
-	// send that finds it full is dropped: the loop looks for a pause each time it comes to rest and
-	// each time it wakes, so one signal stands for any number.
+	// asked tells a reconciliation at rest that a pause was asked of it. It holds one signal, and a
+	// send that finds it full is dropped: the rest looks for a pause each time it begins and each
+	// time it wakes, so one signal stands for any number.
 	asked chan struct{}
 
 	mu       sync.Mutex
@@ -96,8 +95,8 @@ type taskProgressWorker struct {
 }
 
 // taskProgressPause is one pause of the worker: asked by PauseTaskProgressWorker, held once the
-// loop comes to rest under it (holding closes), and ended by a resume (ended closes), which
-// withdraws it where the loop never came to rest under it.
+// reconciliation comes to rest under it (holding closes), and ended by a resume (ended closes),
+// which withdraws it where the reconciliation never came to rest under it.
 type taskProgressPause struct {
 	held    bool
 	holding chan struct{}
@@ -117,17 +116,8 @@ func (h *testHooks) taskProgressWorker() *taskProgressWorker {
 	return h.taskProgress
 }
 
-// interval is the period of the loop's maintenance tick: Deps.TaskProgressMaintenance where the
-// test hooks hold one, taskProgressMaintenance otherwise.
-func (w *taskProgressWorker) interval() time.Duration {
-	if w == nil || w.maintenance <= 0 {
-		return taskProgressMaintenance
-	}
-	return w.maintenance
-}
-
-// askedPause is the channel that tells the loop at rest a pause was asked of it, nil without the
-// test hooks.
+// askedPause is the channel that tells the reconciliation at rest a pause was asked of it, nil
+// without the test hooks.
 func (w *taskProgressWorker) askedPause() <-chan struct{} {
 	if w == nil {
 		return nil
@@ -135,24 +125,23 @@ func (w *taskProgressWorker) askedPause() <-chan struct{} {
 	return w.asked
 }
 
-// roundEnded records a round the loop ended, started by cause, and whether it left drift.
-func (w *taskProgressWorker) roundEnded(cause TaskProgressCause, driftLeft bool) {
+// bootRoundEnded records that the boot round has ended, and whether it left drift.
+func (w *taskProgressWorker) bootRoundEnded(driftLeft bool) {
 	if w == nil {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.rounds++
-	if cause == TaskProgressBoot {
-		w.bootDone = true
-	}
-	w.last = &TaskProgressRound{Number: w.rounds, Cause: cause, DriftLeft: driftLeft}
+	w.bootDone = true
+	w.last = &TaskProgressRound{Number: w.rounds, Cause: TaskProgressBoot, DriftLeft: driftLeft}
 }
 
-// holdIfPaused holds the loop, at rest, under the pause asked of it, until a resume ends that
-// pause; with no pause asked it returns at once. The loop calls it only between rounds, with no
-// transaction and no owner lock of its own open, so a pause is held only once the round that ran
-// as it was asked has ended. It reports false when ctx ended while the loop was held.
+// holdIfPaused holds the reconciliation, at rest, under the pause asked of it, until a resume ends
+// that pause; with no pause asked it returns at once. The reconciliation calls it only at rest
+// after its boot round, with no transaction and no owner lock of its own open, so a pause asked
+// during that round is held only once the round has ended. It reports false when ctx ended while
+// it was held.
 func (w *taskProgressWorker) holdIfPaused(ctx context.Context) bool {
 	if w == nil {
 		return true
@@ -179,10 +168,9 @@ func (w *taskProgressWorker) state() TaskProgressWorkerState {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	state := TaskProgressWorkerState{
-		BootDone:    w.bootDone,
-		Pause:       TaskProgressRunning,
-		Rounds:      w.rounds,
-		Maintenance: w.interval().String(),
+		BootDone: w.bootDone,
+		Pause:    TaskProgressRunning,
+		Rounds:   w.rounds,
 	}
 	if w.last != nil {
 		last := *w.last
@@ -209,11 +197,11 @@ func (s *Service) ReadTaskProgressWorker() (TaskProgressWorkerState, error) {
 }
 
 // PauseTaskProgressWorker asks this process's task progress worker to pause, and answers once the
-// loop holds at rest under the pause (holdIfPaused): after the round it runs as the pause is
-// asked has ended, the boot round included, with no transaction and no owner lock of its own
-// open. A held worker runs no round until ResumeTaskProgressWorker. A pause is asked of a worker
-// that holds none, ErrTaskProgressPauseArmed otherwise. Where ctx ends before the loop comes to
-// rest the pause is withdrawn and ctx's error answered; a resume that withdraws it first answers
+// reconciliation holds at rest under the pause (holdIfPaused): after its boot round has ended, at
+// once where it had, with no transaction and no owner lock of its own open. A held worker stays
+// held until ResumeTaskProgressWorker. A pause is asked of a worker that holds none,
+// ErrTaskProgressPauseArmed otherwise. Where ctx ends before the reconciliation comes to rest the
+// pause is withdrawn and ctx's error answered; a resume that withdraws it first answers
 // ErrTaskProgressPauseNotArmed here.
 func (s *Service) PauseTaskProgressWorker(ctx context.Context) (TaskProgressWorkerState, error) {
 	worker := s.hooks.taskProgressWorker()
@@ -258,9 +246,9 @@ func (s *Service) PauseTaskProgressWorker(ctx context.Context) (TaskProgressWork
 }
 
 // ResumeTaskProgressWorker ends the pause asked of this process's task progress worker or holding
-// it, ErrTaskProgressPauseNotArmed where none is. A held loop goes back to its wait for its tick:
-// the resume runs no round, so the next round is the one the next tick starts. A pause the loop
-// had not yet come to rest under is withdrawn.
+// it, ErrTaskProgressPauseNotArmed where none is. A held reconciliation goes back to its rest: the
+// resume runs no round, and no round follows in this build. A pause the reconciliation had not yet
+// come to rest under is withdrawn.
 func (s *Service) ResumeTaskProgressWorker() (TaskProgressWorkerState, error) {
 	worker := s.hooks.taskProgressWorker()
 	if worker == nil {

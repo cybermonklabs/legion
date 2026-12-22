@@ -1,7 +1,6 @@
 package bus_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -23,8 +22,8 @@ import (
 // read from a status listener registered before it, and before the client has a replacement. Each
 // row logs the time from the event for diagnosis alone.
 //
-// At the base, Rooms.Request's wait has no exit at a replacement or a close: each row waits out
-// the request's 10 s deadline and fails at the loss's assertion.
+// A Rooms.Request whose wait had no exit at a replacement or a close would wait out its deadline,
+// the shared wait's (testwait.Context), and the row would fail at the shared give-up.
 func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T) {
 	// Not parallel: each row bounds the bus's answer to 100 ms after an event's report.
 	for _, row := range []string{"replaced", "closed"} {
@@ -36,8 +35,10 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
+			// The request's bound is the shared wait's, not a span of the row's own: the row waits
+			// for steps the machine can delay while the request is out, and a request whose bound
+			// ended first would answer that end, not the loss.
+			ctx := testwait.Context(t)
 			type answer struct {
 				replies bus.RoomReplies
 				err     error

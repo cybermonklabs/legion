@@ -24,6 +24,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// idleRigHoldBound is how long a barrier waits for the agent wake the listener reports for a copy
+// it left to the consumer of a session that may not be live (checkerWaitObservedRoleMessage,
+// checkerWaitRedelivery). The listener holds such a copy for idleRigCopyHold and then reads
+// whether the session's consumer took it, so the report comes about that long after the copy's
+// first delivery; a minute keeps a slow runner from failing the row, and a copy the listener
+// acknowledged with no report fails at this bound rather than at the test binary's deadline, so
+// the later cases still run.
+const idleRigHoldBound = time.Minute
+
 // TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon drives on the real
 // daemon/listener/launcher stack the fences that
 // TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds isolates one at a time.
@@ -283,6 +292,13 @@ func checkerWaitRetiredRoleFreed(t *testing.T, r *idleWakeRig, issue idleRigIssu
 // is answered 200 and the message is forwarded to that session, with no wake for the daemon to
 // take, so the answer itself ends the publish's effects. live says whether the case's receiver
 // may hold its role live, and its caller then reads the receipt.
+//
+// A receiver that may not be live can still be answered 200 forwarded: the daemon ends the
+// receiver's process and then sends the clean stop of its session, so until that stop reaches the
+// listener the listener reads the session as the role's live holder, and the forward's copy goes
+// to the session's consumer. The listener holds that copy until the consumer takes it, and
+// reports the session's agent wake under the copy's own key when it did not: that report and its
+// commit are the barrier then. Without the report the barrier never ends, and the case fails here.
 func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string, live bool) {
 	t.Helper()
 	nc := testnats.Connect(t, r.natsURL)
@@ -297,30 +313,40 @@ func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigI
 	status, body := r.listener.publish(map[string]any{"topic": notify.RoleTopicPrefix + string(r.token(issue)), "message": message,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": message})
 	answer := idleRigRoleAnswerOf(t, body)
+	forwarded := status == http.StatusOK && !answer.Kept
 	switch {
-	case live && status == http.StatusOK && !answer.Kept:
+	case live && forwarded:
 		return
-	case status != http.StatusAccepted || !answer.Kept:
-		t.Fatalf("held role message = %d %s, want 202 kept beside the listener's wake report: no live session may hold the role of %s",
+	case !forwarded && (status != http.StatusAccepted || !answer.Kept):
+		t.Fatalf("held role message = %d %s, want 202 kept beside the listener's wake report, or 200 forwarded to a session whose copy the listener holds and then reports a wake for: no live session may hold the role of %s",
 			status, body, issue.key)
 	}
 	var event listenerwire.Envelope
-	idleRigEventually(t, "the listener's actual wake report for "+issue.key, func() bool {
-		msg, err := sub.NextMsg(100 * time.Millisecond)
-		if err != nil {
-			return false
-		}
-		if err := json.Unmarshal(msg.Data, &event); err != nil {
-			t.Fatal(err)
-		}
-		var report struct {
-			Role string `json:"role"`
-		}
-		if err := json.Unmarshal([]byte(event.Payload), &report); err != nil {
-			t.Fatal(err)
-		}
-		return strings.Contains(report.Role, string(r.token(issue)))
-	})
+	if !forwarded {
+		idleRigEventually(t, "the listener's actual wake report for "+issue.key, func() bool {
+			msg, err := sub.NextMsg(100 * time.Millisecond)
+			if err != nil {
+				return false
+			}
+			if err := json.Unmarshal(msg.Data, &event); err != nil {
+				t.Fatal(err)
+			}
+			var report struct {
+				Role string `json:"role"`
+			}
+			if err := json.Unmarshal([]byte(event.Payload), &report); err != nil {
+				t.Fatal(err)
+			}
+			return strings.Contains(report.Role, string(r.token(issue)))
+		})
+	} else {
+		session := r.session(issue)
+		copied := idleRigStoredCopy(t, r, session, message)
+		event = idleRigAwaitCopyWake(t, sub, session, copied, "held role message "+message)
+		// LIVE-PATH is a test-only mark of a message the listener forwarded while it still read
+		// the receiver live, which the planted controls count to show the window was exercised.
+		t.Logf("LIVE-PATH held role message for %s forwarded to %s, and the listener's wake for the copy it held followed", issue.key, session)
+	}
 	idleRigEventually(t, "the daemon to commit that listener report", func() bool {
 		var processed bool
 		if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = $1 and event_id = $2)`, event.Source, event.EventID).Scan(&processed); err != nil {

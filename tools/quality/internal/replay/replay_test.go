@@ -53,7 +53,7 @@ func replayIn(t *testing.T, repo string, stops []string, sc ShellCheck) (Result,
 	return res, out.String(), err
 }
 
-// TestSmallFilesRunInBatchesAndALargeFileAlone: the stop runs ShellCheck as the lint job's gate
+// TestSmallFilesRunInBatchesAndALargeFileAlone: the stop runs ShellCheck as the error gate
 // does: up to 32 files to a call, each call one container that runs one process per file
 // (tools.ShellCheck), and a file of 400 KiB or more in a call of its own that starts only once
 // every other call has returned. No call's findings or error is lost.

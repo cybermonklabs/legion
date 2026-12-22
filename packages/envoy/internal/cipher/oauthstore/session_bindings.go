@@ -10,18 +10,21 @@ import (
 )
 
 // ErrSessionHeld is a session name another principal holds and the claimant may not take: no
-// account pair (SetSessionPairs) or declared handover (SetSessionHandovers) admits the claim, or
-// the configuration fixes the name, which neither takes. A pair reads the claimant's own pairs
-// and does not chain. The refusal names the session, never its holder, so a caller learns no
-// other principal's identity from it.
+// account pair (SetSessionPairs), declared handover (SetSessionHandovers) or key the holder
+// enrolled under the name (ExchangeClaim.Key) admits the claim, or the configuration fixes the
+// name, which none of them takes. A pair reads the claimant's own pairs and does not chain. The
+// refusal names the session, never its holder, so a caller learns no other principal's identity
+// from it.
 var ErrSessionHeld = errors.New("oauthstore: another identity holds this session name")
 
 // SessionRetention is how long a session name stays its principal's after the last token minted
 // under it expires: 90 days. Until then the name is refused to every other principal but an
 // account paired with its principal (SetSessionPairs) or a registered pod a declared handover
 // admits (SetSessionHandovers), neither of which takes a name the configuration fixes. A pair
-// does not chain: an account paired only with the principal's pair is refused too. After the
-// retention, the sweep deletes the row and the name is anyone's to claim.
+// does not chain: an account paired only with the principal's pair is refused too. A trade proved
+// with the key of the principal's own live enrollment of the name writes under it and leaves it
+// the principal's (ExchangeClaim.Key). After the retention, the sweep deletes the row and the name
+// is anyone's to claim.
 //
 // It bounds how many names the table keeps, and it is safe to state because a name moves to a
 // principal not paired with its own, and given no declared handover, only once its principal has
@@ -76,7 +79,9 @@ const heldByConfiguration = "'infinity'::timestamptz"
 // A token exchange may also take a live name by a declared handover (BindExchangeSession,
 // SetSessionHandovers), after proving the declared registrar's registration of its pod.
 // BindSession carries no registrar and never admits that take, so an enrollment gets no
-// handover. The handover, like a pair, takes no fixed or reserved name.
+// handover. The handover, like a pair, takes no fixed or reserved name. A token exchange proved
+// with the key of the holder's own live enrollment of the name writes under it without taking it
+// (ExchangeClaim.Key); BindSession carries no key, so an enrollment never does.
 //
 // The configuration decides here, at the claim, rather than at ReserveSessions: two replicas
 // started with configurations that disagree, as during a rollout that re-points a fixed name,
@@ -87,17 +92,64 @@ const heldByConfiguration = "'infinity'::timestamptz"
 // It runs in the transaction ctx carries (WithTx, BeginTX), so an enrollment's claim commits or
 // rolls back with the enrollment and an exchange's with the token it is made for, and in one of
 // its own when ctx carries none. It locks the name's row first (select ... for update), inserting
-// the claim when there is none, and then one update writes the claim; that update's where is the
-// only place a claim is refused. The lock is what makes two claims racing for one name end with
-// one holder: the second waits on the row the first holds, and under read committed then reads
-// and decides on the row the first committed, so a claimant not paired with the new holder is
-// refused and one paired with it takes the name in turn; under repeatable read it fails with a
-// serialization error instead and writes nothing. The holder it answers is the one the lock read,
-// which is the holder the deciding update read, so a claim that committed while this one waited
-// is the one named.
+// the claim when there is none, and then one update writes the claim, or, for a claim the holder's
+// own enrollment admits (ExchangeClaim.Key), one that extends the holder's hold and changes no
+// holder; the first update's where is the only place a claim is refused. The lock is what makes
+// two claims racing for one name end with one holder: the second waits on the row the first holds,
+// and under read committed then reads and decides on the row the first committed, so a claimant
+// not paired with the new holder is refused and one paired with it takes the name in turn; under
+// repeatable read it fails with a serialization error instead and writes nothing. The holder it
+// answers is the one the lock read, which is the holder the deciding update read, so a claim that
+// committed while this one waited is the one named.
 func (s *Store) BindSession(ctx context.Context, session, principal string, fixed bool, expires time.Time) (string, error) {
-	take, err := s.BindExchangeSession(ctx, session, principal, "", fixed, expires)
+	take, err := s.BindExchangeSession(ctx, ExchangeClaim{Session: session, Principal: principal, Fixed: fixed, Expires: expires})
 	return take.From, err
+}
+
+// ExchangeClaim is the claim a token exchange makes on the session name of the token it mints
+// (BindExchangeSession): BindSession's session, principal, fixed and expires, and what the
+// exchange proved beyond the subject token.
+type ExchangeClaim struct {
+	Session, Principal string
+	Fixed              bool
+	Expires            time.Time
+	// Registrar is the registrar whose registration of the pod the exchange proved, "" for a
+	// trade no registration gates. Only a non-fixed claim carrying one may take a name by a
+	// declared handover.
+	Registrar string
+	// Key is the thumbprint of the key the trade's DPoP proof is signed with, and KeyHolder the
+	// holder of the name whose enrollment of it the exchange found that key on before its
+	// transaction (HolderEnrollment, read with no lock), both given only for a machine's own trade
+	// the rule is offered to whose key matched (oauth's enrolledKeyHolder), and "" for every other.
+	//
+	// Where KeyHolder still holds the name when the claim locks it, its hold live or lapsed, and
+	// Key is the key of the holder's own live session enrollment of that name, the trade writes
+	// under the name and the name stays the holder's: the claim extends the holder's own hold, as
+	// the holder's claim would, and changes no holder. Only the holder can have put such a key
+	// there: a session enrollment binds its name to the principal that made it and is refused a
+	// name any other principal holds (enroll.Service.Create), and the rule reads session
+	// enrollments alone, since a pod's enrollment may take a name its paired account holds. The
+	// key alone is the credential: the trading machine is not compared with anything the enrollment
+	// records. A process that holds the subject token and not the key is refused by this rule, as
+	// is a key enrolled under another name and one whose enrollment has ended or lapsed. It takes
+	// no fixed or reserved name, and a fixed claim never reaches it. Ending the enrollment refuses
+	// the next such trade and ends no token already minted, which lives to its own expiry.
+	Key, KeyHolder string
+}
+
+// SessionHolder answers the principal the name's row records, its hold live or lapsed, or "" for a
+// name no row holds. It takes no lock: the claim that follows locks the row and decides on what it
+// reads then.
+func (s *Store) SessionHolder(ctx context.Context, session string) (string, error) {
+	var principal string
+	err := s.db(ctx).QueryRow(ctx, `select principal from oauth_session_bindings where session = $1`, session).Scan(&principal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the holder of the session name: %w", err)
+	}
+	return principal, nil
 }
 
 // SessionHandover declares the one session name a registered pod of To may take from From, after
@@ -107,12 +159,17 @@ type SessionHandover struct {
 	Session, From, To, Registrar string
 }
 
-// SessionTake is the live claim a name's claim replaced: From is that claim's principal, or ""
-// when the name was unheld, lapsed or already the claimant's. HandedOver says a declared handover
-// admitted the take, rather than a fixed claim or an account pair.
+// SessionTake is what a name's claim replaced, or the holder and enrollment it wrote under. From
+// is the principal of the live claim it replaced, or "" when the name was unheld, lapsed or
+// already the claimant's; HandedOver says a declared handover admitted the take, rather than a
+// fixed claim or an account pair. Holder and Enrollment name the holder that keeps the name and
+// its enrollment whose key admitted the write (ExchangeClaim.Key); both are "" for every other
+// claim, and From is "" beside them, since nothing was taken.
 type SessionTake struct {
 	From       string
 	HandedOver bool
+	Holder     string
+	Enrollment string
 }
 
 // HandoverRefusedError is a declared handover refused because the holder read under the name's
@@ -128,17 +185,16 @@ func (e *HandoverRefusedError) Error() string {
 
 func (e *HandoverRefusedError) Unwrap() error { return ErrSessionHeld }
 
-// BindExchangeSession makes BindSession's claim for a token exchange, carrying the registrar
-// whose registration of the pod it proved, or "" for a trade no registration gates. Only a
-// non-fixed claim carrying a registrar may take a name by a declared handover. It changes the
-// name's binding alone, in the transaction ctx carries or one of its own when ctx carries none.
-func (s *Store) BindExchangeSession(ctx context.Context, session, principal, registrar string, fixed bool, expires time.Time) (SessionTake, error) {
+// BindExchangeSession makes BindSession's claim for a token exchange (ExchangeClaim). It changes
+// the name's binding alone, in the transaction ctx carries or one of its own when ctx carries
+// none.
+func (s *Store) BindExchangeSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
 	ctx, err := s.BeginTX(ctx)
 	if err != nil {
 		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 	}
 	defer s.Rollback(ctx)
-	take, err := s.bindSession(ctx, session, principal, registrar, fixed, expires)
+	take, err := s.bindSession(ctx, claim)
 	if err != nil {
 		return SessionTake{}, err
 	}
@@ -150,10 +206,11 @@ func (s *Store) BindExchangeSession(ctx context.Context, session, principal, reg
 
 // bindSession is the shared claim of BindSession and BindExchangeSession, made in the transaction
 // ctx carries. Its update's where alone decides whether the locked name may be taken.
-func (s *Store) bindSession(ctx context.Context, session, principal, registrar string, fixed bool, expires time.Time) (SessionTake, error) {
-	db, until := s.db(ctx), expires.Add(SessionRetention)
+func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
+	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
+	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
 	handover, listed := s.sessionHandovers[session]
-	declared := listed && registrar != "" && !fixed && handover.To == principal && handover.Registrar == registrar
+	declared := listed && claim.Registrar != "" && !fixed && handover.To == principal && handover.Registrar == claim.Registrar
 	from := ""
 	if declared {
 		from = handover.From
@@ -185,6 +242,24 @@ func (s *Store) bindSession(ctx context.Context, session, principal, registrar s
 		}
 	}
 	_, reserved := s.Reserved[session]
+	if claim.Key != "" && holder == claim.KeyHolder && holder != principal && !fixed && !reserved {
+		enrollment, err := s.HolderEnrollment(ctx, session, holder, claim.Key)
+		if err != nil {
+			return SessionTake{}, err
+		}
+		if enrollment != "" {
+			// A name a fixed claim holds with no expiry is the configuration's: this update leaves
+			// it as it is, and the claim below refuses it.
+			extended, err := db.Exec(ctx, `update oauth_session_bindings set expires_at = greatest(expires_at, $2)
+				where session = $1 and expires_at <> `+heldByConfiguration, session, until)
+			if err != nil {
+				return SessionTake{}, fmt.Errorf("bind session name: %w", err)
+			}
+			if extended.RowsAffected() == 1 {
+				return SessionTake{Holder: holder, Enrollment: enrollment}, nil
+			}
+		}
+	}
 	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
 			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end
 		where session = $1 and ($4 or principal = $2 or expires_at <= now()
@@ -203,6 +278,34 @@ func (s *Store) bindSession(ctx context.Context, session, principal, registrar s
 		return SessionTake{From: holder, HandedOver: declared && holder == handover.From}, nil
 	}
 	return SessionTake{}, nil
+}
+
+// HolderEnrollment answers the id of holder's live session enrollment of session whose key's
+// thumbprint is thumbprint (ExchangeClaim.Key), or "" when there is none, read with no lock in the
+// transaction ctx carries or none: a token exchange asks it before its transaction, to learn
+// whether the trade's key matches before it asks Dispatch anything, and the claim asks it again
+// under the name's lock, which is what decides. Live is the test enroll.Service.Lookup
+// authenticates an enrollment's own requests by. carry_principal is the principal a session
+// enrollment's name is bound under (enroll.Service.Create; an enrollment's carry and name
+// principals differ for a pod alone), so it is the holder exactly when the holder enrolled the
+// key. An end committed after the read refuses the next trade, not this one.
+func (s *Store) HolderEnrollment(ctx context.Context, session, holder, thumbprint string) (string, error) {
+	if thumbprint == "" {
+		// No key proved: nothing to match, and no read.
+		return "", nil
+	}
+	var enrollment string
+	err := s.db(ctx).QueryRow(ctx, `select id::text from enrollments
+		where kind = 'session' and session_id = $1 and carry_principal = $2 and thumbprint = $3
+			and revoked_at is null and enrollment_lease_live(lease_expires_at)
+		order by created_at desc, id limit 1`, session, holder, thumbprint).Scan(&enrollment)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("bind session name: read the holder's enrollment of the name: %w", err)
+	}
+	return enrollment, nil
 }
 
 // SetSessionHandovers replaces the declared handovers, keyed by session; nil or empty declares

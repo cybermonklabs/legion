@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # tests/models/matrix-leg.sh
 #
-# formal-models' matrix (.github/workflows/ci-job-formal-models.yaml) as Bazel tests: each leg the
-# job's `models select --depth ci` step gives is a test target of its own, which runs this script
-# in its run mode, and //tests/models:formal_models_listed runs its listed mode, so a leg that
-# select gives and no target runs fails a test.
+# The formal models' legs at the depth ci as Bazel tests: each leg `models select --depth ci`
+# gives is a test target of its own (formal_model_<model> in the model's package, such as
+# //packages/envoy/internal/cipher/proxyrules:formal_model_airlock), which runs this script in its
+# run mode, and //tests/models:formal_models_listed runs its listed mode, so a leg that select
+# gives and no target runs fails a test.
 #
 # Usage, from the root of the checkout:
 #   tests/models/matrix-leg.sh run <models> <leg id>
-#     The leg of that id that `models select --depth ci --model=<model>` gives, run as the job's
-#     step "Run the formal models" runs it: `models run <model> [--leg <leg>] --depth ci
-#     --enforce-limit --report <events> --summary <summary>`, with MODELS_JAVA 1 where the leg
-#     needs Java and 0 elsewhere, MODELS_TOOLS_DIR a directory of this test's own, and
-#     LEGION_TEST_PG_DSN and DISPATCH_TEST_DATABASE_URL empty unless the leg takes Postgres. The
-#     events and the summary go to the test's undeclared outputs.
+#     The leg of that id that `models select --depth ci --model=<model>` gives, run as
+#     `models run <model> [--leg <leg>] --depth ci --enforce-limit --report <events> --summary
+#     <summary>`, with MODELS_JAVA 1 where the leg needs Java and 0 elsewhere, MODELS_TOOLS_DIR a
+#     directory of this test's own, and LEGION_TEST_PG_DSN and DISPATCH_TEST_DATABASE_URL empty
+#     unless the leg takes Postgres. The events and the summary go to the test's undeclared
+#     outputs.
 #   tests/models/matrix-leg.sh listed <models> <leg id>...
 #     Fails, naming each, unless the ids `models select --depth ci` gives are the ids given.
 #   <models>  the models command (//tools/models/cmd/models).

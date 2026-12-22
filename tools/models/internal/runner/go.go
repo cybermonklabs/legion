@@ -40,7 +40,8 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 	// Each Go check is a group of its own, so checks of one package run side by side as checks of
 	// different packages do: each go test is a process of its own, in a tree of its own, and each
 	// test binary names its own database template (testdb.RandomName). The fuzz checks are one
-	// group, run one after another, since each fuzz binary takes the machine's whole worker budget.
+	// group, run one after another, since each fuzz binary takes a worker for every CPU the process
+	// may use (CPUs).
 	groups := make([][]int, 0)
 	fuzzGroup := -1
 	for i, test := range m.GoTests {
@@ -249,7 +250,13 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 			return row, nil
 		}
 		fmt.Fprintf(s.Stdout, "Go fuzz corpus: %s (%d entries, %d bytes)\n", cacheCorpus, count, size)
-		argv = append(argv, "-fuzz", pattern, "-fuzztime", fuzz, "-timeout=0")
+		// A fuzz worker for every CPU this process may use (CPUs): by default Go starts one for
+		// each CPU it counts, and it counts a box's every CPU where a cgroup above the process's
+		// own grants fewer. Never the entry's subtest limit, Parallel. GOMAXPROCS goes with them,
+		// since each worker is a Go process whose scheduler and garbage collector size themselves
+		// from it; the env is this call's own (goEnv), and only the go test below reads it now.
+		argv = append(argv, "-fuzz", pattern, "-fuzztime", fuzz, "-timeout=0", "-parallel", strconv.Itoa(CPUs))
+		env["GOMAXPROCS"] = strconv.Itoa(CPUs)
 		extra, _ := time.ParseDuration(fuzz)
 		timeout += extra
 		corpus = filepath.Join(mod, test.Package, "testdata", "fuzz", test.Fuzz)

@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  A person's Rewrite calls the model at once from Dispatch's record and applies the rewrite as soon
+  as the model answers, where it used to wait up to 60 s for the asking agent's answer first. The
+  side question goes beside the model call, and only to a session Envoy reads live; a press while
+  the run before still waits for that session's answer sends no second question. An answer within
+  60 s refines the applied rewrite with a second quiet `ask.edited`, whose rewrite record names the
+  agent's own wording as `original`, while nothing has edited the question since; a refine that
+  cannot be made or is refused changes nothing and records no failure. A refine is an edit like any
+  other: an answer to the wording before it is refused `409 ASK_EDITED`, and the page reads the ask
+  again and says the question changed. Each finished Rewrite and Define logs one line,
+  `msg="dispatch: model aid run"`, with its times, outcome, build and token counts and no text.
+  Migration `20261217084804_model_aid_times` adds the nullable `ask_rewrites.first_text_at` and
+  `refined_at`, and `definitions.started_at` and `finished_at`; the release before inserts without
+  naming them. The page sends one RUM action, `dispatch.model-aid`, for each press of Rewrite or
+  Define: `shown` with the milliseconds from the press to the frame that shows its words, `failed`
+  when its failure rendered, or `abandoned` when the person left it first.
+time: 2026-12-17T10:11:39Z
+custom:
+  Issue: INFRA-3231

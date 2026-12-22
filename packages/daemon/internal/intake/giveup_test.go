@@ -20,10 +20,31 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
+	t.Parallel()
+	pool := store.NewPool(migratedPool(t))
+	remade := &remadeFailures{seqs: map[remadeFailure]struct{}{{consumer: "consumer", seq: 1}: {}}}
+	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default()}, remade: remade}
+	metadata := &jetstream.MsgMetadata{Consumer: "consumer", Sequence: jetstream.SequencePair{Stream: 1}, Timestamp: time.Now()}
+	before := pool.PG().ClassCounts()
+	run.cleared(context.Background(), metadata)
+	after := pool.PG().ClassCounts()
+	if remade.has("consumer", 1) {
+		t.Fatal("the completed clear did not forget the failure")
+	}
+	supervise := after[pg.ClassSupervise].Wait.Count - before[pg.ClassSupervise].Wait.Count
+	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
+	if supervise != 1 || facts != 0 {
+		t.Fatalf("intake failure clear acquisitions: supervise=%d facts=%d, want 1 and 0", supervise, facts)
+	}
+}
 
 // fakeDelivery is one delivery of a stored message as a durable consumer hands it to
 // consumeMessage: a fake is the only way to choose JetStream's delivery count, to make one
@@ -122,17 +143,18 @@ func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, hand
 
 // productionRun is the Dispatch durable of project CAPTURE as the daemon runs it: the spec
 // normalizedSpec gives the NakDelay the daemon's connect sets (1 s) and nothing else of the
-// bound, on a stream that keeps a message for notificationStreamMaxAge, with now as its clock. It
-// reads each Dispatch fact back from the captured events (readCapturedEvent), as consumerSpec does.
-func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, now func() time.Time) consumerRun {
+// bound, on a stream that keeps a message for notificationStreamMaxAge, with clock as its clock,
+// over pool counted as the daemon's own pool is (countedFixturePool). It reads each Dispatch fact
+// back from the captured events (readCapturedEvent), as consumerSpec does.
+func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) consumerRun {
 	t.Helper()
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)), Now: now, ReadDispatchEvent: readCapturedEvent,
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), Clock: clock, ReadDispatchEvent: readCapturedEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production run")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	return consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
+	return consumerRun{spec: spec, repositories: spec.Repositories, pool: countedFixturePool(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
 		remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 }
 
@@ -299,7 +321,7 @@ func TestTheGiveUpRule(t *testing.T) {
 				return Result{}, errors.New("the handler fails")
 			})
 			delivery := newDelivery(t, consumer, subject, data, seq, stored).deliveredAgain(row.delivered)
-			run := productionRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 			run.spec.ReadDispatchEvent = feed.read
 			consumeDelivery(ctx, delivery, run, handler)
 
@@ -391,9 +413,9 @@ func envelopeWithID(t *testing.T, data []byte, id string) []byte {
 // boundRun is productionRun with the bound at its least: the first failed delivery reaches the
 // count, and no hour is waited. A test sets the zero hour after normalizedSpec, whose zero is the
 // production hour.
-func boundRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, now func() time.Time) consumerRun {
+func boundRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) consumerRun {
 	t.Helper()
-	run := productionRun(t, pool, logs, now)
+	run := productionRun(t, pool, logs, clock)
 	run.spec.GiveUpDeliveries, run.spec.GiveUpAfter = 1, 0
 	return run
 }
@@ -456,7 +478,7 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 			logs := &lockedBuffer{}
 			data := feed.renumbered(t, captured, int64(4200+i))
 			delivery := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data, uint64(200+i), now).deliveredAgain(row.delivered)
-			run := productionRun(t, pool, logs, func() time.Time { return now })
+			run := productionRun(t, pool, logs, clocktest.New(now))
 			run.spec.ReadDispatchEvent = feed.read
 			consumeDelivery(context.Background(), delivery, run,
 				handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
@@ -503,7 +525,7 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 			if data == nil {
 				data = feed.renumbered(t, captured, int64(4300+i))
 			}
-			clock := func() time.Time { return now }
+			clock := clocktest.New(now)
 			run := boundRun(t, pool, &lockedBuffer{}, clock)
 			if row.production {
 				run = productionRun(t, pool, &lockedBuffer{}, clock)
@@ -544,7 +566,7 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 	registerCaptureController(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
-	run := boundRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
 	handler := failingHandler(&calls)
 	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 400, now.Add(-time.Minute))
@@ -598,9 +620,9 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
-			pool := &failingRecordPool{TxPool: raw}
+			pool := &failingRecordPool{TxPool: countedFixturePool(raw)}
 			pool.refuse.Store(true)
-			run := boundRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 			calls := 0
 			first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", row.data, 500, now.Add(-time.Minute))
 			for delivered := uint64(1); delivered <= 2; delivered++ {
@@ -640,8 +662,8 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	raw := migratedPool(t)
-	pool := &failingRecordPool{TxPool: raw}
-	run := boundRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+	pool := &failingRecordPool{TxPool: countedFixturePool(raw)}
+	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
 	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 800, now.Add(-time.Minute))
 	pool.refuseNextCommit.Store(true)
@@ -676,7 +698,7 @@ func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	logs := &lockedBuffer{}
-	run := boundRun(t, pool, logs, func() time.Time { return now })
+	run := boundRun(t, pool, logs, clocktest.New(now))
 	long := strings.Repeat("the database refused the write; ", 100)
 	first := newDelivery(t, dispatchConsumerName("CAPTURE"), "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 600, now.Add(-time.Minute))
 	first.termFails = 1

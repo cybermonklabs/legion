@@ -7,7 +7,7 @@ tags:
   - test-fixtures
   - ci-gates
 date: 2026-11-01
-status: active
+status: superseded in part by INFRA-8556 — the gate no longer matches Tailscale MagicDNS hosts, which are no private names; it matches the deployment repository's name, the company's, private internal hosts and the deployment's own term list, and the rule that a green gate is no evidence of a fixture free of private names stands
 module: scripts/e2e
 related_issues:
   - "sjawhar/legion#2620"

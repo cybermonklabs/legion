@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/natsimage",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/containerhelper/containerlog",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/natsimage/helper",
         "@com_github_docker_docker//api/types/container",
@@ -25,10 +26,8 @@ go_binary(
     name = "natsimage",
     embed = [":natsimage_lib"],
     race = "off",
-    # //packages/envoy for go_tree_srcs, which lists every command of the module, as natsd's does.
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/testnats:__pkg__",
-        "//packages/envoy:__pkg__",
     ],
 )

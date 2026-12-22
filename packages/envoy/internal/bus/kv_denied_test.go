@@ -356,9 +356,6 @@ func (l refusingGetLegacy) Get(key string) (nats.KeyValueEntry, error) {
 	if err := l.conn.Publish(l.subject, nil); err != nil {
 		return nil, err
 	}
-	if err := l.conn.Flush(); err != nil {
-		return nil, err
-	}
 	if err := testwait.InHelper("refusingGetLegacy.Get", "the record to hold the refusal of "+l.subject, func() bool {
 		return l.owner.holdsRefusal(l.subject, sentAt)
 	}); err != nil {
@@ -585,7 +582,7 @@ func refusalOfAnotherSubject(t *testing.T, relay *testnats.UnansweredRelay, owne
 			t.Fatalf("publish to %s, which the connection's grant does not cover: %v", subject, err)
 		}
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publishes the server refuses: %v", err)
 	}
 	// Both refusals must be in the record before one is taken: nats.go hands each -ERR to the

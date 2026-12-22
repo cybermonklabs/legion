@@ -1,6 +1,5 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useState } from "react";
 
-import { appendToDraft } from "../artifacts/ArtifactUpload";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import {
   type AskOptionDraft,
@@ -14,6 +13,7 @@ import {
 import type { ComposerOwner } from "./composer-model";
 import type { MentionFieldChange, MentionFieldHandle } from "./MentionField";
 import type { SentRequest } from "./send-request";
+import { appendInFocusedTextarea, appendToDraft, markHostEdit } from "./textarea-edit";
 
 interface DraftFieldsInput {
   readonly body: string;
@@ -153,19 +153,36 @@ export function askOptionRows(ask: SentRequest["ask"] | undefined): AskOptionDra
 
 /** Adds `texts` to the end of the field - the references of files that landed into the draft it
  *  shows (`useDraftHomes`) - where the reader did not type them, so their next edit is measured
- *  from here (`previousBody`). A pick is the field's own edit, which `onBodyChange` measures. */
+ *  from here (`previousBody`). Each is one step of the box's undo: a native edit where the box
+ *  takes one, else the body's write, noted as an edit of the box's own (`markHostEdit`). A pick is
+ *  the field's own edit, which `onBodyChange` measures. */
 export function useAppendToField(
+  field: RefObject<MentionFieldHandle | null>,
   setBody: Dispatch<SetStateAction<string>>,
   previousBodyRef: RefObject<string>
 ) {
   return useCallback(
     (texts: readonly string[]) => {
-      setBody((current) => {
-        const next = texts.reduce((text, added) => appendToDraft(text, added), current);
-        previousBodyRef.current = next;
-        return next;
-      });
+      for (const text of texts) {
+        const current = previousBodyRef.current;
+        const next = appendToDraft(current, text);
+        const textarea = field.current?.textarea() ?? null;
+        if (
+          appendInFocusedTextarea(textarea, current, next, () => {
+            previousBodyRef.current = next;
+            setBody(next);
+          })
+        ) {
+          continue;
+        }
+        markHostEdit(textarea, (body) => appendToDraft(body, text));
+        setBody((body) => {
+          const appended = appendToDraft(body, text);
+          previousBodyRef.current = appended;
+          return appended;
+        });
+      }
     },
-    [previousBodyRef, setBody]
+    [field, previousBodyRef, setBody]
   );
 }

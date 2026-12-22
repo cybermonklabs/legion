@@ -31,7 +31,7 @@ differ, so upgrade them together. A daemon on the Kubernetes runtime needs no in
 host for its pods: the worker image carries both, packed from the same checkout as the `legion`
 binary, at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, and a pod loads each by path as an
 explicit extension, linked into no profile (`packages/daemon/docker/worker.Dockerfile`,
-`docs/kubernetes.md`). The operator's own machine, where `legion controller start` runs the
+`docs/kubernetes/worker-image.md`). The operator's own machine, where `legion controller start` runs the
 controller, installs both the same way as the daemon's profile.
 
 ## Published package
@@ -39,10 +39,10 @@ controller, installs both the same way as the daemon's profile.
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
-`dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-pr-state`, `legion-retro` and
+`dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-retro` and
 `legion-stalled-work`), the pinned community packages under `node_modules/`, and
 the task agents in one canonical `agents/` directory.
-Agents declare their model as a role the operator maps (`docs/kubernetes.md`, "Model roles").
+Agents declare their model as a role the operator maps (`docs/kubernetes/operator-configuration.md`, "Model roles").
 The Dispatch and Envoy skills ship in `@sjawhar/pi-envoy`.
 `using-dispatch` covers work records, `asking-well` covers questions for a person, and `dispatch-writing-specs` covers specs and plans.
 Cross-plugin links use names such as `skill://using-dispatch`, which resolve once both plugins are installed.

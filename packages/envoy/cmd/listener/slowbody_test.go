@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -155,7 +156,7 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 		"X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil)),
 	}
 	pub := &slowBodyPublisher{}
-	bodies := webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)
+	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
 		"/webhook/github": webhook.GitHubHandler(secret, "@legion", "", pub, noCI{}, bodies),
@@ -191,7 +192,7 @@ func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
 	log.SetOutput(logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	addr := serveWebhook(t, 10*time.Second, map[string]http.Handler{
-		"/webhook/github": webhook.GitHubHandler("s", "@legion", "", &slowBodyPublisher{}, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)),
+		"/webhook/github": webhook.GitHubHandler("s", "@legion", "", &slowBodyPublisher{}, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)),
 	})
 	conn, _ := startWebhookPOST(t, addr, "/webhook/github", map[string]string{
 		"X-GitHub-Delivery": "delivery-cut",
@@ -225,13 +226,31 @@ func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	pub := &slowBodyPublisher{}
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
-		"/webhook/slack": webhook.SlackHandler(secret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithSlackClock(slackClock)),
+		"/webhook/slack": webhook.SlackHandler(secret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithSlackClock(slackClock)),
 	})
 	waitForSlackReadTimeout(t, addr, secret, slackClock.Now())
 	pub.mu.Lock()
 	defer pub.mu.Unlock()
 	if len(pub.published) != 0 {
 		t.Fatalf("published %d Slack envelopes for an incomplete body; want none", len(pub.published))
+	}
+}
+
+// The listener's server keeps an idle connection open past the 600 seconds an internal Application
+// Load Balancer keeps one to a backend (listenerIdleTimeout), as net/http reads its idle timeout:
+// IdleTimeout, or ReadTimeout where IdleTimeout is zero. A server that closed first would close a
+// connection the balancer had just sent a request on, and that request would fail with a 502. It
+// reads the server's own settings and dials nothing.
+func TestTheServerKeepsAnIdleConnectionPastTheLoadBalancersKeepalive(t *testing.T) {
+	t.Parallel()
+	const balancerKeepalive = 600 * time.Second
+	server := newHTTPServer(http.NotFoundHandler(), 10*time.Second)
+	idle := server.IdleTimeout
+	if idle == 0 {
+		idle = server.ReadTimeout
+	}
+	if idle <= balancerKeepalive {
+		t.Fatalf("the server closes a connection idle for %v, no longer than the balancer's %v", idle, balancerKeepalive)
 	}
 }
 

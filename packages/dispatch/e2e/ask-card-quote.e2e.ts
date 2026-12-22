@@ -189,26 +189,33 @@ async function selectAcross(from: Locator, start: string, to: Locator, end: stri
 }
 
 /**
- * Selects `words`, the first text under `scope` that holds them, with the mouse, as a reader's
- * drag does: the press and the drag put the focus where a click on that text puts it.
+ * Selects from the start of `words` to the end of `last`, the first texts under `scope` that hold
+ * them, with the mouse, as a reader's drag does: the press and the drag put the focus where a click
+ * on that text puts it.
  */
-async function dragOver(page: Page, scope: Locator, words: string): Promise<void> {
-  const ends = await scope.evaluate((root, wanted) => {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const at = node.textContent?.indexOf(wanted) ?? -1;
-      if (at < 0) continue;
-      const range = document.createRange();
-      range.setStart(node, at);
-      range.setEnd(node, at + wanted.length);
-      const box = range.getBoundingClientRect();
-      return { from: box.left + 1, to: box.right - 1, y: box.top + box.height / 2 };
-    }
-    throw new Error(`no text holds ${JSON.stringify(wanted)}`);
-  }, words);
-  await page.mouse.move(ends.from, ends.y);
+async function dragOver(page: Page, scope: Locator, words: string, last = words): Promise<void> {
+  const ends = await scope.evaluate(
+    (root, wanted) => {
+      const point = (text: string, start: boolean) => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          const at = node.textContent?.indexOf(text) ?? -1;
+          if (at < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, start ? at : at + text.length - 1);
+          range.setEnd(node, start ? at + 1 : at + text.length);
+          const box = range.getBoundingClientRect();
+          return { x: start ? box.left + 1 : box.right - 1, y: box.top + box.height / 2 };
+        }
+        throw new Error(`no text holds ${JSON.stringify(text)}`);
+      };
+      return { from: point(wanted.words, true), to: point(wanted.last, false) };
+    },
+    { last, words }
+  );
+  await page.mouse.move(ends.from.x, ends.from.y);
   await page.mouse.down();
-  await page.mouse.move(ends.to, ends.y, { steps: 8 });
+  await page.mouse.move(ends.to.x, ends.to.y, { steps: 8 });
   await page.mouse.up();
 }
 
@@ -566,6 +573,41 @@ test("a reply under an answered ask quotes into its thread's reply box, and a re
     openTurn.locator("[data-ask-answer]"),
     "> The tool holds **one lease** per shard.\n\n"
   );
+});
+
+// The reader's own drag and `q` hand the focus to the reply box, as picture 29 of
+// ask-card-pictures.e2e.ts does it: a mouse press on the reply's words, then the drag.
+// SLOW(>=2s): an answered ask with a reply, quoted from the Conversation tab.
+test("a mouse drag over a reply under an answered ask and q quote it into the thread's reply box, which takes the focus", async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  await seedProject();
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: PROJECT,
+    spec: "# Dry run\n",
+    title: "Dry run",
+  });
+  const answered = await seedAskThread(
+    issue.key,
+    "What should `--dry-run` print for a lease the tool leaves alone?",
+    LIST_REPLY
+  );
+
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const answeredTurn = page.locator(`[data-turn="ask:${answered}"]`);
+  const answeredThread = answeredTurn.locator("[data-ask-thread]");
+  await expect(answeredThread).toContainText("for a lease past its renewal");
+  await dragOver(page, answeredThread, "skip", "renewal");
+  expect(await barActions(page)).toEqual(["Quote replyq"]);
+  const pressed = await describeFocus(page);
+  await page.keyboard.press("q");
+  const box = answeredTurn.getByRole("textbox", { name: "Reply" });
+  await expect(box).toHaveValue(LIST_QUOTE);
+  await expect(box, `the drag left the focus on ${pressed}`).toBeFocused();
+  await expectQuoted(box, LIST_QUOTE);
 });
 
 const RECOVERY_QUESTION = "Does the ledger recover without moving the reader?";

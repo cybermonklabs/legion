@@ -19,5 +19,4 @@ go_test(
         "testexec_test.go",
     ],
     embed = [":testexec"],
-    tags = ["native-envoy-go"],
 )

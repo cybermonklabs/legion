@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // mergerAskedAtEntryText is the whole line the workflow logs where the move into merging tells the
@@ -57,7 +58,7 @@ func askOwedInRetro(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPub
 	}
 	sup.deps.Store = trees
 	logs := &syncBuffer{}
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, slog.New(slog.NewJSONHandler(logs, nil)))
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, slog.New(slog.NewJSONHandler(logs, nil)), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer,
@@ -82,12 +83,12 @@ func storedMergerClaim(t *testing.T, pool *store.Pool) (uint64, supervise.ClaimS
 	return launch, state
 }
 
-// retroCompletes is the implementer's completion of LEGION-208's retro at owedAskHead, applied
-// through the engine as the daemon applies a fact, which moves the issue into merging. It fails
-// the test unless the completion was taken and the issue stands in merging after it.
+// retroCompletes is the implementer's completion of LEGION-208's retro at owedAskHead, applied as
+// the completion route applies one (complete), which moves the issue into merging. It fails the
+// test unless the completion was taken and the issue stands in merging after it.
 func retroCompletes(t *testing.T, pool *store.Pool, engine *workflow.Engine) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "api", "retro-LEGION-208", intake.HandoffComplete{Generation: 1,
+	result, err := complete(t, context.Background(), pool, "retro-LEGION-208", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
 		Summary: "retro done", Commit: owedAskHead}, engine)
 	if err != nil || result.Refusal != nil {
@@ -117,7 +118,7 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		runner, sup, pool, publisher, engine, logs := askOwedInRetro(t)
-		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 			Role: claim.RoleMerger, State: supervise.StateQueued, Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 		if err != nil {
 			t.Fatalf("create the merger's claim: %v", err)

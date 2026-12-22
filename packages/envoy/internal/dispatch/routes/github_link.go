@@ -88,8 +88,8 @@ const (
 	// client secret, web origin or callback, and a completion on a server that also keeps no
 	// connections (no database or no signing key).
 	codeGitHubLinkUnconfigured = "GITHUB_LINK_UNCONFIGURED"
-	// codeGitHubLinkStartFailed is a link start that could not draw its random values, sign its
-	// state or flow, or record its pending flow.
+	// codeGitHubLinkStartFailed is a link start that could not sign its state or flow, or record
+	// its pending flow.
 	codeGitHubLinkStartFailed = "GITHUB_LINK_START_FAILED"
 	// codeGitHubLinkParamsInvalid is a callback that carries GitHub's error, or no code or state,
 	// and a completion with no code or state, or one too long.
@@ -219,11 +219,9 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
 		return
 	}
-	nonce, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeGitHubLinkStartFailed)
-		return
-	}
+	// 24 bytes: 192 bits make a nonce nobody can guess, and nothing reads its length (the
+	// callback checks only that it is not empty and that the state's and the flow's match).
+	nonce := auth.RandomToken("", 24)
 	generation := r.sourceGeneration(req)
 	exp := r.now().Add(githubLinkTTL).Unix()
 	state, err := signValue(r.ctx.SigningKey, githubLinkStateFormat, githubLinkStatePurpose, githubLinkState{
@@ -307,8 +305,9 @@ func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
 // While a release rolls out, an older build that has no completion route answers the POST with
 // writeNoRoute's 404, before any handler runs. The page cannot be reloaded for another try, since
 // the fragment is gone, so the script sends that same POST again as every page request does
-// (cmd/dispatch/README.md, "Two builds at once", Routes): after each of the contracts' waits
-// (contracts.NoRouteRetryDelaysMS), each jittered by a quarter, and then says a release is in
+// (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once", Routes): after
+// each of the contracts' waits (contracts.NoRouteRetryDelaysMS), each jittered by a quarter, and
+// then says a release is in
 // progress in the contracts' words (contracts.NoRouteRollingReleaseMessage). Every other answer
 // ends the page's attempt; one that says the link may have been recorded
 // (GITHUB_LINK_OUTCOME_UNKNOWN) is shown as itself, not as a refusal.

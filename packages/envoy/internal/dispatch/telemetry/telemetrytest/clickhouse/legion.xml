@@ -1,0 +1,74 @@
+<!--
+  The ClickHouse server configuration the event store's tests run: one server with an embedded
+  Keeper, so the store's Replicated tables and the Replicated events database work as they do in a
+  deployment; the macros those take their replica path from; and a server that fits the 1 GiB its
+  container is capped at, whatever the host's memory: each cache a size of its own rather than a
+  share of the host's RAM, and none of the system log tables but query_log, which a test reads
+  (TestTwoRunnersApplyEachVersionOnceUnderTheKey). The server's own cap is 80% of the container's,
+  so the memory the tracker does not count has the rest. The server reads no NATS: the reader,
+  Redpanda Connect, inserts the bus's messages over the native interface.
+-->
+<clickhouse>
+    <logger>
+        <level>warning</level>
+        <console>1</console>
+    </logger>
+    <keeper_server>
+        <tcp_port>9181</tcp_port>
+        <server_id>1</server_id>
+        <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+        <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+        <raft_configuration>
+            <server>
+                <id>1</id>
+                <hostname>127.0.0.1</hostname>
+                <port>9234</port>
+            </server>
+        </raft_configuration>
+    </keeper_server>
+    <zookeeper>
+        <node>
+            <host>127.0.0.1</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+    <macros>
+        <shard>01</shard>
+        <replica>replica-1</replica>
+    </macros>
+    <max_server_memory_usage>858993459</max_server_memory_usage>
+    <mark_cache_size>67108864</mark_cache_size>
+    <index_mark_cache_size>33554432</index_mark_cache_size>
+    <uncompressed_cache_size>33554432</uncompressed_cache_size>
+    <index_uncompressed_cache_size>16777216</index_uncompressed_cache_size>
+    <primary_index_cache_size>33554432</primary_index_cache_size>
+    <query_condition_cache_size>16777216</query_condition_cache_size>
+    <mmap_cache_size>256</mmap_cache_size>
+    <compiled_expression_cache_size>16777216</compiled_expression_cache_size>
+    <query_cache>
+        <max_size_in_bytes>16777216</max_size_in_bytes>
+    </query_cache>
+    <trace_log remove="1"/>
+    <metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+    <text_log remove="1"/>
+    <part_log remove="1"/>
+    <processors_profile_log remove="1"/>
+    <query_views_log remove="1"/>
+    <query_thread_log remove="1"/>
+    <query_metric_log remove="1"/>
+    <opentelemetry_span_log remove="1"/>
+    <session_log remove="1"/>
+    <error_log remove="1"/>
+    <latency_log remove="1"/>
+    <crash_log remove="1"/>
+    <zookeeper_log remove="1"/>
+    <asynchronous_insert_log remove="1"/>
+    <backup_log remove="1"/>
+    <blob_storage_log remove="1"/>
+    <s3queue_log remove="1"/>
+    <transactions_info_log remove="1"/>
+    <filesystem_cache_log remove="1"/>
+    <filesystem_read_prefetches_log remove="1"/>
+    <background_schedule_pool_log remove="1"/>
+</clickhouse>

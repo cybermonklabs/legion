@@ -20,7 +20,7 @@
 #   3. in a shallow clone, as actions/checkout leaves a leg's checkout, it fetches nothing: it exits
 #      1 naming LEGION_CONTRACT_ORDER, passes on the order script's reason, and the clone stays
 #      shallow;
-#   4. once that clone holds HEAD's whole history, fetched by the command `ci-leg.sh prepare` runs,
+#   4. once that clone holds HEAD's whole history, fetched as a leg's history step fetches it,
 #      it sets the same stamp;
 #   5. in a clone without refs/remotes/origin/main, the order script fails, and the script exits 1
 #      naming LEGION_CONTRACT_ORDER;
@@ -28,6 +28,7 @@
 #   7. in a directory that is no checkout, it exits 1 naming LEGION_REVISION;
 #   8. with no command, it exits 2;
 #   9. where its environment holds the plugin pair a release resolved, it passes each on unchanged.
+#  10. the build imports a restored BuildKit cache, or runs without an import when none is present.
 # In each failing case the command does not run.
 #
 # It prints a PASS: or FAIL: line per property and then `worker-image.test.sh: passed` or
@@ -46,7 +47,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Image test' GIT_AUTHOR_EMAIL=image-test@example.invalid
 export GIT_COMMITTER_NAME='Image test' GIT_COMMITTER_EMAIL=image-test@example.invalid
 export GIT_CEILING_DIRECTORIES="$work"
-unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION
+unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION LEGION_WORKER_TAR_CACHE
 
 passed=0
 failed=0
@@ -176,7 +177,7 @@ check "passes on the order script's reason: the clone is shallow" "$(holds "$err
 check "the clone stays shallow" "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)" "no longer shallow"
 check "the command does not run" "$(is "$(ran shallow)" false)" "docker ran"
 
-echo "case 4: the same clone, after ci-leg.sh prepare's fetch of HEAD's whole history"
+echo "case 4: the same clone, after a leg's history step fetched HEAD's whole history"
 git -C "$dir" fetch -q --no-tags --filter=blob:none --unshallow origin "$change"
 run fetched "$dir" -- "${build[@]}"
 check "exits 0" "$(is "$status" 0)" "exit $status, stderr $err"
@@ -232,6 +233,18 @@ check "it prints both plugin versions" \
 check "LEGION_REVISION and LEGION_CONTRACT_ORDER are still HEAD and its stamp" \
   "$(is "$(given pair LEGION_REVISION) $(given pair LEGION_CONTRACT_ORDER)" "$change $stamp")" \
   "got $(given pair LEGION_REVISION) $(given pair LEGION_CONTRACT_ORDER)"
+
+echo "case 10: restore only a BuildKit cache that is present"
+mkdir -p "$work/tar cache"
+printf '{"schemaVersion":2,"manifests":[]}\n' >"$work/tar cache/index.json"
+run warm "$work/whole" "LEGION_WORKER_TAR_CACHE=$work/tar cache" -- "${build[@]}"
+check "the build imports the local cache and keeps its build arguments and context" \
+  "$(is "$(cat "$work/warm.log" 2>/dev/null)" "$(printf '%s\n' buildx build --cache-from \
+    "type=local,src=$work/tar cache" "${build[@]:3}")")" "docker got $(cat "$work/warm.log" 2>/dev/null)"
+run missing "$work/whole" "LEGION_WORKER_TAR_CACHE=$work/missing" -- "${build[@]}"
+check "the build still runs without an import on a cache miss" \
+  "$(is "$(cat "$work/missing.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
+  "docker got $(cat "$work/missing.log" 2>/dev/null)"
 
 if [ "$failed" -eq 0 ]; then
   echo "worker-image.test.sh: passed"

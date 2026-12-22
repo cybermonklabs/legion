@@ -3,6 +3,7 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -260,8 +261,8 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
 			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
 		}
-		if ancestor := record.AcceptedAncestor(*issueRecord(t, pool, heldParentChild), treeByKey(t, pool, "LEGION-208")); ancestor != "" {
-			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
+		if record.Accepted(*issueRecord(t, pool, "LEGION-208")) {
+			t.Fatalf("the parent held before retro reads as accepted")
 		}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || got[0].Reason != heldParentReason {
 			t.Fatalf("the retro-held notices = %+v, want the one naming %s", got, heldParentChild)
@@ -532,7 +533,7 @@ func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
 
 // The reviewer's own report can land after its approval moved a parent with no acceptance step
 // into its hold before the retro. It is the first report of the run the approval ended, so it is
-// taken as such a report is wherever else the issue stands (leftItsPhase): on the reviewer's own
+// taken as such a report is wherever else the issue stands (the workflow core's leftItsPhase): on the reviewer's own
 // row and on its ended step's record, moving nothing, and the parent stays held for its child.
 // The control is the same reviewer's second report, of a run whose report already stands, which
 // is refused HANDOFF_NOT_CURRENT_PHASE as it is in every other phase. Before, a parent held for
@@ -560,16 +561,15 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded},
 		intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: run.Ref.Starts(), State: "approved",
 			CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: engine.cfg.ReviewAppLogin, SubmittedAt: engine.now(),
-			Body: reviewBodyOfEntry("approved", "ses-reviewer", pr.HeadSHA, run.Entry.Entry)})
+			Body: "approved", Submitted: submittedAt(reviewClaim, pr.HeadSHA, run.Entry.Entry)})
 	finishRetroWalkAncestry(t, pool, engine, root.Key, task.Task)
 	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
 		t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
 	}
 	report := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "approved",
 		Commit: "c0ffee", HandoffRecord: "review-late", HandoffVersion: 1}
-	apply := applyFacts(t, pool, engine)
 
-	if result := apply("the reviewer's report", report); result.Refusal != nil {
+	if result := complete(t, pool, engine, "the reviewer's report", report); result.Refusal != nil {
 		t.Fatalf("the reviewer's report after its approval held %s was refused %+v, want it taken", root.Key, result.Refusal)
 	}
 	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); !row.Completed() || row.HandoffRecord != "review-late" {
@@ -585,8 +585,9 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 
 	again := report
 	again.HandoffRecord = "review-again"
-	want := intake.NotCurrentPhase(claim.RoleReviewer, phase.Held, root.Key)
-	if result := apply("the reviewer's second report", again); !reflect.DeepEqual(result.Refusal, want) {
+	want := &intake.Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE",
+		Message: fmt.Sprintf("the reviewer does not run phase held of %s; this completion changed nothing", root.Key)}
+	if result := complete(t, pool, engine, "the reviewer's second report", again); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("the reviewer's second report = %+v, want %+v", result.Refusal, want)
 	}
 }

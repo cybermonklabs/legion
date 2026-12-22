@@ -60,13 +60,15 @@ type PauseStop struct {
 // issue, which the operator's spawn makes under the daemon's own project token, is a session this
 // daemon runs, so the pause holds it as it holds every other claim.
 func (m *Machine) pauseHolds() (int64, bool) {
-	return pauseHolding(m.deps.Paused, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree))
+	return PauseHolding(m.deps.Paused, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree))
 }
 
-// pauseHolding is pauseHolds' rule, for a claim that is the project controller's or not: the open
+// PauseHolding is pauseHolds' rule, for a claim that is the project controller's or not: the open
 // pause paused (Deps.Paused) names, and whether one is open. It is apart from the machine so the
-// rule that says whether the gate paces a launch reads it too (PacedLaunch).
-func pauseHolding(paused func() (int64, bool), controller bool) (int64, bool) {
+// rule that says whether the gate paces a launch reads it too (PacedLaunch), and so does the
+// outbox's wake of a claim its own exit suspended, which is never the controller's
+// (internal/daemon's exitWake).
+func PauseHolding(paused func() (int64, bool), controller bool) (int64, bool) {
 	if paused == nil || controller {
 		return 0, false
 	}
@@ -377,7 +379,18 @@ func (m *Machine) owedStops() []PauseStop {
 // and says so once it has landed (PauseRoleStoppedMessage). The launch it owes is decided here,
 // at the write, beside what the stop met: a claim that holds a task no turn has taken is owed the
 // launch that delivers it (holdsTask), which a later write of an owed stop reads afresh.
+//
+// The stop's transaction writes the delivery the claim carries (internal/daemon's stopTx), so the
+// delivery records what this machine knows of the shim's record of its id here, as every other
+// write of a delivery does (putDelivery, putClaimAndDelivery): a row left with an earlier record,
+// or with none, would have a daemon built from it credit a turn with news the shim's record does
+// not carry (restoredShimCopy).
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
+	if c.Pending != nil {
+		pending := *c.Pending
+		pending.ShimRecord = m.shimRecord(pending)
+		c.Pending = &pending
+	}
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
 		return err

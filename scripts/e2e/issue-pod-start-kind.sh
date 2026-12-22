@@ -5,10 +5,8 @@
 # in each of two arms, `base` and then `head`, on one runner, and holds the head's workspace-init
 # run of its second pod to at most the base's. Each arm is a throwaway kind cluster of its
 # own, made and deleted in turn. `head` is the checkout's commit; `base` is its merge base with
-# main, which GitHub's anonymous compare answer names
-# (https://api.github.com/repos/cybermonklabs/legion/compare/main...<head>, .merge_base_commit.sha),
-# the one call the run makes to api.github.com: where that call answers 403 or 429, the anonymous
-# rate limit, the run ends void, exit 2, naming the answer. Each arm's pods run the worker image of
+# main, as git reads it from main's history and the head's, fetched without trees from origin
+# (lib/merge-base.sh's merge_base_with_main). Each arm's pods run the worker image of
 # its own commit, `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of it>` by digest, and
 # the run fails naming the tag when the registry has none. Both arms run this checkout's script and
 # its driver, which build the same pod for both images: the pod template, the init container's flags
@@ -82,6 +80,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/role-namespaces.sh
 . "$root/scripts/e2e/lib/role-namespaces.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
@@ -392,19 +392,7 @@ pass
 
 begin arms
 head=$(git -C "$root" rev-parse HEAD)
-compare=$(curl -sS -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
-  "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
-  fail "GitHub's compare of main...$head could not be read"
-code=${compare##*$'\n'} answer=${compare%$'\n'*}
-case $code in
-  200) ;;
-  403 | 429)
-    void "GitHub answered the anonymous compare of main...$head with $code (its rate limit): $(jq -r '.message // empty' <<<"$answer" 2>/dev/null || true)"
-    ;;
-  *) fail "GitHub answered the compare of main...$head with $code: $(head -c 500 <<<"$answer")" ;;
-esac
-base=$(jq -r '.merge_base_commit.sha // empty' <<<"$answer") || true
-[[ $base =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's compare of main...$head names no merge base commit: $(head -c 500 <<<"$answer")"
+base=$(merge_base_with_main "$root" "$head" "$work") || fail "git could not read the merge base of main and $head from origin"
 [ "$base" != "$head" ] || fail "$head is its own merge base with main, so the base arm and the head arm would run one commit"
 base_image=$(worker_image "$base")
 head_image=$(worker_image "$head")

@@ -40,6 +40,7 @@ func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 // Every role's resume keeps the pane's launch directory, the reviewer's and the architect's
 // alike, and a fresh launch carries no such flag.
 func TestInnerCommand(t *testing.T) {
+	t.Parallel()
 	const promptFile = "/state/secrets/legion-omp-legion-42-architect-system-prompt.md"
 	if got, want := innerCommand(nil, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{}, promptFile),
 		"/opt/oh-my-pi/18.0.3/omp --model @default --mode rpc --append-system-prompt "+promptFile; got != want {
@@ -58,6 +59,7 @@ func TestInnerCommand(t *testing.T) {
 // @default, quoted for the pane's shell as one word, so a role of the deployment runs the model
 // its settings give it.
 func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
+	t.Parallel()
 	const promptFile = "/state/secrets/legion-omp-legion-42-checker-system-prompt.md"
 	got := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "checker-model"}, promptFile)
 	if !strings.Contains(got, " --model checker-model --mode rpc") || strings.Contains(got, "@default") {
@@ -83,6 +85,7 @@ func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
 // which leads it once however often either names it (launchPath). Whichever it is, it rides no
 // -e pair.
 func TestShimShellCommand(t *testing.T) {
+	t.Parallel()
 	got := shimShellCommand(shimCommand{
 		tmux:           "/usr/bin/tmux",
 		socket:         "legion-omp",

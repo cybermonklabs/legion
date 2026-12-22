@@ -2,10 +2,11 @@
 
 Each is a target of //.github/scripts: its BUILD.bazel calls workflow_checks_targets()."""
 
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10, 12 to 14, 18 and 19 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
+# 10, 12 to 14 and 18 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
 # the modules they read, rule 7's command line (postgres-service-settings.sh), and the fill
 # producer whose platforms verb rule 14 runs for ci-caches.yaml's dynamic matrix
 # (bazel/cache-fill.sh). Every target that runs the check names this one list, so a module the
@@ -25,41 +26,45 @@ _WORKFLOW_CHECK_MODULES = [
 
 def workflow_checks_targets():
     """Declares the targets."""
-    # Job test-arm64: the shared YAML loader.
-    harness_test(
+    # Job test-arm64: the shared YAML loader, with the declared PyYAML.
+    tool_harness_test(
         name = "workflow_paths_test",
         src = "workflow_paths.test.sh",
         data = [
             "test-lib.sh",
             "workflow_paths.py",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the workflow boundary harness, with the size and call limits' boundary
-    # controls.
-    harness_test(
+    # controls, which reads the workflows with the declared PyYAML.
+    tool_harness_test(
         name = "check_workflow_files_test",
         src = "check-workflow-files.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
             "test-lib.sh",
         ],
+        tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the workflow file check's rules 12 to 14, 18 and 19, ci_workflow_rules.py's,
-    # over fixtures of its own, through the real check-workflow-files.sh.
-    harness_test(
+    # Job test-arm64: the workflow file check's rules 12 to 14 and 18, ci_workflow_rules.py's,
+    # over fixtures of its own, through the real check-workflow-files.sh, which reads them with the
+    # declared PyYAML.
+    tool_harness_test(
         name = "ci_workflow_rules_test",
         src = "ci-workflow-rules.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
             "test-lib.sh",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the workflow file check's bun test reports rule. A case reads the upload
-    # action.
-    harness_test(
+    # action. The check reads the workflows with the declared PyYAML.
+    tool_harness_test(
         name = "bun_test_steps_test",
         src = "bun_test_steps.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
@@ -67,24 +72,24 @@ def workflow_checks_targets():
             "test-lib.sh",
             "//.github/actions/bun-test-reports-upload:action.yml",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: every workflow file GitHub can read and its size. It reads every workflow,
     # every action file and every non-test .github/scripts/*.sh (rule 6's helper_reachers search for
     # scripts reaching gh-read.sh), runs postgres-service-settings.sh --command for its rule 7 and
-    # bazel/cache-fill.sh platforms for its rule 14, reads each spec file for rule 19 (m)'s program
-    # checks (ci_workflow_rules.py, program_checks), and imports the modules beside it, each
+    # bazel/cache-fill.sh platforms for its rule 14, and imports the modules beside it, each
     # declared, so its copy of the runfiles holds every file it reads; a workflow added later is in
-    # //:github_workflows' glob, an action in //.github/actions:tree, a script in :all_files, and a
-    # spec file in //:dispatch_spec.
-    harness_test(
+    # //:github_workflows' glob, an action in //.github/actions:tree and a script in :all_files. It
+    # reads them with the declared PyYAML.
+    tool_harness_test(
         name = "check_workflow_files",
         src = "check-workflow-files.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             ":all_files",
-            "//:dispatch_spec",
             "//.github/actions:tree",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: actionlint over every workflow file, a docker run of the actionlint copy

@@ -203,13 +203,12 @@ func (b *boundedRetryer) Retry(err error) (time.Duration, bool) {
 	return pause, ok
 }
 
-// gcpListLag is how stale Secret Manager's metadata may be. Google documents every operation but
-// adding a version and reading it back by number as eventually consistent, converging "typically
-// within minutes, but may take a few hours" (Secret Manager's resource consistency reference), for
-// ListSecrets and GetSecret alike; six hours covers that bound.
+// gcpListLag is this driver's six-hour operational window for reread anchors. Google documents
+// List and Get as eventually consistent, typically converging within minutes but possibly taking
+// hours, and states no maximum (Secret Manager's resource consistency reference).
 const gcpListLag = 6 * time.Hour
 
-// ListLag is Secret Manager's documented convergence bound for its metadata, six hours.
+// ListLag is the driver's chosen anchor window, not a Google-documented convergence bound.
 func (Store) ListLag() time.Duration { return gcpListLag }
 
 // ValidName refuses a full name whose secret id (the segment after secrets/) is not 1 to 255 of
@@ -301,12 +300,14 @@ func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret, opts
 		}
 		// The version's own key is what encrypts the value; a version made before the secret's
 		// replication policy was changed stays on the key it was made with.
-		onKey = g.onKey(version.GetReplicationStatus().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyVersionName())
+		ls.KeyReference = version.GetReplicationStatus().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyVersionName()
+		onKey = g.onKey(ls.KeyReference)
 	case codes.NotFound:
 		// A secret with no version: the policy refuses it for its missing value, unless its
 		// replication policy names another key, which a value alone would not fix, or it is a
 		// create still waiting for its value (Unfilled).
-		onKey = secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName() == g.KeyName
+		ls.KeyReference = secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName()
+		onKey = ls.KeyReference == g.KeyName
 		_, ls.Unfilled = secret.GetLabels()[secretstore.CreateLabel]
 	default:
 		return secretstore.Listing{}, g.words().Failed("describe "+latest, err)

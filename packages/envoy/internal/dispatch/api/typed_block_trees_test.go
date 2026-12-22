@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1196,9 +1197,15 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		t.Errorf("a set of 2 short block references of one document made %d statements and a set of 20 made %d, want as many:\n%s\n\n%s",
 			len(shortCounts[2]), len(shortCounts[20]), strings.Join(roundTripLines(shortCounts[2]), "\n"), strings.Join(roundTripLines(shortCounts[20]), "\n"))
 	}
-	if len(shortCounts[20]) != len(counts[20])+1 {
-		t.Errorf("a set of 20 short block references made %d statements and the same set written whole made %d, want one more, the one that resolves the prefixes:\n%s",
-			len(shortCounts[20]), len(counts[20]), strings.Join(roundTripLines(shortCounts[20]), "\n"))
+	// A set that writes short ids makes one statement more than the same set written whole: the
+	// one that resolves the prefixes. Each set reads what the caller reads of the projects
+	// (access.Resolve) once, for the documents it names and the prefixes' lookup both
+	// (withRequestViewer).
+	resolves := countStatements(shortCounts[20], access.Marker+"VisibleProjectsSQL")
+	wholeResolves := countStatements(counts[20], access.Marker+"VisibleProjectsSQL")
+	if len(shortCounts[20]) != len(counts[20])+1 || resolves != 1 || wholeResolves != 1 {
+		t.Errorf("a set of 20 short block references made %d statements, %d of them reading the caller's projects, and the same set written whole made %d, %d of them reading them, want one more, the one that resolves the prefixes, and the caller's projects read once in each:\n%s",
+			len(shortCounts[20]), resolves, len(counts[20]), wholeResolves, strings.Join(roundTripLines(shortCounts[20]), "\n"))
 	}
 
 	edited := editIssueDocument(t, handler, issue.Key, plan.Artifact.Slug, []map[string]any{

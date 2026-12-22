@@ -232,7 +232,7 @@ func TestEvaluateReadsTheRequestersGroupBeforeTheProject(t *testing.T) {
 	tagged := policytest.ListedSecret("PRIV_LISTED", policy.OwnerShared, policy.TierAgent, approversOwner, "v")
 	tagged.Tags[policy.TagProject] = "PRIV"
 	loader := policytest.Loader(memory.New(tagged))
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loaded, err := loader.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -292,6 +292,35 @@ func TestALoadNamesItsGroupsAndARereadDoesNot(t *testing.T) {
 	}
 	if got := fake.Wants(); !slices.EqualFunc(got, [][]string{{a}, {b}}, slices.Equal) {
 		t.Fatalf("the next load named %v to the reader, want [[%s] [%s]]", got, a, b)
+	}
+}
+
+// TestTheRosterGroupsStayWantedAcrossAReload: the loader's roster groups (Loader.Rosters), which
+// no secret names, are named to the reader beside the policy's own at the first load and at every
+// full load after it, since a group a load leaves out is no longer read and admits nobody.
+func TestTheRosterGroupsStayWantedAcrossAReload(t *testing.T) {
+	const engineering, research = "engineering@example.com", "research@example.com"
+	store := memory.New(policytest.Secret("TEAM_KEY", approversOwner, policy.TierHuman, "v"))
+	fake := groupstest.New()
+	loader := policytest.Loader(store)
+	loader.Groups = fake
+	loader.Rosters = []string{engineering, research}
+	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatalf("NewCurrent: %v", err)
+	}
+	if err := cur.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	want := []string{approversGroup, engineering, research}
+	wants := fake.Wants()
+	if len(wants) != 2 {
+		t.Fatalf("two loads named groups %d times, %v; want twice", len(wants), wants)
+	}
+	for i, named := range wants {
+		if got := slices.Sorted(slices.Values(named)); !slices.Equal(got, want) {
+			t.Errorf("load %d named %v to the reader, want %v: the roster groups beside the policy's", i+1, got, want)
+		}
 	}
 }
 

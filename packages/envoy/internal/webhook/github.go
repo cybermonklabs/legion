@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -53,6 +55,18 @@ type CIRecorder interface {
 	RecordSuite(context.Context, contracts.CIObservation) error
 }
 
+// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
+// (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
+// read that a push owed again.
+type MergeStateObserver interface {
+	Observe(ctx context.Context, event string, body map[string]any) error
+}
+
+// WithMergeState tells observer of each delivery the route published; a nil observer is none.
+func WithMergeState(observer MergeStateObserver) GitHubOption {
+	return func(o *githubOptions) { o.mergeState = observer }
+}
+
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
 // 25 MB ("Payloads are capped at 25 MB", docs.github.com/en/webhooks/webhook-events-and-payloads,
 // "Payload cap"), read as MiB so no delivery GitHub sends is refused. A push of a thousand commits
@@ -61,8 +75,13 @@ type CIRecorder interface {
 // each text an envelope copies from it is capped (contracts' maxEnvelopeTextRunes).
 const githubMaxBody = 25 << 20
 
+// githubPublishAction names a GitHub delivery's publish in its failure line (failureLine): the
+// listener's `publish-failure` and `webhook-refused` alarms take `github publish` as the source and
+// verb of the lines they count, the CI lane's publish included.
+const githubPublishAction = "github publish"
+
 // githubRoomWait is the most a GitHub delivery waits, in all, for room in the listener's body
-// budget (BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
+// budget (bodybudget.BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
 // delivery that gets room late still has the other half to be read and answered. A delivery that
 // would have got room between 5 s and GitHub's 10 s was served before the budget had a room wait
 // and is a 503 now. GitHub does not redeliver a failed delivery itself; the redelivery sweep
@@ -81,7 +100,7 @@ var githubRoomWait = 5 * time.Second
 //
 // The bounds are absolute, so they also cap what a sender that stalls can hold: its one connection
 // for up to about 70 s (the server's 10 s for the header, then githubBodyDeadline), at most twice
-// the bytes it has sent (BodyBudget) for githubBodyDeadline, and, when it holds the budget's right
+// the bytes it has sent (bodybudget.BodyBudget) for githubBodyDeadline, and, when it holds the budget's right
 // to go past the limit, the other deliveries waiting for room for up to their room wait. A
 // delivery waiting for room reads its body under the same deadline, so its wait ends at
 // githubRoomWait with a 503, or at this deadline with a 400 when that comes first.
@@ -107,8 +126,9 @@ var (
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
+	options := githubHandlerOptions(opts)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -121,7 +141,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// wait for room in the budget, which reads nothing from the connection.
 		ctx, cancel := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline))
 		defer cancel()
-		body, release, err := bodies.readBody(ctx, w, r, counted, githubMaxBody, githubRoomWait)
+		body, release, err := bodies.ReadBody(ctx, w, r, counted, githubMaxBody, githubRoomWait)
 		defer release()
 		if err != nil {
 			log.Printf("github body read failed delivery=%s event=%s content_length=%d read=%d elapsed=%s: %v",
@@ -160,8 +180,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
-		// published line target_id, delivery and the key built from the delivery, and the github
-		// mention detected line delivery. A value holding a space or an `=` adds no field.
+		// published line target_id, delivery and the key built from the delivery, the github ci
+		// lane line delivery and target_id, and the github mention detected line delivery. A value
+		// holding a space or an `=` adds no field.
 		if githubEvent(event) {
 			log.Printf("github sender login=%s type=%s target_type=%q target_id=%q delivery=%q event=%s",
 				githubSenderField(payload, "login"),
@@ -172,7 +193,31 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
-		// A pull request's CI events only update durable state. The summary loop publishes one
+		// One line for each topic the publisher put an envelope on, its copy under a renamed
+		// repository's former name included: which App's webhook delivered which event under which
+		// key, and whether the stream stored it or already held that key, read from the stream's
+		// acknowledgement with whether it answers a resend, so the copies two Apps deliver of one
+		// event can be told apart and counted. A topic published before a later one failed is
+		// logged too. fields is appended after resent: a merge group's head and base
+		// (mergeGroupFields), or a copy's object_id and change_key.
+		publishedLine := func(key, fields string) func(topic string, duplicate, resent bool) {
+			return func(topic string, duplicate, resent bool) {
+				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
+					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, fields)
+			}
+		}
+		// The delivery's copy (githubOptions.publishCICopy), whose github published line names the
+		// delivery's object and change, as the github delivery identity line does, beside the App it
+		// already names (target_id).
+		publishCopy := func() (copied, ok bool) {
+			input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
+			return options.publishCICopy(answer, w, failures, publisher, input, body, targetType, targetID, func(key string) func(topic string, duplicate, resent bool) {
+				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
+			})
+		}
+		// A pull request's CI events update durable state, and are published on GitHub's lane only
+		// as their copy, when the copies are on (githubOptions.publishCICopy), after the records,
+		// so a delivery is answered 2xx only once both are done. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
 		// published below.
@@ -186,7 +231,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
-						failures.deliveryFailed(w, delivery, "github ci suite record", err)
+						failures.deliveryFailed(w, "github ci suite record", err, failedOn{delivery: delivery, event: event})
 						return
 					}
 					logRecorded(o)
@@ -205,11 +250,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					continue
 				}
 				if err := ci.Record(answer, o); err != nil {
-					failures.deliveryFailed(w, delivery, "github ci record", err)
+					failures.deliveryFailed(w, "github ci record", err, failedOn{delivery: delivery, event: event})
 					return
 				}
 				logRecorded(o)
 				recorded++
+			}
+			// A copy's own github published line logs it; the outcome stays what the records make
+			// it, as for every CI kind but workflow_job and workflow_run (below).
+			if _, ok := publishCopy(); !ok {
+				return
 			}
 			effect := "ignored"
 			if recorded > 0 {
@@ -236,27 +286,33 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			// One line for each topic the publisher put the envelope on, its copy under a renamed
-			// repository's former name included: which App's webhook delivered which event under
-			// which key, and whether the stream stored it or already held that key, read from the
-			// stream's acknowledgement with whether it answers a resend, so the copies two Apps
-			// deliver of one event can be told apart and counted. A topic published before a later
-			// one failed is logged too.
-			group := ""
+			fields := ""
 			if event == "merge_group" {
-				group = mergeGroupFields(item.Payload)
+				fields = mergeGroupFields(item.Payload)
 			}
-			err := publisher.PublishEachWithin(answer, item, func(topic string, duplicate, resent bool) {
-				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
-					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
-			})
-			if err != nil {
-				failures.deliveryFailed(w, delivery, "github publish", err)
+			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields)); err != nil {
+				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
 				return
 			}
 		}
+		copied, ok := publishCopy()
+		if !ok {
+			return
+		}
+		// GitHub's lane goes first, the delivery's copy among it, so a CI-lane failure never holds
+		// back an envelope the GitHub lane's readers take: GitHub's redelivery keeps the delivery's
+		// GUID, so its republish there is a duplicate the stream drops, and the CI lane then stores
+		// the delivery. The CI-record branch above never takes a CI-lane event:
+		// contracts.GithubCIObservations reads check_run and check_suite alone.
+		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
+		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body) {
+			return
+		}
+		// A stored copy makes the outcome published only where the copy is the delivery's publish
+		// (copyIsThePublish); for every other CI kind the outcome is what it is without the copy,
+		// whose own github published line still logs it.
 		effect := "ignored"
-		if len(items) > 0 {
+		if len(items) > 0 || laneStored || (copied && copyIsThePublish(event)) {
 			effect = "published"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
@@ -265,6 +321,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// published twice too, for its default-branch copy, and mentions nobody.
 		if len(items) > 1 && githubEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
+		}
+		if options.mergeState != nil {
+			if err := options.mergeState.Observe(answer, event, payload); err != nil {
+				failures.deliveryFailed(w, "github merge state record", err, failedOn{delivery: delivery, event: event})
+				return
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -383,7 +445,7 @@ func githubDeliveryContext(event string, body map[string]any) (head, parent stri
 		head = get("sha")
 	case "push":
 		head = get("after")
-		if head == "0000000000000000000000000000000000000000" {
+		if commitid.Zero(head) {
 			head = ""
 		}
 	}
@@ -417,6 +479,16 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 		object = get(event, "id")
 		if status := get(event, "status"); status != "" {
 			change = status + ":" + get(event, "conclusion")
+		}
+	case "workflow_job":
+		// GitHub can deliver a job that targets an environment queued twice, before and after its
+		// waiting delivery, with bodies that differ only in the deployment's updated_at.
+		object = get("workflow_job", "id")
+		if status := get("workflow_job", "status"); status != "" {
+			change = status + ":" + get("workflow_job", "conclusion")
+			if updated := get("deployment", "updated_at"); updated != "" {
+				change += ":" + updated
+			}
 		}
 	case "merge_group":
 		object = get("merge_group", "head_sha")

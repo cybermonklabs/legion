@@ -551,7 +551,11 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 // resolveCheck and the retraction's project check refuse k1 before the second checks of
 // readResultRequest and retractCheckResult, so these cases hold the answer and that nothing is
 // written, and TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne holds the branch of
-// each second check. The same writes with the token that names the private project are taken.
+// each second check. The same writes with the token that names the private project are taken, and
+// so are a result against k1 and its retraction by the unlisted person's token naming the private
+// project: both ask a token's list about the check's issue (refuseUncoveredCheck,
+// secondProjectResolverFor) and no write here names a document by its id, so the two give one
+// verdict.
 func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -646,6 +650,20 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 			}
 		}
 		requireTaken(t, "the retraction of the token that names the private project", retract(namingToken, result, "The run was against the wrong commit.")(), http.StatusCreated)
+	})
+
+	t.Run("the unlisted person's token naming the private project records on k1 and retracts", func(t *testing.T) {
+		seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+		unlisted := rig.namingTokenOf(unlistedPerson)
+		recorded := rig.send(t, unlisted, http.MethodPost, "/api/v1/issues/"+own+"/results", resultBody("k1", "pass", newHeadCommit, nil))
+		requireTaken(t, "the unlisted person's token's result on k1", recorded, http.StatusCreated)
+		result := decodeBody[recordedResult](t, recorded).Result
+		if result.CheckIssueKey != parent {
+			t.Fatalf("the unlisted person's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
+		}
+		retracted := rig.send(t, unlisted, http.MethodPost, "/api/v1/results/"+result.ID+"/retract",
+			map[string]any{"reason": "The run was against the wrong commit."})
+		requireTaken(t, "the unlisted person's token's retraction of its result on k1", retracted, http.StatusCreated)
 	})
 }
 

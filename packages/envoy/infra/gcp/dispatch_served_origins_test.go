@@ -386,8 +386,6 @@ func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
 		{dispatchGitHubLinkGolden, dispatchArgsWith(setGitHubLink)},
 		{"dispatch-pod-with-azure-key.golden", dispatchArgsWith(setAzureKey)},
 		{"dispatch-pod-with-azure-federation.golden", dispatchArgsWith(setAzureFederation)},
-		{"dispatch-pod-with-azure-answerer.golden", dispatchArgsWith(setAzureChat)},
-		{"dispatch-pod-with-chat-endpoint.golden", dispatchArgsWith(setChatEndpoint)},
 		{dispatchOutsideGolden, dispatchOutsideArgs},
 		{dispatchPasskeyGolden, dispatchPasskeyArgs},
 		{dispatchPublicOriginGolden, dispatchPublicOriginArgs},

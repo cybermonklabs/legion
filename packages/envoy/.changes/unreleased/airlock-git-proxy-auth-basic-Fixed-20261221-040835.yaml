@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `agent-secrets` now gives git `http.https://<host>/.proxyAuthMethod` `basic` beside each bound
+  host's proxy pair, so git sends the airlock proxy's credential on its first `CONNECT`. Before
+  this, git's default `anyauth` sent each `CONNECT` once without `Proxy-Authorization`, took the
+  proxy's `407` and sent it again with the credential, so every git connection through the airlock
+  cost the proxy one refused tunnel. git matches each `http.<url>` variable on its own, so a proxy
+  that a longer URL of a configuration file or `remote.<name>.proxy` names for a bound host gets
+  `basic` too, unless that entry sets its own method.
+time: 2026-12-21T04:08:35Z
+custom:
+    Issue: airlock-git-proxy-auth-basic

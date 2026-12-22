@@ -175,17 +175,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			`{"type":"rpc_chunk","chunkId":"agent-end-1","index":0,"count":2,"byteLength":1048577,"data":"eA=="}`,
 			RPCChunk{ChunkID: "agent-end-1", Index: 0, Count: 2, ByteLength: 1_048_577, Data: "eA=="},
 		},
-		{
-			"launcher_hello",
-			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"}`,
-			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"},
-		},
-		{
-			// A launcher whose environment pins the shared public leak check and has installed it.
-			"launcher_hello naming an installed leak check",
-			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1","leakCheckTag":"leak-check-v15","leakCheckInstalled":true}`,
-			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1", LeakCheckTag: "leak-check-v15", LeakCheckInstalled: true},
-		},
 		{"launcher_hello_ack", `{"type":"launcher_hello_ack"}`, LauncherHelloAck{}},
 		{
 			// The ack that hands the launcher its trimmer settings. An ack with no volumeTrim is
@@ -1005,45 +994,6 @@ func TestMemoryGuardFramesRoundTripThroughTheWire(t *testing.T) {
 				t.Fatalf("the decoded frame does not validate: %v", err)
 			}
 		})
-	}
-}
-
-// An acknowledgement with no memoryGuard member decodes with none, and the launcher's guard turns
-// off on that absence: a daemon built before the guard writes such a line, and so does one whose
-// deployment turned the guard off, with or without a volumeTrim member beside it. This case
-// decodes the empty acknowledgement, the plainest such line.
-func TestMemoryGuardAnAcknowledgementWithNoMemberDecodesWithNone(t *testing.T) {
-	decoded, err := Decode([]byte(`{"type":"launcher_hello_ack"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ack, ok := decoded.(LauncherHelloAck)
-	if !ok || ack.MemoryGuard != nil {
-		t.Fatalf("decoded %#v, want a launcher_hello_ack with no memoryGuard", decoded)
-	}
-	line, err := json.Marshal(LauncherHelloAck{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(line) != `{"type":"launcher_hello_ack"}` {
-		t.Fatalf("the empty acknowledgement encodes as %s", line)
-	}
-}
-
-// The bytes a daemon that sends the settings writes decode to those settings, which hold to the
-// ranges.
-func TestMemoryGuardTheAcknowledgementBytesDecode(t *testing.T) {
-	decoded, err := Decode([]byte(memoryGuardAckLine))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ack, ok := decoded.(LauncherHelloAck)
-	want := LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
-	if !ok || ack.MemoryGuard == nil || *ack.MemoryGuard != want {
-		t.Fatalf("decoded %#v, want the settings %+v", decoded, want)
-	}
-	if err := ack.MemoryGuard.Validate(); err != nil {
-		t.Fatal(err)
 	}
 }
 

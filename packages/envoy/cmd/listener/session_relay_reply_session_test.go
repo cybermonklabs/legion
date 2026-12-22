@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -152,94 +149,6 @@ func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionI
 		t.Fatalf("the consumer of %s has %d pending ack, ack floor %d; want the frame at seq %d still pending, acknowledged by nobody",
 			sessionID, info.NumAckPending, info.AckFloor.Stream, seq)
 	}
-}
-
-// clientResendPause is this rig's fallback wait before sending a refused call again: the longest
-// wait envoy-client draws, LISTENER_CALL_RETRY_DELAY_MS (packages/contracts/src/envoy-session.ts).
-const clientResendPause = contracts.ListenerCallRetryDelay
-
-// registerAsTheClientDoes posts body to the listener's /v1/interests/subscribe as the test's
-// shared-token caller and returns once the listener takes it (200), sending a 5xx again as the
-// client a session runs does. envoy-client sends a 5xx once more after a uniform wait of 125–250 ms
-// (createEnvoyClient's request in packages/envoy-client/src/transport.ts; LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS in packages/contracts/src/envoy-session.ts), and pi-envoy
-// and claude-envoy register again 20 to 40 s after a failed registration and then at every
-// heartbeat (each plugin's heartbeat and its armRetry, whose delay is heartbeatRetryDelayMs of
-// packages/envoy-client/src/envoy-settings.ts: ensureHeartbeat in
-// packages/pi-envoy/extensions/envoy.ts, heartbeat in
-// packages/claude-envoy/src/envoy-channel-server.ts). So a registration refused because the
-// server answered the listener late - the 503 consumer_error of a session consumer call past its
-// bound, or the bus-unavailable 503 of store work past its own - is a registration the session
-// makes again, not one it never makes.
-//
-// Each 5xx is sent again after its Retry-After when it carries one, else after this rig's fallback
-// wait (clientResendPause), the client's longest draw. testwait.Until reports the last refusal.
-// The client ignores Retry-After, but its plugins wait 20 to 40 s before the next registration.
-// Honoring Retry-After here avoids retrying at 250 ms when the bus-unavailable response asks for
-// a second. Any other status fails the row at once: the client does not retry it.
-// A row that asserts a registration is refused must not use this helper.
-func registerAsTheClientDoes(t *testing.T, port int, body string) {
-	t.Helper()
-	var request struct {
-		SessionID string `json:"session_id"`
-	}
-	if err := json.Unmarshal([]byte(body), &request); err != nil {
-		t.Fatalf("read the session id of the registration %s: %v", body, err)
-	}
-	ctx := testwait.Context(t)
-	var sent int
-	var retryAt time.Time
-	last := "no registration was answered"
-	testwait.Until(t, "the listener to accept the registration of "+request.SessionID, func() (string, bool) {
-		if testwait.Now().Before(retryAt) {
-			return last, false
-		}
-		sent++
-		post, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/subscribe", strings.NewReader(body))
-		if err != nil {
-			t.Fatalf("build the registration of %s: %v", request.SessionID, err)
-		}
-		post.Header.Set("Authorization", "Bearer "+listenerTestToken)
-		post.Header.Set("Content-Type", "application/json")
-		response, err := http.DefaultClient.Do(post)
-		if err != nil {
-			if ctx.Err() != nil {
-				return fmt.Sprintf("%s (registration %d had no answer by then: %v)", last, sent, err), false
-			}
-			t.Fatalf("registration %d of %s: %v", sent, request.SessionID, err)
-		}
-		answer, err := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if err != nil {
-			t.Fatalf("registration %d of %s: read the answer: %v", sent, request.SessionID, err)
-		}
-		if response.StatusCode == http.StatusOK {
-			return "", true
-		}
-		if response.StatusCode < http.StatusInternalServerError {
-			t.Fatalf("registration %d of %s: status %d: %s", sent, request.SessionID, response.StatusCode, answer)
-		}
-		var refusal struct {
-			Reason string `json:"reason"`
-			Code   string `json:"code"`
-		}
-		_ = json.Unmarshal(answer, &refusal)
-		reason := refusal.Reason
-		if reason == "" {
-			reason = refusal.Code
-		}
-		if reason == "" {
-			reason = "none given"
-		}
-		pause, retryAfter := clientResendPause, response.Header.Get("Retry-After")
-		if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
-			pause = time.Duration(seconds) * time.Second
-		}
-		last = fmt.Sprintf("registration %d answered %d, reason %q, Retry-After %q: %s", sent, response.StatusCode, reason, retryAfter, bytes.TrimSpace(answer))
-		retryAt = testwait.Now().Add(pause)
-		t.Logf("%s; retrying after %s", last, pause)
-		return last, false
-	})
 }
 
 // Two sessions behind one real listener, each holding its own grant. s2 holds a frame unwritten

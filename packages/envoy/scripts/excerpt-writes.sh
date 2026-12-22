@@ -35,7 +35,7 @@
 # builds nothing and writes nothing, so it runs wherever psql reaches the database, an issue pod's
 # own test server included. It exits 0 where the check passes, or where the base schema predates
 # server_process_excerpts_owed_by_document, and 1 where it refuses, printing what it checked.
-# <database url> must carry no password, as the repository's docs/kubernetes.md says ("Reaching
+# <database url> must carry no password, as the repository's docs/kubernetes/reaching-the-daemons-database-by-hand.md says ("Reaching
 # the daemon's database by hand"): bash and psql hold it on their command lines, which every
 # process on the machine can read. libpq takes the password from the file PGPASSFILE names, or
 # from PGPASSWORD.
@@ -55,7 +55,7 @@
 # stops it and starts the same data directory again, with the server binaries legion-testpg runs,
 # keeping the port, the socket directory, listen_addresses=127.0.0.1, the max_connections it
 # serves, huge_pages=off, dynamic_shared_memory_type=mmap and jit=off, and setting what a
-# measurement is taken under (cmd/dispatch/README.md, "A large test database"): fsync,
+# measurement is taken under (docs/site/src/content/docs/dispatch/server/large-test-database.md): fsync,
 # full_page_writes and synchronous_commit on, which legion-testpg starts off; max_wal_size=8GB;
 # autovacuum=off, so that n_dead_tup of refs moves only by the row versions the measured writes
 # leave and no vacuum takes them back between two readings; and
@@ -561,12 +561,12 @@ take_tree() {
 step "build the base commit $base_sha's envoy-dispatch and dispatch-seed"
 take_tree "$base_sha" "$base_tree"
 mkdir -p "$scratch/bin/base" "$scratch/bin/head"
-(cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatch)
+(cd "$base_tree/packages/envoy" && go build -tags testhooks -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatch)
 (cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/dispatch-seed" ./cmd/dispatch-seed)
 
 step "build the head commit $head_sha's envoy-dispatch"
 take_tree "$head_sha" "$head_tree"
-(cd "$head_tree/packages/envoy" && go build -o "$scratch/bin/head/envoy-dispatch" ./cmd/dispatch)
+(cd "$head_tree/packages/envoy" && go build -tags testhooks -o "$scratch/bin/head/envoy-dispatch" ./cmd/dispatch)
 
 # 3. The database and its seed.
 step "make the database $database and seed it at --scale $scale with the base commit's dispatch-seed"

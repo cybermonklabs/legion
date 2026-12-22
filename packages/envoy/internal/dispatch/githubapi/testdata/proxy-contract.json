@@ -13,7 +13,7 @@
     "per_page=100&page=2": true
   },
   "workflowRunsGroup": "runs",
-  "workflowRunsQuery": "^(head_sha)=[0-9A-Fa-f]{40}$|^(per_page|page)=[0-9]+$",
+  "workflowRunsQuery": "^(head_sha)=(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$|^(per_page|page)=[0-9]+$",
   "workflowRunsCommit": "head_sha",
   "workflowRunsQueries": {
     "": false,
@@ -22,6 +22,8 @@
     "head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&branch=main": false,
     "head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&head_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": false,
     "head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&per_page=100&page=2": true,
+    "head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": false,
+    "head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": true,
     "per_page=100&page=1": false
   },
   "errorCodes": [

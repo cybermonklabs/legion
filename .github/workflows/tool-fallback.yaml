@@ -2,8 +2,7 @@ name: Tool Fallback
 
 # The mirror-fallback fault proof of every install action: each tool's install, with its primary
 # source refused by a fault proxy, must be served by its second source, the ghcr copy or the other
-# host its row names, and every install with nowhere to go must fail
-# (.github/ci-notes/ci-job-tool-fallback.md says what each case proves). The proof runs composite
+# host its row names, and every install with nowhere to go must fail. The proof runs composite
 # actions behind a proxy on the runner, so no Bazel target can run it; it runs here, on a schedule
 # at main's tip and on a dispatch of any branch, and no pull request waits for it. A broken install
 # still fails a pull request at once, through the install actions every test job runs; a change to
@@ -13,13 +12,15 @@ name: Tool Fallback
 # The copies it reads are filled by .github/workflows/image-publish.yaml, which copies every tool
 # asset of .github/ci-tools.yaml into the package on each push to main.
 #
-# The job ids stay `tool-fallback`, `tool-fallback-arm` and `tool-fallback-arm-bazel`: a composite
+# The job ids stay `tool-fallback`, `tool-fallback-arm`, `tool-fallback-arm-bazel` and
+# `tool-fallback-arm-zsh`: a composite
 # action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
 # passes no-cache for every job whose id starts with `tool-fallback`, so no call of it here can be
 # served by the Actions cache.
 on:
-  # An hour before main's daily full CI run, so a fallback that broke is red before that run reads
-  # the same copies.
+  # The cron is at 15:41 UTC, 56 minutes before ci.yaml's daily cron at 16:37, which starts
+  # main's full CI run, so that a fallback that broke is red before that run reads the same
+  # copies. GitHub can start a scheduled run hours late, so this order is not certain.
   schedule:
     - cron: "41 15 * * *"
   workflow_dispatch:
@@ -30,7 +31,8 @@ permissions:
 jobs:
   tool-fallback:
     runs-on: ubuntu-24.04
-    # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
+    # A step the runner ends at its timeout-minutes leaves outcome failure, as one that failed on
+    # its own does, so each install a control expects to fail is timed by that control as well.
     # 1 (set-up, both checkouts) + 2 + 1 + 1 + 2 + 1 + 4 + 1 = 13 min + 9 = 22 min,
     # a ceiling no change raises; an install step's 2 x 326 s -> 11 min.
     timeout-minutes: 22
@@ -41,7 +43,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-negative-control-and-why-it-does-not-expire
       # The run's own commit is the base: a scheduled run is main's tip, and a dispatch is its
       # branch's head. The dead ports of the controls' `env:` leave each of those installs with
       # nowhere to go by themselves, whatever the base holds. The second checkout stays as the
@@ -54,11 +55,9 @@ jobs:
           path: base
           persist-credentials: false
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-packages-blob-is-read-for-every-mirrored-row
       - name: Check the package holds the blob of every mirrored row
         run: .github/scripts/tool-fallback-package-blobs.sh
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-every-row-is-printed-beside-the-two-call-sites-that-read-its-digest
       - name: Print every row beside the two call sites that read its digest
         run: .github/scripts/tool-fallback-row-call-sites.sh
 
@@ -69,52 +68,18 @@ jobs:
         name: Start the origin that stands in for all four sources
         run: .github/scripts/ci-tools-proof.sh origin-start
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#what-the-machine-watch-records-and-what-it-cannot-show
       - name: Start the machine watch over every faulted install
         run: .github/scripts/disk_watch.py start --path "$RUNNER_TEMP" --state "$RUNNER_TEMP/disk-watch.json"
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-20-and-why-it-runs-before-the-fault
-      - name: Corrupt nothing at the origin for the jj-primary case
-        run: .github/scripts/ci-tools-proof.sh corrupt
-
-      - name: Seed mise's install of jj with the staged binary, one byte changed
-        run: |
-          set -euo pipefail
-          proof=.github/scripts/ci-tools-proof.sh
-          corrupted="$RUNNER_TEMP/jj-one-byte-changed"
-          cp -- "$("$proof" payload-path jj)" "$corrupted"
-          "$proof" flip-last-byte "$corrupted"
-          "$proof" seed-mise-jj "$corrupted"
-          rm -f "$corrupted"
-
-      - id: jj-primary
-        continue-on-error: true
-        timeout-minutes: 11
-        uses: ./.github/actions/install-jj
-        env:
-          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
-
-      - name: Read the jj-primary case
-        run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --expect-source github-release
-
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-mises-install-directory-is-taken-away-again
-      - name: Take mise's install away again, so the faulted install must read the copy
-        run: rm -rf "$HOME/.local/share/mise"
-
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-stand-in-curl-what-it-shortens-and-why-it-is-installed-at-this-position
       - name: Shorten the ladder of every fetch this job arranges to fail
         run: .github/scripts/ci-tools-proof.sh shorten-ladder
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-fault-and-the-routing-of-every-later-step-through-it
       - name: Start the fault in front of GitHub's release assets
         run: .github/scripts/ci-tools-proof.sh start-fault
 
       - name: Read the fault before any install meets it
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-negative-control-and-why-it-does-not-expire
-
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-each-install-with-nowhere-to-go-carries-a-mark-step
       - id: mark-base-crane
         name: Mark when the install with nowhere to go for crane began
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
@@ -144,7 +109,6 @@ jobs:
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
 
       # Like nowhere-pulumi-docker, this uses the head's action because the merge base has none.
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-gotestsum-control
       - id: nowhere-gotestsum
         continue-on-error: true
         timeout-minutes: 11
@@ -176,7 +140,6 @@ jobs:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
           CI_TOOLS_NPM_BASE: http://127.0.0.1:1
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-elan-is-taken-away-before-the-control-installs
       - name: Take elan away, so the control installs rather than finds one
         run: rm -rf "$RUNNER_TEMP/elan"
 
@@ -196,7 +159,7 @@ jobs:
         name: Mark when the install with nowhere to go for uv began
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#which-seam-sends-uvs-control-to-a-dead-port
+      # uv's second source, PyPI, is read through CI_TOOLS_URL_BASE, not the two seams above.
       - id: base-uv
         continue-on-error: true
         timeout-minutes: 11
@@ -208,7 +171,6 @@ jobs:
         name: Mark when the install with nowhere to go for the docker provider plugin began
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-docker-provider-plugins-control-and-why-it-does-not-expire
       - id: nowhere-pulumi-docker
         continue-on-error: true
         timeout-minutes: 11
@@ -220,7 +182,9 @@ jobs:
         name: Mark when the install with nowhere to go for the Pulumi CLI began
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-pulumi-clis-control-and-the-two-proxy-spellings-it-carries
+      # get.pulumi.com, the CLI's primary, is the docker plugin's second source, so the fault leaves
+      # it up and this control routes through a dead proxy. Lower case alone: curl reads http_proxy
+      # only so, and GitHub refuses a step env: holding two spellings of one name.
       - id: base-pulumi
         continue-on-error: true
         timeout-minutes: 11
@@ -229,7 +193,6 @@ jobs:
           http_proxy: http://127.0.0.1:1
           https_proxy: http://127.0.0.1:1
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-control-step-reads-the-clock-as-well
       - name: Check all nine installs with nowhere to go failed, and failed in their own time
         env:
           CRANE: ${{ steps.base-crane.outcome }}
@@ -252,8 +215,6 @@ jobs:
           PULUMI_CLI_AT: ${{ steps.mark-base-pulumi.outputs.at }}
         run: .github/scripts/tool-fallback-nowhere-controls.sh
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-heads-own-installs-under-the-fault
-
       # This install is the one case that keeps the pinned ladder, and the ladder-report step
       # at the end of this job reads the measurement it leaves.
       - timeout-minutes: 11
@@ -273,30 +234,27 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bun
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-elan-install-must-read-the-copy
       - name: Take elan away, so the faulted install must read the copy
         run: rm -rf "$RUNNER_TEMP/elan"
 
       - timeout-minutes: 11
         uses: ./.github/actions/install-elan
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-uv-install-reads-the-wheel-pypi-serves
       - timeout-minutes: 11
         uses: ./.github/actions/install-uv
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-docker-provider-plugin-install-reads-getpulumicom
       - id: docker-plugin
         timeout-minutes: 11
         uses: ./.github/actions/install-docker-plugin
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-pulumi-clis-own-fallback-and-why-the-origin-serves-its-second-source
+      # The fault leaves get.pulumi.com, the CLI's primary, alone, so a dead port stands in for it,
+      # and the origin serves the release asset from the bytes `stage` fetched and held to its row.
       - timeout-minutes: 11
         uses: ./.github/actions/install-pulumi
         env:
           CI_TOOLS_URL_BASE: http://127.0.0.1:1
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-helm-install-reads-the-copy
       - timeout-minutes: 11
         uses: ./.github/actions/install-helm
 
@@ -311,7 +269,8 @@ jobs:
       - name: Check every tool is the version its row pins
         run: .github/scripts/tool-fallback-installed-versions.sh "${{ steps.docker-plugin.outputs.tarball }}"
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-twenty-corrupted-payloads-and-case-1-of-them
+      # Case 1 of 20: crane's primary serves one byte changed, and the second source must stay
+      # untried: a digest mismatch is never a reason to read elsewhere.
       - name: Corrupt crane for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt crane
 
@@ -370,15 +329,26 @@ jobs:
       - name: Read the changie-second-source case
         run: .github/scripts/ci-tools-proof.sh report changie-second-source --outcome ${{ steps.changie-second-source.outcome }} --row changie --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-20-and-what-the-case-before-it-left
-      - name: Corrupt the jj copy for its second-source case
+      # Case 5 of 20: jj's primary serves its tarball with one byte changed, and the copy must stay
+      # untried. The changed byte trips the row's `primary_digest`, before the member is taken out.
+      - name: Corrupt jj for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt jj
 
-      - name: Remove mise's data directory, so its install must reach the faulted host
-        run: |
-          set -euo pipefail
-          rm -rf "$HOME/.local/share/mise"
-          echo "$HOME/.local/share/mise is gone, so mise must install jj rather than find it installed"
+      - id: jj-primary
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-jj
+        env:
+          CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read the jj-primary case
+        run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --expect-source github-release --expect-untried ghcr-mirror
+
+      # Case 6 of 20: jj's copy serves one byte changed, after the primary — the real host, which
+      # the fault holds — did not serve the tarball at all.
+      - name: Corrupt the jj copy for its second-source case
+        run: .github/scripts/ci-tools-proof.sh corrupt jj
 
       - id: jj-second-source
         continue-on-error: true
@@ -390,7 +360,8 @@ jobs:
       - name: Read the jj-second-source case
         run: .github/scripts/ci-tools-proof.sh report jj-second-source --outcome ${{ steps.jj-second-source.outcome }} --row jj --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-7-of-20-and-the-branch-setup-bun-takes-for-it
+      # Case 7 of 20: the installed Bun is one byte changed and still answers the pinned revision,
+      # so setup-bun takes its existing-install branch, and its fourth step refuses those bytes.
       - name: Corrupt nothing at the origin for the bun-primary case
         run: .github/scripts/ci-tools-proof.sh corrupt
 
@@ -412,9 +383,10 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Read the bun-primary case
-        run: .github/scripts/ci-tools-proof.sh report bun-primary --outcome ${{ steps.bun-primary.outcome }} --row bun-linux-x64 --expect-source github-release
+        run: .github/scripts/ci-tools-proof.sh report bun-primary --outcome ${{ steps.bun-primary.outcome }} --row bun-linux-x64 --expect-untried npm
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-8-of-20-and-why-it-takes-the-bun-pair-away-itself
+      # Case 8 of 20: with no Bun on this runner, setup-bun must read the npm package, which serves
+      # one byte changed. The case takes the pair away itself rather than lean on the one before.
       - name: Take any Bun away, so the second source must serve this case
         run: rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
 
@@ -467,7 +439,8 @@ jobs:
       - name: Read the elan-second-source case
         run: .github/scripts/ci-tools-proof.sh report elan-second-source --outcome ${{ steps.elan-second-source.outcome }} --row elan --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-11-of-20-and-the-digest-the-changed-byte-trips
+      # Case 11 of 20: uv's primary serves one byte changed, and PyPI must stay untried. The byte
+      # trips the row's `primary_digest`, before the binary is taken out of the tarball.
       - name: Corrupt uv for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt uv
 
@@ -482,7 +455,8 @@ jobs:
       - name: Read the uv-primary case
         run: .github/scripts/ci-tools-proof.sh report uv-primary --outcome ${{ steps.uv-primary.outcome }} --row uv --expect-source github-release --expect-untried pypi
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-12-of-20-where-the-changed-byte-is-and-how-each-archive-refuses-it
+      # Case 12 of 20: PyPI's wheel serves one byte changed inside its member, after the primary
+      # served nothing: a zip's last byte is in a record that no reader of a member reads.
       - name: Corrupt uv for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt uv
 
@@ -512,7 +486,8 @@ jobs:
       - name: Read the pulumi-docker-primary case
         run: .github/scripts/ci-tools-proof.sh report pulumi-docker-primary --outcome ${{ steps.pulumi-docker-primary.outcome }} --row pulumi-docker --expect-source github-release --expect-untried pulumi-releases
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-14-of-20-and-the-one-payload-the-origin-serves-on-two-routes
+      # Case 14 of 20: get.pulumi.com serves the plugin's tarball with one byte changed, after the
+      # release asset served nothing.
       - name: Corrupt the docker provider plugin for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-docker
 
@@ -526,7 +501,8 @@ jobs:
       - name: Read the pulumi-docker-second-source case
         run: .github/scripts/ci-tools-proof.sh report pulumi-docker-second-source --outcome ${{ steps.pulumi-docker-second-source.outcome }} --row pulumi-docker --expect-source pulumi-releases
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-15-of-20-and-why-the-untried-reading-is-a-reading
+      # Case 15 of 20: the Pulumi CLI's primary serves one byte changed, and the release asset must
+      # stay untried; the GitHub seam lets the origin serve that source, so untried is a reading.
       - name: Corrupt the Pulumi CLI for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-cli
 
@@ -541,7 +517,8 @@ jobs:
       - name: Read the pulumi-cli-primary case
         run: .github/scripts/ci-tools-proof.sh report pulumi-cli-primary --outcome ${{ steps.pulumi-cli-primary.outcome }} --row pulumi-cli --expect-source pulumi-releases --expect-untried github-release
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-16-of-20-and-why-it-is-a-dead-port-rather-than-the-fault
+      # Case 16 of 20: the CLI's release asset serves one byte changed, after its primary found a
+      # dead port: the fault leaves get.pulumi.com alone.
       - name: Corrupt the Pulumi CLI for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-cli
 
@@ -556,7 +533,8 @@ jobs:
       - name: Read the pulumi-cli-second-source case
         run: .github/scripts/ci-tools-proof.sh report pulumi-cli-second-source --outcome ${{ steps.pulumi-cli-second-source.outcome }} --row pulumi-cli --expect-source github-release
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-17-of-20-and-the-seam-a-helm-releases-primary-is-read-through
+      # Case 17 of 20: helm's primary serves one byte changed, and the copy must stay untried; a
+      # helm-releases side is read through CI_TOOLS_URL_BASE.
       - name: Corrupt helm for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt helm
 
@@ -615,11 +593,9 @@ jobs:
       - name: Read the gotestsum-second-source case
         run: .github/scripts/ci-tools-proof.sh report gotestsum-second-source --outcome ${{ steps.gotestsum-second-source.outcome }} --row gotestsum --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-twenty-refusals
       - name: Print what every tool answers now
         run: .github/scripts/tool-fallback-final-state.sh
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#what-the-reading-of-the-stand-in-curl-refuses
       - name: Read what the stand-in curl measured of every fetch
         run: .github/scripts/ci-tools-proof.sh ladder-report
 
@@ -628,7 +604,7 @@ jobs:
         if: always()
         run: .github/scripts/disk_watch.py report --state "$RUNNER_TEMP/disk-watch.json"
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-fault-stops-before-the-last-steps
+      # The job's last step, so a step a later change adds after it reaches its hosts directly.
       - name: Stop routing this job through the fault
         if: always()
         run: .github/scripts/ci-tools-proof.sh stop-fault
@@ -672,34 +648,30 @@ jobs:
     # ci_tools_curl). Before the stand-in curl that is the release asset of each healthy install,
     # which is the outage this job exists to survive; after it, the primary of each faulted
     # install is refused at once by the fault and cut to about a second by the stand-in, and the
-    # slow source left is its ghcr copy. install-jj makes two fetches each time, mise's archive
-    # and jj itself (mise's own download on the healthy half, the jj copy on the faulted half), so
-    # the five healthy and five faulted installs make (5 + 1) × 2 = 12 fetches: 12 × 124 s,
-    # 24.8 minutes (25). The five probes that mark the log before these faulted installs each
-    # make two requests bounded at 15 s (3). The probe that reads the fault before any install
-    # meets it is already in the Bun halves' 15. The rest of these cases, the readings, the
-    # stand-in and the removals, took 2 s in run 44073112404 and 1 s in the every-job run
-    # 46131305951 at 8cc4da41 (1). That is 29, and with the Bun halves' 15 it is 44, so the limit
-    # is the next minute up, 45. setup-bazel's three arm64 rows are the job below's, for the
-    # reason its comment gives.
+    # slow source left is its ghcr copy. So the five healthy and five faulted installs make
+    # 5 × 2 = 10 fetches: 10 × 124 s, 20.7 minutes (21). The five probes that mark the log before
+    # these faulted installs each make two requests bounded at 15 s (3). The probe that reads the
+    # fault before any install meets it is already in the Bun halves' 15. The rest of these
+    # cases, the readings, the stand-in and the removals, took 2 s in run 44073112404 and 1 s in
+    # the every-job run 46131305951 at 8cc4da41 (1). That is 25, and with the Bun halves' 15 it
+    # is 40, so the limit is the next minute up, 41. setup-bazel's three arm64 rows are the job
+    # below's, for the reason its comment gives.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which reads as a failed proof on exactly the day the copies are
     # doing their work.
     # Measured, this job sits far inside that budget: in run 44073112404 (2026-11-17) the whole
     # job took 76 s, 11:31:39Z to 11:32:55Z, the new cases 25 s of it and the two Bun halves 2 s
     # and 33 s, as before them. In run 46131305951 the whole job took 72 s.
-    # Each install step declares `timeout-minutes: 11`, for the reason
-    # .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
-    # gives. None of them carries
-    # `continue-on-error`, so a held install here is loud by itself: the bound fails the job at
-    # about 11.5 minutes, the steps after it are skipped, and the job uploads its log. The last
-    # install of the job started 72 s into run 44073112404, so its bound ends near 12.7 minutes
-    # in, and the limit of 45 is reached first only when the steps before an install take more
-    # than about 33 minutes. Either way this job has a log. The twenty-nine
-    # timed installs of tool-fallback need their own clock to distinguish a timeout from a refusal.
-    timeout-minutes: 45
+    # Each install step declares `timeout-minutes: 11`, as the tool-fallback job's do. None of
+    # them carries `continue-on-error`, so a held install here is loud by itself: the bound fails
+    # the job at about 11.5 minutes, the steps after it are skipped, and the job uploads its log.
+    # The last install of the job started 72 s into run 44073112404, so its bound ends near 12.7
+    # minutes in, and the limit of 41 is reached first only when the steps before an install take
+    # more than about 29 minutes. Either way this job has a log. The twenty-nine timed installs of
+    # tool-fallback need their own clock to distinguish a timeout from a refusal.
+    timeout-minutes: 41
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 41 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -707,9 +679,8 @@ jobs:
 
       # The same reading as the tool-fallback job's, over both halves of this one, and for the
       # same reason: no other arm64 job of this repository takes this reading of its runner, so
-      # nothing else says what one of those runners had. What the series
-      # shows and what it cannot is in the notes on that job's own pair,
-      # .github/ci-notes/ci-job-tool-fallback.md#what-the-machine-watch-records-and-what-it-cannot-show.
+      # nothing else says what one of those runners had. It cannot show a runner that stops
+      # answering, which stores no log at all.
       - name: Start the machine watch over both halves
         run: .github/scripts/disk_watch.py start --path "$RUNNER_TEMP" --state "$RUNNER_TEMP/disk-watch.json"
 
@@ -723,9 +694,7 @@ jobs:
 
       # The healthy path of the other arm64 rows, with nothing faulted: each action picks its
       # -aarch64 row from `uname -m`, reads the release asset that row names, and holds the
-      # bytes to the row's digest before it puts the tool on PATH. install-jj does that twice:
-      # the mise it installs jj with is the mise-aarch64 row, and the jj mise installs is held
-      # to the jj-aarch64 row.
+      # bytes to the row's digest before it puts the tool on PATH.
       - timeout-minutes: 11
         uses: ./.github/actions/install-crane
 
@@ -753,7 +722,6 @@ jobs:
           "$proof" version-answers crane-aarch64 "$(crane version)" || wrong="$wrong crane-aarch64"
           "$proof" version-answers changie-aarch64 "$(changie --version)" || wrong="$wrong changie-aarch64"
           "$proof" version-answers gotestsum-aarch64 "$(gotestsum --version)" || wrong="$wrong gotestsum-aarch64"
-          "$proof" version-answers mise-aarch64 "$(mise --version)" || wrong="$wrong mise-aarch64"
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           "$proof" version-answers elan-aarch64 "$(elan --version)" || wrong="$wrong elan-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
@@ -845,28 +813,22 @@ jobs:
       - name: Mark the fault's log before the faulted jj install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      # mise's own install of jj goes, so the faulted install must reach the release host and
-      # read the copy, as in the tool-fallback job.
-      - name: Take mise's install away, so the faulted install must read the copy
-        run: rm -rf "$HOME/.local/share/mise"
-
-      # Two rows meet the fault here: the mise-aarch64 archive the action's first step fetches,
-      # and the jj-aarch64 binary mise cannot fetch, which the second step reads from its copy.
+      # The jj-aarch64 row's release asset meets the fault here, so the action reads the binary
+      # from its copy.
       - timeout-minutes: 11
         uses: ./.github/actions/install-jj
 
-      - name: Read the mise and the jj the copies served
+      - name: Read the jj the copy served
         run: |
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
           . .github/scripts/ci-tools.sh
           proof=.github/scripts/ci-tools-proof.sh
           wrong=""
-          "$proof" version-answers mise-aarch64 "$(mise --version)" || wrong="$wrong mise-aarch64"
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
           if [ -n "$wrong" ]; then
-            echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
+            echo "::error::the jj the copy served answers something other than the jj-aarch64 row it was held to:$wrong" >&2
             exit 1
           fi
           "$proof" refusals github.com
@@ -903,7 +865,7 @@ jobs:
   # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, bazel-diff-aarch64),
   # proved as the job above proves its other rows: once from their release assets and once more
   # under the fault, from their ghcr copies. A job of its own because the job above's budget is
-  # 44 of its 45 minutes (no change raises a job's ceiling), and
+  # 40 of its 41 minutes (no change raises a job's ceiling), and
   # these six fetches would add 12.4 minutes to it.
   # The budget, added up as the job above adds up its own, from the slowest run that still
   # passes: the checkout and the runner's download of the actions (1); one whole ladder per fetch
@@ -990,3 +952,25 @@ jobs:
       - name: Stop routing this job through the fault
         if: always()
         run: .github/scripts/ci-tools-proof.sh stop-fault
+
+  # Launchpad, the second source of .github/actions/install-zsh, which no row of
+  # .github/ci-tools.yaml names, so no job above reads it.
+  # The budget: launchpad-check.sh makes seven fetches, each of which ends within 80 s, the
+  # ladder of .github/scripts/ci-tools.sh at 20 s an attempt (9.3 minutes, 10), and the checkout
+  # and dpkg (1). That is 11.
+  tool-fallback-arm-zsh:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Install zsh from Launchpad with ports refused, and check a wrong address and a wrong pin fail
+        run: |
+          set -euo pipefail
+          output=$(bash .github/actions/install-zsh/launchpad-check.sh "$RUNNER_TEMP/zsh-launchpad")
+          mapfile -t packages <<<"$output"
+          sudo dpkg -i "${packages[@]}"
+          zsh --version

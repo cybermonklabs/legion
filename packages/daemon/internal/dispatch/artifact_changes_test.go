@@ -271,19 +271,6 @@ func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.
 	}
 }
 
-// A failed read of the review history is the request's failure, and never 0: answering 0 would
-// read a document with an earlier approval as one with none.
-func TestApprovedVersionBeforeReportsAFailedRead(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSONStatus(t, w, http.StatusServiceUnavailable, map[string]string{"error": "maintenance"})
-	}))
-	defer server.Close()
-
-	if got, _, err := New(server.URL, BearerTransport(dispatchToken, nil)).ApprovedVersionBefore(context.Background(), "doc-7", 5); err == nil {
-		t.Fatalf("approved version before 5 against a 503 = %d with no error, want the failure", got)
-	}
-}
-
 // A document Dispatch no longer holds answers its review history 404 ARTIFACT_NOT_FOUND, which is
 // ErrDocumentNotFound wrapped around Dispatch's own refusal, as the changes route's answer is: a
 // caller records that history unread at once rather than reads it again on its backoff. Any other

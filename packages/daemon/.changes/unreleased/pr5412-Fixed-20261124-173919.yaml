@@ -36,7 +36,7 @@ body: |-
   `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>` and move the
   pin only when it prints `GATE OPEN`. To roll back, roll the listener back first, then strip
   `hook_prompts` from the held messages and delete the unsent `hook-prompt-undelivered` notices
-  before the earlier daemon runs (docs/kubernetes.md, "Rolling back the release that names
+  before the earlier daemon runs (docs/rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md, "Rolling back the release that names
   undelivered hook prompts on the issue").
 time: 2026-11-24T17:39:19Z
 custom:

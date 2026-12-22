@@ -15,7 +15,7 @@ import (
 // issues.memory_* columns the single hard-coded experiment was kept in are written by nothing
 // from this release on, are read by nothing this release's daemon runs but the back-fill of
 // 20261111045636_experiment_assignments, and by the copy by hand an operator runs on a roll
-// forward (docs/kubernetes.md), and Issue carries none of them. A project declares as many
+// forward (docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md), and Issue carries none of them. A project declares as many
 // experiments as it likes (config.Project.ExperimentsDeclared), so each answer is a row named by
 // its experiment rather than a column named after it.
 //
@@ -85,9 +85,10 @@ func scanAssignment(row scanner) (string, Assignment, error) {
 // wrote.
 //
 // The write is guarded by the issue's own record, which it selects from: a key the daemon holds no
-// record for — an operator's spawn, whose tree's root the daemon never recorded — writes no row
-// and raises nothing. Without the guard the row's foreign key would refuse such a write instead,
-// and an operator's tree would fail its admission rather than quietly run under no recorded arm.
+// record for writes no row and raises nothing, where the row's foreign key would otherwise refuse
+// the write. Its one production caller, experiment.DrawAndRecord, reads that record first and
+// draws nothing for a key without one — an operator's spawn of a tree whose root the daemon never
+// recorded — so in production the guard is a second check behind that read, not the first.
 func (s *Postgres) PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error) {
 	if len(rows) == 0 {
 		return 0, nil

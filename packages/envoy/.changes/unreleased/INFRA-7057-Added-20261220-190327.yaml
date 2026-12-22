@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A clustered NATS hub can serve authenticated sessions over TLS WebSocket using a
+  deployment-supplied hostname and certificate Secret. Static NKeys and anonymous clients
+  cannot log in over the WebSocket listener.
+time: 2026-12-20T19:03:27Z
+custom:
+  Issue: INFRA-7057

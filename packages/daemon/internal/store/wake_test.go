@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,6 +44,58 @@ func inTx(t *testing.T, store *Store, read func(pgx.Tx) error) {
 		return read(tx)
 	}); err != nil {
 		t.Fatalf("transaction: %v", err)
+	}
+}
+
+// WokenClaim answers whether a wake brought a claim back: a resume of the claim that a first turn
+// stamped stands, one with no first turn yet stands, and one a close ended does not, nor does a
+// resume of another claim of the issue.
+func TestWokenClaimIsAResumeNoCloseEnded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	resume := func(claim claim.Token, firstTurn, closed *time.Time) {
+		t.Helper()
+		if _, err := store.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at, closed_at)
+			values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', $2, $3, $4)`, string(claim), at, firstTurn, closed); err != nil {
+			t.Fatalf("record a resume of %s: %v", claim, err)
+		}
+	}
+	turned, ended := at.Add(time.Minute), at.Add(2*time.Minute)
+	resume("legion-legion-legion-208-implementer", &turned, nil)
+	resume("legion-legion-legion-208-tester", nil, nil)
+	resume("legion-legion-legion-208-reviewer", nil, &ended)
+	for token, want := range map[claim.Token]bool{
+		"legion-legion-legion-208-implementer": true,
+		"legion-legion-legion-208-tester":      true,
+		"legion-legion-legion-208-reviewer":    false,
+		"legion-legion-legion-208-architect":   false,
+	} {
+		if got, err := store.WokenClaim(ctx, "legion", "LEGION-208", token); err != nil || got != want {
+			t.Errorf("WokenClaim(%s) = %t, %v; want %t", token, got, err, want)
+		}
+	}
+}
+
+// WokenClaim reads by its index: among a project's many resumes, most of them stamped by a first
+// turn, PostgreSQL reads the claim's own through pod_resumes_woken_claim, not the project's.
+func TestWokenClaimReadsTheClaimsResumesByItsIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	if _, err := store.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at)
+		select 0, 'legion', 'LEGION-' || (n % 400), 'implementer', 'legion-legion-legion-' || (n % 400) || '-implementer', 'checks',
+			timestamptz '2026-12-01' + n * interval '1 minute', timestamptz '2026-12-01' + n * interval '1 minute' + interval '30 seconds'
+		from generate_series(1, 20000) n`); err != nil {
+		t.Fatalf("record the project's resumes: %v", err)
+	}
+	if _, err := store.Pool().Exec(ctx, `analyze pod_resumes`); err != nil {
+		t.Fatal(err)
+	}
+	plan := explainPlan(t, store, wokenClaimQuery, "legion", "LEGION-7", "legion-legion-legion-7-implementer")
+	if !strings.Contains(plan, "pod_resumes_woken_claim") {
+		t.Fatalf("WokenClaim's plan reads no pod_resumes_woken_claim:\n%s", plan)
 	}
 }
 

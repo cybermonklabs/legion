@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The claude-envoy job's two packs (//packages/claude-envoy:pack), as release.yaml's
+# The two packs of //packages/claude-envoy:pack (ci.yaml's test-arm64 leg), as release.yaml's
 # claude_envoy_build packs them, over the dist/ and legion/ the target built and checked in its
 # copy first (scripts/verify-build.sh): the Claude Code plugin, whose manifest declares this
 # tree's daemon API contract as `legion.daemonApiVersion` (scripts/daemon-contract.sh), as every

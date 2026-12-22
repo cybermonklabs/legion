@@ -29,8 +29,6 @@
 # Each ci-inner test
 # - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
 # - is in the data of at least one test that is not ci-inner, which runs it;
-# - is not tagged daily-compare, which the daily comparison reads off the tests it selects, so it
-#   goes on the wrapper;
 # - sets none of WRAPPER_ATTRS that a test holding it in its data does not: Bazel applies each
 #   only to the test it runs, or keys the run by it, and that test is the wrapper. A tag but
 #   ci-inner and manual, a list's or a dict's entry, and a size or timeout set at all, on the inner
@@ -50,7 +48,8 @@
 # Bun or Go test when a lock file it reads but names in no rule of its own changes:
 # - lock inputs: bun.lock, the root package.json, each workspace's package.json, each file:
 #   tarball a manifest installs and each file under patches/ are inputs of every Bun test target
-#   that installs (a test whose srcs is the runner of bazel/bun/defs.bzl and that is not tagged
+#   that installs (a test bazel/bun/defs.bzl's macros make, which carries the tag bun-runner
+#   whatever runs first, the runner, deadline.sh or with-tools.sh, and that is not tagged
 #   bun-no-install, the tag of install = False, which runs with no node_modules and reads none of
 #   them);
 # - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
@@ -60,10 +59,10 @@
 #   must still track, and each "# expect: <label>" line is a test the answer must name: the tests
 #   that read that file at the commit it was captured at. Every other line is a label the tool
 #   printed. The expectation is the capture's, not the head's: a test added later is in no answer
-#   captured before it, and the fixture is evidence of the tool's answer, which a change to these
-#   files captures again.
-# The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
-# tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
+#   captured before it, and the fixture is evidence of the tool's answer, which only a new capture
+#   changes: no line of it is edited by hand, not even for a rename (each fixture's header says so).
+# The pins, bazel-diff's answer for go.work's go line and REPO.bazel's ignored directories are the
+# graph-input audit's (.github/scripts/graph_inputs.py); the one command
 # .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
 # The lock checks read the same answer: each rule's direct inputs and outputs, which READ_GRAPH
 # walks back from each lock file. Only the main repository's rules are in the answer, so a path
@@ -97,7 +96,9 @@ docs/research/internet-of-cognition/evidence/*_test.go a research evidence file 
 scripts/nats-census/* a Go module with no test, which no job runs
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
+packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
+tools/bazelci/cmd/ci-size/testdata/cases/* the case trees that TestCases of ci-size copies into a scratch repository and reads: their test-named files are the data its runner invocations select, which no runner runs as tests
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
 .github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
@@ -105,7 +106,6 @@ packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live le
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
-packages/daemon/docker/omp-plugins/codegraph-text.test.ts the worker image build runs it, in the codegraph-text-check stage of worker.Dockerfile, against the installed @bopstack/pi-codegraph and the CodeGraph CLI of the image, which no Bun target holds: //packages/daemon:worker_image builds that image, and the file is in its data through //packages/daemon:context_tree
 '
 
 # The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand
@@ -224,6 +224,9 @@ from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
+# Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
+# runner, deadline.sh before it, or with-tools.sh.
+BUN_TAG = "bun-runner"
 F1 = Path("bazel/testdata/f1")
 
 try:
@@ -326,11 +329,17 @@ def f1(name):
         problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
 
 
-# A Bun test target runs the runner of bazel/bun/defs.bzl; it installs unless tagged bun-no-install.
-bun = [name for name in tests if graph.listed(name, "srcs", re.escape(BUN_RUNNER))]
+# A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
+# runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
+bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
 if not bun:
-    problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
+    problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
+                    f"{BUN_RUNNER}, so no Bun test target exists")
 else:
+    for name in bun:
+        if graph.rules[name].kind in ("service_test", "timed_service_test"):
+            problems.append(f"{name}: a {graph.rules[name].kind} carries the tag {BUN_TAG}, which belongs on "
+                            f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
 for name in ("go-sum.txt", "module-bazel-lock.txt"):
@@ -408,9 +417,6 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
     (if ($wrappers | length) > 0 then empty else
        "\($inner.name) is tagged ci-inner, and no test that is not ci-inner holds it in its data, so nothing runs it: put it in the data of the test that wraps it, or drop the tag"
      end),
-    (if tagged("daily-compare") then
-       "\($inner.name) is tagged ci-inner and daily-compare: the daily comparison pairs only the tests it selects, so the tag goes on the test that wraps it\(if ($wrappers | length) > 0 then " (" + ([$wrappers[].name] | join(", ")) + ")" else "" end), never on its inner"
-     else empty end),
     ($wrappers[] as $wrapper
      | ($attrs | split(","))[] as $attr
      | ($inner.attrs[$attr] // {set: false, values: []}) as $i
