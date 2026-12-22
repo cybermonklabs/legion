@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Every `github_rate_reading` and `github_rate_conflict` line carries `process_started_at`, when
+  the writing process started (RFC 3339 with nanoseconds), so `process` and `process_started_at`
+  together name one run of a host name: a restarted Dispatch server keeps its host name and counts
+  its own calls from zero again. The first counted GitHub call from a path with no caller kind
+  logs a JSON `github_call_untagged` warning with the request's method, path, installation and
+  caller stack. The process reports at most 64 paths before it writes `github_call_untagged_limit`.
+time: 2026-12-16T16:00:00Z
+custom:
+  Issue: pr9916

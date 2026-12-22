@@ -43,6 +43,9 @@ type storedMessage struct {
 // and which with the body fits the limit. At the bound of 1,905 bytes that head is a 1,998-byte
 // subject, a 2,226-byte header block and the 82,589-byte body: 84,815 of the 87,197 bytes. The
 // value is opaque bytes: its encoding is the catch-up service's, and only its size is read here.
+// The slot key and the read-fence key of that session id are written before the head key, and once
+// the head is stored the stream holds the head alone: the source takes its KV stream in order, and
+// the head source's filters take neither key.
 func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	vectors := readContextRecordVectors(t)
 	limit := vectors.SourceLimit
@@ -81,6 +84,14 @@ func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	ctx := testnats.Context(t)
 	kv, err := js.KeyValue(ctx, native.ContextRecordsBucket)
 	require.NoError(t, err)
+	slotKey, err := native.ContextSlotKey(longestSessionID)
+	require.NoError(t, err)
+	readFenceKey, err := native.ContextReadFenceKey(longestSessionID)
+	require.NoError(t, err)
+	_, err = kv.Put(ctx, slotKey, []byte("slot"))
+	require.NoError(t, err)
+	_, err = kv.Put(ctx, readFenceKey, nil)
+	require.NoError(t, err)
 	head := bytes.Repeat([]byte("h"), limit.SourcedHeadBytes)
 	revision, err := kv.Put(ctx, headKey, head)
 	require.NoError(t, err)
@@ -114,6 +125,13 @@ func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	if len(message.Header) > limit.HeaderBlockBytes || len(message.Header)+len(message.Data) > native.NotificationsSourceLimitMinBytes {
 		t.Fatalf("the sourced head's header block is %d bytes and its body %d: want the block at most %d and both at most NotificationsSourceLimitMinBytes %d",
 			len(message.Header), len(message.Data), limit.HeaderBlockBytes, native.NotificationsSourceLimitMinBytes)
+	}
+	stream, err := js.Stream(ctx, notifications)
+	require.NoError(t, err)
+	info, err := stream.Info(ctx)
+	require.NoError(t, err)
+	if info.State.Msgs != 1 {
+		t.Fatalf("once the head is stored the stream holds %d messages, want the head alone: the head source took the slot key or the read-fence key of the %d-byte session id", info.State.Msgs, len(longestSessionID))
 	}
 	t.Logf("the sourced head at the native bound: a %d-byte subject, a %d-byte header block and a %d-byte body, %d of %d bytes", len(message.Subject), len(message.Header), len(message.Data), len(message.Header)+len(message.Data), native.NotificationsSourceLimitMinBytes)
 }

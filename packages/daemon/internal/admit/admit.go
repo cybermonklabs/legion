@@ -1756,7 +1756,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		return fmt.Errorf("record admitted root %s: %w", observation.Key, err)
 	}
 	a.engine.HearRepository(ctx, issue.GitHubRepo)
-	if err := a.drawExperiments(ctx, tx, issue.Key, config.ExperimentIssue); err != nil {
+	if err := a.drawExperiments(ctx, tx, issue.Key, config.ExperimentIssue, observation.CreatedAt); err != nil {
 		return err
 	}
 	// An issue under a parent of another project is at the top of a tree of its own, and no orphan.
@@ -1771,16 +1771,19 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 // the engine's random source: the tree-unit experiments of a tree against its root's key when the
 // tree's lifecycle row is created (promoteHolds), and the issue-unit experiments of an issue
 // against its own key when the daemon first records it (putNewRoot).
-func (a *Admission) drawExperiments(ctx context.Context, tx pgx.Tx, key string, unit config.ExperimentUnit) error {
-	return experiment.DrawAndRecord(ctx, tx, a.store, key, a.experiments, unit, a.engine.ExperimentSource(), a.now())
+func (a *Admission) drawExperiments(ctx context.Context, tx pgx.Tx, key string, unit config.ExperimentUnit, createdAt time.Time) error {
+	return experiment.DrawAndRecord(ctx, tx, a.store, key, a.experiments, unit, a.engine.ExperimentSource(), a.now(), createdAt)
 }
 
-// declaredAssignments is one entry per experiment the project declares now, carrying its name and
-// its unit: what a hand-over settles a child at for an experiment the tree it left holds no
-// answer for (record.Store.CarryAssignments, readmit).
+// declaredAssignments lists experiments a hand-over must settle at no arm when the old
+// tree had no answer. Hash experiments enroll only at first record, so a hand-over does
+// not write an assignment for an issue that did not enroll then.
 func (a *Admission) declaredAssignments() []record.DeclaredExperiment {
 	settled := make([]record.DeclaredExperiment, 0, len(a.experiments))
 	for _, declared := range a.experiments {
+		if declared.Mode == config.ExperimentHash {
+			continue
+		}
 		settled = append(settled, record.DeclaredExperiment{Experiment: declared.Name, Unit: string(declared.Unit)})
 	}
 	return settled
@@ -3702,7 +3705,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// written once (record.Store.PutAssignments). The answers are recorded against
 				// the tree's root issue key, which is what a tree's unit is read by.
 				if lifecycle.Created {
-					if err := a.drawExperiments(ctx, tx, issue.Tree, config.ExperimentTree); err != nil {
+					if err := a.drawExperiments(ctx, tx, issue.Tree, config.ExperimentTree, time.Time{}); err != nil {
 						return admitted, released, err
 					}
 				}
@@ -4389,9 +4392,13 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 	if !held || observation.Seq <= hold.summary.Seq {
 		return
 	}
+	createdAt := hold.summary.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = observation.CreatedAt
+	}
 	a.stamps++
 	a.pending[observation.Key] = heldSummary{summary: intake.DispatchIssue{
-		Key: observation.Key, Seq: observation.Seq, Status: observation.Status, Title: observation.Title,
+		Key: observation.Key, CreatedAt: createdAt, Seq: observation.Seq, Status: observation.Status, Title: observation.Title,
 		Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, HandedOver: observation.HandedOver,
 		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry,
 	}, stamp: a.stamps}

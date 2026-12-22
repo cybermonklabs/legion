@@ -282,14 +282,14 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 }
 
 // copyFailingPublisher publishes every envelope through mockPublisher, and fails each publish of a
-// CI copy (contracts.IsGithubCIKindSubject) with err.
+// CI copy (contracts.IsGithubNamedOnlySubject: every subject under the CI kind) with err.
 type copyFailingPublisher struct {
 	mockPublisher
 	copyErr error
 }
 
 func (p *copyFailingPublisher) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
-	if contracts.IsGithubCIKindSubject(item.Topic) {
+	if contracts.IsGithubNamedOnlySubject(item.Topic) {
 		return p.copyErr
 	}
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)

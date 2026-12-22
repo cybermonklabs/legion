@@ -456,7 +456,9 @@ func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, re
 // validator is read with and nothing else: no comment row, no mention, no delivery attempt, and
 // so no shape, no encode and no compression either. This is the whole point of the watermark -
 // the validator over the answer's own bytes could only be known by building the answer - and the
-// count below is the number that says the build is gone.
+// count below is the number that says the build is gone. The sight gate's resolve of the
+// caller's viewer, which every request of the route sends before the handler, is left out
+// (withoutViewerResolve), as the sign-in lookup is.
 func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -479,7 +481,7 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	answered := served.listAnswers.answered()
 	counter.take()
 	second := listRead(t, handler, target, listReadOptions{trees: true, counted: true})
-	counted := counter.take()
+	counted := withoutViewerResolve(t, counter.take())
 
 	if got := listETagOf(t, second, "the second read of "+target); got != etag {
 		t.Fatalf("the second read of %s answers %s, want the %s the first gave", target, got, etag)

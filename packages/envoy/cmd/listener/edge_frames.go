@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -119,7 +120,7 @@ func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} 
 // field's name only in case, is withheld: readers disagree on which of those keys a field is. A
 // frame with a top-level "__proto__" key is withheld too, on every branch: the plugin reads that
 // key's fields as the envelope's own (errPrototypeFrameKey). A Dispatch frame (source "dispatch")
-// is withheld, on every branch and before its subject or topic is judged, unless its payload is an
+// is never a task-subagent frame. On other subjects it is withheld unless its payload is an
 // event the session's plugin shows (contracts.DispatchPayloadIsEvent) of a project the token lists
 // (dispatchFrameWithheld, dispatchEventProject), or a person's message in the session's own
 // conversation on its own agent subject (dispatchDirectMessage); one the edge cannot place in a
@@ -152,13 +153,28 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
+	if bus.IsTaskSubagentAgentTopic(subject) || bus.IsTaskSubagentAgentTopic(topic) {
+		// A task subagent is not a role holder and cannot receive forwards of other topics.
+		if topic != subject || !ownTaskSubagentTopic(sessionID, projects, subject) || !frameIsJSON(data) {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		source, _, err := exactFrameField(data, "source")
+		if err != nil {
+			return frameKeyWithheld(err)
+		}
+		role, _, err := exactFrameField(data, "role")
+		if err != nil {
+			return frameKeyWithheld(err)
+		}
+		if source != "agent" || role != "" {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		return framePasses()
+	}
 	// A Dispatch frame (source "dispatch") is judged by the project of the event its payload
-	// carries, on every branch, before its subject or topic: Dispatch routes an issue's event to a
-	// session by the session's name - a route, a claim, a follow, a mention, a targeted message, a
-	// role forward - and sends it on the session's own agent subject or the role's lane, under a
-	// topic that names no project, so only the payload says whose event it is. A person's message
-	// in the session's own conversation, which names no project, is judged below as a message to
-	// the session (dispatchDirectMessage).
+	// carries before the subject or topic can admit it: a route, claim, follow, mention, targeted
+	// message or role forward names its recipient but need not name its project in the topic.
+	// A person's message in their own conversation is the exception.
 	if verdict, withheld := dispatchFrameWithheld(data, sessionID, projects, subject); withheld {
 		return verdict
 	}
