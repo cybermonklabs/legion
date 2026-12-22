@@ -91,7 +91,7 @@ func (s *server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !invited {
-			return errorf(apicode.PasskeyLinkNotInvited, identity.ErrNotInvited.Error())
+			return errorf(apicode.PasskeyLinkNotInvited, "%s", identity.ErrNotInvited)
 		}
 		token, hash, err := identity.NewLinkToken()
 		if err != nil {
