@@ -1,5 +1,5 @@
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
-import { stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
+import { ROUTES, stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
 import {
   BOUND,
   BUILD_UNKNOWN,
@@ -220,6 +220,18 @@ const CURRENT: RecordFormat = {
   deliverySplit: true,
 };
 
+// Formats 3–5 were published before Inbox started timing the focused comment read.
+const previousInboxOpen = {
+  ...currentRule("inbox-open"),
+  serverParts: Object.entries(PRESS_SERVER_PARTS["inbox-open"])
+    .filter(([route]) => route !== ROUTES.comment)
+    .map(([, part]) => part),
+};
+const BEFORE_FOCUSED_COMMENT: RecordFormat = {
+  ...CURRENT,
+  steps: { ...CURRENT.steps, "inbox-open": previousInboxOpen },
+};
+
 function earlierPress(title: string, serverParts: readonly string[] = []): StepRule {
   return {
     title,
@@ -256,7 +268,7 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
     {
       steps: {
         ...SHARED_STEPS,
-        "inbox-open": currentRule("inbox-open"),
+        "inbox-open": previousInboxOpen,
         "issue-answer": earlierPress("Issue answer ask", currentRule("issue-a-answer").serverParts),
         "issue-comment": earlierPress(
           "Issue post comment",
@@ -267,8 +279,9 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
       deliverySplit: true,
     },
   ],
-  ["4", CURRENT],
-  ["5", CURRENT],
+  ["4", BEFORE_FOCUSED_COMMENT],
+  ["5", BEFORE_FOCUSED_COMMENT],
+  ["6", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -539,7 +552,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 5.`;
+const FORMAT = `${FORMAT_PREFIX} 6.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";

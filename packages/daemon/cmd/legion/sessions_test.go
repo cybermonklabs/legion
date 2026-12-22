@@ -69,9 +69,9 @@ func (r *sessionsImportRig) run(extra ...string) (int, string, string) {
 // refuses imports LEGION-1's claims and reads the whole line printed for the one it could not
 // copy. The whole line, because "read the session file" prefixes every refusal the walk prints,
 // so a shorter assertion never says which refusal this is. The import runs in a goroutine, and
-// its answer is waited for with no span of its own (testwait.Receive): an open that waits, as the
-// walk's would on a named pipe if its flag set lost O_NONBLOCK, fails the row by name before the
-// test binary's deadline, and an import that a slow database or a loaded host makes slow passes.
+// its answer is waited for with testwait.Receive: an open that waits, as the walk's would on a
+// named pipe if its flag set lost O_NONBLOCK, fails the row by name before the test binary's
+// deadline, and an import that a slow database or a loaded host makes slow passes.
 func (r *sessionsImportRig) refuses(want string, extra ...string) {
 	r.t.Helper()
 	type outcome struct {
@@ -513,7 +513,7 @@ func TestSessionsImportRefusesPathsTheWalkCannotDescend(t *testing.T) {
 
 // O_NONBLOCK in the walk's flag set has one job: to stop the open of a named pipe from waiting
 // for a writer. Nothing else in the package pins it, so these two cases are what fails when it
-// goes, and each waits for the import's answer with no span of its own (refuses), because the
+// goes, and each waits for the import's answer with testwait.Receive (refuses), because the
 // regression is a hang rather than a wrong answer.
 func TestSessionsImportRefusesNamedPipes(t *testing.T) {
 	t.Parallel()

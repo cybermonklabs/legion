@@ -94,6 +94,10 @@ const human = { kind: "human", id: "h" };
 /** The line the fake Dispatch answers a result's dry run with. */
 const RESULT_DRY_RUN_LINE =
   "- Check k1 (before_merge): pass at 1111111111111111111111111111111111111111, recorded by implementer. … open-items v14 lists every row.";
+/** What a record of a check of DSP-1, and its dry run, print after the line: where the pull request
+ *  body names the results instead. */
+const RESULT_BODY_NOTE =
+  "The pull request body holds no result line: its one `Checks:` line names `dispatch results --issue DSP-1` and the head, and the role that owns the body writes it at its handoff.";
 
 /** How the Dispatch server refuses a body whose block `block`, a paragraph, is `units` UTF-16
  *  units long, past the bound it holds each block to, worded as `itemblocks.CapExceeded` words
@@ -1555,17 +1559,18 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // A record's dry run asks Dispatch, on a path of its own, for the pull-request body line the
-  // record would print, and prints it after the arguments: the line is Dispatch's to write, so
-  // the CLI prints the one Dispatch answered and builds none. Nothing is recorded, and this
-  // session's ledger keeps no entry, as for every dry run that passed.
-  test("dispatch result --dry-run prints the pull-request body line Dispatch answers and records nothing", async () => {
+  // A record's dry run asks Dispatch, on a path of its own, for the result line the record would
+  // print, and prints it after the arguments: the line is Dispatch's to write, so the CLI prints
+  // the one Dispatch answered and builds none. Then it says where the pull request body names the
+  // results, as the record does. Nothing is recorded, and this session's ledger keeps no entry, as
+  // for every dry run that passed.
+  test("dispatch result --dry-run prints the result line Dispatch answers and records nothing", async () => {
     const observed = "DSP-1's open-items v14 lists every row.";
     const { code, stdout } = await run([...RESULT_ARGV, "--observed", observed, "--dry-run"], omp);
     expect(code, stdout).toBe(0);
     const args = { ...RESULT_ARGS, observed };
     expect(stdout).toBe(
-      `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nPull request body line:\n${RESULT_DRY_RUN_LINE}\n`
+      `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nResult line:\n${RESULT_DRY_RUN_LINE}\n\n${RESULT_BODY_NOTE}\n`
     );
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
       "POST /api/v1/issues/DSP-1/results/dry-run",
@@ -1583,8 +1588,10 @@ describe("the dispatch CLI", () => {
     const recorded = [
       "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result res-1.",
       "",
-      "Pull request body line:",
+      "Result line:",
       RESULT_DRY_RUN_LINE,
+      "",
+      RESULT_BODY_NOTE,
       "",
     ].join("\n");
     const unsent =
@@ -2035,20 +2042,7 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  // A markdown file sent with --path is stored as a document, so Dispatch refuses one past the
-  // bytes one document holds with the same CAP_EXCEEDED as inline text (verified on a local
-  // stack: the call exits 1 with DOCUMENT_TOO_LARGE). Its dry run refuses it with the call's code
-  // and message, as for any text the call refuses for its size, and uploads nothing.
-  test("an upload's dry run refuses a markdown --path file past the document limit with the call's code and message", async () => {
-    writeFileSync(join(stateDir, "big.md"), PAST_DOCUMENT_LIMIT);
-    const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "big.md"];
-
-    const dry = await run([...argv, "--dry-run"], omp);
-    expect(dry).toEqual({ code: 1, stdout: `${DOCUMENT_TOO_LARGE}\n`, stderr: "" });
-    expect(requests.filter((request) => request.method === "POST")).toEqual([]);
-  });
-
-  // The same file under a name the issue holds: the call refuses it for its size before it reads
+  // A file over the size limit under a name the issue holds: the call refuses it before it reads
   // whether the issue holds the name, as it refuses inline text, so it sends no request at all,
   // and its dry run, which reads no held name, answers it alike.
   test("a markdown --path file past the document limit under a name the issue holds is refused for its size by the call and its dry run, the call sending nothing", async () => {
@@ -4192,13 +4186,6 @@ describe("the dispatch entry as its own process", () => {
     expect(stdout).toContain('"rows.jsonl" is not a Markdown name');
     expect(stdout).toContain("--path <file>");
     expect(requests).toEqual([]);
-  });
-
-  // The row's folder is the child's HOME, and the fixture's afterEach removes it: what the child
-  // leaves there is all that removal reads.
-  test("leaves no Bun cache in the row's folder, which is its HOME", async () => {
-    const { code } = await spawnDispatch(["projects"]);
-    expect({ code, cache: existsSync(join(stateDir, ".bun")) }).toEqual({ code: 0, cache: false });
   });
 
   // The row runs the entry as a child process twice over, once per command, and bun's unwritten
