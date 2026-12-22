@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Three registration tables hold
+// project's starting point (EarlierLegionIntake). Four registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -31,7 +31,10 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder).
+// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
+// highest version form the process reads (VersionForms, migration 20261222010750). admit writes
+// each in the statement that writes the process's server_processes row, and deregister and prune
+// delete each in the statement that deletes it.
 package processes
 
 import (
@@ -197,6 +200,15 @@ const selectLive = `
 // own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
+
+// VersionForms is the highest version form this build reads, which admit registers in
+// server_process_version_forms (migration 20261222010750_server_processes_version_forms): 2, a
+// delta row (artifact_version_forms.text_form 2) as well as a whole row. A live process with no
+// row there is of a build before this one, which reads a delta row as a file version. Deregister
+// and prune delete a process's row there with its server_processes row; a row that an earlier
+// build's delete of a server_processes row leaves behind counts for nothing, since every reader
+// reads from the live server_processes rows.
+const VersionForms = 2
 
 // selectEarlierLegionIntake finds a row at legion_state_intake 0 whose heartbeat is within
 // $1 seconds of the database's now().
@@ -564,10 +576,13 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // legion's startBlocked reads (EarlierLegionIntake). In the same statement, fed by the registry
 // row, it writes the process's feature rows in server_process_rank_lock_order,
 // server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document and, for a
-// print-enabled Instance, server_process_mergeable_barriers. A process with no rank row records no
-// rank lock order; one with no keyword row reads as 0; one with no excerpt row reads refs alone;
-// one with no barrier row requires no mergeability cutoff. Feature tables avoid locking the
-// registry that every page reads.
+// print-enabled Instance, server_process_mergeable_barriers, and its row in
+// server_process_version_forms with this build's VersionForms, over the row that is there already,
+// so a process admitted again after its heartbeat lapsed registers this build's. A process with no
+// rank row records no rank lock order; one with no keyword row reads as 0; one with no excerpt row
+// reads refs alone; one with no barrier row requires no mergeability cutoff; one with no version
+// forms row reads as an earlier build. Feature tables avoid locking the registry that every page
+// reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -591,28 +606,32 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
 				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0))
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $13::integer from registered
+			select instance, $14::integer from registered
 			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
 			on conflict (instance) do nothing
+		), forms as (
+			insert into server_process_version_forms (instance, version_forms)
+			select instance, $12::integer from registered
+			on conflict (instance) do update set version_forms = excluded.version_forms
 		), excerpts as (
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from registered
 			on conflict (instance) do nothing
 		)
 		insert into server_process_mergeable_barriers (instance, read_since)
-		select instance, $12::timestamptz from registered where $12::timestamptz is not null
+		select instance, $13::timestamptz from registered where $13::timestamptz is not null
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -798,7 +817,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and both registration rows
+// Deregister stops the heartbeat, deletes the process's row and its feature registration rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
@@ -832,6 +851,8 @@ const deregisterStatement = `
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), forms as (
+		delete from server_process_version_forms f using removed where f.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
@@ -866,6 +887,8 @@ const pruneStatement = `
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+	), forms as (
+		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	), barriers as (
