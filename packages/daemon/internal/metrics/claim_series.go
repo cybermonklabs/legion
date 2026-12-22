@@ -1,10 +1,14 @@
 package metrics
 
 import (
+	"context"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // ClaimSnapshot is the published, lock-free reading of one supervised claim.
@@ -53,6 +57,17 @@ func (r *Registry) StepClock() StepClock {
 		return cell.clock
 	}
 	return nil
+}
+
+// ObserveStepAgentWait records a completed step once the wait for its successor's agent commits.
+// The caller must have kept the wait in the current transaction.
+func ObserveStepAgentWait(ctx context.Context, issue string, generation uint64, task string, from phase.Phase) {
+	if from == "" || from == phase.Admitted {
+		return
+	}
+	if clock := From(ctx).StepClock(); clock != nil {
+		pg.OnCommitBeforeRelease(ctx, func() { clock.Waited(issue, generation, task, string(from), time.Now()) })
+	}
 }
 
 type claimCollector struct {

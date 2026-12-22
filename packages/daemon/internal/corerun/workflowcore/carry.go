@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // Carry gives f to its durable queue in tx, the apply's transaction, after Save: each effect
@@ -443,7 +443,7 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 	if err := c.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, f.Owe.Task, begun); err != nil {
 		return err
 	}
-	engine.ObserveStepAgentWait(ctx, issue.Key, issue.Generation, f.Owe.Task, begun.StepWaitFrom)
+	metrics.ObserveStepAgentWait(ctx, issue.Key, issue.Generation, f.Owe.Task, begun.StepWaitFrom)
 	return nil
 }
 

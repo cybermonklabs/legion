@@ -27,12 +27,12 @@ go_library(
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/lockobserve",
+        "//packages/daemon/internal/metrics",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/treelock",
-        "//packages/daemon/internal/workflow",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

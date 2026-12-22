@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -65,7 +66,7 @@ func (e *Engine) keepStart(ctx context.Context, tx pgx.Tx, s TaskScope, begun re
 	if err := e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, w.Task, begun); err != nil {
 		return err
 	}
-	ObserveStepAgentWait(ctx, s.issue.Key, s.issue.Generation, w.Task, begun.StepWaitFrom)
+	metrics.ObserveStepAgentWait(ctx, s.issue.Key, s.issue.Generation, w.Task, begun.StepWaitFrom)
 	return nil
 }
 
