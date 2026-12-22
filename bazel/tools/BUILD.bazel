@@ -407,6 +407,8 @@ linux_tool(
         "tmux": [],
         "uv": ["uv"],
         "watchman": ["watchman"],
+        "weed": [],
+        "wget": [],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [
         "gh",
