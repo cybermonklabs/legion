@@ -29,14 +29,23 @@ func (n RelationName) Same(o RelationName) bool { return n.Known() && o.Known() 
 // set's classification test refuses.
 type Statement interface{ isStatement() }
 
-// DML is an INSERT, UPDATE, DELETE, MERGE, SELECT, VALUES or TABLE (a WITH of them included), a
-// body's PERFORM, SELECT … INTO and FOR … IN, RETURN QUERY or OPEN … FOR static query, and a
-// CALL (its procedure among CalledNames): it builds no index. Writes is each relation it inserts
-// into, updates, deletes from or merges into; Reads, where it writes, each relation its query reads,
-// which a table the run creates and fills counts the size of.
+// DML is an INSERT, UPDATE, DELETE, MERGE, SELECT (but a top-level SELECT … INTO, a CreateTable),
+// VALUES or TABLE (a WITH of them included), a body's PERFORM, SELECT … INTO, FOR … IN, RETURN
+// QUERY or OPEN … FOR static query, and a CALL (its procedure among CalledNames): it builds no
+// index. Writes is each relation it inserts into, updates, deletes from or merges into, a
+// data-modifying WITH's included. Reads, where it writes, is each relation its query reads, by
+// which CheckAdded tells a table the change fills from a table of its base: every relation the
+// statement names but its own insert's or delete's target, an update's and a merge's target among
+// them, a WITH's name never but its query's relations always. Each is listed once, in the order
+// written.
 type DML struct {
 	Writes []RelationName
 	Reads  []RelationName
+	// partial is why the reader may have missed a relation the statement reads (ReadInPart).
+	partial string
+	// refusal is a rule of AnySizeRefusal the statement's text meets: an execute template's on
+	// conflict table, target or constraint is a placeholder.
+	refusal string
 }
 
 // TableStatement is a statement that builds no index and rewrites none (the allow-list's
@@ -50,6 +59,8 @@ type TableStatement struct {
 	RenamedTo   string       // the name a rename constraint gives the constraint, and so its index
 	Detached    RelationName // the partition a detach partition subcommand takes out of Table's tree
 	DropsColumn bool         // a drop column of Column
+	// partial is why the reader read an alter table subcommand only in part (ReadInPart).
+	partial string
 }
 
 // NoTable is a statement that names no existing table's storage (the allow-list's NoTable row).
@@ -57,6 +68,13 @@ type NoTable struct {
 	Head     string         // its first words, lower case
 	DropKind DropKind       // for a drop, the type of the objects it drops; zero for any other statement
 	Dropped  []RelationName // for a drop of a DropKind that names its objects, the objects it drops
+	// role says it is a role's statement, which names no relation: a create role, user or group,
+	// an alter of one, or a grant or revoke of one.
+	role bool
+	// refusal is a rule of AnySizeRefusal its text meets: a change of a guarded setting
+	// (guardedSettings), a view, materialized view or sequence outside public or temporary, or a
+	// schema it creates.
+	refusal string
 }
 
 // RenameColumn is ALTER TABLE | VIEW | MATERIALIZED VIEW | FOREIGN TABLE … RENAME [COLUMN] a TO b,
@@ -96,14 +114,19 @@ type AlterIndexOther struct{ Index RelationName }
 // Unclassified is a statement whose head the reader does not know.
 type Unclassified struct{ Head string }
 
-// CreateTable is CREATE [UNLOGGED | TEMPORARY] TABLE, or CREATE TABLE … AS, whose Reads are the
-// relations its query reads, which the new table counts the size of.
+// CreateTable is CREATE [UNLOGGED | TEMPORARY] TABLE, CREATE TABLE … AS and a top-level SELECT …
+// INTO, whose Reads are the relations its query reads, as DML.Reads says; a WITH NO DATA writes
+// no row and reads nothing.
 type CreateTable struct {
 	Table       RelationName
 	Partitioned bool // PARTITION BY
 	IfNotExists bool // IF NOT EXISTS: where the name already names a table, the guard's and CheckAdded's maps leave that table as it is (not created in the run)
 	Temporary   bool // TEMP or TEMPORARY, or a name written in pg_temp: the session's table, beside any other of its name
 	Reads       []RelationName
+	PartitionOf RelationName   // the parent a PARTITION OF names, which the new table becomes a partition of
+	Inherits    []RelationName // the parents an INHERITS names, which the new table becomes a child of
+	// partial is why the reader read the statement only in part (ReadInPart).
+	partial string
 }
 
 // RenameRelation is ALTER TABLE | INDEX | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | SEQUENCE …
@@ -119,6 +142,8 @@ type IndexBuildStatement struct {
 	Table                    RelationName
 	Index                    RelationName // Name empty where unnamed; Placeholder set where an execute template leaves it
 	Unique, Concurrent, Only bool
+	// partial is why the reader read the statement only in part (ReadInPart).
+	partial string
 }
 
 // IndexDropStatement is DROP INDEX of one or more indexes.
@@ -148,6 +173,8 @@ type AddIndexConstraint struct {
 type AddColumn struct {
 	Table  RelationName
 	Column AddedColumn
+	// partial is why the reader read the column's definition only in part (ReadInPart).
+	partial string
 }
 
 // AlterColumnType is ALTER [COLUMN] c [SET DATA] TYPE t [COLLATE x] [USING …].
@@ -157,6 +184,8 @@ type AlterColumnType struct {
 	Type    string // the target type's last name as PostgreSQL's grammar reads it, with its modifier (varchar(20))
 	Collate string // the COLLATE clause's name, empty where none
 	Using   bool
+	// partial is why the reader read the subcommand only in part (ReadInPart).
+	partial string
 }
 
 // TableRewrite is a subcommand that rebuilds the table's indexes.
@@ -166,7 +195,11 @@ type TableRewrite struct {
 }
 
 // AttachPartition is ALTER TABLE … ATTACH PARTITION.
-type AttachPartition struct{ Table, Partition RelationName }
+type AttachPartition struct {
+	Table, Partition RelationName
+	// partial is why the reader read the subcommand only in part (ReadInPart).
+	partial string
+}
 
 // UnclassifiedAlter is an ALTER TABLE subcommand not known to build no index and rewrite no table.
 type UnclassifiedAlter struct {
@@ -181,7 +214,12 @@ type RenameFunction struct{ Function, To RelationName }
 
 // AlterFunction is ALTER FUNCTION | PROCEDURE | ROUTINE … other than RENAME TO or SET SCHEMA (a
 // volatility change among them): a later default calling it is judged as if volatile.
-type AlterFunction struct{ Function RelationName }
+type AlterFunction struct {
+	Function RelationName
+	// refusal is a rule of AnySizeRefusal its text meets: its own set option of
+	// standard_conforming_strings.
+	refusal string
+}
 
 // AlterDomain is CREATE, ALTER or DROP DOMAIN: a later added column of it, or of a domain over it,
 // is judged as of a type the catalog cannot describe.
@@ -191,11 +229,14 @@ type AlterDomain struct{ Domain RelationName }
 // check reads.
 type RenameSchema struct{ Schema, To string }
 
-// DynamicSQL is EXECUTE in a do body or a function body of SQL the reader cannot read: neither a
-// string literal nor a format template it reads (formatTemplate), or a template whose format call a
-// function outside pg_catalog may take (Shadows.Read).
+// DynamicSQL is EXECUTE in a do body or a function body of SQL the reader does not read: any but a
+// format template it reads (formatTemplate), a template whose format call a function outside
+// pg_catalog may take (Shadows.Read), and a do or function body it does not read.
 type DynamicSQL struct {
 	Format string // the schema-qualified name of that function, or ""
+	// why is why the reader does not read the SQL, one of the dynamic… reasons, "" for
+	// dynamicUnread.
+	why string
 }
 
 // PlaceholderConstraint is ALTER TABLE … ADD CONSTRAINT n p in a format template, where p, a %s, %I
@@ -214,6 +255,9 @@ type CreateFunction struct {
 	Args     string // the type of each in, inout or variadic parameter as the grammar reads it (int reads int4), with its schema where written and [] for an array, comma-separated, names, defaults and out columns left out: an overload's identity
 	Language string // lower case: plpgsql and sql are read; another language is not
 	Body     string
+	// refusal is a rule of AnySizeRefusal its text meets: its own set option of
+	// standard_conforming_strings.
+	refusal string
 }
 
 func (DML) isStatement()                   {}
@@ -782,15 +826,19 @@ func (k *KnownNames) Unknown(name RelationName, arms []int) bool {
 }
 
 // dataStatement says whether st is a statement a body may run at any size: a row write or a read
-// (DML, a call and a perform among them), a truncate, or a lock of tables, which changes no fact
-// either check reads. PL/pgSQL's control, assignments and messages (if, case, loop, return, raise,
-// exit, continue, null, get diagnostics) give the reader no statement.
+// (DML, a call and a perform among them), a truncate, a lock of tables, which changes no fact
+// either check reads, and a role's statement (create role, an alter role that changes no guarded
+// setting, a grant or revoke of a role), which names no relation. PL/pgSQL's control, assignments
+// and messages (if, case, loop, return, raise, exit, continue, null, get diagnostics) give the
+// reader no statement.
 func dataStatement(st Statement) bool {
 	switch s := st.(type) {
 	case DML, Truncate:
 		return true
 	case TableStatement:
 		return s.Kind == TableLock
+	case NoTable:
+		return s.role && s.refusal == ""
 	}
 	return false
 }
@@ -1131,15 +1179,19 @@ func ReadFunctionBody(f CreateFunction) ([]Statement, []RelationName, error) {
 // gave.
 func readFunctionBody(f CreateFunction) (statementReader, error) {
 	var r statementReader
-	var err error
-	switch {
-	case f.Language != "plpgsql" && f.Language != "sql", backslashBeforeQuote(f.Body):
-		r.statements = append(r.statements, DynamicSQL{})
-	case f.Language == "plpgsql":
-		err = r.readPlpgsql(f.Body)
-	default:
-		err = r.readSQL(f.Body)
-	}
+	err := r.body(func() error {
+		switch {
+		case f.Language != "plpgsql" && f.Language != "sql":
+			r.statements = append(r.statements, DynamicSQL{why: dynamicLanguage})
+		case backslashBeforeQuote(f.Body):
+			r.statements = append(r.statements, DynamicSQL{why: dynamicBackslash})
+		case f.Language == "plpgsql":
+			return r.readPlpgsql(f.Body)
+		default:
+			return r.readSQL(f.Body)
+		}
+		return nil
+	})
 	return r, err
 }
 
@@ -1301,22 +1353,30 @@ type statementReader struct {
 	lastArm   int
 	loop      int
 	qualified map[int]bool
-	// templates holds the statements each execute's format template gave.
-	templates []templateRange
+	// templates holds the statements each execute's format template gave, and bodies those each do
+	// body or body of a function or procedure the text defines gave.
+	templates []statementRange
+	bodies    []statementRange
 }
 
-// templateRange is the statements from up to to of a reader, which one format template gave.
-type templateRange struct{ from, to int }
+// statementRange is the statements from up to to of a reader.
+type statementRange struct{ from, to int }
+
+// within says whether the reader's statement i is one of ranges'.
+func within(ranges []statementRange, i int) bool {
+	return slices.ContainsFunc(ranges, func(t statementRange) bool { return t.from <= i && i < t.to })
+}
+
+// body reads a body with read, keeping the statements it gives as a body's.
+func (r *statementReader) body(read func() error) error {
+	from := len(r.statements)
+	err := read()
+	r.bodies = append(r.bodies, statementRange{from: from, to: len(r.statements)})
+	return err
+}
 
 // templated says whether a format template gave the reader's statement i.
-func (r *statementReader) templated(i int) bool {
-	for _, t := range r.templates {
-		if t.from <= i && i < t.to {
-			return true
-		}
-	}
-	return false
-}
+func (r *statementReader) templated(i int) bool { return within(r.templates, i) }
 
 // significantTokens is text's tokens but space and comments, as Postgres reads it with
 // standard_conforming_strings on; a text the lexer refuses is an error.
@@ -1411,58 +1471,61 @@ func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 		from = to + 1
 	}
 	r.collectCalls(text, tokens, skip)
+	r.settingCalls(text, tokens, skip)
 	return nil
 }
 
-// readDynamicText reads the SQL of an execute; template says its placeholders were written as
-// quoted names. SQL the lexer refuses is DynamicSQL.
-func (r *statementReader) readDynamicText(text string, template bool) error {
+// readTemplate reads the SQL a format template gives, its placeholders written as quoted names
+// (templatePlaceholder), keeping the statements it gives as a template's. SQL the lexer refuses is
+// DynamicSQL.
+func (r *statementReader) readTemplate(text string) error {
+	from := len(r.statements)
+	defer func() { r.templates = append(r.templates, statementRange{from: from, to: len(r.statements)}) }()
 	tokens, err := significantTokens(text)
 	if err != nil {
-		r.statements = append(r.statements, DynamicSQL{})
+		r.statements = append(r.statements, DynamicSQL{why: dynamicUnlexed})
 		return nil
 	}
 	outer := r.template
-	r.template = r.template || template
+	r.template = true
 	err = r.readTokens(text, tokens)
 	r.template = outer
 	return err
 }
 
-// dynamic reads the SQL expression of an execute, whose tokens are tokens: a string literal as SQL
-// where no plain string of it holds a backslash right before a quote (backslashBeforeQuote),
-// format of a string literal as a template, or as the PlaceholderConstraint it is
-// (placeholderConstraint), anything else as DynamicSQL; it keeps which statements a template gave
-// (templated). integer says whether a name is an integer variable where the execute stands
-// (plBody.integer).
+// dynamic reads the SQL expression of an execute, whose tokens are tokens: format of a string
+// literal as a template, or as the PlaceholderConstraint it is (placeholderConstraint), anything
+// else, a string literal among it, as DynamicSQL, since its SQL is read only when it runs, with
+// the settings of that moment. integer says whether a name is an integer variable where the
+// execute stands (plBody.integer).
 func (r *statementReader) dynamic(sql string, tokens []sqlToken, integer func(name string) bool) error {
 	switch {
-	case len(tokens) == 1:
-		if value, ok := literalValue(sql, tokens[0]); ok && !backslashBeforeQuote(value) {
-			return r.readDynamicText(value, false)
-		}
+	case len(tokens) == 1 && (tokens[0].kind == sqlString || tokens[0].kind == sqlDollarString || tokens[0].kind == sqlUnicodeEscape):
+		r.statements = append(r.statements, DynamicSQL{why: dynamicLiteral})
+		return nil
 	case len(tokens) >= 4 && wordAt(sql, tokens, 0) == "format" && punctAt(sql, tokens, 1, "(") &&
 		closingIndex(sql, tokens, 1) == len(tokens)-1 && (punctAt(sql, tokens, 3, ",") || len(tokens) == 4):
-		if value, ok := literalValue(sql, tokens[2]); ok {
-			arguments := (&stmt{sql: sql, toks: tokens}).items(4, len(tokens)-1)
-			integerArgument := func(k int) bool {
-				if k >= len(arguments) {
-					return false
-				}
-				a := arguments[k]
-				return a.to == a.from+1 && isNamePart(tokens[a.from].kind) && integer(identifierAt(sql, tokens, a.from))
-			}
-			if text, ok := formatTemplate(value, templatePlaceholder, integerArgument); ok {
-				from := len(r.statements)
-				err := r.readDynamicText(text, true)
-				r.templates = append(r.templates, templateRange{from: from, to: len(r.statements)})
-				return err
-			}
-			if st, ok := placeholderConstraint(value); ok {
-				r.statements = append(r.statements, st)
-				return nil
-			}
+		value, ok := literalValue(sql, tokens[2])
+		if !ok {
+			break
 		}
+		arguments := (&stmt{sql: sql, toks: tokens}).items(4, len(tokens)-1)
+		integerArgument := func(k int) bool {
+			if k >= len(arguments) {
+				return false
+			}
+			a := arguments[k]
+			return a.to == a.from+1 && isNamePart(tokens[a.from].kind) && integer(identifierAt(sql, tokens, a.from))
+		}
+		if text, ok := formatTemplate(value, templatePlaceholder, integerArgument); ok {
+			return r.readTemplate(text)
+		}
+		if st, ok := placeholderConstraint(value); ok {
+			r.statements = append(r.statements, st)
+			return nil
+		}
+		r.statements = append(r.statements, DynamicSQL{why: dynamicTemplate})
+		return nil
 	}
 	r.statements = append(r.statements, DynamicSQL{})
 	return nil
@@ -1781,13 +1844,41 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 	}
 }
 
+// settingCalls adds, for each call of set_config in text, whose significant tokens are tokens, but
+// the names at the indexes skip holds, whose first argument is a guarded setting's name or other
+// than a string literal, a NoTable that changes that setting, or either: it may run in any read, a
+// default, a check or a PL/pgSQL expression, so the reader gives it a statement of its own.
+func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[int]bool) {
+	for i := 0; i < len(tokens); {
+		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
+			i++
+			continue
+		}
+		n := r.nameAt(sql, tokens, i)
+		if n.name.Name == "set_config" && punctAt(sql, tokens, n.to, "(") && !skip[i] {
+			first, setting := n.to+1, eitherSetting
+			if first+1 < len(tokens) && (punctAt(sql, tokens, first+1, ",") || punctAt(sql, tokens, first+1, ")")) {
+				if value, ok := literalValue(sql, tokens[first]); ok {
+					setting = strings.ToLower(value)
+				}
+			}
+			if refusal := settingRefusal("a set_config", setting); refusal != "" {
+				r.statements = append(r.statements, NoTable{Head: "set_config", refusal: refusal})
+			}
+		}
+		i = n.to
+	}
+}
+
 // stmt is one SQL statement the reader classifies: its significant tokens, the index base of the
-// first in its text's tokens.
+// first in its text's tokens, and whether a PL/pgSQL body holds it, where a SELECT's INTO names
+// variables, not a table.
 type stmt struct {
 	r    *statementReader
 	sql  string
 	toks []sqlToken
 	base int
+	pl   bool
 }
 
 // span is the tokens from up to to of a stmt.
@@ -1941,9 +2032,15 @@ func (s *stmt) headerSkips(skip map[int]bool) {
 }
 
 func (s *stmt) classify() error {
+	// format's %I writes an unreserved keyword unquoted, so a placeholder after the head word may
+	// stand for the kind of object the statement is about.
+	if s.r.template && slices.Contains([]string{"create", "alter", "drop", "reindex"}, s.word(0)) && s.r.placeholderAt(s.toks, 1) != "" {
+		s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicKeyword})
+		return nil
+	}
 	switch s.word(0) {
 	case "select", "insert", "update", "delete", "merge", "values", "with", "table", "call":
-		s.emit(DML{}, s.all())
+		s.dml()
 	case "create":
 		return s.create()
 	case "alter":
@@ -1967,15 +2064,477 @@ func (s *stmt) classify() error {
 	case "grant", "revoke":
 		s.grant()
 	case "set", "reset":
-		s.noTable()
+		s.setting()
 	default:
 		if s.punct(0, "(") {
-			s.emit(DML{}, s.all())
+			s.dml()
 			return nil
 		}
 		s.unclassified()
 	}
 	return nil
+}
+
+// setting reads a set or a reset: a set [session | local] of a guarded setting (set schema
+// among them), a reset of one or a reset all is a NoTable with that refusal.
+func (s *stmt) setting() {
+	how, i := "a "+s.word(0), 1
+	if s.word(0) == "set" && (s.is(i, "local") || s.is(i, "session") && !s.is(i+1, "authorization") && !s.is(i+1, "characteristics")) {
+		how += " " + s.word(i)
+		i++
+	}
+	setting := s.settingAt(i)
+	switch {
+	case s.word(0) == "set" && s.is(i, "schema"):
+		setting = "search_path"
+	case s.word(0) == "reset" && s.is(i, "all"):
+		how, setting = "a reset all", eitherSetting
+	}
+	s.emit(NoTable{Head: s.head(), refusal: settingRefusal(how, setting)}, s.all())
+}
+
+// settingAt is the name of the setting at i, lower case as PostgreSQL reads a setting's name, or
+// eitherSetting where a template's placeholder stands for it.
+func (s *stmt) settingAt(i int) string {
+	if s.r.placeholderAt(s.toks, i) != "" {
+		return eitherSetting
+	}
+	return strings.ToLower(s.single(i))
+}
+
+// settingsChange is the refusal of an alter role's or an alter database's subcommand from i, how
+// being its words: a set or a reset of a guarded setting, a reset all, or a placeholder where the
+// subcommand's word or its setting's name goes; else "".
+func (s *stmt) settingsChange(how string, i int) string {
+	switch {
+	case s.r.placeholderAt(s.toks, i) != "":
+		return settingRefusal(how, eitherSetting)
+	case s.is(i, "reset", "all"):
+		return settingRefusal(how+" … reset all", eitherSetting)
+	case s.is(i, "set"), s.is(i, "reset"):
+		return settingRefusal(how+" … "+s.word(i), s.settingAt(i+1))
+	}
+	return ""
+}
+
+// alterRole reads an alter role, user or group: a role's statement, refused where it sets or
+// resets a guarded setting, for every database or one.
+func (s *stmt) alterRole() {
+	role := s.name(2)
+	if !role.ok {
+		s.unclassified()
+		return
+	}
+	i := role.to
+	if s.is(i, "in", "database") {
+		i += 3
+	}
+	s.emit(NoTable{Head: s.head(), role: true, refusal: s.settingsChange("an alter role", i)}, s.all())
+}
+
+// alterDatabase reads an alter database, refused where it sets or resets a guarded setting.
+func (s *stmt) alterDatabase() {
+	database := s.name(2)
+	if !database.ok {
+		s.unclassified()
+		return
+	}
+	s.emit(NoTable{Head: s.head(), refusal: s.settingsChange("an alter database", database.to)}, s.all())
+}
+
+// dml reads a statement whose head is a query's or a row write's: a top-level select … into is a
+// CreateTable of its into's table, every other a DML.
+func (s *stmt) dml() {
+	q := s.readQuery(0, len(s.toks))
+	if q.into.ok {
+		table := q.into.name
+		s.emit(CreateTable{Table: table, Temporary: q.intoTemporary || table.Schema == "pg_temp", Reads: q.relations(), partial: q.partial}, s.all(), q.into.span())
+		return
+	}
+	st := DML{Writes: q.writes, partial: q.partial}
+	if len(st.Writes) > 0 {
+		st.Reads = q.relations()
+	}
+	if q.conflictPlaceholder {
+		st.refusal = conflictRefusal
+	}
+	s.emit(st, s.all())
+}
+
+// queryRead is what readQuery reads of a statement's query or row write: each relation it writes,
+// each it reads (DML.Reads), a top-level select's into, and why it read the query only in part.
+type queryRead struct {
+	writes              []RelationName
+	reads               []RelationName
+	into                nameRef
+	intoTemporary       bool
+	conflictPlaceholder bool // a template's insert whose on conflict table, target or constraint a placeholder stands for
+	partial             string
+}
+
+// relations is q's reads, each once, in the order read.
+func (q *queryRead) relations() []RelationName {
+	var once []RelationName
+	for _, n := range q.reads {
+		if !slices.Contains(once, n) {
+			once = append(once, n)
+		}
+	}
+	return once
+}
+
+func (q *queryRead) inPart(why string) {
+	if q.partial == "" {
+		q.partial = why
+	}
+}
+
+// withNames is the names of the with lists a query sees, innermost last.
+type withNames []map[string]bool
+
+// holds says whether n, a relation a from list names, is a with's name the query sees.
+func (w withNames) holds(n RelationName) bool {
+	return n.Schema == "" && n.Placeholder == "" && slices.ContainsFunc(w, func(names map[string]bool) bool { return names[n.Name] })
+}
+
+// readQuery reads the query or row write from a up to b (DML.Writes and Reads).
+func (s *stmt) readQuery(a, b int) *queryRead {
+	q := &queryRead{}
+	s.query(q, a, b, nil, true)
+	return q
+}
+
+// startsQuery says whether a query begins at i: a select, a values, a table or a with, or one in
+// parentheses.
+func (s *stmt) startsQuery(i int) bool {
+	switch {
+	case s.is(i, "select"), s.is(i, "values"), s.is(i, "table"), s.is(i, "with"):
+		return true
+	case s.punct(i, "("):
+		return s.startsQuery(i + 1)
+	}
+	return false
+}
+
+// query reads the query or row write from a up to b, whose with names are scope. top says it is
+// the statement's own, whose insert's or delete's target is no relation it reads; an update's or
+// a merge's target is, whose rows it writes again, and so is a data-modifying with's, since its
+// returning rows are that table's.
+func (s *stmt) query(q *queryRead, a, b int, scope withNames, top bool) {
+	i := a
+	if s.is(i, "with") {
+		i, scope = s.withList(q, i+1, b, scope)
+	}
+	head, target := i, RelationName{}
+	write := func(at int, reads bool) int {
+		if s.is(at, "only") {
+			at++
+		}
+		n := s.name(at)
+		if !n.ok {
+			q.inPart("a row write whose table the reader does not read")
+			return at
+		}
+		target = n.name
+		q.writes = append(q.writes, target)
+		if reads || !top {
+			q.reads = append(q.reads, target)
+		}
+		if at = n.to; s.punct(at, "*") {
+			at++
+		}
+		return at
+	}
+	switch {
+	case s.is(head, "insert", "into"), s.is(head, "delete", "from"):
+		i = write(head+2, false)
+	case s.is(head, "merge", "into"):
+		i = write(head+2, true)
+	case s.is(head, "update"):
+		i = write(head+1, true)
+	case s.is(head, "table"):
+		i = s.fromItem(q, head+1, b, scope)
+	case s.is(head, "select"), s.is(head, "values"), s.is(head, "call"), s.punct(head, "("):
+	default:
+		q.inPart("a query whose head the reader does not read")
+	}
+	s.clauses(q, i, b, scope, s.word(head), target, top)
+}
+
+// withList reads a with list from i, after its with, and gives where it ends and the with names
+// the query after it sees. A body sees the names before it, a recursive list's every name.
+func (s *stmt) withList(q *queryRead, i, b int, scope withNames) (int, withNames) {
+	recursive := s.is(i, "recursive")
+	if recursive {
+		i++
+	}
+	names := map[string]bool{}
+	scope = append(slices.Clone(scope), names)
+	type body struct {
+		name     string
+		from, to int
+	}
+	var bodies []body
+	for {
+		n := s.name(i)
+		if !n.ok || len(n.parts) != 1 {
+			q.inPart("a with list the reader does not read")
+			return b, scope
+		}
+		if i = n.to; s.punct(i, "(") {
+			i = s.closing(i) + 1
+		}
+		if !s.is(i, "as") {
+			q.inPart("a with list the reader does not read")
+			return b, scope
+		}
+		i++
+		if s.is(i, "not", "materialized") {
+			i += 2
+		} else if s.is(i, "materialized") {
+			i++
+		}
+		if !s.punct(i, "(") {
+			q.inPart("a with list the reader does not read")
+			return b, scope
+		}
+		end := s.closing(i)
+		if recursive {
+			names[n.name.Name] = true
+			bodies = append(bodies, body{n.name.Name, i + 1, end})
+		} else {
+			s.query(q, i+1, end, scope, false)
+			names[n.name.Name] = true
+		}
+		i = end + 1
+		if s.is(i, "search") || s.is(i, "cycle") {
+			q.inPart("a with query's search or cycle clause, which the reader does not read")
+		}
+		if !s.punct(i, ",") {
+			break
+		}
+		i++
+	}
+	for _, body := range bodies {
+		s.query(q, body.from, body.to, scope, false)
+	}
+	return i, scope
+}
+
+// fromListEnds are the words that end a from list.
+var fromListEnds = map[string]bool{
+	"where": true, "group": true, "having": true, "window": true, "order": true, "limit": true, "offset": true,
+	"fetch": true, "for": true, "union": true, "intersect": true, "except": true, "returning": true, "into": true,
+	"when": true, "with": true,
+}
+
+// joinWords are the words of a join's operator.
+var joinWords = map[string]bool{"cross": true, "natural": true, "inner": true, "left": true, "right": true, "full": true, "outer": true, "join": true}
+
+// aliasStops are the words a from item's alias cannot be, which follow the item.
+var aliasStops = map[string]bool{"on": true, "using": true, "tablesample": true, "set": true, "then": true, "do": true, "lateral": true}
+
+// clauses reads the rest of a query from i up to b, whose head is head: each parenthesised query
+// in it, each from list, a delete's or a merge's using list, the with list of an insert's query,
+// a top-level select's into, and a template insert's on conflict, of target.
+func (s *stmt) clauses(q *queryRead, i, b int, scope withNames, head string, target RelationName, top bool) {
+	for i < b {
+		switch {
+		case s.punct(i, "("):
+			end := s.closing(i)
+			s.parenthesised(q, i, end, scope)
+			i = end + 1
+		case s.is(i, "with") && head == "insert":
+			i, scope = s.withList(q, i+1, b, scope)
+		case s.is(i, "from") && !s.is(i-2, "is", "distinct") && !s.is(i-3, "is", "not", "distinct"):
+			i = s.fromList(q, i+1, b, scope)
+		case s.is(i, "using") && (head == "delete" || head == "merge"):
+			i = s.fromList(q, i+1, b, scope)
+		case s.is(i, "into") && head == "select" && top && !s.pl && !q.into.ok:
+			i = s.selectInto(q, i+1)
+		case s.is(i, "on", "conflict") && head == "insert":
+			if s.r.template && target.Placeholder != "" {
+				q.conflictPlaceholder = true
+			}
+			for i += 2; i < b && !s.is(i, "do"); i++ {
+				if s.r.template && s.r.placeholderAt(s.toks, i) != "" {
+					q.conflictPlaceholder = true
+				}
+			}
+		default:
+			i++
+		}
+	}
+}
+
+// parenthesised reads the parentheses from open to end: a query, or an expression whose
+// parenthesised queries it reads.
+func (s *stmt) parenthesised(q *queryRead, open, end int, scope withNames) {
+	if s.startsQuery(open + 1) {
+		s.query(q, open+1, end, scope, false)
+		return
+	}
+	s.expression(q, open+1, end, scope)
+}
+
+// expression reads each parenthesised query of the expression from a up to b.
+func (s *stmt) expression(q *queryRead, a, b int, scope withNames) {
+	for i := a; i < b; i++ {
+		if s.punct(i, "(") {
+			end := s.closing(i)
+			s.parenthesised(q, i, end, scope)
+			i = end
+		}
+	}
+}
+
+// selectInto reads a top-level select's into [temporary | temp | unlogged] [table] name from i.
+func (s *stmt) selectInto(q *queryRead, i int) int {
+	for s.is(i, "temporary") || s.is(i, "temp") || s.is(i, "unlogged") || s.is(i, "local") || s.is(i, "global") {
+		q.intoTemporary = q.intoTemporary || s.is(i, "temporary") || s.is(i, "temp")
+		i++
+	}
+	if s.is(i, "table") {
+		i++
+	}
+	if q.into = s.name(i); !q.into.ok {
+		q.inPart("a select … into whose table the reader does not read")
+		return i
+	}
+	return q.into.to
+}
+
+// fromList reads the from list from i, and gives where it ends: at a word of fromListEnds, an on
+// conflict, or b.
+func (s *stmt) fromList(q *queryRead, i, b int, scope withNames) int {
+	expect := true
+	for i < b {
+		if expect {
+			i, expect = s.fromItem(q, i, b, scope), false
+			continue
+		}
+		switch {
+		case s.punct(i, ","):
+			i, expect = i+1, true
+		case joinWords[s.word(i)]:
+			for i < b && joinWords[s.word(i)] && !s.is(i, "join") {
+				i++
+			}
+			if !s.is(i, "join") {
+				q.inPart("a join the reader does not read")
+				return i
+			}
+			i, expect = i+1, true
+		case s.is(i, "on") && !s.is(i+1, "conflict"):
+			i = s.condition(q, i+1, b, scope)
+		case s.is(i, "using") && s.punct(i+1, "("):
+			if i = s.closing(i+1) + 1; s.is(i, "as") {
+				i += 2
+			}
+		case fromListEnds[s.word(i)], s.is(i, "on", "conflict"):
+			return i
+		default:
+			q.inPart("a token of a from list the reader does not place: " + s.words(i, i+1))
+			return i
+		}
+	}
+	return i
+}
+
+// condition reads a join's condition from i, and gives where it ends: at a comma, a join's word or
+// a from list's end outside parentheses and case … end.
+func (s *stmt) condition(q *queryRead, i, b int, scope withNames) int {
+	cases := 0
+	for ; i < b; i++ {
+		switch word := s.word(i); {
+		case s.punct(i, "("):
+			end := s.closing(i)
+			s.parenthesised(q, i, end, scope)
+			i = end
+		case word == "case":
+			cases++
+		case word == "end" && cases > 0:
+			cases--
+		case cases > 0:
+		case s.punct(i, ","), joinWords[word] && !s.punct(i+1, "("), fromListEnds[word], s.is(i, "on", "conflict"):
+			return i
+		}
+	}
+	return i
+}
+
+// fromItem reads the from item at i, its alias, ordinality and sample included, and gives where it
+// ends.
+func (s *stmt) fromItem(q *queryRead, i, b int, scope withNames) int {
+	if s.is(i, "lateral") {
+		i++
+	}
+	switch {
+	case s.punct(i, "("):
+		end := s.closing(i)
+		if s.startsQuery(i + 1) {
+			s.query(q, i+1, end, scope, false)
+		} else if s.fromList(q, i+1, end, scope) != end {
+			q.inPart("a parenthesised from item the reader does not read")
+		}
+		i = end + 1
+	case s.is(i, "rows", "from") && s.punct(i+2, "("):
+		end := s.closing(i + 2)
+		for _, item := range s.items(i+3, end) {
+			if n := s.name(item.from); n.ok && s.punct(n.to, "(") {
+				s.expression(q, n.to+1, s.closing(n.to), scope)
+			} else {
+				q.inPart("a rows from item the reader does not read")
+			}
+		}
+		i = end + 1
+	default:
+		if s.is(i, "only") {
+			i++
+		}
+		n := s.name(i)
+		if !n.ok {
+			q.inPart("a from item the reader does not read: " + s.words(i, min(i+1, b)))
+			return min(i+1, b)
+		}
+		if s.punct(n.to, "(") {
+			end := s.closing(n.to)
+			s.expression(q, n.to+1, end, scope)
+			i = end + 1
+			break
+		}
+		if !scope.holds(n.name) {
+			q.reads = append(q.reads, n.name)
+		}
+		if i = n.to; s.punct(i, "*") {
+			i++
+		}
+	}
+	if s.is(i, "with", "ordinality") {
+		i += 2
+	}
+	switch {
+	case s.is(i, "as"):
+		if i++; i < b && isNamePart(s.toks[i].kind) {
+			i++
+		}
+		if s.punct(i, "(") {
+			i = s.closing(i) + 1
+		}
+	case i < b && isNamePart(s.toks[i].kind) && !aliasStops[s.word(i)] && !fromListEnds[s.word(i)] && !joinWords[s.word(i)]:
+		if i++; s.punct(i, "(") {
+			i = s.closing(i) + 1
+		}
+	}
+	if s.is(i, "tablesample") {
+		if i = s.name(i + 1).to; s.punct(i, "(") {
+			i = s.closing(i) + 1
+		}
+		if s.is(i, "repeatable") && s.punct(i+1, "(") {
+			i = s.closing(i+1) + 1
+		}
+	}
+	return i
 }
 
 func (s *stmt) create() error {
@@ -1991,6 +2550,11 @@ func (s *stmt) create() error {
 	switch {
 	case s.is(i, "table"):
 		s.createTable(i+1, temporary)
+	case s.is(i, "materialized", "view"), s.is(i, "view"), s.is(i, "recursive", "view"):
+		if i = s.find(i, "view") + 1; s.is(i, "if", "not", "exists") {
+			i += 3
+		}
+		s.emit(NoTable{Head: s.head(), refusal: relationRefusal("creates", s.name(i).name, temporary)}, s.all())
 	case s.is(i, "unique"), s.is(i, "index"):
 		s.createIndex(i)
 	case s.is(i, "function"), s.is(i, "procedure"):
@@ -2014,14 +2578,49 @@ func (s *stmt) create() error {
 			s.unclassified()
 			return nil
 		}
-		s.noTable()
-	case s.is(i, "sequence"), s.is(i, "extension"), s.is(i, "view"), s.is(i, "recursive", "view"), s.is(i, "materialized", "view"),
-		s.is(i, "role"), s.is(i, "group"), s.is(i, "user") && !s.is(i+1, "mapping"):
+		if i++; s.is(i, "if", "not", "exists") {
+			i += 3
+		}
+		refusal := ""
+		if s.is(i, "authorization") || s.single(i) != "public" {
+			refusal = schemaRefusal
+		}
+		s.emit(NoTable{Head: s.head(), refusal: refusal}, s.all())
+	case s.is(i, "sequence"):
+		if i++; s.is(i, "if", "not", "exists") {
+			i += 3
+		}
+		s.emit(NoTable{Head: s.head(), refusal: relationRefusal("creates", s.name(i).name, temporary)}, s.all())
+	case s.is(i, "role"), s.is(i, "group"), s.is(i, "user") && !s.is(i+1, "mapping"):
+		s.emit(NoTable{Head: s.head(), role: true}, s.all())
+	case s.is(i, "extension"):
 		s.noTable()
 	default:
 		s.unclassified()
 	}
 	return nil
+}
+
+// tableQuery reads the query of a create table … as from i up to its optional with [no] data,
+// which ends the statement: the relations it reads, none where with no data writes no row, and why
+// it read the query only in part.
+func (s *stmt) tableQuery(i int) ([]RelationName, string) {
+	end := len(s.toks)
+	noData := s.is(end-3, "with", "no", "data")
+	switch {
+	case noData:
+		end -= 3
+	case s.is(end-2, "with", "data"):
+		end -= 2
+	}
+	q := s.readQuery(i, end)
+	if !s.startsQuery(i) {
+		q.inPart("a create table … as of a query the reader does not read")
+	}
+	if noData {
+		return nil, q.partial
+	}
+	return q.relations(), q.partial
 }
 
 // onTable reads a statement that names its table after its first on, from i: a trigger's or a
@@ -2039,6 +2638,9 @@ func (s *stmt) onTable(kind TableKind, i int) {
 	s.emit(TableStatement{Kind: kind, Table: s.name(on + 1).name}, s.all())
 }
 
+// createTable reads a create table whose name may begin at i: its columns' list, of a type or
+// partition of a parent with its bound, then its inherits, partition by, using, with, on commit
+// and tablespace; or as a query (tableQuery).
 func (s *stmt) createTable(i int, temporary bool) {
 	ifNotExists := s.is(i, "if", "not", "exists")
 	if ifNotExists {
@@ -2053,10 +2655,87 @@ func (s *stmt) createTable(i int, temporary bool) {
 	if s.r.places != nil && len(table.parts) > 1 {
 		s.r.qualified[len(s.r.statements)] = true
 	}
-	if s.find(table.to, "as") < 0 {
-		st.Partitioned = s.find(table.to, "partition", "by") >= 0
+	if as := s.find(table.to, "as"); as >= 0 {
+		st.Reads, st.partial = s.tableQuery(as + 1)
+		s.emit(st, s.all(), table.span())
+		return
+	}
+	partial := func(why string) {
+		if st.partial == "" {
+			st.partial = why
+		}
+	}
+	i = table.to
+	switch {
+	case s.punct(i, "("):
+		i = s.closing(i) + 1
+	case s.is(i, "of"):
+		if i = s.name(i + 1).to; s.punct(i, "(") {
+			i = s.closing(i) + 1
+		}
+	case s.is(i, "partition", "of"):
+		parent := s.name(i + 2)
+		st.PartitionOf = parent.name
+		if i = parent.to; s.punct(i, "(") {
+			i = s.closing(i) + 1
+		}
+		switch end, ok := s.partitionBound(i); {
+		case ok:
+			i = end
+		case s.is(i, "default"):
+			i++
+		default:
+			partial("a partition of whose bound the reader does not read")
+		}
+	default:
+		partial("a create table whose columns the reader does not read")
+	}
+	for i < len(s.toks) && st.partial == "" {
+		switch {
+		case s.is(i, "inherits") && s.punct(i+1, "("):
+			end := s.closing(i + 1)
+			for _, item := range s.items(i+2, end) {
+				parent := s.name(item.from)
+				if parent.to != item.to {
+					partial("an inherits the reader does not read")
+				}
+				st.Inherits = append(st.Inherits, parent.name)
+			}
+			i = end + 1
+		case s.is(i, "partition", "by") && s.punct(i+3, "("):
+			st.Partitioned = true
+			i = s.closing(i+3) + 1
+		case s.is(i, "using"), s.is(i, "tablespace"):
+			i = s.name(i + 1).to
+		case s.is(i, "with") && s.punct(i+1, "("):
+			i = s.closing(i+1) + 1
+		case s.is(i, "without", "oids"):
+			i += 2
+		case s.is(i, "on", "commit", "drop"):
+			i += 3
+		case s.is(i, "on", "commit", "preserve", "rows"), s.is(i, "on", "commit", "delete", "rows"):
+			i += 4
+		default:
+			partial("a token of a create table the reader does not place: " + s.words(i, i+1))
+		}
 	}
 	s.emit(st, s.all(), table.span())
+}
+
+// partitionBound reads the bound of a partition after its for values, from i: in (…), from (…)
+// to (…) or with (…), and gives where it ends.
+func (s *stmt) partitionBound(i int) (int, bool) {
+	switch {
+	case s.is(i, "for", "values"):
+		return s.partitionBound(i + 2)
+	case s.is(i, "in") && s.punct(i+1, "("), s.is(i, "with") && s.punct(i+1, "("):
+		return s.closing(i+1) + 1, true
+	case s.is(i, "from") && s.punct(i+1, "("):
+		if to := s.closing(i+1) + 1; s.is(to, "to") && s.punct(to+1, "(") {
+			return s.closing(to+1) + 1, true
+		}
+	}
+	return i, false
 }
 
 func (s *stmt) createIndex(i int) {
@@ -2089,7 +2768,8 @@ func (s *stmt) createIndex(i int) {
 	if st.Only = s.is(i, "only"); st.Only {
 		i++
 	}
-	if s.punct(i, "(") {
+	parenthesised := s.punct(i, "(")
+	if parenthesised {
 		i++
 	}
 	table := s.name(i)
@@ -2098,6 +2778,37 @@ func (s *stmt) createIndex(i int) {
 		return
 	}
 	st.Table = table.name
+	if i = table.to; parenthesised && s.punct(i, ")") {
+		i++
+	}
+	if s.is(i, "using") {
+		i = s.name(i + 1).to
+	}
+	if s.punct(i, "(") {
+		i = s.closing(i) + 1
+	} else {
+		st.partial = "an index build whose columns the reader does not read"
+	}
+	if s.is(i, "include") && s.punct(i+1, "(") {
+		i = s.closing(i+1) + 1
+	}
+	if s.is(i, "nulls", "not", "distinct") {
+		i += 3
+	} else if s.is(i, "nulls", "distinct") {
+		i += 2
+	}
+	if s.is(i, "with") && s.punct(i+1, "(") {
+		i = s.closing(i+1) + 1
+	}
+	if s.is(i, "tablespace") {
+		i = s.name(i + 1).to
+	}
+	if s.is(i, "where") {
+		i = len(s.toks)
+	}
+	if i != len(s.toks) && st.partial == "" {
+		st.partial = "a token of an index build the reader does not place: " + s.words(i, i+1)
+	}
 	s.emit(st, s.all(), table.span(), index.span())
 }
 
@@ -2115,7 +2826,8 @@ func (s *stmt) languageAt(i int) string {
 }
 
 // createFunction reads a create function or procedure whose name is at i: its CreateFunction, and
-// then the statements of its body, if its language is plpgsql or sql.
+// then the statements of its body, if its language is plpgsql or sql, as a body's; a body of
+// another language, and one the reader does not decode, is DynamicSQL.
 func (s *stmt) createFunction(i int) error {
 	fn := s.name(i)
 	if !fn.ok || !s.punct(fn.to, "(") {
@@ -2131,6 +2843,9 @@ func (s *stmt) createFunction(i int) error {
 			j = s.closing(j)
 		case s.is(j, "language"):
 			f.Language = s.languageAt(j + 1)
+			j++
+		case s.is(j, "set"):
+			f.refusal = cmp.Or(f.refusal, functionSettingRefusal(s.settingAt(j+1)))
 			j++
 		case s.is(j, "as") && body < 0:
 			body = j + 1
@@ -2170,17 +2885,24 @@ func (s *stmt) createFunction(i int) error {
 		f.Body, decoded = literalValue(s.sql, s.toks[body])
 	}
 	s.emit(f, s.all())
-	if body < 0 || f.Language != "plpgsql" && f.Language != "sql" {
+	if body < 0 {
 		return nil
 	}
-	switch {
-	case !decoded, backslashBeforeQuote(f.Body):
-		s.r.statements = append(s.r.statements, DynamicSQL{})
+	return s.r.body(func() error {
+		switch {
+		case f.Language != "plpgsql" && f.Language != "sql":
+			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicLanguage})
+		case !decoded:
+			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicEscape})
+		case backslashBeforeQuote(f.Body):
+			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicBackslash})
+		case f.Language == "plpgsql":
+			return s.r.readPlpgsql(f.Body)
+		default:
+			return s.r.readSQL(f.Body)
+		}
 		return nil
-	case f.Language == "plpgsql":
-		return s.r.readPlpgsql(f.Body)
-	}
-	return s.r.readSQL(f.Body)
+	})
 }
 
 // functionArgs is CreateFunction.Args of the parameters from up to to.
@@ -2418,13 +3140,13 @@ func (s *stmt) alter() {
 	case s.is(1, "index"):
 		s.alterIndex()
 	case s.is(1, "view"):
-		s.alterRelation(2, true, s.noTable)
+		s.alterRelation(2, true, true)
 	case s.is(1, "sequence"):
-		s.alterRelation(2, false, s.noTable)
+		s.alterRelation(2, false, true)
 	case s.is(1, "materialized", "view"):
-		s.alterRelation(3, true, s.unclassified)
+		s.alterRelation(3, true, false)
 	case s.is(1, "foreign", "table"):
-		s.alterRelation(3, true, s.unclassified)
+		s.alterRelation(3, true, false)
 	case s.is(1, "type"):
 		s.alterType()
 	case s.is(1, "domain"):
@@ -2451,7 +3173,13 @@ func (s *stmt) alter() {
 		case s.is(next, "depends"), s.is(next, "no", "depends"):
 			s.unclassified()
 		default:
-			s.emit(AlterFunction{Function: n.name}, s.all())
+			f := AlterFunction{Function: n.name}
+			for j := next; j < len(s.toks); j++ {
+				if s.is(j, "set") {
+					f.refusal = cmp.Or(f.refusal, functionSettingRefusal(s.settingAt(j+1)))
+				}
+			}
+			s.emit(f, s.all())
 		}
 	case s.is(1, "schema"):
 		if s.is(3, "rename", "to") {
@@ -2465,9 +3193,13 @@ func (s *stmt) alter() {
 		s.onTable(TablePolicy, 2)
 	case s.is(1, "user", "mapping"), s.is(1, "system"):
 		s.unclassified()
-	case s.is(1, "extension"), s.is(1, "role"), s.is(1, "user"), s.is(1, "group"), s.is(1, "default", "privileges"):
+	case s.is(1, "role"), s.is(1, "user"), s.is(1, "group"):
+		s.alterRole()
+	case s.is(1, "database"):
+		s.alterDatabase()
+	case s.is(1, "extension"), s.is(1, "default", "privileges"):
 		s.noTable()
-	case s.find(2, "rename", "to") >= 0, s.find(2, "owner", "to") >= 0:
+	case s.word(1) != "" && (s.find(2, "rename", "to") >= 0 || s.find(2, "owner", "to") >= 0):
 		s.noTable()
 	default:
 		s.unclassified()
@@ -2476,8 +3208,9 @@ func (s *stmt) alter() {
 
 // alterRelation reads an alter view, materialized view, foreign table or sequence whose name may
 // begin at i: a rename or a set schema, a rename of a column where columns says the relation has
-// them, and else what other reads.
-func (s *stmt) alterRelation(i int, columns bool, other func()) {
+// them, and else a NoTable where classified says, refused where it alters a relation outside
+// public or a temporary one, or an Unclassified.
+func (s *stmt) alterRelation(i int, columns, classified bool) {
 	if s.is(i, "if", "exists") {
 		i += 2
 	}
@@ -2491,8 +3224,10 @@ func (s *stmt) alterRelation(i int, columns bool, other func()) {
 		s.emit(RenameRelation{Relation: n.name, To: s.movedTo(n, n.to+2)}, s.all())
 	case columns && s.is(n.to, "rename"):
 		s.renameColumn(n, n.to+1)
+	case classified:
+		s.emit(NoTable{Head: s.head(), refusal: relationRefusal("alters", n.name, false)}, s.all())
 	default:
-		other()
+		s.unclassified()
 	}
 }
 
@@ -2545,17 +3280,20 @@ func (s *stmt) alterTable() {
 	}
 }
 
-// subcommand reads the alter table subcommand from a up to b of table.
+// subcommand reads the alter table subcommand from a up to b of table. A subcommand of a form the
+// guard admits on a large table is read whole, each token placed in a part of its form, or read
+// only in part (ReadInPart).
 func (s *stmt) subcommand(table nameRef, a, b int) {
 	scope := []span{table.span(), {a, b}}
 	t := table.name
 	unclassified := func() { s.emit(UnclassifiedAlter{Table: t, Words: s.words(a, b)}, scope, table.span()) }
-	safe := func(form, column, constraint string) {
+	// safe emits a subcommand of form, which the reader read up to end.
+	safe := func(form, column, constraint string, end int) {
 		if !slices.Contains(noBuildSubcommands, form) {
 			unclassified()
 			return
 		}
-		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: column, Constraint: constraint}, scope)
+		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: column, Constraint: constraint, partial: s.unplaced(end, b, form)}, scope)
 	}
 	switch s.word(a) {
 	case "add":
@@ -2571,15 +3309,12 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		if s.is(i, "if", "not", "exists") {
 			i += 3
 		}
-		column := AddedColumn{Name: s.single(i)}
-		typ, next, ok := s.typeAt(i + 1)
-		if column.Name == "" || !ok {
+		column, partial, ok := s.columnDefinition(i, b)
+		if !ok {
 			unclassified()
 			return
 		}
-		column.Type, column.Catalog = typ.last(false), typ.catalog()
-		s.columnConstraints(&column, next, b)
-		s.emit(AddColumn{Table: t, Column: column}, scope, table.span())
+		s.emit(AddColumn{Table: t, Column: column, partial: partial}, scope, table.span())
 	case "drop":
 		if s.is(a+1, "constraint") {
 			i := a + 2
@@ -2596,19 +3331,23 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		if s.is(i, "if", "exists") {
 			i += 2
 		}
-		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: s.single(i), DropsColumn: true}, scope)
+		end := i + 1
+		if s.is(end, "restrict") || s.is(end, "cascade") {
+			end++
+		}
+		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: s.single(i), DropsColumn: true, partial: s.unplaced(end, b, "drop column")}, scope)
 	case "alter":
 		s.alterColumn(table, a, b, safe, unclassified)
 	case "validate":
 		if s.is(a+1, "constraint") {
-			safe("validate constraint", "", s.single(a+2))
+			safe("validate constraint", "", s.single(a+2), a+3)
 			return
 		}
 		unclassified()
 	case "set":
 		switch {
 		case s.punct(a+1, "("):
-			safe("set (...)", "", "")
+			safe("set (...)", "", "", s.closing(a+1)+1)
 		case s.is(a+1, "logged"), s.is(a+1, "unlogged"):
 			s.emit(TableRewrite{Table: t, Kind: RewriteSetLogged}, scope, table.span())
 		case s.is(a+1, "access", "method"):
@@ -2618,7 +3357,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		}
 	case "reset":
 		if s.punct(a+1, "(") {
-			safe("reset (...)", "", "")
+			safe("reset (...)", "", "", s.closing(a+1)+1)
 			return
 		}
 		unclassified()
@@ -2630,29 +3369,50 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		}
 		switch {
 		case s.is(j, "trigger"), s.is(j, "rule"):
-			safe(form+" "+s.word(j), "", "")
+			safe(form+" "+s.word(j), "", "", j+2)
 		case j == a+1 && s.is(j, "row", "level", "security"):
-			safe(form+" row level security", "", "")
+			safe(form+" row level security", "", "", j+3)
 		default:
 			unclassified()
 		}
 	case "force", "no", "owner", "replica":
-		for _, form := range []string{"force row level security", "no force row level security", "owner to", "replica identity"} {
-			if s.is(a, strings.Fields(form)...) {
-				safe(form, "", "")
-				return
-			}
+		switch {
+		case s.is(a, "force", "row", "level", "security"):
+			safe("force row level security", "", "", a+4)
+		case s.is(a, "no", "force", "row", "level", "security"):
+			safe("no force row level security", "", "", a+5)
+		case s.is(a, "owner", "to"):
+			safe("owner to", "", "", a+3)
+		case s.is(a, "replica", "identity", "using", "index"):
+			safe("replica identity", "", "", a+5)
+		case s.is(a, "replica", "identity"):
+			safe("replica identity", "", "", a+3)
+		default:
+			unclassified()
 		}
-		unclassified()
 	case "detach":
 		if partition := s.name(a + 2); s.is(a+1, "partition") && partition.ok {
-			s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Detached: partition.name}, scope)
+			end := partition.to
+			if s.is(end, "concurrently") || s.is(end, "finalize") {
+				end++
+			}
+			s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Detached: partition.name, partial: s.unplaced(end, b, "detach partition")}, scope)
 			return
 		}
 		unclassified()
 	case "attach":
 		if s.is(a+1, "partition") {
-			s.emit(AttachPartition{Table: t, Partition: s.name(a + 2).name}, scope, table.span())
+			partition := s.name(a + 2)
+			st := AttachPartition{Table: t, Partition: partition.name}
+			end, ok := s.partitionBound(partition.to)
+			if s.is(partition.to, "default") {
+				end, ok = partition.to+1, true
+			}
+			if !ok {
+				end = partition.to
+			}
+			st.partial = s.unplaced(end, b, "attach partition")
+			s.emit(st, scope, table.span())
 			return
 		}
 		unclassified()
@@ -2667,10 +3427,18 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 	}
 }
 
+// unplaced is why the reader read a form whose tokens run up to b only up to end, or "".
+func (s *stmt) unplaced(end, b int, form string) string {
+	if end >= b {
+		return ""
+	}
+	return "a token of " + form + " the reader does not place: " + s.words(end, end+1)
+}
+
 // addConstraint reads an add [constraint n] check | foreign key | unique | primary key | exclude
 // subcommand from a up to b of table, or an add constraint n whose whole constraint a template's
 // placeholder stands for.
-func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, constraint string), unclassified func()) {
+func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, constraint string, end int), unclassified func()) {
 	scope := []span{table.span(), {a, b}}
 	i, name := a+1, ""
 	if s.is(i, "constraint") {
@@ -2681,10 +3449,19 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, co
 	case placeholder != "" && name != "":
 		named := cmp.Or(s.r.placeholderAt(s.toks, i-1), name)
 		s.emit(PlaceholderConstraint{Table: table.name, Name: named, Placeholder: placeholder}, scope, table.span(), span{i - 1, i + 1})
-	case s.is(i, "check"):
-		safe("add check", "", name)
-	case s.is(i, "foreign"):
-		safe("add foreign key", "", name)
+	case s.is(i, "check") && s.punct(i+1, "("):
+		i = s.closing(i+1) + 1
+		if s.is(i, "no", "inherit") {
+			i += 2
+		}
+		safe("add check", "", name, s.constraintAttributes(i))
+	case s.is(i, "foreign", "key") && s.punct(i+2, "("):
+		i = s.closing(i+2) + 1
+		if !s.is(i, "references") {
+			safe("add foreign key", "", name, i)
+			return
+		}
+		safe("add foreign key", "", name, s.constraintAttributes(s.references(i)))
 	case s.is(i, "unique"), s.is(i, "primary", "key"):
 		form, kind, j := "add unique using index", ConstraintUnique, i+1
 		if s.is(i, "primary") {
@@ -2696,7 +3473,7 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, co
 			j += 2
 		}
 		if s.is(j, "using", "index") {
-			safe(form, "", name)
+			safe(form, "", name, s.constraintAttributes(s.name(j+2).to))
 			return
 		}
 		s.emit(AddIndexConstraint{Table: table.name, Kind: kind, Name: name}, scope, table.span())
@@ -2707,8 +3484,48 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, co
 	}
 }
 
+// references reads a references t [(columns)] [match …] [on delete | update action …] from i, and
+// gives where it ends.
+func (s *stmt) references(i int) int {
+	if i = s.name(i + 1).to; s.punct(i, "(") {
+		i = s.closing(i) + 1
+	}
+	if s.is(i, "match") {
+		i += 2
+	}
+	for s.is(i, "on", "delete") || s.is(i, "on", "update") {
+		switch i += 2; {
+		case s.is(i, "no", "action"):
+			i += 2
+		case s.is(i, "restrict"), s.is(i, "cascade"):
+			i++
+		case s.is(i, "set", "null"), s.is(i, "set", "default"):
+			if i += 2; s.punct(i, "(") {
+				i = s.closing(i) + 1
+			}
+		}
+	}
+	return i
+}
+
+// constraintAttributes reads a constraint's [not] deferrable, initially deferred | immediate,
+// [not] enforced and not valid from i, and gives where they end.
+func (s *stmt) constraintAttributes(i int) int {
+	for {
+		switch {
+		case s.is(i, "deferrable"), s.is(i, "enforced"):
+			i++
+		case s.is(i, "not", "deferrable"), s.is(i, "not", "enforced"), s.is(i, "not", "valid"),
+			s.is(i, "initially", "deferred"), s.is(i, "initially", "immediate"):
+			i += 2
+		default:
+			return i
+		}
+	}
+}
+
 // alterColumn reads an alter [column] c … subcommand from a up to b of table.
-func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column, constraint string), unclassified func()) {
+func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column, constraint string, end int), unclassified func()) {
 	scope := []span{table.span(), {a, b}}
 	if s.is(a+1, "constraint") {
 		unclassified()
@@ -2738,89 +3555,311 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column, cons
 				next = collation.to
 			}
 		}
-		st.Using = s.is(next, "using")
+		if st.Using = s.is(next, "using"); st.Using {
+			next = b
+		}
+		st.partial = s.unplaced(next, b, "alter column … type")
 		s.emit(st, scope, table.span())
-	case s.is(i, "set", "default"), s.is(i, "drop", "default"), s.is(i, "set", "statistics"), s.is(i, "set", "storage"),
-		s.is(i, "set", "compression"), s.is(i, "drop", "identity"), s.is(i, "drop", "expression"):
-		safe("alter column "+s.word(i)+" "+s.word(i+1), column, "")
-	case s.is(i, "set", "not", "null"), s.is(i, "drop", "not", "null"):
-		safe("alter column "+s.word(i)+" not null", column, "")
+	case s.is(i, "set", "default"):
+		safe("alter column set default", column, "", b)
+	case s.is(i, "drop", "default"), s.is(i, "set", "not", "null"), s.is(i, "drop", "not", "null"):
+		form := "alter column " + s.word(i) + " not null"
+		end := i + 3
+		if s.is(i+1, "default") {
+			form, end = "alter column drop default", i+2
+		}
+		safe(form, column, "", end)
+	case s.is(i, "set", "statistics"), s.is(i, "set", "storage"), s.is(i, "set", "compression"):
+		end := i + 3
+		if s.punct(i+2, "-") {
+			end++
+		}
+		safe("alter column set "+s.word(i+1), column, "", end)
+	case s.is(i, "drop", "identity"), s.is(i, "drop", "expression"):
+		end := i + 2
+		if s.is(end, "if", "exists") {
+			end += 2
+		}
+		safe("alter column drop "+s.word(i+1), column, "", end)
 	case s.is(i, "add", "generated"):
-		safe("alter column add generated as identity", column, "")
+		end := i + 2
+		if s.is(end, "always") {
+			end++
+		} else if s.is(end, "by", "default") {
+			end += 2
+		}
+		if s.is(end, "as", "identity") {
+			if end += 2; s.punct(end, "(") {
+				end = s.closing(end) + 1
+			}
+		}
+		safe("alter column add generated as identity", column, "", end)
 	case s.is(i, "set", "expression"):
 		s.emit(TableRewrite{Table: table.name, Kind: RewriteSetExpression}, scope, table.span())
 	case s.is(i, "set", "generated"), s.is(i, "restart"):
 		// Each option of the identity's list must be set generated or restart: a sequence option is
 		// not on the closed list.
-		for j := i; j < b; j++ {
-			if s.is(j, "set") && !s.is(j+1, "generated") {
+		form, end := "alter column set generated", i
+		if s.is(i, "restart") {
+			form = "alter column restart"
+		}
+		for end < b {
+			switch {
+			case s.is(end, "set", "generated", "always"):
+				end += 3
+			case s.is(end, "set", "generated", "by", "default"):
+				end += 4
+			case s.is(end, "restart", "with") && end+2 < b && s.toks[end+2].kind == sqlNumber:
+				end += 3
+			case s.is(end, "restart") && end+1 < b && s.toks[end+1].kind == sqlNumber:
+				end += 2
+			case s.is(end, "restart"):
+				end++
+			case s.is(end, "set"):
 				unclassified()
+				return
+			default:
+				safe(form, column, "", end)
 				return
 			}
 		}
-		form := "alter column restart"
-		if s.is(i, "set") {
-			form = "alter column set generated"
-		}
-		safe(form, column, "")
+		safe(form, column, "", end)
 	default:
 		unclassified()
 	}
 }
 
-// columnConstraintWords are the words that begin a column constraint, which end a column's
-// default (a b_expr, which takes none of them).
-var columnConstraintWords = map[string]bool{
-	"constraint": true, "not": true, "null": true, "unique": true, "primary": true, "references": true, "check": true,
-	"generated": true, "collate": true, "deferrable": true, "initially": true, "compression": true, "storage": true,
-}
-
-// columnConstraints reads the constraints of an added column, from up to to, into c.
-func (s *stmt) columnConstraints(c *AddedColumn, from, to int) {
-	for i := from; i < to; i++ {
+// columnDefinition reads an added column's definition from i up to b: its name, its type, its
+// storage, compression and options, and each constraint, its default the whole b_expr
+// PostgreSQL's grammar reads (bExpr). It gives the column, why it read the definition only in part
+// where a token is placed in no part, and false where no name and type begin it.
+func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
+	column := AddedColumn{Name: s.single(i)}
+	typ, next, ok := s.typeAt(i + 1)
+	if column.Name == "" || !ok {
+		return column, "", false
+	}
+	column.Type, column.Catalog = typ.last(false), typ.catalog()
+	i = next
+	if s.is(i, "storage") {
+		i += 2
+	}
+	if s.is(i, "compression") {
+		i += 2
+	}
+	if s.is(i, "options") && s.punct(i+1, "(") {
+		i = s.closing(i+1) + 1
+	}
+	for i < b {
+		if s.is(i, "constraint") {
+			i += 2
+		}
 		switch {
-		case s.punct(i, "("):
-			i = s.closing(i)
-		case s.is(i, "unique"):
-			c.Unique = true
-		case s.is(i, "primary", "key"):
-			c.PrimaryKey = true
-			i++
-		case s.is(i, "generated"):
-			j := i + 1
-			for j < to && !s.is(j, "as") {
-				j++
+		case s.is(i, "not", "null"), s.is(i, "null"):
+			if s.is(i, "not") {
+				i++
+			}
+			if i++; s.is(i, "no", "inherit") {
+				i += 2
+			}
+		case s.is(i, "check") && s.punct(i+1, "("):
+			if i = s.closing(i+1) + 1; s.is(i, "no", "inherit") {
+				i += 2
+			}
+		case s.is(i, "default"):
+			end, ok := s.bExpr(i+1, b)
+			if !ok {
+				return column, "a default the reader does not read whole", true
+			}
+			column.DefaultCalls = append(column.DefaultCalls, s.defaultCalls(i+1, end)...)
+			i = end
+		case s.is(i, "generated", "always", "as"), s.is(i, "generated", "by", "default", "as"):
+			if i += 3; s.is(i-1, "default") {
+				i++
 			}
 			switch {
-			case s.is(j+1, "identity"):
-				c.Identity = true
-			case s.punct(j+1, "("):
-				c.StoredGenerated = true
+			case s.is(i, "identity"):
+				column.Identity = true
+				if i++; s.punct(i, "(") {
+					i = s.closing(i) + 1
+				}
+			case s.punct(i, "("):
+				column.StoredGenerated = true
+				if i = s.closing(i) + 1; s.is(i, "stored") || s.is(i, "virtual") {
+					i++
+				}
+			default:
+				return column, s.unplaced(i, b, "a generated column"), true
 			}
-			i = j
-		case s.is(i, "default") && !s.is(i-1, "set"):
-			end := s.defaultEnd(i+2, to)
-			c.DefaultCalls = append(c.DefaultCalls, s.defaultCalls(i+1, end)...)
-			i = end - 1
+		case s.is(i, "unique"), s.is(i, "primary", "key"):
+			if s.is(i, "unique") {
+				column.Unique = true
+				i++
+			} else {
+				column.PrimaryKey = true
+				i += 2
+			}
+			if s.is(i, "nulls", "not", "distinct") {
+				i += 3
+			} else if s.is(i, "nulls", "distinct") {
+				i += 2
+			}
+			if s.is(i, "with") && s.punct(i+1, "(") {
+				i = s.closing(i+1) + 1
+			}
+			if s.is(i, "using", "index", "tablespace") {
+				i = s.name(i + 3).to
+			}
+		case s.is(i, "references"):
+			i = s.references(i)
+		case s.is(i, "collate"):
+			i = s.name(i + 1).to
+		default:
+			if end := s.constraintAttributes(i); end > i {
+				i = end
+				continue
+			}
+			return column, s.unplaced(i, b, "a column's definition"), true
 		}
 	}
+	return column, "", true
 }
 
-// defaultEnd is where a column's default that runs on from from ends: at the first column
-// constraint's word outside parentheses, or at to.
-func (s *stmt) defaultEnd(from, to int) int {
-	depth := 0
-	for i := from; i < to; i++ {
+// bExpr reads the b_expr from i, the expression PostgreSQL's grammar takes as a column's default,
+// up to b: operands joined by operators and is [not] distinct from, each with its casts and
+// subscripts. It gives where it ends, and false where an operand it does not read stands.
+func (s *stmt) bExpr(i, b int) (int, bool) {
+	i, ok := s.bOperand(i, b)
+	for ok && i < b {
 		switch {
-		case s.punct(i, "("), s.punct(i, "["):
-			depth++
-		case s.punct(i, ")"), s.punct(i, "]"):
-			depth--
-		case depth == 0 && columnConstraintWords[s.word(i)]:
-			return i
+		case s.is(i, "is", "distinct", "from"):
+			i, ok = s.bOperand(i+3, b)
+		case s.is(i, "is", "not", "distinct", "from"):
+			i, ok = s.bOperand(i+4, b)
+		case s.is(i, "is", "document"):
+			i += 2
+		case s.is(i, "is", "not", "document"):
+			i += 3
+		case s.is(i, "operator") && s.punct(i+1, "("):
+			i, ok = s.bOperand(s.closing(i+1)+1, b)
+		case s.operator(i):
+			i, ok = s.bOperand(i+1, b)
+		default:
+			return i, true
 		}
 	}
-	return to
+	return i, ok
+}
+
+// operator says whether tokens[i] is an operator: punctuation but parentheses, brackets, a comma,
+// a semicolon, a dot and a cast.
+func (s *stmt) operator(i int) bool {
+	if i >= len(s.toks) || s.toks[i].kind != sqlOther {
+		return false
+	}
+	switch s.sql[s.toks[i].start:s.toks[i].end] {
+	case "(", ")", "[", "]", ",", ";", ".", "::", ":":
+		return false
+	}
+	return true
+}
+
+// bConstants are the words a b_expr's operand may be: constants and the SQL value functions.
+var bConstants = map[string]bool{
+	"true": true, "false": true, "null": true, "current_date": true, "current_time": true, "current_timestamp": true,
+	"localtime": true, "localtimestamp": true, "current_user": true, "current_role": true, "session_user": true,
+	"user": true, "current_catalog": true, "current_schema": true, "system_user": true,
+}
+
+// bOperand reads one operand of a b_expr from i: its prefix operators, then a literal, a parameter,
+// a parenthesised expression, a case … end, an array, a row, a cast, an exists, a constant, a
+// typed literal, or a name or a call, then its casts, subscripts and fields.
+func (s *stmt) bOperand(i, b int) (int, bool) {
+	for s.operator(i) {
+		i++
+	}
+	if i >= b {
+		return i, false
+	}
+	switch word := s.word(i); {
+	case s.toks[i].kind == sqlString, s.toks[i].kind == sqlDollarString, s.toks[i].kind == sqlUnicodeEscape,
+		s.toks[i].kind == sqlNumber, s.toks[i].kind == sqlParam:
+		i++
+	case s.punct(i, "("):
+		i = s.closing(i) + 1
+	case word == "case":
+		depth := 0
+		for ; i < b; i++ {
+			switch s.word(i) {
+			case "case":
+				depth++
+			case "end":
+				depth--
+			}
+			if depth == 0 {
+				break
+			}
+		}
+		i++
+	case word == "array" && (s.punct(i+1, "[") || s.punct(i+1, "(")), (word == "row" || word == "cast" || word == "exists") && s.punct(i+1, "("):
+		i = s.closing(i+1) + 1
+	case bConstants[word]:
+		if i++; s.punct(i, "(") && word != "true" && word != "false" && word != "null" {
+			i = s.closing(i) + 1
+		}
+	case s.toks[i].kind == sqlWord && reservedKeywords[word]:
+		return i, false
+	default:
+		if typ, next, ok := s.typeAt(i); ok && next < b && s.toks[next].kind == sqlString && !typ.array {
+			i = next + 1
+			if typ.last(false) == "interval" {
+				for s.is(i, "year") || s.is(i, "month") || s.is(i, "day") || s.is(i, "hour") || s.is(i, "minute") || s.is(i, "second") || s.is(i, "to") {
+					i++
+				}
+				if s.punct(i, "(") {
+					i = s.closing(i) + 1
+				}
+			}
+			break
+		}
+		n := s.name(i)
+		if !n.ok {
+			return i, false
+		}
+		if i = n.to; s.punct(i, "(") {
+			i = s.closing(i) + 1
+			if s.is(i, "within", "group") && s.punct(i+2, "(") {
+				i = s.closing(i+2) + 1
+			}
+			if s.is(i, "filter") && s.punct(i+1, "(") {
+				i = s.closing(i+1) + 1
+			}
+			if s.is(i, "over") {
+				if i++; s.punct(i, "(") {
+					i = s.closing(i) + 1
+				} else {
+					i++
+				}
+			}
+		}
+	}
+	for i < b {
+		switch {
+		case s.punct(i, "::"):
+			_, next, ok := s.typeAt(i + 1)
+			if !ok {
+				return i, false
+			}
+			i = next
+		case s.punct(i, "["):
+			i = s.closing(i) + 1
+		case s.punct(i, ".") && i+1 < b && (isNamePart(s.toks[i+1].kind) || s.punct(i+1, "*")):
+			i += 2
+		default:
+			return i, true
+		}
+	}
+	return i, true
 }
 
 // syntaxCalls are the names followed by "(" that PostgreSQL's grammar reads as syntax rather than
@@ -2837,8 +3876,8 @@ var syntaxCalls = map[string]bool{
 
 // defaultCalls is each function a column's default, from up to to, calls, lower case and
 // unqualified, in the order written: a name followed by "(" but a reserved word, a type's name
-// (after :: or a cast's as) and syntax (syntaxCalls, and substring or overlay written with from,
-// for, similar or placing).
+// (after :: or a cast's as, or a typed literal's, whose parentheses a string follows) and syntax
+// (syntaxCalls, and substring or overlay written with from, for, similar or placing).
 func (s *stmt) defaultCalls(from, to int) []string {
 	var calls []string
 	for i := from; i < to; i++ {
@@ -2850,15 +3889,16 @@ func (s *stmt) defaultCalls(from, to int) []string {
 			name := strings.ToLower(n.parts[len(n.parts)-1])
 			keyword := len(n.parts) == 1 && s.toks[i].kind == sqlWord
 			syntax := keyword && (reservedKeywords[name] || syntaxCalls[name])
+			end := s.closing(n.to)
 			if keyword && (name == "substring" || name == "overlay") {
-				end := s.closing(n.to)
 				for _, word := range []string{"from", "for", "similar", "placing"} {
 					if k := s.find(n.to+1, word); k >= 0 && k < end {
 						syntax = true
 					}
 				}
 			}
-			if !syntax && !s.punct(i-1, "::") && !s.is(i-1, "as") {
+			typed := end+1 < len(s.toks) && s.toks[end+1].kind == sqlString
+			if !syntax && !typed && !s.punct(i-1, "::") && !s.is(i-1, "as") {
 				calls = append(calls, name)
 			}
 		}
@@ -3001,8 +4041,8 @@ func (s *stmt) drop() {
 }
 
 // do reads a do block: its body, written as a string literal the reader decodes, in language
-// plpgsql or sql; any other, and a body a plain string of which holds a backslash right before a
-// quote (backslashBeforeQuote), is DynamicSQL.
+// plpgsql or sql, as a body's; any other, and a body a plain string of which holds a backslash
+// right before a quote (backslashBeforeQuote), is DynamicSQL.
 func (s *stmt) do() error {
 	language, body := "plpgsql", -1
 	for i := 1; i < len(s.toks); i++ {
@@ -3022,21 +4062,27 @@ func (s *stmt) do() error {
 		return nil
 	}
 	value, ok := literalValue(s.sql, s.toks[body])
-	ok = ok && !backslashBeforeQuote(value)
-	if ok && (language == "plpgsql" || language == "sql") && s.r.places != nil {
+	if ok && !backslashBeforeQuote(value) && (language == "plpgsql" || language == "sql") && s.r.places != nil {
 		s.r.place()
 		s.r.inDo++
 		defer func() { s.r.inDo-- }()
 		defer s.r.enterArm()()
 	}
-	switch {
-	case ok && language == "plpgsql":
-		return s.r.readPlpgsql(value)
-	case ok && language == "sql":
-		return s.r.readSQL(value)
-	}
-	s.r.statements = append(s.r.statements, DynamicSQL{})
-	return nil
+	return s.r.body(func() error {
+		switch {
+		case language != "plpgsql" && language != "sql":
+			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicLanguage})
+		case !ok:
+			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicEscape})
+		case backslashBeforeQuote(value):
+			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicBackslash})
+		case language == "plpgsql":
+			return s.r.readPlpgsql(value)
+		default:
+			return s.r.readSQL(value)
+		}
+		return nil
+	})
 }
 
 // eachTable reads the comma-separated tables from i of a truncate or a lock, each perhaps after
@@ -3160,7 +4206,7 @@ func (s *stmt) grant() {
 	}
 	on := s.find(1, "on")
 	if on < 0 {
-		s.noTable()
+		s.emit(NoTable{Head: s.head(), role: true}, s.all())
 		return
 	}
 	i := on + 1
@@ -3229,7 +4275,13 @@ func (r *statementReader) readPlpgsql(body string) error {
 		}
 	}
 	r.collectCalls(body, tokens, p.skip)
+	r.settingCalls(body, tokens, p.skip)
 	return nil
+}
+
+// query reads the static query from up to to of the body as the DML it is.
+func (p *plBody) query(from, to int) {
+	(&stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from, pl: true}).dml()
 }
 
 func (p *plBody) word(i int) string             { return wordAt(p.sql, p.toks, i) }
@@ -3349,7 +4401,7 @@ func (p *plBody) statement() error {
 				return err
 			}
 		} else {
-			p.r.statements = append(p.r.statements, DML{})
+			p.query(p.at, p.endOf(p.at))
 		}
 		p.skipStatement()
 	case head == "perform":
@@ -3575,7 +4627,7 @@ func (p *plBody) forStatement() error {
 			}
 		}
 		if !declares {
-			p.r.statements = append(p.r.statements, DML{})
+			p.query(start, p.at)
 		}
 	}
 	var declared map[string]bool
@@ -3625,7 +4677,7 @@ func (p *plBody) open() error {
 				return err
 			}
 		} else {
-			p.r.statements = append(p.r.statements, DML{})
+			p.query(p.at, p.endOf(p.at))
 		}
 	}
 	p.skipStatement()
@@ -3656,7 +4708,7 @@ func (p *plBody) assignment() bool {
 func (p *plBody) sqlStatement() error {
 	from := p.at
 	to := statementEnd(p.sql, p.toks, from)
-	s := &stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from}
+	s := &stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from, pl: true}
 	s.headerSkips(p.skip)
 	trigger := s.word(0) == "create" && s.find(1, "trigger") >= 0
 	privilege := s.word(0) == "grant" || s.word(0) == "revoke" || s.is(0, "alter", "default")

@@ -257,7 +257,7 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{sql: inDo("begin execute format('select %s', 'ib_f()'); end"), want: dynamic},
 		{sql: inDo("begin execute format('perform %s', 'ib_f()'); end"), want: dynamic},
 		{sql: inDo("declare r record; begin for r in execute format('select %s', 'ib_f()') loop end loop; end"), want: dynamic},
-		{sql: inDo("declare a text; b int; begin for a, b in execute 'select ib_f(), 1' loop end loop; end"), want: []Statement{DML{}}},
+		{sql: inDo("declare a text; b int; begin for a, b in execute 'select ib_f(), 1' loop end loop; end"), want: dynamic},
 		{sql: function("declare c refcursor; begin open c for execute format('select %s', 'ib_f()'); end"), want: []Statement{f("declare c refcursor; begin open c for execute format('select %s', 'ib_f()'); end"), DynamicSQL{}}},
 		{sql: function("declare c refcursor; begin open c scroll for execute format('select %s', 'ib_f()'); end"), want: []Statement{f("declare c refcursor; begin open c scroll for execute format('select %s', 'ib_f()'); end"), DynamicSQL{}}},
 		{sql: function("declare c refcursor; begin open c no scroll for execute format('select %s', 'ib_f()'); end"), want: []Statement{f("declare c refcursor; begin open c no scroll for execute format('select %s', 'ib_f()'); end"), DynamicSQL{}}},
@@ -268,7 +268,7 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{sql: inDo("begin execute format('alter table big rename to %I', 'big2'); end"), want: dynamic},
 		{sql: inDo("begin execute format('do %L', 'begin create index x on big (c); end'); end"), want: dynamic},
 		{sql: "do language plpythonu 'pass'", want: dynamic},
-		{sql: inDo("begin execute format('alter role %I in database %I set statement_timeout = %L', 'r', 'd', '30s'); end"), want: []Statement{NoTable{}}},
+		{sql: inDo("begin execute format('alter role %I in database %I set statement_timeout = %L', 'r', 'd', '30s'); end"), want: []Statement{NoTable{role: true}}},
 		{sql: inDo("begin if true then alter table t alter column c type bigint; end if; end"), want: []Statement{AlterColumnType{Table: tbl, Column: "c", Type: "int8"}}},
 		{sql: inDo("begin reindex table t; end"), want: []Statement{ReindexTable{Table: tbl}}},
 		{sql: "create function f() returns void language plpgsql as $f$ begin create index x on t (c); end $f$", want: []Statement{
@@ -279,12 +279,12 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 			CreateFunction{Name: RelationName{Name: "f"}, Language: "sql", Body: "create index x on t (c)"}, build}},
 		{sql: "create function f() returns int language sql begin atomic select 1; end", want: []Statement{
 			CreateFunction{Name: RelationName{Name: "f"}, Language: "sql", Body: "select 1;"}}},
-		{sql: inDo("begin execute 'create index x on t (c)'; end"), want: []Statement{build}},
+		{sql: inDo("begin execute 'create index x on t (c)'; end"), want: dynamic},
 		{sql: "create function f() returns void language plpgsql as $f$ begin execute format('reindex table %I', 't'); end $f$", want: []Statement{
 			CreateFunction{Name: RelationName{Name: "f"}, Language: "plpgsql", Body: " begin execute format('reindex table %I', 't'); end "},
 			ReindexTable{Table: RelationName{Placeholder: "%I"}}}},
-		{sql: inDo("begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s'); end"), want: []Statement{NoTable{}}},
-		{sql: function("begin return query execute 'select 1'; end"), want: []Statement{f("begin return query execute 'select 1'; end"), DML{}}},
+		{sql: inDo("begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s'); end"), want: []Statement{NoTable{role: true}}},
+		{sql: function("begin return query execute 'select 1'; end"), want: []Statement{f("begin return query execute 'select 1'; end"), DynamicSQL{}}},
 		{sql: inDo("declare q text := 'create index x on t (c)'; begin execute q; end"), want: dynamic},
 		{sql: inDo("begin execute 'create index ' || 'x on t (c)'; end"), want: dynamic},
 		{sql: "create trigger g before insert on t for each row execute function f()", want: []Statement{TableStatement{Kind: TableCreateTrigger, Table: tbl}}},
@@ -295,11 +295,11 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{sql: inDo(`begin execute E'\x63reate index x on t (c)'; end`), want: dynamic, readerOnly: true},
 		{sql: inDo(`begin execute format(E'\x63reate index x on %I (c)', 't'); end`), want: dynamic, readerOnly: true},
 		{sql: inDo("begin execute U&'create index x on t (c)'; end"), want: dynamic, readerOnly: true},
-		{sql: inDo("begin execute 'create index x on t (c) where c <> ''a'''; end"), want: []Statement{build}},
+		{sql: inDo("begin execute 'create index x on t (c) where c <> ''a'''; end"), want: dynamic},
 		{sql: "do 'begin create index x on t (c); end'", want: []Statement{build}},
 		{sql: "do E'begin create index x on t (c); end'", want: []Statement{build}},
 		{sql: "do language 'plpgsql' $$ begin create index x on t (c); end $$", want: []Statement{build}},
-		{sql: "do 'begin execute ''create index x on t (c)''; end'", want: []Statement{build}},
+		{sql: "do 'begin execute ''create index x on t (c)''; end'", want: dynamic},
 		{sql: `do E'begin \x63reate index x on t (c); end'`, want: dynamic, readerOnly: true},
 		{sql: "do U&'begin create index x on t (c); end'", want: dynamic, readerOnly: true},
 		{sql: inDo(integerBody), want: checked},
@@ -340,7 +340,7 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{sql: inDo("begin execute format('alter table t add constraint k check (%s)', 'c > 0'); end"), want: dynamic},
 		{sql: inDo("begin execute format('alter table t add %s', 'constraint k unique (c)'); end"), want: dynamic},
 		{sql: inDo("begin execute format('alter table t add constraint k %s, add column z int', 'unique (c)'); end"), want: dynamic},
-		{sql: inDo("begin if not exists (select from pg_roles where rolname = 'ib_reader') then create role ib_reader nologin; end if; end"), want: []Statement{NoTable{}}},
+		{sql: inDo("begin if not exists (select from pg_roles where rolname = 'ib_reader') then create role ib_reader nologin; end if; end"), want: []Statement{NoTable{role: true}}},
 		{sql: inDo("begin lock table t in share mode; create policy p on t using (true); grant select on t to public; revoke select on t from public; alter default privileges grant select on tables to public; alter function ib_f() security definer; end"),
 			want: []Statement{TableStatement{Kind: TableLock, Table: tbl}, TableStatement{Kind: TablePolicy, Table: tbl}, TableStatement{Kind: TableGrant, Table: tbl},
 				TableStatement{Kind: TableRevoke, Table: tbl}, NoTable{}, AlterFunction{Function: RelationName{Name: "ib_f"}}}},
@@ -369,14 +369,14 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{sql: inDo(`begin execute format('create index "x" on %I (c)', 't'); end`), want: dynamic},
 		{sql: inDo("begin execute format('select %I()', 'f'); end"), want: dynamic},
 		{sql: inDo("begin execute format('select %L, %L', 'a', 'b'); end"), want: []Statement{DML{}}},
-		{sql: inDo("begin execute format('insert into %I.%I (a) values (1)', 's', 't'); end"), want: []Statement{DML{}}},
+		{sql: inDo("begin execute format('insert into %I.%I (a) values (1)', 's', 't'); end"), want: []Statement{DML{Writes: []RelationName{{Placeholder: "%I"}}}}},
 		{sql: inDo(`begin perform E'a\'b', substring('v12' from '(\\d+)'); end`), want: []Statement{DML{}}},
 		{sql: "set local standard_conforming_strings = off;\n" + inDo(`begin perform 'a\'' ; alter table t add constraint j unique (c); --'; end`),
 			want: []Statement{NoTable{}, DynamicSQL{}}, readerOnly: true},
 		{sql: function(`begin perform 'a\'' ; alter table t add constraint j unique (c); --'; end`),
 			want: []Statement{f(`begin perform 'a\'' ; alter table t add constraint j unique (c); --'; end`), DynamicSQL{}}, readerOnly: true},
 		{sql: inDo(`begin perform set_config('standard_conforming_strings', 'off', true); execute $e$select 'a\'' ; alter table t add constraint j unique (c); --'$e$; end`),
-			want: []Statement{DML{}, DynamicSQL{}}, readerOnly: true},
+			want: []Statement{DML{}, DynamicSQL{}, NoTable{Head: "set_config"}}, readerOnly: true},
 	}
 	for _, row := range rows {
 		t.Run(row.sql, func(t *testing.T) {
@@ -393,13 +393,6 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 			requireStatements(t, row.sql, got, row.want)
 		})
 	}
-	t.Run("a literal for loop's calls are read", func(t *testing.T) {
-		t.Parallel()
-		sql := inDo("declare a text; b int; begin for a, b in execute 'select ib_f(), 1' loop end loop; end")
-		if names := calledNames(t, sql); !slices.Contains(names, "ib_f") {
-			t.Fatalf("CalledNames(%q) = %q, want ib_f among them", sql, names)
-		}
-	})
 }
 
 func TestReadStatementsKeepsAnUnknownNameApartFromAnAbsentOne(t *testing.T) {
@@ -520,7 +513,7 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 			"begin if true then raise notice 'n'; end if; for i in 1..2 loop delete from t; end loop; return; end": 0,
 			"begin if tg_op = 'INSERT' then lock table t, s.u in row exclusive mode; end if; return new; end":      0,
 			"begin grant select on t to public; create policy p on t using (true); end":                            2,
-			"begin create role r; alter default privileges grant select on tables to public; end":                  2,
+			"begin create role r; alter default privileges grant select on tables to public; end":                  1,
 		} {
 			if forms, err := DefinitionRefusals(CreateFunction{Name: RelationName{Name: "f"}, Language: "plpgsql", Body: body}); err != nil || len(forms) != want {
 				t.Errorf("the body %q reads as %q, %v; want %d forms", body, forms, err, want)
@@ -625,8 +618,8 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 		{"drop function if exists ib_f(int), s.ib_g()", []Statement{NoTable{DropKind: DropFunction, Dropped: []RelationName{{Name: "ib_f"}, {Schema: "s", Name: "ib_g"}}}}},
 		{"drop view v", []Statement{NoTable{DropKind: DropView, Dropped: []RelationName{{Name: "v"}}}}},
 		{"drop rule r on t", []Statement{NoTable{DropKind: DropOther}}},
-		{"create role ib_reader nologin", []Statement{NoTable{}}},
-		{"create user ib_login", []Statement{NoTable{}}},
+		{"create role ib_reader nologin", []Statement{NoTable{role: true}}},
+		{"create user ib_login", []Statement{NoTable{role: true}}},
 		{"create user mapping for current_user server s", []Statement{Unclassified{}}},
 		{"alter default privileges in schema public grant select on tables to ib_reader", []Statement{NoTable{}}},
 		{"alter default privileges revoke all on tables from ib_reader", []Statement{NoTable{}}},
@@ -634,7 +627,7 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 		{"grant select (c, d) on t to ib_reader", []Statement{TableStatement{Kind: TableGrant, Table: tbl}}},
 		{"revoke all on all tables in schema public from ib_reader", []Statement{TableStatement{Kind: TableRevoke}}},
 		{"grant usage on schema public to ib_reader", []Statement{TableStatement{Kind: TableGrant}}},
-		{"grant ib_reader to ib_login with inherit true, set false", []Statement{NoTable{}}},
+		{"grant ib_reader to ib_login with inherit true, set false", []Statement{NoTable{role: true}}},
 		{"alter function ib_f(text) security definer", []Statement{AlterFunction{Function: RelationName{Name: "ib_f"}}}},
 		{"alter function public.ib_f() set search_path = public, pg_temp", []Statement{AlterFunction{Function: RelationName{Name: "ib_f"}}}},
 	}
@@ -815,9 +808,9 @@ func TestReadStatementsReadsACreateFunctionAndTheNamesItsCallersCall(t *testing.
 	for sql, name := range map[string]string{
 		"do $$ begin perform public.ib_f(); end $$": "ib_f",
 		"select ib_f()": "ib_f",
-		"do $$ declare x int; begin x := ib_f(); end $$":  "ib_f",
-		"do $$ begin if ib_f() then null; end if; end $$": "ib_f",
-		"do $$ begin execute 'select ib_f()'; end $$":     "ib_f",
+		"do $$ declare x int; begin x := ib_f(); end $$":             "ib_f",
+		"do $$ begin if ib_f() then null; end if; end $$":            "ib_f",
+		"do $$ begin execute format('select ib_f(%L)', 'x'); end $$": "ib_f",
 		"call ib_p()": "ib_p",
 		`select "and"(1), pg_catalog.coalesce(3)`: "and",
 		"select s.or(2)": "or",

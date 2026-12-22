@@ -17,10 +17,10 @@ import (
 // libpgQueryWalk is the tests' reading of a migration with libpg_query: the kind of each statement
 // its parse tree names, in the reader's types, and the function each FuncCall of it calls. It reads
 // the body of each do block and of each function of language plpgsql through go-pgquery's
-// ParsePlPgSqlToJSON and the SQL of each execute it can read, as ReadStatements reads them. Its own
-// tables say which node is which kind; it shares with the reader only the lexer, with which it
-// finds an assignment's target, and formatTemplate, which writes a template's placeholders and
-// integers.
+// ParsePlPgSqlToJSON and the SQL of each execute template it can read, as ReadStatements reads
+// them. Its own tables say which node is which kind and which relations a statement writes and
+// reads; it shares with the reader only the lexer, with which it finds an assignment's target, and
+// formatTemplate, which writes a template's placeholders and integers.
 type libpgQueryWalk struct {
 	statements []Statement
 	// sqlBodies holds the index in statements of each CreateFunction whose body libpg_query holds
@@ -117,30 +117,33 @@ func placeholdersIn(m protoreflect.Message, placeholders map[string]string, held
 	})
 }
 
+// visitMessages calls visit with m and each message under it, depth first.
+func visitMessages(m protoreflect.Message, visit func(protoreflect.Message)) {
+	visit(m)
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch {
+		case fd.IsList() && fd.Message() != nil:
+			for i := range v.List().Len() {
+				visitMessages(v.List().Get(i).Message(), visit)
+			}
+		case fd.IsList() || fd.IsMap():
+		case fd.Message() != nil:
+			visitMessages(v.Message(), visit)
+		}
+		return true
+	})
+}
+
 // funcCalls adds the last name of each FuncCall of m that a caller writes as a call, in the order
 // of their locations: the grammar's COERCE_SQL_SYNTAX calls and the escape helpers it adds for
 // similar to and like are syntax, not calls.
 func (w *libpgQueryWalk) funcCalls(m protoreflect.Message) []string {
 	var found []*pg_query.FuncCall
-	var visit func(protoreflect.Message)
-	visit = func(m protoreflect.Message) {
+	visitMessages(m, func(m protoreflect.Message) {
 		if call, ok := m.Interface().(*pg_query.FuncCall); ok {
 			found = append(found, call)
 		}
-		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-			switch {
-			case fd.IsList() && fd.Message() != nil:
-				for i := range v.List().Len() {
-					visit(v.List().Get(i).Message())
-				}
-			case fd.IsList() || fd.IsMap():
-			case fd.Message() != nil:
-				visit(v.Message())
-			}
-			return true
-		})
-	}
-	visit(m)
+	})
 	slices.SortStableFunc(found, func(a, b *pg_query.FuncCall) int { return int(a.Location - b.Location) })
 	var names []string
 	for _, call := range found {
@@ -156,6 +159,27 @@ func (w *libpgQueryWalk) funcCalls(m protoreflect.Message) []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+// settingCalls adds, for each call of set_config in m whose first argument is a guarded setting's
+// name or no string constant, a NoTable whose Head is set_config, which sameReadings counts apart
+// from the statements' order.
+func (w *libpgQueryWalk) settingCalls(m protoreflect.Message) {
+	visitMessages(m, func(m protoreflect.Message) {
+		call, ok := m.Interface().(*pg_query.FuncCall)
+		if !ok || call.Funcname[len(call.Funcname)-1].GetString_().GetSval() != "set_config" {
+			return
+		}
+		setting := eitherSetting
+		if len(call.Args) > 0 {
+			if value := call.Args[0].GetAConst().GetSval(); value != nil {
+				setting = strings.ToLower(value.Sval)
+			}
+		}
+		if settingRefusal("", setting) != "" {
+			w.statements = append(w.statements, NoTable{Head: "set_config"})
+		}
+	})
 }
 
 func (w *libpgQueryWalk) name(parts ...string) RelationName {
@@ -254,21 +278,42 @@ func lastTypeName(tn *pg_query.TypeName, modifier bool) string {
 // statement reads one statement node, whose text is text.
 func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	w.calls = append(w.calls, w.funcCalls(node.ProtoReflect())...)
+	defer w.settingCalls(node.ProtoReflect())
 	whole := []protoreflect.Message{node.ProtoReflect()}
 	switch n := node.GetNode().(type) {
-	case *pg_query.Node_InsertStmt, *pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_MergeStmt,
-		*pg_query.Node_SelectStmt, *pg_query.Node_CallStmt:
-		w.emit(DML{}, whole)
+	case *pg_query.Node_SelectStmt:
+		if into := n.SelectStmt.GetIntoClause(); into != nil {
+			t := w.readTree(node)
+			w.emit(CreateTable{Table: w.rangeVar(into.Rel), Temporary: temporary(into.Rel), Reads: t.relations()}, whole, rangeVarParts(into.Rel)...)
+			break
+		}
+		w.emit(w.dml(node), whole)
+	case *pg_query.Node_InsertStmt, *pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_MergeStmt, *pg_query.Node_CallStmt:
+		w.emit(w.dml(node), whole)
 	case *pg_query.Node_CreateStmt:
 		s := n.CreateStmt
-		w.emit(CreateTable{Table: w.rangeVar(s.Relation), Partitioned: s.Partspec != nil, IfNotExists: s.IfNotExists, Temporary: temporary(s.Relation)}, whole, rangeVarParts(s.Relation)...)
+		st := CreateTable{Table: w.rangeVar(s.Relation), Partitioned: s.Partspec != nil, IfNotExists: s.IfNotExists, Temporary: temporary(s.Relation)}
+		for _, parent := range s.InhRelations {
+			if s.Partbound != nil {
+				st.PartitionOf = w.rangeVar(parent.GetRangeVar())
+				continue
+			}
+			st.Inherits = append(st.Inherits, w.rangeVar(parent.GetRangeVar()))
+		}
+		w.emit(st, whole, rangeVarParts(s.Relation)...)
 	case *pg_query.Node_CreateTableAsStmt:
 		s := n.CreateTableAsStmt
 		if s.Objtype == pg_query.ObjectType_OBJECT_MATVIEW {
 			w.emit(NoTable{}, whole)
 			break
 		}
-		w.emit(CreateTable{Table: w.rangeVar(s.Into.Rel), IfNotExists: s.IfNotExists, Temporary: temporary(s.Into.Rel)}, whole, rangeVarParts(s.Into.Rel)...)
+		st := CreateTable{Table: w.rangeVar(s.Into.Rel), IfNotExists: s.IfNotExists, Temporary: temporary(s.Into.Rel)}
+		if !s.Into.SkipData {
+			st.Reads = w.readTree(s.Query).relations()
+		}
+		w.emit(st, whole, rangeVarParts(s.Into.Rel)...)
+	case *pg_query.Node_ViewStmt:
+		w.emit(NoTable{}, whole)
 	case *pg_query.Node_IndexStmt:
 		s := n.IndexStmt
 		w.emit(IndexBuildStatement{
@@ -411,16 +456,127 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 			break
 		}
 		w.emit(NoTable{}, whole)
+	case *pg_query.Node_CreateRoleStmt, *pg_query.Node_AlterRoleStmt, *pg_query.Node_AlterRoleSetStmt, *pg_query.Node_GrantRoleStmt:
+		w.emit(NoTable{role: true}, whole)
 	case *pg_query.Node_VariableSetStmt, *pg_query.Node_CreateSeqStmt, *pg_query.Node_AlterSeqStmt,
 		*pg_query.Node_CreateExtensionStmt, *pg_query.Node_AlterExtensionStmt, *pg_query.Node_AlterExtensionContentsStmt,
-		*pg_query.Node_ViewStmt, *pg_query.Node_AlterRoleStmt, *pg_query.Node_AlterRoleSetStmt, *pg_query.Node_AlterEnumStmt,
-		*pg_query.Node_ConstraintsSetStmt, *pg_query.Node_GrantRoleStmt, *pg_query.Node_CreateRoleStmt,
-		*pg_query.Node_AlterDefaultPrivilegesStmt:
+		*pg_query.Node_AlterEnumStmt, *pg_query.Node_ConstraintsSetStmt, *pg_query.Node_AlterDefaultPrivilegesStmt,
+		*pg_query.Node_AlterDatabaseStmt, *pg_query.Node_AlterDatabaseSetStmt, *pg_query.Node_AlterDatabaseRefreshCollStmt:
 		w.emit(NoTable{}, whole)
 	default:
 		w.emit(Unclassified{}, whole)
 	}
 	return nil
+}
+
+// dml is the DML node is, with what it writes and, where it writes, what it reads (readTree).
+func (w *libpgQueryWalk) dml(node *pg_query.Node) DML {
+	t := w.readTree(node)
+	st := DML{Writes: t.writes()}
+	if len(st.Writes) > 0 {
+		st.Reads = t.relations()
+	}
+	return st
+}
+
+// treeRead is the relations a statement's tree writes and reads, as DML.Writes and Reads say, each
+// with its location.
+type treeRead struct {
+	w             *libpgQueryWalk
+	written, read []locatedName
+}
+
+type locatedName struct {
+	name RelationName
+	at   int32
+}
+
+// readTree reads the relations of the statement node, its own target no relation it reads but
+// where it is an update's or a merge's.
+func (w *libpgQueryWalk) readTree(node *pg_query.Node) *treeRead {
+	t := &treeRead{w: w}
+	t.visit(node.ProtoReflect(), nil, true)
+	return t
+}
+
+func (t *treeRead) writes() []RelationName {
+	slices.SortStableFunc(t.written, func(a, b locatedName) int { return int(a.at - b.at) })
+	var names []RelationName
+	for _, n := range t.written {
+		names = append(names, n.name)
+	}
+	return names
+}
+
+// relations is the relations the tree reads, in order of location, each once.
+func (t *treeRead) relations() []RelationName {
+	slices.SortStableFunc(t.read, func(a, b locatedName) int { return int(a.at - b.at) })
+	var once []RelationName
+	for _, n := range t.read {
+		if !slices.Contains(once, n.name) {
+			once = append(once, n.name)
+		}
+	}
+	return once
+}
+
+// visit reads m, under the with names of scope; top says m is the statement's own.
+func (t *treeRead) visit(m protoreflect.Message, scope []map[string]bool, top bool) {
+	var with *pg_query.WithClause
+	var target *pg_query.RangeVar
+	targetRead := !top
+	switch n := m.Interface().(type) {
+	case *pg_query.RangeVar:
+		if n.Schemaname != "" || !slices.ContainsFunc(scope, func(names map[string]bool) bool { return names[n.Relname] }) {
+			t.read = append(t.read, locatedName{t.w.rangeVar(n), n.Location})
+		}
+		return
+	case *pg_query.LockingClause, *pg_query.IntoClause:
+		return
+	case *pg_query.InsertStmt:
+		with, target = n.WithClause, n.Relation
+	case *pg_query.DeleteStmt:
+		with, target = n.WithClause, n.Relation
+	case *pg_query.UpdateStmt:
+		with, target, targetRead = n.WithClause, n.Relation, true
+	case *pg_query.MergeStmt:
+		with, target, targetRead = n.WithClause, n.Relation, true
+	case *pg_query.SelectStmt:
+		with = n.WithClause
+	}
+	if with != nil {
+		names := map[string]bool{}
+		scope = append(slices.Clone(scope), names)
+		for _, cte := range with.Ctes {
+			if with.Recursive {
+				names[cte.GetCommonTableExpr().Ctename] = true
+			}
+		}
+		for _, cte := range with.Ctes {
+			t.visit(cte.GetCommonTableExpr().Ctequery.ProtoReflect(), scope, false)
+			names[cte.GetCommonTableExpr().Ctename] = true
+		}
+	}
+	if target != nil {
+		name := locatedName{t.w.rangeVar(target), target.Location}
+		t.written = append(t.written, name)
+		if targetRead {
+			t.read = append(t.read, name)
+		}
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch {
+		case fd.IsList() && fd.Message() != nil:
+			for i := range v.List().Len() {
+				t.visit(v.List().Get(i).Message(), scope, false)
+			}
+		case fd.IsList() || fd.IsMap() || fd.Message() == nil:
+		case v.Message().Interface() == with, v.Message().Interface() == target:
+		default:
+			t.visit(v.Message(), scope, top && fd.ContainingOneof() != nil)
+		}
+		return true
+	})
 }
 
 // movedTo is the name a set schema gives from: the new schema, the same name.
@@ -701,17 +857,14 @@ func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text str
 	if !hasBody {
 		return nil
 	}
-	switch f.Language {
-	case "plpgsql":
-		return w.plpgsql(text)
-	case "sql":
-		return w.sql(f.Body)
+	if f.Language == "plpgsql" {
+		return w.body(f.Language, f.Body, text)
 	}
-	return nil
+	return w.body(f.Language, f.Body, "")
 }
 
-// body reads a do block's body of language: plpgsqlText is the body as a function's text, for
-// go-pgquery's compile.
+// body reads a do block's or a function's body of language: plpgsqlText is the body as a
+// function's text, for go-pgquery's compile. A body of another language is DynamicSQL.
 func (w *libpgQueryWalk) body(language, body, plpgsqlText string) error {
 	switch language {
 	case "plpgsql":
@@ -1036,23 +1189,30 @@ func (w *libpgQueryWalk) callsOf(query string) error {
 	}
 	for _, raw := range tree.GetStmts() {
 		w.calls = append(w.calls, w.funcCalls(raw.GetStmt().ProtoReflect())...)
+		w.settingCalls(raw.GetStmt().ProtoReflect())
 	}
 	return nil
 }
 
-// plQuery reads a static query of a perform, a for loop, a return query or an open: DML.
+// plQuery reads a static query of a perform, a for loop, a return query or an open: DML, with what
+// it writes and reads.
 func (w *libpgQueryWalk) plQuery(v any) error {
 	e, _ := v.(map[string]any)
 	query, _ := e["query"].(string)
-	if err := w.callsOf(query); err != nil {
-		return err
+	tree, err := parseTree(query)
+	if err != nil {
+		return fmt.Errorf("libpg_query refuses the PL/pgSQL query %q: %w", query, err)
 	}
-	w.emit(DML{}, nil)
+	for _, raw := range tree.GetStmts() {
+		w.calls = append(w.calls, w.funcCalls(raw.GetStmt().ProtoReflect())...)
+		w.settingCalls(raw.GetStmt().ProtoReflect())
+		w.emit(w.dml(raw.GetStmt()), nil)
+	}
 	return nil
 }
 
-// plDynamic reads an execute's SQL: a string constant as SQL, format of a string constant as a
-// template, anything else as DynamicSQL.
+// plDynamic reads an execute's SQL: format of a string constant as a template, anything else, a
+// string constant among it, as DynamicSQL.
 func (w *libpgQueryWalk) plDynamic(v any) error {
 	e, _ := v.(map[string]any)
 	query, _ := e["query"].(string)
@@ -1061,26 +1221,16 @@ func (w *libpgQueryWalk) plDynamic(v any) error {
 		return fmt.Errorf("libpg_query refuses the execute expression %q: %w", query, err)
 	}
 	w.calls = append(w.calls, w.funcCalls(tree.GetStmts()[0].GetStmt().ProtoReflect())...)
+	w.settingCalls(tree.GetStmts()[0].GetStmt().ProtoReflect())
 	target := tree.GetStmts()[0].GetStmt().GetSelectStmt().GetTargetList()
 	if len(target) != 1 {
 		w.emit(DynamicSQL{}, nil)
 		return nil
 	}
-	switch value := target[0].GetResTarget().GetVal().GetNode().(type) {
-	case *pg_query.Node_AConst:
-		if sval := value.AConst.GetSval(); sval != nil {
-			if _, err := parseTree(sval.Sval); err != nil {
-				w.emit(DynamicSQL{}, nil)
-				return nil
-			}
-			return w.sql(sval.Sval)
-		}
-	case *pg_query.Node_FuncCall:
-		call := value.FuncCall
-		if len(call.Funcname) == 1 && call.Funcname[0].GetString_().GetSval() == "format" && len(call.Args) != 0 {
-			if sval := call.Args[0].GetAConst().GetSval(); sval != nil {
-				return w.template(sval.Sval, func(k int) bool { return k+1 < len(call.Args) && w.integerVariable(call.Args[k+1]) })
-			}
+	if call := target[0].GetResTarget().GetVal().GetFuncCall(); call != nil && len(call.Funcname) == 1 &&
+		call.Funcname[0].GetString_().GetSval() == "format" && len(call.Args) != 0 {
+		if sval := call.Args[0].GetAConst().GetSval(); sval != nil {
+			return w.template(sval.Sval, func(k int) bool { return k+1 < len(call.Args) && w.integerVariable(call.Args[k+1]) })
 		}
 	}
 	w.emit(DynamicSQL{}, nil)
@@ -1119,11 +1269,13 @@ func (w *libpgQueryWalk) template(format string, integer func(argument int) bool
 }
 
 // comparableReading is st as the comparison with libpg_query reads it: the words the reader takes
-// from the text (NoTable.Head, Unclassified.Head, UnclassifiedAlter.Words) left out.
+// from the text (NoTable.Head, Unclassified.Head, UnclassifiedAlter.Words) and the rules of
+// AnySizeRefusal and the reasons it notes from the text (refusal, partial, DynamicSQL.why) left
+// out, which AnySizeRefusal's and ReadInPart's own rows hold.
 func comparableReading(st Statement) Statement {
 	switch s := st.(type) {
 	case NoTable:
-		s.Head = ""
+		s.Head, s.refusal = "", ""
 		return s
 	case Unclassified:
 		s.Head = ""
@@ -1131,26 +1283,89 @@ func comparableReading(st Statement) Statement {
 	case UnclassifiedAlter:
 		s.Words = ""
 		return s
+	case DML:
+		s.refusal, s.partial = "", ""
+		return s
+	case DynamicSQL:
+		s.why = ""
+		return s
+	case CreateFunction:
+		s.refusal = ""
+		return s
+	case AlterFunction:
+		s.refusal = ""
+		return s
+	case TableStatement:
+		s.partial = ""
+		return s
+	case AddColumn:
+		s.partial = ""
+		return s
+	case AlterColumnType:
+		s.partial = ""
+		return s
+	case AttachPartition:
+		s.partial = ""
+		return s
+	case IndexBuildStatement:
+		s.partial = ""
+		return s
+	case CreateTable:
+		s.partial = ""
+		return s
 	}
 	return st
 }
 
+// settingStatement says whether st is the NoTable the reader gives a call of set_config of a
+// guarded setting, which it places after its text's statements and the walk after the statement
+// that calls it.
+func settingStatement(st Statement) bool {
+	n, ok := st.(NoTable)
+	return ok && n.Head == "set_config"
+}
+
 // sameReadings says where got, the reader's statements, and want, libpg_query's, differ; the Body
-// of a CreateFunction whose body libpg_query holds parsed (sqlBodies) is taken from got.
+// of a CreateFunction whose body libpg_query holds parsed (sqlBodies) is taken from got. A
+// statement the reader read only in part (ReadInPart) agrees with one of its kind; the NoTables of
+// set_config agree in number, wherever each reading places them.
 func sameReadings(got, want []Statement, sqlBodies map[int]bool) error {
-	for i := range max(len(got), len(want)) {
-		var g, l Statement
-		if i < len(got) {
-			g = comparableReading(got[i])
-		}
-		if i < len(want) {
-			l = comparableReading(want[i])
-		}
-		if f, ok := l.(CreateFunction); ok && sqlBodies[i] {
-			if gf, ok := g.(CreateFunction); ok {
-				f.Body = gf.Body
-				l = f
+	type indexed struct {
+		st Statement
+		at int
+	}
+	split := func(statements []Statement) (rest []indexed, settings int) {
+		for i, st := range statements {
+			if settingStatement(st) {
+				settings++
+				continue
 			}
+			rest = append(rest, indexed{st, i})
+		}
+		return rest, settings
+	}
+	gotRest, gotSettings := split(got)
+	wantRest, wantSettings := split(want)
+	if gotSettings != wantSettings {
+		return fmt.Errorf("the reader reads %d calls of set_config of a guarded setting, libpg_query %d (the reader's statements: %#v; libpg_query's: %#v)", gotSettings, wantSettings, got, want)
+	}
+	for i := range max(len(gotRest), len(wantRest)) {
+		var g, l Statement
+		partial := false
+		if i < len(gotRest) {
+			g, partial = comparableReading(gotRest[i].st), ReadInPart(gotRest[i].st) != ""
+		}
+		if i < len(wantRest) {
+			l = comparableReading(wantRest[i].st)
+			if f, ok := l.(CreateFunction); ok && sqlBodies[wantRest[i].at] {
+				if gf, ok := g.(CreateFunction); ok {
+					f.Body = gf.Body
+					l = f
+				}
+			}
+		}
+		if partial && reflect.TypeOf(g) == reflect.TypeOf(l) {
+			continue
 		}
 		if !reflect.DeepEqual(g, l) {
 			return fmt.Errorf("statement %d: the reader reads %#v, libpg_query %#v (the reader's %d statements: %#v; libpg_query's %d: %#v)", i+1, g, l, len(got), got, len(want), want)
