@@ -368,8 +368,8 @@ func progressTasks(read map[string]any) string {
 }
 
 // declaredAbsent is the list of the members that the past-time answer of the route named name
-// ("<method> <pattern>") can leave out, as its declaration states it (routeDecl.AbsentFields).
+// ("<method> <pattern>") can leave out, as its declaration or its /api/v2 row states it
+// (declared).
 func declaredAbsent(name string) []asof.AbsentField {
-	route, _ := declaredRoute(name)
-	return route.AbsentFields
+	return declared(name).AbsentFields
 }

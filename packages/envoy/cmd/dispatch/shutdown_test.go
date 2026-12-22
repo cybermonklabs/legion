@@ -1865,7 +1865,7 @@ type dispatchOptions struct {
 	// sets DISPATCH_NATS_DISABLED=1 instead, which is what every test but the multiprocess
 	// ones wants: they have no NATS to reach.
 	NATSURL string
-	// SkipProvision skips the harness's call to bustest.ProvisionStream.
+	// SkipProvision skips the harness's stream and private-projects provisioning.
 	SkipProvision bool
 	// BindPort makes Dispatch bind this port itself instead of inheriting a listening socket.
 	BindPort int
@@ -1972,6 +1972,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["NATS_URLS"] = options.NATSURL
 		if !options.SkipProvision {
 			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
+			_, js := streamCheckBus(t, options.NATSURL)
+			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+				t.Fatalf("provision private-projects bucket: %v", err)
+			}
 		}
 	}
 	if options.SigningKey != "" {
