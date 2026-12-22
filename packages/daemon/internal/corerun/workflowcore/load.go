@@ -43,22 +43,30 @@ import (
 // with every stored needs array empty (record.SinksHold, record.NeedsUnrecorded,
 // and not one of them standing at its merge with every other done) is held for it, at merging
 // included, and its load is refused with the hold's words (corerun.HeldSubject), so the core steps
-// no event of it and starts no merger. A plan whose needs are recorded loads, whatever number of
-// its tasks no task needs: intake holds such a version to one (plan.Supported), so the loader gives
-// the core a plan of several such tasks, for any event but the delivery of an owe, only of an issue
-// whose one such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), of an
-// issue in verifying or at done, or from rows no writer of a plan stores (the copy's
-// Progress.OneSink states these cases). The engine writes the hold, and the write that
-// begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
-// one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
-// load of any other event logs nothing.
+// no event of it but the two below and starts no merger. A plan whose needs are recorded loads,
+// whatever number of its tasks no task needs: intake holds such a version to one (plan.Supported),
+// so the loader gives the core a plan of several such tasks, for any event but the delivery of an
+// owe and a lost worker, only of an issue whose one such task at its merge takes the issue's merge
+// (record.StoredPlan.MergingTask), of an issue in verifying or at done, or from rows no writer of a
+// plan stores (the copy's Progress.OneSink states these cases). The engine writes the hold, and the
+// write that begins it tells the architect once (Engine.HoldForSinks); the load of a completion's
+// report, the one event a caller sends, logs the refusal of that call once
+// (Engine.RefusedForSinks), and the load of any other event logs nothing.
 //
-// The one exception: the delivered of an owe (workflow.EventDelivered) of a held issue loads, plan
-// and all, since it closes the owe its effect id names and steps no work of the issue (the core's
-// step: closeOwed). The outbox sends it where a start it owed reached its claim, and where a row it
-// owed finished without one (the outbox's owedRowDropped); a refusal there would leave the owe open
-// with nothing to close it, and the core would answer a later start of that task at that place,
-// role and claim "already owed" and lose it (TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough).
+// Two events of a held issue load, plan and all. The delivered of an owe (workflow.EventDelivered)
+// loads as the record holds the issue, since it closes the owe its effect id names and steps no work
+// of the issue (the core's step: closeOwed). The outbox sends it where a start it owed reached its
+// claim, and where a row it owed finished without one (the outbox's owedRowDropped); a refusal there
+// would leave the owe open with nothing to close it, and the core would answer a later start of that
+// task at that place, role and claim "already owed" and lose it
+// (TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough). A lost worker (workflow.EventWorkerLost)
+// loads once the hold is written (Engine.HoldForSinks), so the core counts the lost worker's point,
+// spends the event's key and owes its entry again, and a report again of the same failure, a boot's
+// replay among them, is a repeat that tells the architect nothing again (the engine's claimFailed).
+// The send of that entry waits for the version that ends the hold, since a held issue starts no
+// session (Engine.SendOwedEntryOfStep, Events.SendDeferredEntries). A refusal there would count
+// nothing and owe nothing, and the dead worker's run, which stays open, would keep the version from
+// starting the step (TestTheVersionThatEndsTheHoldSendsTheEntryOfAWorkerLostWhileHeld).
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
@@ -105,14 +113,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if err != nil {
 			return workflow.State{}, err
 		}
-		if held {
+		if held && e.Kind != workflow.EventWorkerLost {
 			if e.Kind == workflow.EventReport {
 				c.flow.RefusedForSinks(ctx, *issue, stored.Version)
 			}
 			return workflow.State{}, &corerun.HeldSubject{Words: words}
 		}
 		// Its rows put it in verifying or at done, or give one task the merge, where the hold
-		// leaves it as it stands (record.SinksHold).
+		// leaves it as it stands (record.SinksHold); or a lost worker loads the issue the hold
+		// wrote.
 		if issue, err = c.store.Issue(ctx, tx, subject); err != nil {
 			return workflow.State{}, err
 		}

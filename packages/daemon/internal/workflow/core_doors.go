@@ -309,9 +309,19 @@ func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 // claim's given entry does not decline it (supervise's given). fresh, a retry's Fresh, starts the
 // claim in a session of its own (record.SuperviseRequest.FreshSession), and reason, a retry's
 // reason, is named last in the work sent (startMarks.retryReason).
+//
+// An issue held for its plan's unrecorded needs (record.HoldPlanSinks) starts no session: the entry
+// the workflow core owes again to a worker lost there (its load lets the lost worker through) is
+// sent nothing and logs one line (sinksDeferredEntryLine), and the core's owe stands, unsent, for
+// the version that ends the hold, which sends it (endSinksHold, CoreEvents.SendDeferredEntries).
 func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 	owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string,
 ) error {
+	if record.HeldFor(issue, record.HoldPlanSinks) {
+		e.logOnCommit(ctx, sinksDeferredEntryLine, "issue", issue.Key, "task", step.Task, "place", placeWords(step.Place), "role", step.Role,
+			"entry", run.Entry.Entry)
+		return nil
+	}
 	s, err := e.ScopeOfStep(ctx, tx, issue, step)
 	if err != nil {
 		return err

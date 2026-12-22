@@ -750,7 +750,9 @@ func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, plac
 }
 
 // oweEntry sends the claim of the run o names the task of that run's entry, as the engine sends a
-// claim behind its entry (Engine.SendOwedEntryOfStep), on the scope of o's task.
+// claim behind its entry (Engine.SendOwedEntryOfStep), on the scope of o's task. The engine's send
+// of an issue held for its plan's unrecorded needs waits for the version that ends the hold, which
+// sends it (SendDeferredEntries).
 func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 	o := f.Owe
 	identity, err := owedIdentityFor(ctx, f.ID)
@@ -765,15 +767,136 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflo
 	if err != nil {
 		return err
 	}
+	run, ok := runOfEntry(runs, on, o)
+	if !ok {
+		return fmt.Errorf("send entry %d of %s at place %d of task %s of %s: the record holds no run of it", o.Entry, o.Role, o.Place, o.Task, subject)
+	}
+	return c.sendEntry(ctx, tx, on, o, run, identity)
+}
+
+// runOfEntry is the run of runs, the issue's entry runs (record.Store.EntryRuns), that raised o's
+// entry of its role at its place on, the run whose claim a send of that entry goes to.
+func runOfEntry(runs []record.Run, on owed, o workflow.Owe) (record.Run, bool) {
 	at := on.place.StepPlace(on.line.runTask())
 	for _, run := range runs {
-		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry {
+		if run.Ref.Generation() == on.issue.Generation && run.Ref.Place() == at && string(run.Role) == o.Role && run.Entry.Entry == o.Entry {
+			return run, true
+		}
+	}
+	return record.Run{}, false
+}
+
+// sendEntry sends the claim of run the task of the entry o owes, on the scope of o's task at its
+// place on, naming the owe's obligation and its opening generation (Engine.SendOwedEntryOfStep).
+func (c Core) sendEntry(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe, run record.Run, identity owedIdentity) error {
+	return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run,
+		identity.ref, identity.generation, o.Fresh, o.Reason)
+}
+
+// deferredEntry is an entry the core owes that nothing sends (deferredEntries): the kept
+// owe_entry, the obligation it opened with that obligation's opening generation, its task and
+// place, and the run of the entry it owes.
+type deferredEntry struct {
+	owe      workflow.Owe
+	identity owedIdentity
+	on       owed
+	run      record.Run
+}
+
+// deferredEntries is each entry of issue the core owes that nothing sends, in the order of their
+// obligations: an open step obligation of the issue's generation whose kept effect is an
+// owe_entry, with no start error recorded against it (core_start_errors) and no outbox row that
+// carries it (record.SuperviseRequest.OwedEffect, which a row written over it takes on:
+// record.Store.EnqueueStart), whose task still stands running at the place it owes, where the run
+// of the entry it owes stands. The engine's send of an owed entry writes that row in the apply
+// that owes it, and the outbox closes the owe as it finishes the row; the send of an issue held for
+// its plan's unrecorded needs, the lost worker's (Core.Load), waits instead
+// (Engine.SendOwedEntryOfStep), so these are the entries that hold left unsent.
+func (c Core) deferredEntries(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]deferredEntry, error) {
+	rows, err := tx.Query(ctx, `select o.subject, o.episode, k.effect from core_live_obligations o
+		join core_effects k on k.core = o.core and k.subject = o.issue and k.id = o.episode
+		where o.core = $1 and o.project = $2 and o.issue = $3 and o.generation = $4 and o.kind = $5
+		and not exists (select 1 from core_start_errors s where s.project = o.project and s.issue = o.issue
+			and s.generation = o.generation and s.owed_effect = o.episode)
+		and not exists (select 1 from outbox x where x.issue = o.issue and x.kind = $6 and x.payload->>'owedEffect' = o.episode::text)
+		order by o.episode`, Name, issue.Project, issue.Key, int64(issue.Generation), workflow.ObligationStep, string(record.OutboxKindSupervise))
+	if err != nil {
+		return nil, fmt.Errorf("read the deferred entries of %s: %w", issue.Key, err)
+	}
+	type kept struct {
+		ref  record.ObligationRef
+		body []byte
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (kept, error) {
+		k := kept{ref: record.ObligationRef{Kind: workflow.ObligationStep}}
+		return k, row.Scan(&k.ref.Subject, &k.ref.Episode, &k.body)
+	})
+	if err != nil || len(found) == 0 {
+		if err != nil {
+			return nil, fmt.Errorf("read the deferred entries of %s: %w", issue.Key, err)
+		}
+		return nil, nil
+	}
+	stored, err := c.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	lines := linesOf(stored)
+	var deferred []deferredEntry
+	for _, k := range found {
+		var effect composed.WorkflowEffect
+		if err := json.Unmarshal(k.body, &effect); err != nil {
+			return nil, fmt.Errorf("decode the kept owed entry %d of %s: %w", k.ref.Episode, issue.Key, err)
+		}
+		f := effect.Workflow
+		if effect.Part != composed.PartWorkflow || f.Kind != workflow.EffectOweEntry {
 			continue
 		}
-		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run,
-			identity.ref, identity.generation, o.Fresh, o.Reason)
+		l, ok := lineOf(lines, f.Owe.Task)
+		if !ok || !l.planned {
+			continue
+		}
+		on := owed{issue: issue, line: l, place: l.taskPlace(f.Owe.Place)}
+		if l.task.State != record.TaskRunning || l.task.Place != on.place {
+			continue
+		}
+		run, ok := runOfEntry(runs, on, f.Owe)
+		if !ok {
+			continue
+		}
+		deferred = append(deferred, deferredEntry{owe: f.Owe, identity: owedIdentity{ref: k.ref, generation: issue.Generation}, on: on, run: run})
 	}
-	return fmt.Errorf("send entry %d of %s at place %d of task %s of %s: the record holds no run of it", o.Entry, o.Role, o.Place, o.Task, subject)
+	return deferred, nil
+}
+
+// SendDeferredEntries sends, in the fact's transaction, each entry of issue the core owes that
+// nothing sends (deferredEntries) to the claim of the run of that entry, naming the owe's own
+// obligation and opening generation, so the core's owe closes at its delivery (sendEntry): the
+// entry the core owed again to a worker lost while the issue was held for its plan's unrecorded
+// needs, whose send waited for the version that ends the hold. The engine calls it once that
+// version ended the hold (its endSinksHold). A record key that is no issue key owes nothing.
+func (e Events) SendDeferredEntries(ctx context.Context, tx pgx.Tx, issue string) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	deferred, err := e.core.deferredEntries(ctx, tx, *stood)
+	if err != nil {
+		return err
+	}
+	for _, d := range deferred {
+		if err := e.core.sendEntry(ctx, tx, d.on, d.owe, d.run, d.identity); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // endStep names how the run s ended (Engine.NameStepEnd) and then runs the starts the move queued,

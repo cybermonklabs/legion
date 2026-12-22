@@ -35,6 +35,11 @@ const planSinksTodoLine = "workflow: a todo on a root held for its plan's unreco
 // the task's move written, and the start deferred to the version that ends the hold (endSinksHold).
 const sinksDeferredStartLine = "workflow: a start of an issue held for its plan's unrecorded needs waits for the version that ends the hold"
 
+// sinksDeferredEntryLine is the log line of each entry the workflow core owes again to a worker lost
+// on an issue held for its plan's unrecorded needs (SendOwedEntryOfStep): the core counted the loss
+// and owes the entry, and its send waits for the version that ends the hold (endSinksHold).
+const sinksDeferredEntryLine = "workflow: an entry owed again to a worker lost on an issue held for its plan's unrecorded needs waits for the version that ends the hold"
+
 // sinksCallRefusedLine is the log line of each call of an agent refused PLAN_SINKS_HELD up front
 // (sinksHeldCall): one for each refused call, naming the call, the issue and the plan's version.
 const sinksCallRefusedLine = "workflow: a call of an agent on an issue held for its plan's unrecorded needs is refused, and nothing of it is recorded"
@@ -249,6 +254,12 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // with no open run of the issue's at that place is started here, as the step it stands at, once:
 // the workflow core decides each start at the fact's settle, owing it, holding it for its agent, or
 // answering nothing where it owes that start or holds it already (its guard: handedStartRefusedLine).
+//
+// Last it sends the entries the core owed again to a worker lost while the issue was held: the
+// core's load lets a lost worker through the hold, counts it and owes its entry again, and the send
+// of that entry waited for this version (SendOwedEntryOfStep, sinksDeferredEntryLine). The lost
+// worker's run stays open, so the start above passes over its task, and nothing else sends it
+// (CoreEvents.SendDeferredEntries).
 func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue, version int) error {
 	if !record.HeldFor(held, record.HoldPlanSinks) {
 		return nil
@@ -263,7 +274,10 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 	}
 	e.logOnCommit(ctx, "workflow: a version of the plan that records its tasks' needs ends the hold of its issue",
 		"issue", held.Key, "generation", held.Generation, "version", version, "phase", written.Phase)
-	return e.startDeferredSteps(ctx, tx, written)
+	if err := e.startDeferredSteps(ctx, tx, written); err != nil {
+		return err
+	}
+	return e.coreEvents.SendDeferredEntries(ctx, tx, held.Key)
 }
 
 // startDeferredSteps starts each task of issue's plan that stands running at a step, waiting for
