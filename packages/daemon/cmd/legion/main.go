@@ -25,6 +25,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -839,6 +840,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range webhookAppLines(state.Repositories.WithoutWebhookApp) {
 		fmt.Fprintln(stdout, line)
 	}
+	fmt.Fprintln(stdout, consumerNamesLine(state.Settings))
 	for _, line := range consumerLines(state.Consumers, state.Daemon.StartedAt, time.Now()) {
 		fmt.Fprintln(stdout, line)
 	}
@@ -852,7 +854,10 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 // issue nobody has finished for (api.Admission.Blocked), the ones it has still to start and the
 // ones it started that gave their slot back for the wait: how many, and each by
 // issue with what it waits on, in the state's own key order. Nothing here is the daemon's to
-// clear — a blocker is finished in Dispatch by a person — so the line names them and stops.
+// clear — a blocker is finished in Dispatch by a person — so the line names them and stops. An
+// issue in a blocked_by cycle (api.BlockedIssue.Cycle) is named with ` cycle <issue>` after what
+// it waits on, as the plugin's `read_state` summary names it: no wait of the two ends such a
+// cycle by itself, only a person's act.
 func blockedSummary(blocked []api.BlockedIssue) string {
 	if len(blocked) == 0 {
 		return "blocked on Dispatch links: none"
@@ -860,6 +865,9 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 	waits := make([]string, len(blocked))
 	for i, issue := range blocked {
 		waits[i] = issue.Issue + " waits on " + strings.Join(issue.BlockedBy, ", ")
+		if issue.Cycle != "" {
+			waits[i] += " cycle " + issue.Cycle
+		}
 	}
 	return fmt.Sprintf("blocked on Dispatch links: %d — %s", len(blocked), strings.Join(waits, "; "))
 }
@@ -867,8 +875,7 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 // heldAdmissionSummary is the one line an operator reads for the issues the daemon's own record
 // holds in the workflow that stand in neither the active set nor the waiting line
 // (api.Admission.Held): how many, and how many of each word for why, in the ladder's own order
-// (record.HeldReasons), so two readings of one state print one line. A word no row carries is
-// left out.
+// (record.HeldReasons), followed by any reasons outside the current ladder in lexical order.
 //
 // The prefix names the admission list because `legion state` prints a second held line below
 // this one, the lifecycle rows the daemon holds behind their issues' running ones
@@ -884,10 +891,17 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 		counts[issue.Reason]++
 	}
 	words := make([]string, 0, len(counts))
+	add := func(reason record.HeldReason, count int) {
+		words = append(words, fmt.Sprintf("%s %d", reason, count))
+	}
 	for _, reason := range record.HeldReasons {
-		if count := counts[reason]; count > 0 {
-			words = append(words, fmt.Sprintf("%s %d", reason, count))
+		if count, ok := counts[reason]; ok {
+			add(reason, count)
+			delete(counts, reason)
 		}
+	}
+	for _, reason := range slices.Sorted(maps.Keys(counts)) {
+		add(reason, counts[reason])
 	}
 	noun := "issues"
 	if len(held) == 1 {
@@ -1775,6 +1789,18 @@ func webhookAppLines(gaps []api.WebhookAppGapView) []string {
 		lines[i] = "webhook App missing on " + gap.Repo + ": " + gap.Reason
 	}
 	return lines
+}
+
+// consumerNamesLine is the line an operator reads for how the daemon names its durable consumers
+// (settings.consumer_names): on `fresh` the consumer lines after it carry each durable's logical
+// name, and the stream holds a fresh name of it. A daemon from before the setting serves none and
+// names them as `fixed` does.
+func consumerNamesLine(settings api.Settings) string {
+	mode := settings.ConsumerNames
+	if mode == "" {
+		mode = consumernames.ModeFixed
+	}
+	return "durable consumer names: " + string(mode)
 }
 
 // consumerLines are the lines an operator reads for the daemon's durable consumers

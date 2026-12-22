@@ -1097,7 +1097,7 @@ func sendNamedUpload(t *testing.T, handler http.Handler, path, key, name, conten
 // upload of four megabytes after this one, which spools in its turn and would be answered 500
 // rather than the replay it asserts. Go's own restore, which t.Setenv registers, comes too late
 // for that, since it runs when the test ends; the absent case goes through fixtureenv.Unset
-// rather than a bare os.Unsetenv, which docs/testing.md refuses.
+// rather than a bare os.Unsetenv, which docs/testing/unix-sockets-in-go-tests.md refuses.
 func unspooled(t *testing.T, send func()) {
 	t.Helper()
 	previous, had := os.LookupEnv("TMPDIR")

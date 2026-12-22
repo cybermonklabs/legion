@@ -1,9 +1,9 @@
 {
-  "log": "=== RUN   TestComposedWorkflowsPreviousPlanDocument\n--- PASS: TestComposedWorkflowsPreviousPlanDocument (0.00s)\nPASS\n",
+  "log": "=== RUN   TestComposedWorkflowsPreviousPlanDocument\n--- PASS: TestComposedWorkflowsPreviousPlanDocument (0.02s)\nPASS\n",
   "overlay": "packages/daemon/internal/dispatch/composed_previous_reader_test.go",
   "producer": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
   "read": {
-    "ArtifactID": "3ac3f1f9-492f-4899-b069-f97a28c11e2c",
+    "ArtifactID": "9d312c0d-4b12-4c17-b065-bbbd62dd821b",
     "Blocks": [
       {
         "Attributes": {

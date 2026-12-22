@@ -509,8 +509,12 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-22-base1", created: shadowAt(1, 0), conclusion: "success"}}, nil)
 	createTestProject(t, handler, "PUB", "PRIV")
 	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
-	wholePrivate := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0"}
-	wholePublic := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", ResolvedPriority: &priority, BoardRank: "a1"}
+	ranked := func(own deliveryrank.Base) *mergeBotRankedV2 {
+		base := mergeBotRankBaseV2{Issue: own.Issue, Project: own.Project, Board: own.Board, CreatedAt: own.CreatedAt}
+		return &mergeBotRankedV2{Own: base, Effective: base}
+	}
+	wholePrivate := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0", Ranked: ranked(privateOwn)}
+	wholePublic := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", ResolvedPriority: &priority, BoardRank: "a1", Ranked: ranked(publicOwn)}
 
 	for _, row := range []struct {
 		login   string
@@ -528,7 +532,7 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 		if !reflect.DeepEqual(group.Members[0].Rank, row.private) || !reflect.DeepEqual(group.Members[1].Rank, wholePublic) {
 			t.Errorf("%s: ranks %+v and %+v, want %+v and %+v", row.login, group.Members[0].Rank, group.Members[1].Rank, row.private, wholePublic)
 		}
-		if want := (mergeBotLeftOutV2{Number: 23, Reason: "check_not_passed", Check: row.check}); group.LeftOut[0] != want {
+		if want := (mergeBotLeftOutV2{Number: 23, Rank: row.private, Reason: "check_not_passed", Check: row.check}); !reflect.DeepEqual(group.LeftOut[0], want) {
 			t.Errorf("%s: left out %+v, want %+v", row.login, group.LeftOut[0], want)
 		}
 		differences := shadowRunOf(t, report, 101).Differences

@@ -31,9 +31,10 @@ const closedTreeRepo, closedTreeBranch = "acme/tools", "release/v7.1"
 // members another tree may take.
 //
 // The deadline is set rather than left nil because that is the shape every closed root has: the
-// close arms it (workflow's beginLinger) and nothing but a re-admission clears it, so a root
-// carrying none is one no close ever made. The route reads whether that linger is still running
-// (record.Lingering) rather than whether one was ever armed, and this is the case that proves it.
+// close arms it (workflow's beginLinger) and nothing but a re-admission or a request on the root
+// clears it (record.Issue.Lingers), so a root carrying none is one no close ever made. The route
+// reads whether that linger is still running (record.Lingering) rather than whether one was ever
+// armed, and this is the case that proves it.
 func closedRoot(key string, generation uint64) record.Issue {
 	ran := fixedNow.Add(-time.Hour)
 	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
@@ -72,12 +73,12 @@ func snapshot(t *testing.T, pool *pgxpool.Pool, keys ...string) map[string]recor
 	return got
 }
 
-// heldReasons is the word admission.held gives each issue of the project, read through the
+// heldRowsOf is the row admission.held gives each issue of the project, by issue, read through the
 // projection the state's own body is built from (internal/projection), which is record.HeldList
 // over its own candidate read rather than the reason any drop site wrote.
-func heldReasons(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[string]record.HeldReason {
+func heldRowsOf(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[string]record.HeldIssue {
 	t.Helper()
-	reasons := map[string]record.HeldReason{}
+	rows := map[string]record.HeldIssue{}
 	inTx(t, pool, func(tx pgx.Tx) {
 		state, err := projection.Project(context.Background(), projection.Inputs{
 			Tx: tx, Store: record.NewStore(), Project: testProject,
@@ -87,9 +88,20 @@ func heldReasons(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[str
 			t.Fatalf("project the state: %v", err)
 		}
 		for _, row := range state.Admission.Held {
-			reasons[row.Issue] = row.Reason
+			rows[row.Issue] = row
 		}
 	})
+	return rows
+}
+
+// heldReasons is the word of each row of heldRowsOf, by issue.
+func heldReasons(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[string]record.HeldReason {
+	t.Helper()
+	rows := heldRowsOf(t, pool, admission)
+	reasons := make(map[string]record.HeldReason, len(rows))
+	for issue, row := range rows {
+		reasons[issue] = row.Reason
+	}
 	return reasons
 }
 

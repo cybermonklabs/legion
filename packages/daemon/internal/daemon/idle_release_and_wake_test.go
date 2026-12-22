@@ -1032,8 +1032,8 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 	// A woken pod that goes quiet is released afresh within the rig's idle period, so the
 	// session may have gone again since the message reached it. Such a send is stored and
 	// answered stopped, and raises the wake its pod comes back for, so its record waits for a
-	// pod as well as for the delivery: the wait sets no span of its own (idleRigWaiting). The
-	// send's answer is still read, so an answer that does not decode fails the row.
+	// pod as well as for the delivery: the wait's bound is testwait.Remaining's (idleRigWaiting).
+	// The send's answer is still read, so an answer that does not decode fails the row.
 	idleRigSendAnswerOf(t, body)
 	idleRigEventually(t, "the message sent to "+issue.key+" after the one its wake was for", func() bool {
 		return recorded(after) >= 1
@@ -1045,8 +1045,8 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 }
 
 // idleRigUntil is idleRigEventually at a sender's pace: a second between attempts, so a retry
-// loop that is itself a wake does not send a hundred of them a second. Its one bound is the test
-// binary's deadline, as idleRigEventually's is (idleRigWaiting).
+// loop that is itself a wake does not send a hundred of them a second. Its bound is
+// testwait.Remaining's, as idleRigEventually's is (idleRigWaiting).
 func idleRigUntil(t *testing.T, what string, attempt func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, time.Second, attempt)
@@ -1373,7 +1373,7 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 // claimReady), and a notice still queued for a root architect its own exit suspended resumes it at
 // the notice's next attempt (the outbox's exitWake). An exit posted before that attempt can be
 // followed by the resume before the exit's answer reaches the rig, so that no read finds the claim
-// suspended and the wait for it runs to the test binary's deadline.
+// suspended and the wait for it runs to the end of testwait.Remaining's bound.
 func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	issue := rig.issue(idleRigExitedArchitect)

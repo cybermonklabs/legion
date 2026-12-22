@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -191,8 +192,7 @@ func TestLedgerBatchReturnsItsFirstFailingStatement(t *testing.T) {
 		}
 	}
 	err := ledger.Commit(context.Background())
-	var violation *pgconn.PgError
-	if !errors.As(err, &violation) || violation.Code != "23505" || errors.Is(err, refused) {
+	if !store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || errors.Is(err, refused) {
 		t.Fatalf("commit returned %v, want the duplicate insert's unique violation", err)
 	}
 	if !slices.Equal(ran, []int{1}) {

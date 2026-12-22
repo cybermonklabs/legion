@@ -1,0 +1,20 @@
+on: [merge_group]
+env:
+  CI_EXEMPT_RIG_JOB: test-arm64
+  CI_LARGEST_LEGS: '{"test-arm64": 4}'
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo targets
+  test-arm64:
+    needs: [targets]
+    if: github.event_name != 'pull_request' && (inputs.job == '' || inputs.job == 'test-arm64') && needs.targets.outputs.reach-test-arm64 == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      matrix:
+        leg: ${{ fromJSON(needs.targets.outputs.legs)['test-arm64'] }}
+    steps:
+      - name: Run this leg's tests
+        run: bazel test --config=ci //packages/rig/${{ matrix.leg }}/...

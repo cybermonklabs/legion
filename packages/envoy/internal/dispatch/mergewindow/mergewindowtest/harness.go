@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -126,10 +127,6 @@ type GitHub struct {
 	checkMints                         map[string]int
 	// installations is SetInstallation's: the App's installation on each owner's repositories.
 	installations map[string]int64
-	// installationLookupRepo, installationLookupStatus and installationLookupFailures are
-	// RefuseInstallationLookups'.
-	installationLookupRepo                               string
-	installationLookupStatus, installationLookupFailures int
 
 	// requiredChecks is RequireChecks' required-check list for the repository's rules answer.
 	requiredChecks []string
@@ -145,13 +142,6 @@ func (g *GitHub) CheckMints(repo string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.checkMints[repo]
-}
-
-// RefuseInstallationLookups makes the next count installation lookups of repo answer status.
-func (g *GitHub) RefuseInstallationLookups(repo string, status, count int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.installationLookupRepo, g.installationLookupStatus, g.installationLookupFailures = repo, status, count
 }
 
 // SetInstallation makes id the App's installation on every repository of owner, as GitHub's
@@ -632,7 +622,7 @@ func (h *Harness) RequireCodeOwnerReview(codeOwners string) {
 	defer h.GitHub.mu.Unlock()
 	h.GitHub.codeOwners, h.GitHub.servePulls = codeOwners, true
 	h.GitHub.changedFiles = func(base, head string) ([]string, error) {
-		out, err := h.Origin.run(context.Background(), h.Origin.repository(), nil, "diff", "-z", "--name-only", base+"..."+head)
+		out, err := h.Origin.run(context.Background(), h.Origin.Repository(), nil, "diff", "-z", "--name-only", base+"..."+head)
 		return slices.DeleteFunc(strings.Split(out, "\x00"), func(name string) bool { return name == "" }), err
 	}
 }
@@ -698,6 +688,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 		head := delivery.PullRequestHead{
 			Repo: Repo, Number: number, HeadSHA: fmt.Sprint(payload["head_sha"]), HeadRef: fmt.Sprint(payload["head_ref"]),
 			BaseRef: fmt.Sprint(payload["base_ref"]), State: "open", Title: fmt.Sprint(payload["title"]),
+			URL: fmt.Sprintf("https://github.com/%s/pull/%d", Repo, number),
 		}
 		now := time.Now()
 		head.CheckedAt, head.AttributionComplete = &now, true
@@ -735,6 +726,14 @@ func (h *Harness) pr(n int, action string) map[string]any {
 func (h *Harness) Open(n int, issue, head, headRef, baseRef string) {
 	h.t.Helper()
 	h.OpenFrom(n, issue, head, headRef, baseRef, Repo)
+}
+
+// OpenLinked opens the pull request and stores the issue's exact external link to it.
+func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
+	h.t.Helper()
+	h.Open(n, issue, head, headRef, baseRef)
+	h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		issue, fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n))
 }
 
 // OpenFrom is Open from a branch of headRepo, a fork where it is not Repo. The fake GitHub holds
@@ -1206,11 +1205,6 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": mergewindow.CheckRunName, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
-		if g.installationLookupFailures > 0 && path == "/repos/"+g.installationLookupRepo+"/installation" {
-			g.installationLookupFailures--
-			g.encode(w, g.installationLookupStatus, map[string]any{"message": "injected installation lookup refusal"})
-			return
-		}
 		owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
 		id := g.installations[owner]
 		if id == 0 {
@@ -1307,7 +1301,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.Status != "completed" || len(run.HeadSHA) != 40 {
+		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.Status != "completed" || !commitid.Valid(run.HeadSHA) {
 			g.t.Errorf("a check run create the window should not make: %+v, %v", run, err)
 		}
 		var fault *CheckCreateFault

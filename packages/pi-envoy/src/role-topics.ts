@@ -3,7 +3,7 @@ import {
   STORED_TOPIC_KINDS,
 } from "@legion/envoy-client/stream-topics";
 import { expandSubscriptionTopics } from "@legion/envoy-client/transport";
-import { listenerRoleName } from "./listener-role-name";
+import { listenerRoleKey, listenerRoleName } from "./listener-role-name";
 
 /**
  * The variable a deployment names, for each Envoy role, the topics that role's holder follows
@@ -94,10 +94,10 @@ function topLevelKeys(text: string): string[] {
 
 /**
  * Reads `ENVOY_ROLE_TOPICS` (`ROLE_TOPICS_VAR`). Unset or blank, no role follows a topic of it.
- * A role name is read as the listener reads a claim's (`listenerRoleName`), so a padded name is
- * the same role. A value that is not a JSON object of role names to lists of topics, a role name
- * that is empty, two keys the listener reads as one role (the same key twice included), and a
- * topic `topicRefusal` refuses, refuse the whole variable: no role follows any topic of it, and
+ * Role names use the listener's claim key, including its whitespace and spelling rules. Both
+ * spellings of one role contribute topics to that role. A value that is not a JSON object of role
+ * names to lists of topics, a role name that is empty, a repeated name after whitespace is trimmed,
+ * or a topic `topicRefusal` refuses, refuses the whole variable: no role follows any topic of it, and
  * `error` says why, so a deployment never runs on part of what it wrote.
  */
 export function readRoleTopics(value: string | undefined): RoleTopics {
@@ -132,11 +132,12 @@ export function readRoleTopics(value: string | undefined): RoleTopics {
       const why = topicRefusal(topic);
       if (why !== undefined) return refused(`role ${role}: ${why}`);
     }
-    byRole.set(role, [...new Set(topics as readonly string[])]);
+    const key = listenerRoleKey(role);
+    byRole.set(key, [...new Set([...(byRole.get(key) ?? []), ...(topics as readonly string[])])]);
   }
   const named = new Set(expandSubscriptionTopics([...byRole.values()].flat()));
   return {
-    topicsFor: (role) => byRole.get(listenerRoleName(role)) ?? NONE,
+    topicsFor: (role) => byRole.get(listenerRoleKey(role)) ?? NONE,
     names: (subject) => named.has(subject),
   };
 }
