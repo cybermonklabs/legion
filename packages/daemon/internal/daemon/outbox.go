@@ -4503,10 +4503,13 @@ func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token
 // the core still owes it until the outbox reports it (the core's queue: an owe leaves by delivery,
 // a report or a withdrawal), and a later start of the same task at that place, role and claim (a
 // re-admission's start of a mid-phase member, admit's startMidPhaseMembers) would be answered
-// "already owed" and lost. The core has one event by which the outbox closes an owe,
-// delivered, so it is the one sent; a row that reached its claim reports delivery only where the
-// claim has the task (supervise's own report), and none of these rows did. A row that carries no
-// owed effect tells the core nothing.
+// "already owed" and lost. It also serves a row that reached its claim and was refused before the
+// claim was given its task: StartedBy's stop fence (ErrStartStopped), and the launch's own judge or
+// the launch gate (ErrStartLeft, or ErrStartStopped from the gate's stop fence or a stop that cut
+// the launch short). The core has one event by which the outbox closes an owe, delivered, so it is
+// the one sent; a row that reached its claim reports delivery only where the claim has the task
+// (supervise's own report), and none of these rows did. A row that carries no owed effect tells
+// the core nothing.
 func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {
 	if payload.OwedEffect == 0 {
 		return nil
@@ -5041,7 +5044,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if errors.Is(err, supervise.ErrStartStopped) {
 				r.log.Info("outbox start ended by a stop written after it; finished without acting", "row", row.ID,
 					"issue", issue.Key, "role", payload.Role, "error", err)
-				return nil
+				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 			// The claim's unfinished launch is another start's, of other work: the machine recorded
 			// nothing of this start, and the row waits for that launch to start its process or end
@@ -5202,7 +5205,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
-			return nil
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		// A stop written after this row was recorded on the claim ended the start where its launch
 		// was to be made (supervise's launch gate, ErrStartStopped), or a stop cut its launch short:
@@ -5211,7 +5214,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start ended by a stop written after it; finished without acting", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
-			return nil
+			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if brought != nil {
 			return brought
