@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The tests of new work on a closed issue whose work merged (D17 of the done-by-checks plan, Task
@@ -620,9 +618,10 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if len(request) != 1 || request[0].role != record.RequesterPerson || request[0].person != "a-person" {
 			t.Fatalf("the requests of %s = %+v, want one of a person that keeps a-person as its asker", waitRoot, request)
 		}
+		rig.ranOut(waitRoot, string(record.OutboxKindNotice))
 		done := root(started.LastDispatchSeq+1, "done")
 		done.Type, done.ActorSession = "issue.closed", "ses-controller"
-		done.StatusRights = true
+		done.Requester, done.StatusRights = claim.RoleController, true
 		rig.fact(done)
 		setBackOnItsChange(t, rig, waitRoot, started)
 		if got := rig.requests(waitRoot); len(got) != 1 || got[0].withdrawn != "" {
@@ -791,25 +790,9 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 	})
 
-	// keptBy stands the child todo where it stands and keeps the request of todo, a-person's, as
-	// admission's door of a child its closed tree cannot place does (admit's strandedRequest,
-	// KeepRequest), and answers that request.
 	keptBy := func(t *testing.T, rig *waitRig, todo intake.DispatchIssue) requestSeen {
 		t.Helper()
 		rig.fact(todo)
-		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			child, err := record.NewStore().Issue(ctx, tx, waitChild)
-			if err != nil {
-				return err
-			}
-			child.Status, child.DispatchStatus, child.LastDispatchSeq = "todo", "todo", todo.Seq
-			if err := rig.engine.WriteIssue(ctx, tx, *child); err != nil {
-				return err
-			}
-			return rig.engine.KeepRequest(ctx, tx, *child, RequestOf(todo))
-		}); err != nil {
-			t.Fatalf("keep the request on %s: %v", waitChild, err)
-		}
 		request := rig.requests(waitChild)
 		if len(request) != 1 || request[0].person != "a-person" || request[0].carriedBy != 0 || request[0].withdrawn != "" {
 			t.Fatalf("the requests of %s = %+v, want the one a door kept, of a-person, open and carried by no change", waitChild, request)
