@@ -157,6 +157,7 @@ accounts {
       {"accounts": ["READER_LEGACY"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_LEGACY"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.listener.*.legacy.>"}
+      {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy_edge_example-edge.legacy.>"}
     ]
   }
   # The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.
@@ -183,6 +184,7 @@ accounts {
       {"accounts": ["READER_ROLECLAIMS"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_ROLECLAIMS"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.listener.*.roleclaims.>"}
+      {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy_edge_example-edge.roleclaims.>"}
     ]
   }
   # The CI state bucket and the merge-state bucket, which the webhook listener opens beside it, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of either.
@@ -222,6 +224,8 @@ accounts {
       {"accounts": ["READER_CISTATE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_CISTATE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.listener.*.cistate.>"}
+      {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy_edge_example-edge.cistate.>"}
+      {"accounts": ["CLIENTS"], "stream": "_INBOX.cistate.>"}
     ]
   }
   # The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.
@@ -294,6 +298,7 @@ accounts {
       {"accounts": ["READER_REDELIVERY"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_REDELIVERY"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.listener.*.redelivery.>"}
+      {"accounts": ["CLIENTS"], "stream": "_INBOX.redelivery.>"}
     ]
   }
   # Every other store, where no ordinary principal creates a consumer.
@@ -717,6 +722,11 @@ accounts {
       {"stream": {"account": "PRESENCE", "subject": "_INBOX_envoy.listener.*.presence.>"}}
       {"stream": {"account": "REDELIVERY", "subject": "_INBOX_envoy.listener.*.redelivery.>"}}
       {"stream": {"account": "STORE", "subject": "_INBOX_envoy.listener.*.store.>"}}
+      {"stream": {"account": "LEGACY", "subject": "_INBOX_envoy_edge_example-edge.legacy.>"}}
+      {"stream": {"account": "ROLECLAIMS", "subject": "_INBOX_envoy_edge_example-edge.roleclaims.>"}}
+      {"stream": {"account": "CISTATE", "subject": "_INBOX_envoy_edge_example-edge.cistate.>"}}
+      {"stream": {"account": "CISTATE", "subject": "_INBOX.cistate.>"}}
+      {"stream": {"account": "REDELIVERY", "subject": "_INBOX.redelivery.>"}}
     ]
   }
   # ClickHouse's reader alone: it subscribes every reply inbox, which in a shared account would receive every other client's replies, and it imports only its two durables' reads.

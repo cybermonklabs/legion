@@ -417,17 +417,29 @@ func without(rows, drop []streamRow) []streamRow {
 	return slices.DeleteFunc(slices.Clone(rows), func(r streamRow) bool { return slices.Contains(drop, r) })
 }
 
-// Edge machines change only JETSTREAM's delivery exports to CLIENTS and CLIENTS' imports of them,
-// one per machine, under its spelled inbox prefix: every placement, service crossing and other
-// stream crossing stays.
+// Edge machines change only the delivery exports to CLIENTS and CLIENTS' imports of them, under
+// each machine's spelled inbox prefix: at the first hold JETSTREAM's export of the whole prefix,
+// and at the containment cut one export of <prefix>.<account word>.> from each store account that
+// holds a stream the edge listener creates consumers on, written here as literals. Every placement,
+// service crossing and other stream crossing stays.
 func TestEdgeMachinesChangeExportsAndNoPlacement(t *testing.T) {
 	t.Parallel()
+	prefixes := []string{"_INBOX_envoy_edge_m1", "_INBOX_envoy_edge_host%2Eexample"}
+	edgeWords := map[string]string{"JETSTREAM": "notifications", "LEGACY": "legacy", "ROLECLAIMS": "roleclaims", "CISTATE": "cistate"}
+	var first, contained []streamRow
+	for _, prefix := range prefixes {
+		first = append(first, streamRow{"JETSTREAM", "export", prefix + ".>", "CLIENTS"}, streamRow{"CLIENTS", "import", prefix + ".>", "JETSTREAM"})
+		for account, word := range edgeWords {
+			subject := prefix + "." + word + ".>"
+			contained = append(contained, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
+		}
+	}
 	for _, row := range []struct {
-		step     Step
-		prefixes []string
+		step  Step
+		added []streamRow
 	}{
-		{StepFirstHold, []string{"_INBOX_envoy_edge_m1.>", "_INBOX_envoy_edge_host%2Eexample.>"}},
-		{StepContainment, []string{"_INBOX_envoy_edge_m1.notifications.>", "_INBOX_envoy_edge_host%2Eexample.notifications.>"}},
+		{StepFirstHold, first},
+		{StepContainment, contained},
 	} {
 		t.Run(string(row.step), func(t *testing.T) {
 			t.Parallel()
@@ -435,12 +447,8 @@ func TestEdgeMachinesChangeExportsAndNoPlacement(t *testing.T) {
 			edged := declared(t, row.step, Inputs{EdgeMachines: []string{"m1", "host.example"}})
 			require.Equal(t, bare.Placements, edged.Placements)
 			require.Equal(t, bare.Moves, edged.Moves)
-			var added []streamRow
-			for _, prefix := range row.prefixes {
-				added = append(added, streamRow{"JETSTREAM", "export", prefix, "CLIENTS"}, streamRow{"CLIENTS", "import", prefix, "JETSTREAM"})
-			}
-			require.ElementsMatch(t, streamRows(bare), without(streamRows(edged), added))
-			require.Subset(t, streamRows(edged), added)
+			require.ElementsMatch(t, streamRows(bare), without(streamRows(edged), row.added))
+			require.Subset(t, streamRows(edged), row.added)
 			for i := range edged.Accounts {
 				edged.Accounts[i].StreamExports, edged.Accounts[i].StreamImports = nil, nil
 				bare.Accounts[i].StreamExports, bare.Accounts[i].StreamImports = nil, nil
@@ -448,6 +456,43 @@ func TestEdgeMachinesChangeExportsAndNoPlacement(t *testing.T) {
 			require.Equal(t, bare.Accounts, edged.Accounts)
 		})
 	}
+}
+
+// The containment cut's edge exports come from exactly the store accounts that hold a stream the
+// edge listener's own grant creates consumers on (natsgrant.Edge), by the containment holders
+// written here.
+func TestEdgeExportsComeFromTheAccountsItsGrantCreatesConsumersIn(t *testing.T) {
+	t.Parallel()
+	grant, err := natsgrant.Edge("m1", []string{"P1"})
+	require.NoError(t, err)
+	var consumed []string
+	for _, allow := range grant.Publish {
+		tokens := strings.Split(allow, ".")
+		var stream string
+		switch {
+		case strings.HasPrefix(allow, "$JS.API.CONSUMER.CREATE.") && len(tokens) > 4:
+			stream = tokens[4]
+		case strings.HasPrefix(allow, "$JS.API.CONSUMER.DURABLE.CREATE.") && len(tokens) > 5:
+			stream = tokens[5]
+		default:
+			continue
+		}
+		account, ok := containmentHolders[stream]
+		require.True(t, ok, "the edge grant creates consumers on %s, which no containment store account holds", stream)
+		if !slices.Contains(consumed, account) {
+			consumed = append(consumed, account)
+		}
+	}
+	require.ElementsMatch(t, []string{"JETSTREAM", "LEGACY", "ROLECLAIMS", "CISTATE"}, consumed)
+	var exporters []string
+	for _, a := range declared(t, StepContainment, Inputs{EdgeMachines: []string{"m1"}}).Accounts {
+		for _, e := range a.StreamExports {
+			if strings.HasPrefix(e.Subject, "_INBOX_envoy_edge_m1.") {
+				exporters = append(exporters, a.Name)
+			}
+		}
+	}
+	require.ElementsMatch(t, consumed, exporters)
 }
 
 // heldUnion is the union of OperatorHeldIn over the streams of each store account of accounts.
@@ -693,7 +738,8 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 
 // Each store account of the containment cut exports to CLIENTS the listener's per-account reply
 // prefix of its word, _INBOX_envoy.listener.<id>.<account word>, and CLIENTS imports each from its
-// account; JETSTREAM's delivery exports narrow from the reply roots to <prefix>.notifications.
+// account; JETSTREAM's delivery exports narrow from the reply roots to <prefix>.notifications, and
+// each store account envoy-dispatch's watches read exports _INBOX.<account word>.> beside them.
 func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
@@ -716,7 +762,44 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		require.Equal(t, pattern, natsgrant.ListenerAccountReplyPattern(word))
 		want = append(want, streamRow{account, "export", pattern, "CLIENTS"}, streamRow{"CLIENTS", "import", pattern, account})
 	}
+	for account, word := range defaultInboxWords {
+		subject := "_INBOX." + word + ".>"
+		want = append(want, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
+	}
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
+}
+
+// defaultInboxWords are the store accounts other than JETSTREAM, with their words, that hold a
+// bucket envoy-dispatch, a client on nats.go's default inbox, watches or scans through an ordered
+// push consumer: CISTATE (the CI state and merge-state buckets) and REDELIVERY (the webhook
+// redelivery records). LEGACY and ROLECLAIMS are not among them: their watchers are the listener
+// family and the edge listeners, each under its own prefix.
+var defaultInboxWords = map[string]string{"CISTATE": "cistate", "REDELIVERY": "redelivery"}
+
+// From the containment cut, a push consumer's deliveries to a default-inbox client cross into
+// CLIENTS only under _INBOX.<account word>.>: each account of defaultInboxWords, and JETSTREAM
+// under its word notifications, exports exactly that to CLIENTS and no other account exports an
+// _INBOX. subject; at the first hold JETSTREAM's _INBOX.> alone crosses.
+func TestTheDefaultInboxCrossesFromDispatchsWatchedAccountsAlone(t *testing.T) {
+	t.Parallel()
+	inboxExports := func(l Layout) map[string][]string {
+		exports := map[string][]string{}
+		for _, a := range l.Accounts {
+			for _, e := range a.StreamExports {
+				if strings.HasPrefix(e.Subject, "_INBOX.") {
+					require.Equal(t, []string{"CLIENTS"}, e.To, "%s's export of %s", a.Name, e.Subject)
+					exports[a.Name] = append(exports[a.Name], e.Subject)
+				}
+			}
+		}
+		return exports
+	}
+	require.Equal(t, map[string][]string{"JETSTREAM": {"_INBOX.>"}}, inboxExports(declared(t, StepFirstHold, Inputs{})))
+	want := map[string][]string{"JETSTREAM": {"_INBOX.notifications.>"}}
+	for account, word := range defaultInboxWords {
+		want[account] = []string{"_INBOX." + word + ".>"}
+	}
+	require.Equal(t, want, inboxExports(declared(t, StepContainment, Inputs{})))
 }
 
 // The context source's rows cross at the containment cut from the account that holds the context

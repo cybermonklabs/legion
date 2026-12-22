@@ -1,0 +1,19 @@
+# nats-layout-default-inbox-exported-from-legacy: the containment cut's declaration counts the listeners' interest bucket among envoy-dispatch's watches, so LEGACY exports nats.go's default inbox under its word to CLIENTS beside the listener family's own prefix, and a default-root delivery from a Legacy bucket reaches CLIENTS.
+# package: ./natslayout/
+# must fail: TestEachStoreAccountExportsItsListenerRepliesToCLIENTS
+# must fail: TestTheDefaultInboxCrossesFromDispatchsWatchedAccountsAlone
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden/containment
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener/default-legacy
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-dispatch/default-legacy
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -324,7 +324,7 @@
+ 	// deliveries.
+ 	if step == StepContainment {
+ 		var watched []string
+-		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.WebhookRedeliveryBucket} {
++		for _, bucket := range []string{bus.InterestBucket, bus.CIStateBucket, bus.MergeStateBucket, bus.WebhookRedeliveryBucket} {
+ 			watched = append(watched, kvStream+bucket)
+ 		}
+ 		for _, account := range storeAccounts {

@@ -297,6 +297,44 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
 		}
 	}
+	// An edge listener's push consumers deliver under its own inbox prefix, which JETSTREAM exports
+	// above. From the containment cut each other store account that holds a stream the edge listener
+	// creates consumers on (natsgrant.Edge) exports it too, under that account's word: the
+	// notification stream, for its durable and the sessions' consumers, and each listener bucket's
+	// stream, for a watcher of each.
+	if step == StepContainment {
+		edgeStreams := []string{bus.Stream}
+		for _, bucket := range bus.ListenerBuckets() {
+			edgeStreams = append(edgeStreams, kvStream+bucket)
+		}
+		for _, account := range storeAccounts {
+			if account == JetStreamAccount || !slices.ContainsFunc(edgeStreams, func(s string) bool { return holder(s) == account }) {
+				continue
+			}
+			for _, machine := range in.EdgeMachines {
+				b.stream(account, ClientsAccount, natsgrant.EdgeInboxPrefix(machine)+"."+AccountWord(account)+".>")
+			}
+		}
+	}
+	// A push consumer delivers under its connection's inbox prefix, and from the containment cut its
+	// deliveries reach CLIENTS only under the per-account prefix its store account exports. So each
+	// store account other than JETSTREAM that holds a bucket envoy-dispatch, a client on nats.go's
+	// default inbox, watches or scans exports _INBOX.<account word>.> to CLIENTS: the CI state and
+	// merge-state buckets and the webhook redelivery records. LEGACY's and ROLECLAIMS' buckets are
+	// watched only by the listener family and edge listeners, which at the cut watch under their own
+	// prefixes, so a default-root export from those accounts would carry no client's
+	// deliveries.
+	if step == StepContainment {
+		var watched []string
+		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.WebhookRedeliveryBucket} {
+			watched = append(watched, kvStream+bucket)
+		}
+		for _, account := range storeAccounts {
+			if account != JetStreamAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
+				b.stream(account, ClientsAccount, strings.TrimSuffix(nats.InboxPrefix, ".")+"."+AccountWord(account)+".>")
+			}
+		}
+	}
 
 	// FANOUT and ROLE: each protected family their identity writes, a stored publish from the
 	// account that holds the family's stream, so its acknowledgement answers it.

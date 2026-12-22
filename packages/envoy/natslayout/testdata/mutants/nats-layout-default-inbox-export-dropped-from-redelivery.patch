@@ -1,0 +1,19 @@
+# nats-layout-default-inbox-export-dropped-from-redelivery: the containment cut's declaration leaves REDELIVERY out of the store accounts that export nats.go's default inbox under their word to CLIENTS, so a watch of the webhook redelivery records from a default-inbox client gets no delivery.
+# package: ./natslayout/
+# must fail: TestEachStoreAccountExportsItsListenerRepliesToCLIENTS
+# must fail: TestTheDefaultInboxCrossesFromDispatchsWatchedAccountsAlone
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden/containment
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch/push/watch-redelivery
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/watch-redelivery
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -328,7 +328,7 @@
+ 			watched = append(watched, kvStream+bucket)
+ 		}
+ 		for _, account := range storeAccounts {
+-			if account != JetStreamAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
++			if account != JetStreamAccount && account != RedeliveryAccount && slices.ContainsFunc(watched, func(s string) bool { return holder(s) == account }) {
+ 				b.stream(account, ClientsAccount, strings.TrimSuffix(nats.InboxPrefix, ".")+"."+AccountWord(account)+".>")
+ 			}
+ 		}
