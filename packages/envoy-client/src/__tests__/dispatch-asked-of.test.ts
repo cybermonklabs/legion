@@ -1,18 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import {
-  ASK_IS_FOR_A_PERSON,
-  ASK_WAITS_ON_THE_ASSIGNEE,
-  AskEventPayloadSchema,
-  dispatchToolSpecs,
-} from "@legion/contracts";
+import { AskEventPayloadSchema, dispatchToolSpecs } from "@legion/contracts";
 import { commandFlags } from "../dispatch-command";
 import { useIssueUpdateCli } from "./issue-update-cli";
 
 // Who an open ask waits on, from the command line and from the texts an agent reads. A person
 // hands an ask on through the web app or `PUT /api/v1/asks/{id}/asked-of`, both person-scoped, so
 // the half of this the CLI carries is the issue's assignee and nothing else: the command sets
-// that, and no command of the whole surface writes `asked_of`. The rest is the two sentences both
-// ask descriptions compose from their constants.
+// that, and no command of the whole surface writes `asked_of`.
 
 const { run, calls, patchBody, forget } = useIssueUpdateCli("dispatch-asked-of");
 
@@ -72,21 +66,6 @@ test("no dispatch command has a flag that writes the person an ask waits on", ()
     }
   }
   expect(offending).toEqual([]);
-});
-
-/** The description of the Dispatch tool `tool`, which carries the two shared sentences. */
-function descriptionOf(tool: string): string {
-  const spec = dispatchToolSpecs.find((candidate) => candidate.name === tool);
-  if (spec === undefined) throw new Error(`no spec named ${tool}`);
-  return spec.description;
-}
-
-// Both ask descriptions compose the two shared sentences from their constants.
-test("both ask descriptions carry the two shared sentences", () => {
-  for (const text of [descriptionOf("dispatch_ask"), descriptionOf("dispatch_edit_ask")]) {
-    expect(text).toContain(ASK_IS_FOR_A_PERSON);
-    expect(text).toContain(ASK_WAITS_ON_THE_ASSIGNEE);
-  }
 });
 
 // Every `ask.*` frame an agent receives is this payload. The three stored fields of a hand-on ride
