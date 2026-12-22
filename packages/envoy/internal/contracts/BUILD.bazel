@@ -46,6 +46,7 @@ go_test(
         "golden_test.go",
         "message_envelope_test.go",
         "normalize_pushed_at_test.go",
+        "normalize_repository_id_test.go",
         "normalize_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
