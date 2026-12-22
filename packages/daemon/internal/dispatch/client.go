@@ -434,7 +434,10 @@ func (c *HTTPClient) SetStatusAtKeyed(ctx context.Context, issue Issue, status, 
 
 // setStatus is the PATCH of SetStatusAt and SetStatusAtKeyed, under key, "" for none.
 func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string) (Issue, error) {
-	var response issueResponse
+	var response struct {
+		issueResponse
+		UpdatedAt time.Time `json:"updated_at"`
+	}
 	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), key, daemonWrite{
 		Status:           status,
 		ExpectedSequence: issue.LastSeq,
@@ -442,7 +445,11 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	}, &response); err != nil {
 		return Issue{}, err
 	}
-	return response.issue(), nil
+	written := response.issue()
+	if Parked(status) {
+		written.ParkedAt = response.UpdatedAt.UTC()
+	}
+	return written, nil
 }
 
 // SetAcceptanceStatus makes write, the daemon's own acceptance of an issue — retro, which sign_off

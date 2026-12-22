@@ -716,12 +716,17 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
+		moved := statusChanged(event.Type, issue.Changed)
+		var parkedAt time.Time
+		if daemonActor && moved && dispatch.Parked(issue.Status) {
+			parkedAt = event.CreatedAt.UTC()
+		}
 		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: moved, ParkedAt: parkedAt}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":

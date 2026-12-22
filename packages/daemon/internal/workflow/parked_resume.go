@@ -105,6 +105,9 @@ func parkedWaitOpened(ctx context.Context, tx pgx.Tx, records record.Store, root
 	if !carried && decision.Decision != record.DecisionDesignApproved {
 		return false, nil
 	}
+	if carried && park.At.IsZero() {
+		return false, nil
+	}
 	gates, err := records.GatesOf(ctx, tx, root.Key)
 	if err != nil {
 		return false, err
@@ -114,7 +117,8 @@ func parkedWaitOpened(ctx context.Context, tx pgx.Tx, records record.Store, root
 			continue
 		}
 		approval := gate.ApprovedByPerson()
-		if approval != nil && approval.Version == decision.Version && approval.Mark.Seq == decision.Seq {
+		if approval != nil && approval.Version == decision.Version && approval.Mark.Seq == decision.Seq &&
+			(!carried || approval.Mark.At.After(park.At)) {
 			return true, nil
 		}
 	}

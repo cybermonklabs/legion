@@ -672,11 +672,12 @@ func TestTheSameDecisionAppliedTwiceActsOnce(t *testing.T) {
 func TestAParkedTreeResumesOnlyWhenItsRecordedGateOpens(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, parkedOn, decisionOn  string
-		byController, carried, want bool
+		name, parkedOn, decisionOn        string
+		byController, carried, late, want bool
 	}{
 		{name: "exact gate", parkedOn: "waited", decisionOn: "waited", byController: true, want: true},
 		{name: "exact carried gate", parkedOn: "waited", decisionOn: "waited", byController: true, carried: true, want: true},
+		{name: "late older carried approval", parkedOn: "waited", decisionOn: "waited", byController: true, carried: true, late: true},
 		{name: "another gate", parkedOn: "waited", decisionOn: "unrelated", byController: true},
 		{name: "operator park", parkedOn: "waited", decisionOn: "waited"},
 	} {
@@ -691,14 +692,19 @@ func TestAParkedTreeResumesOnlyWhenItsRecordedGateOpens(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
 			fact := intake.OwnStatusWrite(dispatch.Issue{Key: root.Key, Project: root.Project,
-				Title: root.Title, Status: "backlog", LastSeq: 4, HandedOver: true, ResolvedRepo: root.GitHubRepo}, record.RequesterPerson, "operator")
+				Title: root.Title, Status: "backlog", LastSeq: 4, HandedOver: true,
+				ResolvedRepo: root.GitHubRepo, ParkedAt: engine.now()}, record.RequesterPerson, "operator")
 			if tc.byController {
 				fact.Requester, fact.PersonActor = "controller", ""
 			}
 			apply("park", fact)
 
+			approved := record.EventMark{Seq: 8, At: engine.now().Add(time.Minute)}
+			if tc.late {
+				approved.At = engine.now().Add(-time.Minute)
+			}
 			seedGate(t, pool, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: tc.decisionOn,
-				LatestVersion: 2, ApprovedVersion: new(2), ApprovedMark: askSeq(8), Carried: tc.carried})
+				LatestVersion: 2, ApprovedVersion: new(2), ApprovedMark: approved, Carried: tc.carried})
 			kind, ref := record.DecisionDesignApproved, "dispatch://"+root.Key+"/spec"
 			if tc.carried {
 				kind, ref = record.DecisionCarriedGateOpened, "dispatch://LEGION-200/spec"
@@ -708,8 +714,28 @@ func TestAParkedTreeResumesOnlyWhenItsRecordedGateOpens(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				if parked == nil || !parked.Lingers() || parked.Phase != phase.Done || parked.Awaiting != nil {
+					t.Fatalf("after the park: %+v; want a lingering root whose live wait cleared", parked)
+				}
+				saved, err := engine.store.ParkedResume(ctx, tx, *parked)
+				if err != nil {
+					return err
+				}
+				want := record.ParkedResume{Seq: fact.Seq, At: fact.ParkedAt}
+				if tc.byController {
+					want.Gate, want.GateVersion = tc.parkedOn, 2
+				}
+				if saved != want {
+					t.Fatalf("parked wait = %+v, want %+v", saved, want)
+				}
+				// This package's admission stub does not record the Dispatch status.
+				parked.Status, parked.DispatchStatus, parked.LastDispatchSeq = fact.Status, fact.Status, fact.Seq
+				if err := engine.WriteIssue(ctx, tx, *parked); err != nil {
+					return err
+				}
 				return ApplyParkedDecision(ctx, tx, engine.store, *parked, record.ParkedDecision{
-					Issue: root.Key, Ref: ref, Decision: kind, Actor: askPerson.Name(), Seq: 8, Artifact: tc.decisionOn, Version: 2,
+					Issue: root.Key, Ref: ref, Decision: kind, Actor: askPerson.Name(), Seq: approved.Seq, At: approved.At,
+					Artifact: tc.decisionOn, Version: 2,
 				}, "", steps, engine.now())
 			})
 			writes := statusWrites(t, pool, root.Key)

@@ -477,7 +477,9 @@ type Issue struct {
 	// ArtifactRoleVerification), empty when the issue holds none.
 	VerificationArtifactID string
 	LastSeq                int64
-	RankRevision           *int64
+	// ParkedAt is Dispatch's update time in a successful status write's reply.
+	ParkedAt     time.Time
+	RankRevision *int64
 	// Priority is IssueSummary.Priority.
 	Priority *int
 	Resolved *ResolvedPriority

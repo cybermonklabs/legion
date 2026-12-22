@@ -110,6 +110,7 @@ func TestACarriedApprovalReleasesTheExactControllerPark(t *testing.T) {
 	steps := config.DesignGateRootIssues.Steps()
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: steps,
 		Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 1, "legion", quietLogger())
 	putOutboxIssue(t, pool, records, record.Issue{Key: root, Project: "LEGION", Tree: root, Parent: new(source),
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: root, Rank: "U",
 		Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
@@ -117,11 +118,12 @@ func TestACarriedApprovalReleasesTheExactControllerPark(t *testing.T) {
 		Awaiting: &record.Awaiting{Artifact: artifact, GateVersion: 2, Since: record.EventMark{Seq: 2}}})
 	putOutboxGate(t, pool, records, record.DesignGate{Issue: root, Step: record.DesignStepSpec,
 		ArtifactID: artifact, LatestVersion: 2, Carried: true})
+	parkedAt := time.Now().UTC().Truncate(time.Microsecond)
 	applyOwnWriteFact(t, pool, "controller-park", intake.OwnStatusWrite(dispatch.Issue{Key: root,
 		Project: "LEGION", Title: root, Rank: "U", Parent: new(source), Status: "backlog", LastSeq: 4,
-		ResolvedRepo: "acme/widgets", HandedOver: true}, claim.RoleController, ""), engine)
+		ResolvedRepo: "acme/widgets", HandedOver: true, ParkedAt: parkedAt}, claim.RoleController, ""), engine, admission)
 	applyOwnWriteFact(t, pool, "approve-carried-design", intake.DispatchArtifact{Key: source, ArtifactID: artifact,
-		Kind: intake.DispatchArtifactApproved, Version: 2, Mark: record.EventMark{Seq: 8, At: time.Now().UTC()},
+		Kind: intake.DispatchArtifactApproved, Version: 2, Mark: record.EventMark{Seq: 8, At: parkedAt.Add(time.Second)},
 		Actor: dispatch.Actor{Kind: "user", ID: "alice"}}, engine)
 	var encoded []byte
 	if err := pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'carried-gate-opened'`, root).Scan(&encoded); err != nil {

@@ -227,6 +227,9 @@ type DispatchIssue struct {
 	// another session or a historical daemon echo, and comments, edits and same-status writes
 	// prove no move. No other decoded event sets it.
 	StatusMoveSeq int64
+	// ParkedAt comes from Dispatch, so a carried review on a different issue can be
+	// placed against this park without comparing the two issues' local sequences.
+	ParkedAt time.Time
 	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
 	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
 	// status. Only the decoder sets it. A listing or a detail read (ObservedIssue) and a route's own
@@ -396,6 +399,7 @@ func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
 func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"
+	event.ParkedAt = written.ParkedAt
 	event.Requester, event.PersonActor = requester, personActor
 	if written.Status == "done" {
 		event.Type = "issue.closed"

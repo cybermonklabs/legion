@@ -536,7 +536,7 @@ another owner took. A root whose architect requested approval of its spec and re
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
 
-A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
+Parking a root clears its live wait. When you approve its spec, the daemon sets it to `todo` itself,
 whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
 project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
 in your name from an earlier one, do not queue it. Dispatch marks a carry on the review with the

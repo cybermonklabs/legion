@@ -140,11 +140,14 @@ func TestAParkedResumeDoesNotWriteOverALaterParkWithTheSameStatus(t *testing.T) 
 				t.Fatal(err)
 			}
 			var want []string
+			var wantSequences []int64
 			if !moved {
 				want = []string{"todo"}
+				wantSequences = []int64{6}
 			}
-			if !slices.Equal(client.statuses, want) || !slices.Equal(client.afters, []int64{4}) {
-				t.Fatalf("status writes=%v, history reads=%v; want writes %v and one read from the original park", client.statuses, client.afters, want)
+			if !slices.Equal(client.statuses, want) || !slices.Equal(client.statusSeqs, wantSequences) || !slices.Equal(client.afters, []int64{4}) {
+				t.Fatalf("status writes=%v at %v, history reads=%v; want writes %v at %v and one read from the original park",
+					client.statuses, client.statusSeqs, client.afters, want, wantSequences)
 			}
 		})
 	}

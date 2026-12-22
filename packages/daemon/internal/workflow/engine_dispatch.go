@@ -290,7 +290,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			if fact.StatusMoveSeq > 0 {
 				seq = fact.StatusMoveSeq
 			}
-			park := record.ParkedResume{Seq: seq}
+			park := record.ParkedResume{Seq: seq, At: fact.ParkedAt}
 			if fact.Requester == claim.RoleController && issue.AwaitingPerson() && issue.Awaiting.AnsweredBy == "" {
 				park.Gate, park.GateVersion = issue.Awaiting.Artifact, issue.Awaiting.GateVersion
 			}
