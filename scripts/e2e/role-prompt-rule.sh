@@ -61,6 +61,7 @@ if [ $# -gt 0 ]; then
   echo "FAIL setup: unknown argument '$1': this script takes no arguments" >&2
   exit 2
 fi
+export LEGION_OMP_PATH="${LEGION_OMP_PATH:-${LEGION_TEST_OMP:-}}"
 if [ -z "${LEGION_OMP_PATH:-}" ]; then
   echo "FAIL setup: LEGION_OMP_PATH is required: it names the Oh My Pi every pane of this proof runs (an absolute executable path). This proof launches real agents and guesses no build." >&2
   exit 1

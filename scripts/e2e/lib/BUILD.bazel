@@ -207,6 +207,7 @@ exports_files(
         "dispatch-read.sh",
         "host-tools.sh",
         "pack-plugin.sh",
+        "process-tree.sh",
         "step-models-check.ts",
     ],
     visibility = [

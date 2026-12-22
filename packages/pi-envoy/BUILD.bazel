@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
@@ -27,6 +27,14 @@ _PACK_DATA = _PACKAGE + [
 # `workspace:` dependency through the manifests of the install's workspaces, which the install's key
 # does not put in the copy.
 _PACKS = ["//:bun_install_inputs"]
+
+bun_output(
+    name = "live_plugin",
+    srcs = _PACK_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
+    command = ["bash", "scripts/e2e/lib/pack-plugin.sh", "pi-envoy"],
+    tools = ["//bazel/tools:jq"],
+    visibility = ["//scripts:__pkg__"],
+)
 
 # Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
 # pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, the

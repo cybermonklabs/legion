@@ -3,6 +3,8 @@
 The live proofs of `scripts/e2e` as Bazel tests: each entry script runs whole, as it runs by hand, on inputs its target declares.
 `scripts/BUILD.bazel` calls `live_proofs()`, which declares one test in `//scripts` for each entry script the file lists, named for the script (`conflict-retro.sh` is `//scripts:conflict_retro_test`).
 
+The live Oh My Pi tests install the release archives built by `//packages/pi-envoy:live_plugin` and `//packages/pi-legion:live_plugin`. Each package runs `pack-plugin.sh` once as a Bazel action. Manual runs use the same script from the checkout.
+
 ```sh
 bazel test //scripts:conflict_retro_test
 ```

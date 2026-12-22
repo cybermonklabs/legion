@@ -55,6 +55,7 @@ case "$*" in
 esac
 # shellcheck source-path=SCRIPTDIR source=lib/process-tree.sh
 . "$root/scripts/e2e/lib/process-tree.sh"
+export LEGION_OMP_PATH="${LEGION_OMP_PATH:-${LEGION_TEST_OMP:-}}"
 [ -n "${LEGION_OMP_PATH:-}" ] ||
   refuse "LEGION_OMP_PATH is required: legion config check validates the real Oh My Pi launcher"
 LEGION_OMP_PATH=$(native_program "$LEGION_OMP_PATH") || refuse "$LEGION_OMP_PATH"
