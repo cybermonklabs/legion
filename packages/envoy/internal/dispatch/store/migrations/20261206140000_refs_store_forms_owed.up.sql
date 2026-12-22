@@ -13,12 +13,13 @@
 -- row as soon as it has indexed the text itself, in the transaction that deleted the edges;
 -- 20261126040100's trigger relays the row its settle deletes into refs_decisions_forms_owed, and
 -- it clears that row in the statement after its settle. So neither table keeps a row for a build
--- that reads these forms to find. 20261206140100's trigger relays each row a delete from
--- refs_forms_owed removes into this table too, which the release before neither reads nor writes,
--- and this release deletes the row a settle of its own relays in a statement after the delete, in
--- every transaction that indexed the source's whole text (refs.queueSettleSourceOwed). So a row
--- stays owed until a build that reads these forms has indexed that text itself, and only a settle
--- by a build that does not clear this table leaves a source owed in it.
+-- that reads these forms to find. 20261206140100's trigger relays into this table too each row a
+-- delete from refs_forms_owed removes whose source still exists. The release before neither reads
+-- nor writes this table, and this release deletes the row a settle of its own relays in a
+-- statement after the delete, in every transaction that indexed the source's whole text
+-- (refs.queueSettleSourceOwed). So a row stays owed until a build that reads these forms has
+-- indexed that text itself, and only a settle by a build that does not clear this table leaves a
+-- source owed in it.
 --
 -- No `scope` kind, as refs_forms_owed has none: these forms change no `#id`.
 --
@@ -28,6 +29,7 @@
 --
 -- The queue is new and no stored row is touched.
 -- replaces: 20261206140000_refs_store_forms_owed.up.sql sha256:a9d8b3bb9cb42b150cc2a9cd39158154e2441d7f856c6af245eddd335a1f7c83
+-- replaces: 20261206140000_refs_store_forms_owed.up.sql sha256:2a55b85856d6c6531599c483d2ea3a39f9971606d922e4de6a8d6f5ed6080376
 
 create table refs_store_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),

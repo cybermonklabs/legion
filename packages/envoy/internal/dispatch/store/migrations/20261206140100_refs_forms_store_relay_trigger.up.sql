@@ -1,7 +1,7 @@
 -- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:44f417a0d0ee8b54555f541339ac18c16a27b86253dca24fe3578163d0663e06
 -- 20261206140100_refs_forms_store_relay_trigger.up.sql
--- Every delete from refs_forms_owed (20261117025900) relays each row it removes into
--- refs_store_forms_owed (20261206140000), whoever sends the delete.
+-- Every delete from refs_forms_owed (20261117025900) relays each row it removes whose source still
+-- exists into refs_store_forms_owed (20261206140000), whoever sends the delete.
 -- The release before this one settles a row of refs_forms_owed as soon as it has re-indexed the
 -- text with the grammar it knows (refs.queueSettleSourceOwed and ItemIndexing.queueRecordIndexed
 -- in that release), which is a delete from that table, and deletes the row 20261126040100's relay
@@ -23,11 +23,11 @@
 -- once. A statement that deletes no row inserts nothing.
 -- Only the rows of a source that still exists are relayed, by 20261126040100's predicate, which is
 -- the orphan sweep's (refs.sweepOrphans: an issue message needs its issue): a gone source owes no
--- text, and the sweep's own delete from refs_forms_owed relays nothing. At this release the removal
--- of a document deleted its row of refs_forms_owed before the document's own row, as the release
--- before did (refs.ForgetDocument, removed in a later release), so the relay wrote a row for it
--- that this release cleared in the same transaction and the release before left, which the drain
--- settled as a document that was gone.
+-- text, and the sweep's own delete from refs_forms_owed relays nothing. A document's removal
+-- deletes its row of refs_forms_owed before the document's own row, as the release before this
+-- one did too (refs.ForgetDocument), so the relay writes a row for it. This release clears that
+-- row in the same transaction; the release before leaves it, and the drain settles it as a
+-- document that is gone.
 -- The insert keeps an owed row's enqueued_at (`do nothing`), for 20261126040100's reasons.
 --
 -- Its own migration, so the transaction holds refs_forms_owed's lock alone: create trigger takes
@@ -42,10 +42,10 @@
 -- queues, as one more delete of that statement (`refs.queueSettleSourceOwed` and
 -- `ItemIndexing.queueRecordIndexed`), so a write of this release costs no statement more, only
 -- the insert and the delete of one row; `rebuild-refs`' orphan sweep clears the rows of every gone
--- source. At this release a physical document removal cleared the store-forms queue in the
--- statement that cleared the reference backoff and the relayed queues, adding no statement there
--- either (refs.ForgetDocument, removed in a later release). The shared settlement order is
--- described in refs/refs.go and refs/item_blocks.go.
+-- source. A physical document removal clears the store-forms queue in the statement that clears
+-- the reference backoff and the other relayed queues, so it adds no statement there either
+-- (refs.ForgetDocument). The shared settlement order is described in refs/refs.go and
+-- refs/item_blocks.go.
 -- The duty that drains `refs_forms_owed` drains this queue too, one pass in each tick after the
 -- live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the
 -- documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it
@@ -62,6 +62,7 @@
 -- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:4e7c8993d3611a94fc0cecee7073d372e9cb27c351b236e318af253ade7d8fe1
 -- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:0cc8796e0c012655effc2af5fdac1480ad2356172a69a541a05a82f12dbe8176
 -- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:a1e960325d727563e45f84d0c615c7ad3d499437692ef122640151b8ac8a34aa
+-- replaces: 20261206140100_refs_forms_store_relay_trigger.up.sql sha256:37daeb3b4858f8a718d4c9b47271a079a3fa311a9ec272c0e4cc22869cebf524
 
 create or replace function refs_store_forms_relay() returns trigger language plpgsql as $$
 begin

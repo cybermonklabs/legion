@@ -5,19 +5,20 @@
 -- sequence, which only rises, and no longer a clock of the process that read.
 --
 --   github_read_order  the place the read whose answer the row holds took: a value of
---                      pull_request_reads_owed_revision_seq (20261130131123), taken with one
---                      statement, nextval, just before the read's request goes out. Null on every
---                      row stored before this migration, and left as it was by an update that
---                      names no github_read_order.
+--                      pull_request_reads_owed_revision_seq (20261130131123), to be taken with one
+--                      statement, nextval, just before the read's request goes out. No statement in
+--                      Dispatch's Go code takes such a value or writes the column, so it is null on
+--                      every row. An update that names no github_read_order leaves it as it was.
 --
 -- 20261130131126 ordered the two answers by github_read_at, the clock of each process that read.
 -- A stored read start ahead of a reader's clock, from two replicas whose clocks differ or a clock
--- that stepped back, then made every later read look earlier, and the row kept the older head for
--- as long as the gap. A sequence gives every read of every process one order, whatever any clock
--- says. The sequence is the one the owed reads' revisions already come from, so every owe and
--- every read take their places in one order, and the migration makes no relation.
--- github_read_at stays the time a reader sees, and orders nothing.
+-- that stepped back, would make every later read look earlier, and the row would keep the older
+-- head for as long as the gap. A sequence would give every read of every process one order,
+-- whatever any clock says. The sequence is the one the owed reads' revisions already come from,
+-- so the owes and the reads would take their places in one order, and the migration makes no
+-- relation. github_read_at still marks a row a read of GitHub wrote, and orders nothing.
 -- replaces: 20261130131128_pull_request_heads_read_order.up.sql sha256:db1e90c554af19060fd42cbe79cdaa5bdfaff795adaa3a2c1a070ba92b1dff4e
+-- replaces: 20261130131128_pull_request_heads_read_order.up.sql sha256:838905eefdcc28efc5cef0ef3b1c870734fee96f3ae71bd0d8961e9446e29523
 --
 -- pull_request_heads_older_read (20261130131126) is replaced by a body that owes a read in the
 -- same two cases as before, and then skips an update of the same event_at whose read took an

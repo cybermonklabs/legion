@@ -6,8 +6,8 @@
 -- the results of the checks of the spec files its job's report holds (spec_check_results) or to
 -- refuse them. The row is the read's record, and a second read of the same run and attempt finds
 -- it and records nothing:
---   repository     the run's repository, owner/name, lowercased, as every comparison of a
---                  repository is.
+--   repository     the run's repository, owner/name, lowercased, as specresults writes it and
+--                  looks a run up (specresults.ReadOf).
 --   run_id, attempt
 --                  the workflow run and the attempt read.
 --   project_key    the project whose default repository the run is of.
@@ -39,6 +39,7 @@
 -- replaces: 20261201131239_spec_check_run_reads.up.sql sha256:1f4233749bef7e5315c12cf5758b37468c50032318fbb8d53a4fe7cdb63d01d1
 -- replaces: 20261201131239_spec_check_run_reads.up.sql sha256:5ac17bc73364f3e04f0adde8469f3d4328d152f352575a9fb961713cb942de27
 -- replaces: 20261201131239_spec_check_run_reads.up.sql sha256:c9dfddfbc11f215e6c91de9f1d0d28a332fb33fc752630fcef9bc5eb68938457
+-- replaces: 20261201131239_spec_check_run_reads.up.sql sha256:f84abad788eee3fb06f2b9cb45c7f09791ae0158996aa4df116a5c2504f737ee
 --
 -- `specresults.RefuseRead` writes only a refusal receipt, using the same conflict key. The result
 -- names the read as its recorder: `specresults.ReadSession`, the workflow principal, and the run

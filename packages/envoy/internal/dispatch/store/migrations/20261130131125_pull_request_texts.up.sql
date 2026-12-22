@@ -1,24 +1,28 @@
 -- replaces: 20261130131125_pull_request_texts.up.sql sha256:6ba6cddaf101fe1b87797c9f4f33dac1979ce5689ec0c469df58f021bace615b
+-- replaces: 20261130131125_pull_request_texts.up.sql sha256:c08103504e563c2cd3fd80c1e7301de952067b217c654c247c37608b9aa61b6f
 -- 20261130131125_pull_request_texts.up.sql
 --
 -- The texts of a pull request as a read of GitHub answers them, and the stamps of a refused read
 -- of a pull request's facts.
 --
---   pull_request_texts   one row per pull_request_heads row, keyed (repo, number) as that row
---                        is, which it follows on a rename (on update cascade) and goes with on a
---                        delete (on delete cascade): the head, the branch, the head repository
---                        ('' where GitHub names none, a deleted fork), the base, the title, the
---                        body and the commit messages of one read of GitHub, with GitHub's
---                        updated_at of that read and the moment it was stored. commit_messages is
---                        null where the read did not read the messages. The six key columns and
---                        `reading` take their defaults here; the trigger of
---                        20261130131127_attribution_reading sets them from the row's own texts.
+--   pull_request_texts   at most one row per pull_request_heads row, keyed (repo, number) as that
+--                        row is, which it follows on a rename (on update cascade) and goes with on
+--                        a delete (on delete cascade). A row is meant to hold the head, the
+--                        branch, the head repository ('' where GitHub names none, a deleted fork),
+--                        the base, the title, the body and the commit messages of one read of
+--                        GitHub, with GitHub's updated_at of that read and the moment it was
+--                        stored; commit_messages null where the read did not read the messages.
+--                        The six key columns and `reading` take their defaults here; the trigger
+--                        of 20261130131127_attribution_reading sets them from the row's own texts.
+--                        No statement inserts a row, and no Go code outside tests names the
+--                        table, so it holds no row.
 --   pull_request_heads.attribution_refused_at, .attribution_absent_at
---                        when a read of the pull request's facts was last refused, and when GitHub
---                        answered that no such pull request exists. Both null on every row stored
---                        before this migration.
+--                        meant to hold when a read of the pull request's facts was last refused,
+--                        and when GitHub answered that no such pull request exists. No statement
+--                        writes either, so both are null on every row.
 --   delivery_pull_requests.facts_refused_at
---                        the same refusal stamp for a timeline row.
+--                        meant to hold the same refusal stamp for a timeline row. No statement
+--                        writes it, so it is null on every row.
 --
 -- The guard comes first. The keys of a text are read under the collation "C"
 -- (20261130131127_attribution_reading), and a reader of pull_request_heads that compares

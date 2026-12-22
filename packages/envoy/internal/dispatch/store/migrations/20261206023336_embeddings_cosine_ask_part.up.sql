@@ -13,8 +13,12 @@
 -- index the arm's walk reads ask windows alone and stops at its limit. Its predicate is the arm's
 -- own conditions, `kind = 'ask_part' and embedding is not null`, written as literals, so the
 -- planner proves it under the generic plan too; its operator class and build parameters are
--- embeddings_cosine's. The walk is approximate where the sort was exact, as the document and
--- comment arms already are. An ask window's vector goes into this index beside embeddings_cosine.
+-- embeddings_cosine's. A walk that fills its limit is approximate. A walk that comes back short
+-- is kept only when it read every qualifying ask window; otherwise an exact sort replaces it, in
+-- the ask arm and in relatedOtherProjectsSQL alike (api/search.go, searchMeaningCandidates). An
+-- ask window's vector goes into this index. A later release retired embeddings_cosine
+-- (store.RetiredIndexes): the vector goes into it too only until the server drops it in the
+-- background (store.RetireIndexes).
 --
 -- Boot cost and failed-build recovery are 20261206023337's:
 -- two passes over the table's heap under SHARE UPDATE EXCLUSIVE, the
@@ -22,6 +26,7 @@
 -- index that the next boot drops and builds again. While it is invalid the arm plans as it did
 -- before this index.
 -- replaces: 20261206023336_embeddings_cosine_ask_part.up.sql sha256:cb09871515243dce8cd23840869321cb217e818c39ec996760670e72c6293c6b
+-- replaces: 20261206023336_embeddings_cosine_ask_part.up.sql sha256:c1144f9f53fefb44a7e29c1b210a3c0d8307f611001f7962e364a6fd4130e2e9
 create index concurrently if not exists embeddings_cosine_ask_part
     on embeddings using hnsw (embedding vector_cosine_ops)
     where kind = 'ask_part' and embedding is not null;

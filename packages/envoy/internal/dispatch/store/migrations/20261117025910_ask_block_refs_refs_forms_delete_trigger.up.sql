@@ -18,9 +18,11 @@
 -- If the question's references were reconciled first, `refs.PlanAskParts` is queued with
 -- `refs.ItemIndexing.SettlingForms`. An answer, resolution, restoration or owed ask-block index
 -- can instead queue the parts alone. It then reconciles the question after the parts and settles
--- there, unless the question still cites exactly what the transaction's read of the ask found:
--- `docs.planAskPartsCounted` queues no unchanged reconciliation, and the parts index's last
--- statement settles the forms and whole-grammar queues (`SettlingForms`, `SettlingGrammar`).
+-- there. The owed ask-block index (`refs.planAskIfOwed`) always reconciles the question. An
+-- answer, resolution or restoration (`docs.planAskPartsCounted`) queues no reconciliation where
+-- the question still cites exactly what the transaction's read of the ask found; the parts
+-- index's last statement then settles the forms and whole-grammar queues (`SettlingForms`,
+-- `SettlingGrammar`).
 -- The relayed queues are settled in the following statement, after the forms delete relays them.
 --
 -- Other settlement and drain ordering:
@@ -29,6 +31,7 @@
 -- replaces: 20261117025910_ask_block_refs_refs_forms_delete_trigger.up.sql sha256:7cdac40ca442ef1e94e30dfe7dd0b9bf26310106ee886d7303d3986b2f185299
 -- replaces: 20261117025910_ask_block_refs_refs_forms_delete_trigger.up.sql sha256:3ced5e633ffd242c51c8dffa632e4c25b0a00d159cb0eac5299f5dab96afb1e4
 -- replaces: 20261117025910_ask_block_refs_refs_forms_delete_trigger.up.sql sha256:486dcb57ffcd1abbeaf11d6ff75832b2585904b5c26afa21723c501ffb0db8aa
+-- replaces: 20261117025910_ask_block_refs_refs_forms_delete_trigger.up.sql sha256:5cab4db044cabb35ef13ebdb6ea2f3eede16fa0bcb6524a178298b2ca1561f14
 
 create or replace function refs_forms_owe_deleted_ask_block_refs() returns trigger language plpgsql as $$
 begin

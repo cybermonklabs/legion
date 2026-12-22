@@ -1,15 +1,17 @@
 -- 20261130131131_pull_request_reads_owed_linked.up.sql
 --
--- Which owed read a link by hand alone made.
+-- A column meant to mark the owed read that a link by hand alone made.
 --
---   pull_request_reads_owed.linked_revision  the revision of the row when a link by hand of an
---                                            issue to the pull request owed the read and no
---                                            other owe was on the row. Null on each other row,
---                                            and on every row stored before this migration.
+--   pull_request_reads_owed.linked_revision  meant to hold the revision of the row when a link by
+--                                            hand of an issue to the pull request owed the read
+--                                            and no other owe was on the row. No statement writes
+--                                            it: no link by hand writes the table, and the
+--                                            triggers of pull_request_heads, its only writers,
+--                                            leave the column as it was. It is null on every row.
 --
--- A link says nothing of the head, so a row whose linked_revision is its revision is an owe that
--- says nothing of the stored head either. Each other owe, whether a writer's or a trigger's of
--- pull_request_heads (20261130131124), sets the row's revision to a new value of its sequence
+-- A link says nothing of the head, so a row whose linked_revision is its revision would be an owe
+-- that says nothing of the stored head either. Each other owe, which only the triggers of
+-- pull_request_heads make (20261130131124), sets the row's revision to a new value of its sequence
 -- (20261130131123), and a value of a sequence never comes back, so after it the two columns differ.
 -- That holds whichever of the two owes comes first.
 --
@@ -18,4 +20,5 @@
 -- pull_request_reads_owed in none of its own statements. Rolling back past this migration is an
 -- image rollback alone.
 -- replaces: 20261130131131_pull_request_reads_owed_linked.up.sql sha256:c946a8dac91b4c9c6a60140197c1cb92833ccf8060b883a93e7b69b9fd489bb6
+-- replaces: 20261130131131_pull_request_reads_owed_linked.up.sql sha256:bed27b3285b0a419a0159b5b089a6342776b6081e6ca9e8b6492191bfdf680f0
 alter table pull_request_reads_owed add column linked_revision bigint;

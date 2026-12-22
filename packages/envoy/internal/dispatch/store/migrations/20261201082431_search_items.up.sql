@@ -37,12 +37,13 @@
 -- the worker deletes after it. No index but the primary key, which the worker's upsert and the
 -- fill's keyset need; a later release builds its indexes on the filled table.
 --
--- search_items_fill. One row, in embeddings_project_key_backfill's shape (20261109120100): the
--- kind the fill is walking and the last id it wrote of that kind, whether it has finished, and
--- when. The pass is store.FillSearchItems, which the server runs in the background in committed
--- batches under a lease, so that no migration holds the hours a fill of production's items
--- takes and no person runs a command for it. The release that builds the indexes reads done
--- first.
+-- search_items_fill. One row, in the shape of embeddings_project_key_backfill (20261109120100)
+-- with completed_at added: the kind the fill is walking and the last id it wrote of that kind,
+-- whether it has finished (done), and when it finished (completed_at). The pass is
+-- store.FillSearchItems, which the server runs in the background in committed batches under a
+-- lease, so that no migration holds the hours a fill of production's items takes and no person
+-- runs a command for it. In the release that builds the indexes, a search of the present reads
+-- done first and refuses until it is true (api's searchItemsReady).
 --
 -- A database that holds no searchable item has nothing to fill, so this migration records the
 -- fill done itself, and a new database - CI's, testpg's, an issue pod's - reads complete before
@@ -56,8 +57,11 @@
 -- good.
 --
 -- This migration creates two tables and inserts one row. It locks no existing table above ACCESS
--- SHARE, reads at most one row of each item table, and commits in milliseconds.
+-- SHARE and commits in milliseconds. Each `exists` stops at its first match: the issue, comment
+-- and ask checks read at most one row, and the document and message checks, whose joins and
+-- filter a row must pass, may read many rows before one matches.
 -- replaces: 20261201082431_search_items.up.sql sha256:1ad0132f19e8c478866e35670f02d49bff1ab5d281a7a49aa23db2f22b52a14a
+-- replaces: 20261201082431_search_items.up.sql sha256:c4f1762058dd10cff605e9cdd833352562471fc94d60eac701a91a2676ef6e6f
 create table search_items (
   kind text not null check (kind in ('issue', 'document', 'comment', 'ask', 'message')),
   id text not null,

@@ -12,8 +12,9 @@
 -- no refs row where the text still names the target elsewhere; the four migrations after this one
 -- owe the same on a delete from each block table (20261117025907-20261117025910).
 -- This build settles a source's row only once it has indexed the whole text, its blocks too, in
--- the transaction that settles it, after every delete that index made: refs.replaceRefs settles
--- after the block re-index the same write made before it, an ask's parts settle after its question
+-- the transaction that settles it, after every delete that index made: a write's reconciliation
+-- of its references settles after the block re-index the same write queued before it
+-- (refs.Replacement.SettlingForms), an ask's parts settle after its question
 -- (refs.PlanAskParts; 20261117025910 describes a write of the parts alone), a gone source's
 -- re-index (refs.planReindex and refs.reindexPlan.queue) settles after its delete, and
 -- rebuild-refs' orphan sweep settles the sources it found gone in the sweep's own transaction
@@ -22,14 +23,13 @@
 -- rendering - settles nothing of this table, and the source stays owed until this build's own
 -- block index of it. So only a delete by a build that does not settle this table, or one this
 -- build's whole index has not yet followed, leaves its source owed.
--- At this release a physical document removal settled this table after deleting the document's
--- reference rows and before deleting the document's row (refs.ForgetDocument, removed in a later
--- release).
+-- A physical document removal settles this table after deleting the document's reference rows and
+-- before deleting the document's row (refs.ForgetDocument, which api's removeArtifact calls).
 --
 -- A statement trigger over the deleted rows rather than a row trigger: a write's re-index deletes
--- its edges in one statement (refs.replaceRefs), and the source it owes is the same for every row
--- that statement deletes, so one insert per statement owes it once, where a row trigger would
--- insert once per edge. A statement that deletes no row inserts nothing.
+-- its edges in one statement (refs.Replacement.Queue), and the source it owes is the same for
+-- every row that statement deletes, so one insert per statement owes it once, where a row trigger
+-- would insert once per edge. A statement that deletes no row inserts nothing.
 -- The insert keeps an owed row's enqueued_at (`do nothing`): a delete re-reads no text, it only
 -- says the text is owed, and each path that deletes holds the row its source's writers hold (the
 -- source row, or a document's owner row), so a drain that listed the row earlier either ran after
@@ -48,6 +48,7 @@
 -- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:22c4d9d2e911ef6484bdb0ba9504931f8aa95c0395df9cf6fd1d8263d2a2392d
 -- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:c3228fa8c2f995d5380b995133fc8a6213f146c118478c829375886d2ff12aee
 -- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:902332e809c12f6e6ce32866b2c2214a891830a940124420ee532bd9890fbb75
+-- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:c62750366a1d8ba061955400d941734a9fa6a15ad5d0dc933a049bfd07b3e938
 create or replace function refs_forms_owe_deleted() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id)
