@@ -4,15 +4,16 @@
 //
 //	go run ./cmd/identifier-read-census -out cmd/dispatch/testdata/identifier-refusals/mixed-build-reads.json [-review <file>]
 //
-// It loads the module's internal packages from source, dependencies by their declarations alone,
-// builds SSA and walks from each route's handler, from each function its declaration names for the
-// route layers to call, a keyed write's replay among them (routeColumnRoots), and from the route
-// layers every handler runs in: static calls, functions referenced as values, and calls on
-// interfaces the module declares, to every module type that implements them, another route's
-// handler among them (walkRoute). Each string expression of a reached function whose text reads
-// as SQL is rendered from its source, every part it cannot read as a parameter, and also as each
-// text it can take, local variables and module functions read through (renderer); each text is
-// parsed with Postgres's parser. Each table a text reads
+// It loads the module's internal packages and cmd/dispatch from source, dependencies by their
+// declarations alone, builds SSA and walks from each route's handler, from each function its
+// declaration gives the route layers to call, a keyed write's replay among them (routeColumnRoots,
+// flows.attribute), and from the route layers every handler runs in: static calls, functions
+// referenced as values, each function the value a call calls can be, which the program stores
+// where the call loads it, and each module method an interface call can run on, whoever declares
+// the interface, another route's handler among them (flows, walkRoute). Each string expression of
+// a reached function whose text reads as SQL is rendered from its source, every part it cannot
+// read as a parameter, and also as each text it can take, local variables and module functions
+// read through (renderer); each text is parsed with Postgres's parser. Each table a text reads
 // (FROM, JOIN, the rows an UPDATE or DELETE changes, the conflict an INSERT meets) is a site: keyed
 // by the columns, or JSON members, the top-level AND chain of its WHERE or join condition sets equal
 // to a parameter or to another table's column, with the constants it sets others to; matched by
@@ -39,6 +40,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -586,7 +588,7 @@ func main() {
 	fail(err)
 	moduleDir, err := filepath.Abs(".")
 	fail(err)
-	loaded, err := routegraph.Load(routegraph.LoadConfig{Dir: moduleDir, Errors: os.Stderr}, "./internal/...")
+	loaded, err := routegraph.Load(routegraph.LoadConfig{Dir: moduleDir, Errors: os.Stderr}, "./internal/...", "./cmd/dispatch")
 	fail(err)
 	prog, infos, modulePkgs, apiPkg := loaded.SSA, loaded.Infos, loaded.Packages, loaded.API
 	if apiPkg == nil {
@@ -615,7 +617,7 @@ func main() {
 			held[r.Method+" "+p] = true
 		}
 	}
-	extra, err := routeColumnRoots(prog, apiPkg, held)
+	decl, err := routeColumnRoots(prog, apiPkg, held)
 	fail(err)
 	rel := func(pos token.Pos) string {
 		p := prog.Fset.Position(pos)
@@ -626,16 +628,35 @@ func main() {
 		return name + ":" + strconv.Itoa(p.Line)
 	}
 	rend.position = rel
+	complete := slices.ContainsFunc(modulePkgs, func(p *packages.Package) bool {
+		return p.Name == "main" && p.PkgPath == modulePath+"/cmd/dispatch"
+	})
+	values := newFlows(prog, complete, rel)
+	fail(values.attribute(decl, func(roots []*ssa.Function) []*ssa.Function {
+		return walkRoute(roots, func(fn *ssa.Function) []*ssa.Function { return routegraph.Successors(prog, fn, moduleTypes) })
+	}))
+	successors := map[*ssa.Function][]*ssa.Function{}
 	reach := func(roots []*ssa.Function) []*ssa.Function {
 		return walkRoute(roots, func(fn *ssa.Function) []*ssa.Function {
-			return append(routegraph.Successors(prog, fn, moduleTypes), initCallees(prog, fn, rend.globalExprs)...)
+			next, ok := successors[fn]
+			if !ok {
+				next = append(values.successors(fn), initCallees(prog, fn, rend.globalExprs)...)
+				successors[fn] = next
+			}
+			return next
 		})
 	}
+	rendered := map[*ssa.Function][]statement{}
 	statementsOf := func(order []*ssa.Function) []statement {
 		var stmts []statement
 		done := map[statement]bool{}
 		for _, fn := range order {
-			for _, s := range renderedStatements(fn, infos, rend, rel) {
+			fnStmts, ok := rendered[fn]
+			if !ok {
+				fnStmts = renderedStatements(fn, infos, rend, rel)
+				rendered[fn] = fnStmts
+			}
+			for _, s := range fnStmts {
 				if !done[s] {
 					done[s] = true
 					stmts = append(stmts, s)
@@ -682,8 +703,9 @@ func main() {
 		return slices.Compact(ids)
 	}
 	var members map[string][]string
-	c.Routes, members, err = routeReads(routes, extra, muxes, reach, sitesOf)
+	c.Routes, members, err = routeReads(routes, decl.roots, muxes, reach, sitesOf)
 	fail(err)
+	fail(values.err())
 	routesAt, err := cut.completeRoutes(c.Routes, atCut, members)
 	fail(err)
 	c.Sites = list.sites
@@ -862,12 +884,13 @@ func (r *cutReads) completeRoutes(routes map[string][]int, atCut map[string]bool
 // routeMuxes is, for each field of api's server that holds a mux of other routes, the routes it
 // serves ("<method> <pattern>"). A function of api that uses the server's routeLayers or
 // routeHandler builds such a mux, but routeHandler itself and the router: a mount of routeHandler
-// in a mux the function's caller gives it, of each route of a range over the server's route table
-// (routes). A builder ranges over one package variable that lists the routes it mounts, and its
-// result is stored in one field of the server. A route whose walk reads that field serves those
-// routes (readsField), each through its own layers, so it reads what they read. It fails naming a
-// builder it cannot read so, and where api declares no server, or the server no routeLayers or
-// routeHandler.
+// in a mux the function's caller gives it, of each row of a range over the server's route table
+// (routes) that stands in the function's body, the mount a statement of the range's body that no
+// condition holds and no statement before it can skip (routerMounts). A builder ranges over one
+// package variable that lists the routes it mounts, and its result is stored in one field of the
+// server. A route whose walk reads that field serves those routes (readsField), each through its
+// own layers, so it reads what they read. It fails naming a builder it cannot read so, and where
+// api declares no server, or the server no routeLayers or routeHandler.
 func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 	out := map[*types.Var][]string{}
 	server, ok := api.Types.Scope().Lookup("server").(*types.TypeName)
@@ -939,9 +962,10 @@ func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 				params[info.Defs[name]] = true
 			}
 		}
-		tables, rows := map[types.Object]bool{}, map[types.Object]bool{}
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			switch v := n.(type) {
+		tables := map[types.Object]bool{}
+		router := map[*ast.SelectorExpr]bool{}
+		for _, stmt := range fd.Body.List {
+			switch v := stmt.(type) {
 			case *ast.AssignStmt:
 				if id, ok := v.Lhs[0].(*ast.Ident); ok && len(v.Lhs) == 1 && len(v.Rhs) == 1 && isTable(v.Rhs[0]) {
 					tables[info.ObjectOf(id)] = true
@@ -949,34 +973,12 @@ func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 			case *ast.RangeStmt:
 				id, isIdent := ast.Unparen(v.X).(*ast.Ident)
 				if row, ok := v.Value.(*ast.Ident); ok && (isTable(v.X) || isIdent && tables[info.Uses[id]]) {
-					rows[info.ObjectOf(row)] = true
-				}
-			}
-			return true
-		})
-		router := map[*ast.SelectorExpr]bool{}
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			on, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			if recv, ok := ast.Unparen(on.X).(*ast.Ident); !ok || !params[info.Uses[recv]] {
-				return true
-			}
-			for _, arg := range call.Args {
-				if inner, ok := ast.Unparen(arg).(*ast.CallExpr); ok && len(inner.Args) == 1 {
-					row, isRow := ast.Unparen(inner.Args[0]).(*ast.Ident)
-					if mount, ok := ast.Unparen(inner.Fun).(*ast.SelectorExpr); ok && isRow && rows[info.Uses[row]] && info.Uses[mount.Sel] != nil && info.Uses[mount.Sel].Name() == "routeHandler" && mounts[info.Uses[mount.Sel]] {
+					for _, mount := range routerMounts(info, v.Body.List, info.ObjectOf(row), params, mounts) {
 						router[mount] = true
 					}
 				}
 			}
-			return true
-		})
+		}
 		builds := false
 		var listed [][]string
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -1031,12 +1033,55 @@ func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 	return out, nil
 }
 
+// routerMounts is the routeHandler selector of each statement of body, a range's body over the
+// route table whose row is row, that mounts that row in a mux a parameter of the function holds
+// (params): a call on the parameter one argument of which is routeHandler(row), standing as a
+// statement of body itself, with no statement before it that can leave the iteration (a break, a
+// continue, a goto or a return), so it mounts every row.
+func routerMounts(info *types.Info, body []ast.Stmt, row types.Object, params, mounts map[types.Object]bool) []*ast.SelectorExpr {
+	var out []*ast.SelectorExpr
+	for _, stmt := range body {
+		if es, ok := stmt.(*ast.ExprStmt); ok {
+			if call, ok := ast.Unparen(es.X).(*ast.CallExpr); ok {
+				if on, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+					if recv, ok := ast.Unparen(on.X).(*ast.Ident); ok && params[info.Uses[recv]] {
+						for _, arg := range call.Args {
+							inner, ok := ast.Unparen(arg).(*ast.CallExpr)
+							if !ok || len(inner.Args) != 1 {
+								continue
+							}
+							id, isIdent := ast.Unparen(inner.Args[0]).(*ast.Ident)
+							mount, ok := ast.Unparen(inner.Fun).(*ast.SelectorExpr)
+							if ok && isIdent && info.Uses[id] == row && info.Uses[mount.Sel] != nil && info.Uses[mount.Sel].Name() == "routeHandler" && mounts[info.Uses[mount.Sel]] {
+								out = append(out, mount)
+							}
+						}
+					}
+				}
+			}
+		}
+		leaves := false
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			switch n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.BranchStmt, *ast.ReturnStmt:
+				leaves = true
+			}
+			return !leaves
+		})
+		if leaves {
+			break
+		}
+	}
+	return out
+}
+
 // walkRoute is each function a route reaches from roots, its handler, the functions its
-// declaration's other columns name (routeColumnRoots) or the route layers: each successor
-// (successors) of one it reaches, but a function of another module (routegraph.Walkable). It
-// enters another route's handler as any function, whether the route calls it, runs it through a
-// value, an interface, a generic instance or a range-over-func body, or only names it, so that
-// handler's reads are held on this route too, an over-read where the route never runs it.
+// declaration gives the route layers (routeColumnRoots, flows.attribute) or the route layers: each
+// successor (flows.successors) of one it reaches, but a function of another module
+// (routegraph.Walkable). It enters another route's handler as any function, so that handler's
+// reads are held on this route too, an over-read where the route names it and never runs it.
 func walkRoute(roots []*ssa.Function, successors func(*ssa.Function) []*ssa.Function) []*ssa.Function {
 	seen := map[*ssa.Function]bool{}
 	var order []*ssa.Function
@@ -1125,31 +1170,44 @@ func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, mux
 // routeNameRE is a route's name as a key of a map of api writes it: "<METHOD> <path>".
 var routeNameRE = regexp.MustCompile(`^[A-Z]+ /\S*$`)
 
+// declarations is what the route declarations of api give the route layers, for each route
+// ("<method> <path>"): the functions its declaration names (roots), those of its columns but its
+// handler (given), and the extent of each declaration and table entry with its routes (extents).
+type declarations struct {
+	roots   map[string][]*ssa.Function
+	given   map[string][]*ssa.Function
+	extents []extent
+}
+
+// extent is the source of one route declaration or table entry, and the routes it declares.
+type extent struct {
+	start, end token.Pos
+	routes     []string
+}
+
+// add makes fns roots of route, each once.
+func (d *declarations) add(route string, fns []*ssa.Function) {
+	for _, fn := range fns {
+		if !slices.Contains(d.roots[route], fn) {
+			d.roots[route] = append(d.roots[route], fn)
+		}
+	}
+}
+
 // routeColumnRoots is, for each route ("<method> <path>") of held, the functions its declaration
 // names in each column (a routeDecl or routeRow literal of a route file, as routegraph.Routes reads
 // them), its handler among them, and in an entry of a map literal of api keyed by its name, as the
 // keyed tables of /api/v1 are (columnReader). The route layers call these columns, a keyed write's
-// replay, reread and refusal among them, so their reads are the route's. It fails naming each
-// column or entry that holds a function it cannot name, and each entry keyed by a route held does
-// not hold.
-func routeColumnRoots(prog *ssa.Program, api *packages.Package, held map[string]bool) (map[string][]*ssa.Function, error) {
+// replay, reread and refusal among them, so their reads are the route's; what a column holds
+// through a value the census does not name here, flows.attribute reads from the program. It fails
+// naming each column or entry that holds a function it cannot name, and each entry keyed by a route
+// held does not hold.
+func routeColumnRoots(prog *ssa.Program, api *packages.Package, held map[string]bool) (*declarations, error) {
 	c := newColumnReader(prog, api)
 	info := api.TypesInfo
-	out := map[string][]*ssa.Function{}
-	added := map[string]map[*ssa.Function]bool{}
-	add := func(name string, fns []*ssa.Function) {
-		if added[name] == nil {
-			added[name] = map[*ssa.Function]bool{}
-		}
-		for _, fn := range fns {
-			if !added[name][fn] {
-				added[name][fn] = true
-				out[name] = append(out[name], fn)
-			}
-		}
-	}
+	d := &declarations{roots: map[string][]*ssa.Function{}, given: map[string][]*ssa.Function{}}
 	var failed []string
-	read := func(where, name string, e ast.Expr) {
+	read := func(where, column, name string, e ast.Expr) {
 		if !holdsFunc(info.TypeOf(e)) {
 			return
 		}
@@ -1157,7 +1215,14 @@ func routeColumnRoots(prog *ssa.Program, api *packages.Package, held map[string]
 		for _, u := range unread {
 			failed = append(failed, fmt.Sprintf("%s of %s at %s: %s", where, name, api.Fset.Position(u.Pos()), types.ExprString(u)))
 		}
-		add(name, fns)
+		d.add(name, fns)
+		if column != "Handler" {
+			for _, fn := range fns {
+				if !slices.Contains(d.given[name], fn) {
+					d.given[name] = append(d.given[name], fn)
+				}
+			}
+		}
 	}
 	for i, f := range api.Syntax {
 		routeFile := strings.HasPrefix(filepath.Base(api.CompiledGoFiles[i]), "route_")
@@ -1204,16 +1269,20 @@ func routeColumnRoots(prog *ssa.Program, api *packages.Package, held map[string]
 				if route.Method == "" || route.Pattern == "" {
 					return true
 				}
+				var names []string
 				for _, p := range route.FullPatterns() {
 					name := route.Method + " " + p
 					if !held[name] {
 						failed = append(failed, fmt.Sprintf("%s, declared at %s, a route the census does not hold", name, api.Fset.Position(lit.Pos())))
 						continue
 					}
+					names = append(names, name)
 					for _, kv := range columns {
-						read("the column "+kv.Key.(*ast.Ident).Name, name, kv.Value)
+						column := kv.Key.(*ast.Ident).Name
+						read("the column "+column, column, name, kv.Value)
 					}
 				}
+				d.extents = append(d.extents, extent{lit.Pos(), lit.End(), names})
 			case isMap:
 				for _, elt := range lit.Elts {
 					kv, ok := elt.(*ast.KeyValueExpr)
@@ -1229,7 +1298,8 @@ func routeColumnRoots(prog *ssa.Program, api *packages.Package, held map[string]
 						failed = append(failed, fmt.Sprintf("the entry at %s of %s, a route the census does not hold", api.Fset.Position(kv.Pos()), name))
 						continue
 					}
-					read(fmt.Sprintf("the entry at %s", api.Fset.Position(kv.Pos())), name, kv.Value)
+					read(fmt.Sprintf("the entry at %s", api.Fset.Position(kv.Pos())), "", name, kv.Value)
+					d.extents = append(d.extents, extent{kv.Pos(), kv.End(), []string{name}})
 				}
 			}
 			return true
@@ -1238,7 +1308,7 @@ func routeColumnRoots(prog *ssa.Program, api *packages.Package, held map[string]
 	if len(failed) > 0 {
 		return nil, fmt.Errorf("the census cannot name every function a route's declaration or a table keyed by its name gives the route layers to call, so it cannot hold that function's reads on the route: name a function, a method or a function literal there, or a variable given one (routeColumnRoots):\n\t%s", strings.Join(failed, "\n\t"))
 	}
-	return out, nil
+	return d, nil
 }
 
 // columnReader reads the functions an expression of api names (funcs).
@@ -1419,7 +1489,8 @@ func (c *columnReader) object(e ast.Expr, obj types.Object, following map[types.
 
 // holdsFunc reports whether a value of t holds a function: t is a function type, or a struct,
 // array, slice or map type one of whose fields, elements or keys holds one. A pointer or an
-// interface refers to a value elsewhere, so it holds none itself.
+// interface refers to a value elsewhere, which columnReader does not follow: flows.attribute reads
+// what a declaration stores through one.
 func holdsFunc(t types.Type) bool {
 	return holdsFuncIn(t, map[types.Type]bool{})
 }
@@ -1446,6 +1517,671 @@ func holdsFuncIn(t types.Type, seen map[types.Type]bool) bool {
 		return holdsFuncIn(u.Key(), seen) || holdsFuncIn(u.Elem(), seen)
 	}
 	return false
+}
+
+// flows is where each function value of the program comes from, so that the walk enters every
+// function a call can run where the call names none (callees): the writers of each struct field,
+// element type, global and local variable that holds a function or an interface value, and the
+// module types each interface method can run on. A writer inside a route's declaration gives its
+// routes alone (attribute, perRoute). With complete, prog holds the server's whole program, its
+// main package and every package that one imports, so a field, element type or global no code of
+// prog writes is nil wherever the program runs, as a hook only a test sets is.
+type flows struct {
+	prog     *ssa.Program
+	complete bool
+	position func(token.Pos) string
+	writers  []writer
+	bySlot   map[string][]int
+	byMethod map[string][]types.Type
+	impls    map[string][]*ssa.Function
+	perRoute map[ssa.Instruction]bool
+	memo     [2]map[ssa.Value]valueFuncs
+	// unresolved is each call site the walk met whose functions the census cannot account for,
+	// with why.
+	unresolved map[string][]string
+}
+
+// writer is one instruction that stores value into slot.
+type writer struct {
+	slot  string
+	instr ssa.Instruction
+	value ssa.Value
+}
+
+// valueFuncs is the functions a value can be, and why the census cannot name the rest.
+type valueFuncs struct {
+	fns []*ssa.Function
+	why []string
+}
+
+// newFlows indexes every function of the module in prog: each package member, each method of a
+// module type and of each instance of a generic one that the program converts to an interface, and
+// each function one of them calls, names or declares.
+func newFlows(prog *ssa.Program, complete bool, position func(token.Pos) string) *flows {
+	f := &flows{
+		prog: prog, complete: complete, position: position, bySlot: map[string][]int{}, byMethod: map[string][]types.Type{},
+		impls: map[string][]*ssa.Function{}, perRoute: map[ssa.Instruction]bool{},
+		memo: [2]map[ssa.Value]valueFuncs{{}, {}}, unresolved: map[string][]string{},
+	}
+	inModule := func(t types.Type) bool {
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		named, ok := types.Unalias(t).(*types.Named)
+		if !ok || named.Obj().Pkg() == nil || !strings.HasPrefix(named.Obj().Pkg().Path(), routegraph.ModulePath) {
+			return false
+		}
+		_, iface := named.Underlying().(*types.Interface)
+		return !iface
+	}
+	var pkgs []*ssa.Package
+	for _, p := range prog.AllPackages() {
+		if strings.HasPrefix(p.Pkg.Path(), routegraph.ModulePath) {
+			pkgs = append(pkgs, p)
+		}
+	}
+	slices.SortFunc(pkgs, func(a, b *ssa.Package) int { return strings.Compare(a.Pkg.Path(), b.Pkg.Path()) })
+	var typs []types.Type
+	var queue []*ssa.Function
+	seen := map[*ssa.Function]bool{}
+	visit := func(fn *ssa.Function) {
+		if fn != nil && !seen[fn] && routegraph.Walkable(fn) {
+			seen[fn] = true
+			queue = append(queue, fn)
+		}
+	}
+	for _, p := range pkgs {
+		for _, name := range slices.Sorted(maps.Keys(p.Members)) {
+			switch m := p.Members[name].(type) {
+			case *ssa.Function:
+				visit(m)
+			case *ssa.Type:
+				if named, ok := m.Type().(*types.Named); ok && named.TypeParams().Len() == 0 && inModule(named) {
+					typs = append(typs, named, types.NewPointer(named))
+				}
+			}
+		}
+	}
+	runtime := prog.RuntimeTypes()
+	slices.SortFunc(runtime, func(a, b types.Type) int { return strings.Compare(types.TypeString(a, nil), types.TypeString(b, nil)) })
+	for _, t := range runtime {
+		if inModule(t) && !slices.ContainsFunc(typs, func(u types.Type) bool { return types.Identical(t, u) }) {
+			typs = append(typs, t)
+		}
+	}
+	for _, t := range typs {
+		set := prog.MethodSets.MethodSet(t)
+		for i := range set.Len() {
+			f.byMethod[set.At(i).Obj().Name()] = append(f.byMethod[set.At(i).Obj().Name()], t)
+			visit(prog.MethodValue(set.At(i)))
+		}
+	}
+	for i := 0; i < len(queue); i++ {
+		fn := queue[i]
+		for _, anon := range fn.AnonFuncs {
+			visit(anon)
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if call, ok := instr.(ssa.CallInstruction); ok {
+					visit(call.Common().StaticCallee())
+				}
+				for _, op := range instr.Operands(nil) {
+					if op != nil {
+						if g, ok := (*op).(*ssa.Function); ok {
+							visit(g)
+						}
+					}
+				}
+				f.index(instr)
+			}
+		}
+	}
+	return f
+}
+
+// index records instr as a writer where it stores a function or an interface value.
+func (f *flows) index(instr ssa.Instruction) {
+	var slot string
+	var value ssa.Value
+	switch v := instr.(type) {
+	case *ssa.Store:
+		value = v.Val
+		switch a := v.Addr.(type) {
+		case *ssa.FieldAddr:
+			slot = fieldSlot(pointee(a.X.Type()), a.Field)
+		case *ssa.IndexAddr:
+			slot = elemSlot(a.X.Type())
+		case *ssa.Global:
+			slot = globalSlot(a)
+		case *ssa.Alloc:
+			slot = allocSlot(a)
+		case *ssa.FreeVar:
+			slot = freeSlot(a)
+		}
+	case *ssa.MapUpdate:
+		slot, value = elemSlot(v.Map.Type()), v.Value
+	case *ssa.Send:
+		slot, value = elemSlot(v.Chan.Type()), v.X
+	case ssa.CallInstruction:
+		c := v.Common()
+		if s := atomicSlot(c, "Store", "Swap"); s != "" && len(c.Args) > 1 {
+			slot, value = s, c.Args[1]
+		} else if s := atomicSlot(c, "CompareAndSwap"); s != "" && len(c.Args) > 2 {
+			slot, value = s, c.Args[2]
+		}
+	}
+	if slot == "" || !carriesFunc(value.Type()) {
+		return
+	}
+	f.bySlot[slot] = append(f.bySlot[slot], len(f.writers))
+	f.writers = append(f.writers, writer{slot, instr, value})
+}
+
+// atomicSlot is the slot of the sync/atomic Pointer or Value whose method, one of ops, c calls,
+// by the field, global or variable that holds it: what Store, Swap or CompareAndSwap gives one,
+// Load and Swap return; "" for any other call.
+func atomicSlot(c *ssa.CallCommon, ops ...string) string {
+	callee := c.StaticCallee()
+	if callee == nil || len(c.Args) == 0 || callee.Signature.Recv() == nil {
+		return ""
+	}
+	name := callee.Name()
+	if o := callee.Origin(); o != nil {
+		name = o.Name()
+	}
+	named, ok := types.Unalias(pointee(callee.Signature.Recv().Type())).(*types.Named)
+	if !ok || !slices.Contains(ops, name) || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "sync/atomic" ||
+		named.Obj().Name() != "Pointer" && named.Obj().Name() != "Value" {
+		return ""
+	}
+	switch a := c.Args[0].(type) {
+	case *ssa.FieldAddr:
+		return "atomic " + fieldSlot(pointee(a.X.Type()), a.Field)
+	case *ssa.Global:
+		return "atomic " + globalSlot(a)
+	case *ssa.Alloc:
+		return "atomic " + allocSlot(a)
+	}
+	return ""
+}
+
+// carriesFunc reports whether a value of t can be a function the program calls: t is a function
+// type, a pointer to one, or an interface, which a type assertion can turn back into one.
+func carriesFunc(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Signature, *types.Interface:
+		return true
+	case *types.Pointer:
+		_, ok := u.Elem().Underlying().(*types.Signature)
+		return ok
+	}
+	return false
+}
+
+func pointee(t types.Type) types.Type {
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		return p.Elem()
+	}
+	return t
+}
+
+func fieldSlot(structType types.Type, field int) string {
+	return "field " + types.TypeString(structType, nil) + "#" + strconv.Itoa(field)
+}
+
+// elemSlot is the slot of every element of every map, slice, array or channel whose elements are of
+// the element type of container.
+func elemSlot(container types.Type) string {
+	if elem := elemType(container); elem != nil {
+		return "elem " + types.TypeString(elem, nil)
+	}
+	return ""
+}
+
+// elemType is the type of the elements of container, a map, a slice, an array, a pointer to one
+// or a channel; nil for any other type.
+func elemType(container types.Type) types.Type {
+	switch u := pointee(container).Underlying().(type) {
+	case *types.Map:
+		return u.Elem()
+	case *types.Slice:
+		return u.Elem()
+	case *types.Array:
+		return u.Elem()
+	case *types.Chan:
+		return u.Elem()
+	}
+	return nil
+}
+
+func globalSlot(g *ssa.Global) string {
+	return "global " + g.Pkg.Pkg.Path() + "." + g.Name()
+}
+
+func allocSlot(a *ssa.Alloc) string {
+	return fmt.Sprintf("alloc %p", a)
+}
+
+func freeSlot(v *ssa.FreeVar) string {
+	return fmt.Sprintf("free %p", v)
+}
+
+// captured is the slot of each free variable a closure binds to the variable v, or to such a free
+// variable in turn, whose stores are stores into v.
+func captured(v ssa.Value) []string {
+	var out []string
+	for _, ref := range *v.Referrers() {
+		mc, ok := ref.(*ssa.MakeClosure)
+		if !ok {
+			continue
+		}
+		for i, b := range mc.Bindings {
+			if b == v {
+				fv := mc.Fn.(*ssa.Function).FreeVars[i]
+				out = append(append(out, freeSlot(fv)), captured(fv)...)
+			}
+		}
+	}
+	return out
+}
+
+// isShadowDefinition reports whether field i of structType is the Definition of asof's shadow:
+// the function that writes the statement the store binds in front of a statement at a cut
+// (asof.Bind). The census writes that statement itself for each route that reads at a cut and
+// classifies it (shadowSites), so a call through the field runs nothing the walk must enter.
+func isShadowDefinition(structType types.Type, i int) bool {
+	named, ok := types.Unalias(structType).(*types.Named)
+	st, isStruct := structType.Underlying().(*types.Struct)
+	return ok && isStruct && named.Obj().Name() == "shadow" && named.Obj().Pkg() != nil &&
+		named.Obj().Pkg().Path() == modulePath+"/internal/dispatch/asof" && st.Field(i).Name() == "Definition"
+}
+
+// owned reports whether a slot of type t in a type of pkg is the module's own and holds a
+// function: no package of another module writes it, so in a program the census does not hold
+// whole (complete), a slot no code of the program writes is one it cannot account for. A slot of
+// an interface type holds a function only through a type assertion, and one of another module's
+// type is that module's to write.
+func owned(pkg *types.Package, t types.Type) bool {
+	return (pkg == nil || strings.HasPrefix(pkg.Path(), routegraph.ModulePath)) && passes(t)
+}
+
+// addressTaken reports whether code other than a load, a store into it and a closure that binds
+// it uses the variable a, which can then be written through its address where the census does
+// not index the write.
+func addressTaken(a *ssa.Alloc) bool {
+	return slices.ContainsFunc(*a.Referrers(), func(r ssa.Instruction) bool {
+		switch r := r.(type) {
+		case *ssa.UnOp, *ssa.MakeClosure, *ssa.DebugRef:
+			return false
+		case *ssa.Store:
+			return r.Addr != a
+		}
+		return true
+	})
+}
+
+// slotName names a slot to a reader of the census's failure.
+func slotName(slot string) string {
+	if strings.HasPrefix(slot, "alloc ") || strings.HasPrefix(slot, "free ") {
+		return "a local variable"
+	}
+	return slot
+}
+
+// attribute makes the functions each writer inside a route's declaration stores (extents) roots of
+// that declaration's routes, whatever the route layers then call them through, and so does a writer
+// of the same slot in a function the declaration's own columns reach (given, reach): such a writer
+// gives its routes alone, so a call the walk resolves leaves it out (perRoute). A writer in a
+// function literal of the declaration runs when that function does, so it is the program's. It
+// fails naming a writer whose functions the census cannot account for.
+func (f *flows) attribute(d *declarations, reach func([]*ssa.Function) []*ssa.Function) error {
+	extents := slices.Clone(d.extents)
+	slices.SortFunc(extents, func(a, b extent) int { return cmp.Compare(a.start, b.start) })
+	within := func(pos token.Pos) []string {
+		i := sort.Search(len(extents), func(i int) bool { return extents[i].start > pos }) - 1
+		if !pos.IsValid() || i < 0 || pos >= extents[i].end {
+			return nil
+		}
+		return extents[i].routes
+	}
+	owners := map[*ssa.Function][]string{}
+	for _, name := range slices.Sorted(maps.Keys(d.given)) {
+		for _, fn := range reach(d.given[name]) {
+			owners[fn] = append(owners[fn], name)
+		}
+	}
+	declared := func(w writer) []string {
+		routes := within(w.instr.Pos())
+		if routes != nil && within(w.instr.Parent().Pos()) != nil {
+			return nil
+		}
+		return routes
+	}
+	routeSlots := map[string]bool{}
+	routesOf := make([][]string, len(f.writers))
+	for i, w := range f.writers {
+		if routesOf[i] = declared(w); routesOf[i] != nil && passes(w.value.Type()) {
+			routeSlots[w.slot] = true
+		}
+	}
+	for i, w := range f.writers {
+		if routesOf[i] == nil && routeSlots[w.slot] && passes(w.value.Type()) {
+			routesOf[i] = owners[w.instr.Parent()]
+		}
+		if len(routesOf[i]) > 0 {
+			f.perRoute[w.instr] = true
+		}
+	}
+	var failed []string
+	for i, w := range f.writers {
+		if !f.perRoute[w.instr] {
+			continue
+		}
+		fns, why := f.resolve(w.value, false)
+		for _, y := range why {
+			failed = append(failed, fmt.Sprintf("%s: %s", f.position(w.instr.Pos()), y))
+		}
+		for _, route := range routesOf[i] {
+			d.add(route, fns)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("the census cannot account for every function a route's declaration stores for the route layers to call, so it cannot hold those functions' reads on the route (flows.attribute):\n\t%s", strings.Join(failed, "\n\t"))
+	}
+	return nil
+}
+
+// callees is each function c can run: the function it names, each module method an interface
+// method it invokes runs on (implementations), or each function the value it calls can be
+// (resolve), with why the census cannot name the rest.
+func (f *flows) callees(c *ssa.CallCommon) ([]*ssa.Function, []string) {
+	if callee := c.StaticCallee(); callee != nil {
+		return []*ssa.Function{callee}, nil
+	}
+	if c.IsInvoke() {
+		return f.implementations(c), nil
+	}
+	if _, ok := c.Value.(*ssa.Builtin); ok {
+		return nil, nil
+	}
+	return f.resolve(c.Value, true)
+}
+
+// implementations is the method each module type, or instance of a generic one, that implements
+// the interface c invokes runs for c's method, whoever declares the interface.
+func (f *flows) implementations(c *ssa.CallCommon) []*ssa.Function {
+	key := types.TypeString(c.Value.Type(), nil) + "." + c.Method.Name()
+	if fns, ok := f.impls[key]; ok {
+		return fns
+	}
+	iface, _ := c.Value.Type().Underlying().(*types.Interface)
+	var out []*ssa.Function
+	for _, t := range f.byMethod[c.Method.Name()] {
+		if iface == nil || !types.Implements(t, iface) {
+			continue
+		}
+		if sel := f.prog.MethodSets.MethodSet(t).Lookup(c.Method.Pkg(), c.Method.Name()); sel != nil {
+			if fn := f.prog.MethodValue(sel); fn != nil && !slices.Contains(out, fn) {
+				out = append(out, fn)
+			}
+		}
+	}
+	f.impls[key] = out
+	return out
+}
+
+// resolve is each function v can be: a function or closure it is, and each one stored into a
+// field, element type, global or local variable it is loaded from, returned by a call it is the
+// result of, or converted to or from an interface; skip leaves out the writers that give their
+// routes alone (perRoute). A parameter or a free variable is resolved where it is passed or bound
+// (successors), so it adds none. why names each slot no code of the program writes and each value
+// the census cannot trace.
+func (f *flows) resolve(v ssa.Value, skip bool) ([]*ssa.Function, []string) {
+	memo := f.memo[0]
+	if skip {
+		memo = f.memo[1]
+	}
+	if r, ok := memo[v]; ok {
+		return r.fns, r.why
+	}
+	memo[v] = valueFuncs{}
+	var r valueFuncs
+	seen := map[any]bool{}
+	var value, address func(ssa.Value)
+	// A value the census cannot trace fails it where the value is a function: one an interface
+	// holds is a function only through a type assertion, which the census follows where it can.
+	untraced := func(why string, t types.Type) {
+		if passes(t) {
+			r.why = append(r.why, why)
+		}
+	}
+	slots := func(keys []string, own bool) {
+		var ids []int
+		fresh := false
+		for _, key := range keys {
+			if !seen[key] {
+				seen[key], fresh = true, true
+				ids = append(ids, f.bySlot[key]...)
+			}
+		}
+		if fresh && len(ids) == 0 && own {
+			r.why = append(r.why, slotName(keys[0])+", which no code of the program writes")
+		}
+		for _, i := range ids {
+			if !skip || !f.perRoute[f.writers[i].instr] {
+				value(f.writers[i].value)
+			}
+		}
+	}
+	field := func(structType types.Type, i int) {
+		st, ok := structType.Underlying().(*types.Struct)
+		if !ok || isShadowDefinition(structType, i) {
+			return
+		}
+		var pkg *types.Package
+		if named, ok := types.Unalias(structType).(*types.Named); ok {
+			pkg = named.Obj().Pkg()
+		}
+		slots([]string{fieldSlot(structType, i)}, !f.complete && owned(pkg, st.Field(i).Type()))
+	}
+	elem := func(container types.Type) {
+		key := elemSlot(container)
+		if key == "" {
+			untraced("an element of a value that is no map, slice, array or channel", container)
+			return
+		}
+		slots([]string{key}, !f.complete && owned(nil, elemType(container)))
+	}
+	returns := func(c *ssa.CallCommon, index int) {
+		if s := atomicSlot(c, "Load", "Swap"); s != "" {
+			slots([]string{s}, false)
+			return
+		}
+		callees, why := f.callees(c)
+		r.why = append(r.why, why...)
+		for _, callee := range callees {
+			for _, b := range callee.Blocks {
+				if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && index < len(ret.Results) {
+					value(ret.Results[index])
+				}
+			}
+		}
+	}
+	address = func(a ssa.Value) {
+		switch a := a.(type) {
+		case *ssa.FieldAddr:
+			field(pointee(a.X.Type()), a.Field)
+		case *ssa.IndexAddr:
+			elem(a.X.Type())
+		case *ssa.Global:
+			if strings.HasPrefix(a.Pkg.Pkg.Path(), routegraph.ModulePath) {
+				slots([]string{globalSlot(a)}, !f.complete && passes(pointee(a.Type())))
+			}
+		case *ssa.Alloc:
+			slots(append([]string{allocSlot(a)}, captured(a)...), passes(pointee(a.Type())) && addressTaken(a))
+		case *ssa.Call:
+			if s := atomicSlot(a.Common(), "Load", "Swap"); s != "" {
+				slots([]string{s}, false)
+			} else {
+				untraced(fmt.Sprintf("a load through %s, a pointer a call returns, which the census cannot trace", a.Name()), pointee(a.Type()))
+			}
+		case *ssa.Parameter, *ssa.FreeVar:
+		case *ssa.Phi:
+			for _, e := range a.Edges {
+				address(e)
+			}
+		default:
+			untraced(fmt.Sprintf("a load through %s, a %T the census cannot trace", a.Name(), a), pointee(a.Type()))
+		}
+	}
+	value = func(v ssa.Value) {
+		if v == nil || seen[v] {
+			return
+		}
+		seen[v] = true
+		if _, tuple := v.Type().(*types.Tuple); !tuple && !carriesFunc(v.Type()) {
+			return
+		}
+		switch v := v.(type) {
+		case *ssa.Function:
+			if !slices.Contains(r.fns, v) {
+				r.fns = append(r.fns, v)
+			}
+		case *ssa.MakeClosure:
+			value(v.Fn)
+		case *ssa.Const, *ssa.Parameter, *ssa.FreeVar, *ssa.Builtin:
+		case *ssa.Phi:
+			for _, e := range v.Edges {
+				value(e)
+			}
+		case *ssa.ChangeType:
+			value(v.X)
+		case *ssa.ChangeInterface:
+			value(v.X)
+		case *ssa.MakeInterface:
+			value(v.X)
+		case *ssa.TypeAssert:
+			value(v.X)
+		case *ssa.Extract:
+			switch t := v.Tuple.(type) {
+			case *ssa.Call:
+				returns(t.Common(), v.Index)
+			default:
+				if v.Index == 0 {
+					value(t)
+				}
+			}
+		case *ssa.Call:
+			returns(v.Common(), 0)
+		case *ssa.UnOp:
+			switch v.Op {
+			case token.MUL:
+				address(v.X)
+			case token.ARROW:
+				elem(v.X.Type())
+			default:
+				untraced(fmt.Sprintf("%s, a %s the census cannot trace", v.Name(), v.Op), v.Type())
+			}
+		case *ssa.Field:
+			field(v.X.Type(), v.Field)
+		case *ssa.Lookup:
+			elem(v.X.Type())
+		case *ssa.Index:
+			elem(v.X.Type())
+		case *ssa.Alloc, *ssa.Global, *ssa.FieldAddr, *ssa.IndexAddr:
+			address(v)
+		default:
+			untraced(fmt.Sprintf("%s, a %T the census cannot trace", v.Name(), v), v.Type())
+		}
+	}
+	value(v)
+	slices.Sort(r.why)
+	r.why = slices.Compact(r.why)
+	memo[v] = r
+	return r.fns, r.why
+}
+
+// passes reports whether an argument or a binding of type t hands the callee or the closure a
+// function it can call: t is a function type or a pointer to one.
+func passes(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Signature:
+		return true
+	case *types.Pointer:
+		_, ok := u.Elem().Underlying().(*types.Signature)
+		return ok
+	}
+	return false
+}
+
+// successors is each function fn's code can run: each function a call can run (callees), each
+// function a call's argument or a closure's binding can be (resolve), so that a function's call of
+// its own parameter or free variable runs what each caller in the walk passes, each function fn
+// names and each closure it declares. It records each call site whose functions the census cannot
+// account for in unresolved.
+func (f *flows) successors(fn *ssa.Function) []*ssa.Function {
+	var next []*ssa.Function
+	record := func(pos token.Pos, why []string) {
+		if len(why) == 0 {
+			return
+		}
+		site := f.position(pos)
+		if !pos.IsValid() {
+			site = fn.String()
+		}
+		for _, y := range why {
+			if !slices.Contains(f.unresolved[site], y) {
+				f.unresolved[site] = append(f.unresolved[site], y)
+			}
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch v := instr.(type) {
+			case ssa.CallInstruction:
+				c := v.Common()
+				callees, why := f.callees(c)
+				next = append(next, callees...)
+				record(c.Pos(), why)
+				for _, arg := range c.Args {
+					if passes(arg.Type()) {
+						fns, why := f.resolve(arg, true)
+						next = append(next, fns...)
+						record(c.Pos(), why)
+					}
+				}
+			case *ssa.MakeClosure:
+				for _, binding := range v.Bindings {
+					if passes(binding.Type()) {
+						fns, why := f.resolve(binding, true)
+						next = append(next, fns...)
+						record(v.Pos(), why)
+					}
+				}
+			}
+			for _, op := range instr.Operands(nil) {
+				if op != nil {
+					if g, ok := (*op).(*ssa.Function); ok {
+						next = append(next, g)
+					}
+				}
+			}
+		}
+	}
+	return append(next, fn.AnonFuncs...)
+}
+
+// err is the census's failure naming each call site in unresolved.
+func (f *flows) err() error {
+	if len(f.unresolved) == 0 {
+		return nil
+	}
+	var lines []string
+	for _, site := range slices.Sorted(maps.Keys(f.unresolved)) {
+		lines = append(lines, site+": "+strings.Join(f.unresolved[site], "; "))
+	}
+	return fmt.Errorf("the census cannot account for every function these calls a route reaches can run, so it cannot hold those functions' reads: give each value it calls a writer in the program (flows):\n\t%s", strings.Join(lines, "\n\t"))
 }
 
 // readsField reports whether a function of fns reads field, a field of api's server, other than
