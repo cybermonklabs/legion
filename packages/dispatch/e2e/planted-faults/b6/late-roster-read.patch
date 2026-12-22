@@ -1,13 +1,14 @@
 diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
 --- a/packages/dispatch/web/src/main.tsx
 +++ b/packages/dispatch/web/src/main.tsx
-@@ -24,5 +24,6 @@ import { observeResourceReads } from "./lib/read-observation";
+@@ -24,6 +24,7 @@ import { observeResourceReads } from "./lib/read-observation";
  import { loadRum, readRumConfig } from "./lib/rum";
  import { preloadRoute, routeAt } from "./route-table";
  import "./styles.css";
 +import "./planted-late-roster-read";
  
  // TanStack Query tells each query's observers in a timer of its own, so each can force a React
+ // commit; telling them in one later task lets React batch the updates (`api/notify-scheduler.ts`).
 diff --git a/packages/dispatch/web/src/planted-late-roster-read.ts b/packages/dispatch/web/src/planted-late-roster-read.ts
 new file mode 100644
 index 0000000000000..ae9c66d6f4462
