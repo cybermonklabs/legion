@@ -1433,6 +1433,20 @@ theorem waitWrite_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps 
     · exact Or.inl ⟨hp, hw⟩
     · exact Or.inr fun _ => hc hI (Ledger.carried hcore.ledger _ hTm hp)
 
+theorem pendingListedAttestation_state {a b : State} (ha : a.attests = b.attests)
+    (he : a.evidence = b.evidence) (hr : a.runs = b.runs)
+    (hs : a.tasks.map DoneOnly.shape = b.tasks.map DoneOnly.shape) (t : Task) :
+    PendingListedAttestation a t ↔ PendingListedAttestation b t := by
+  have hi := DoneOnly.attestedInputs_shape ha hs (t := t) (u := t) rfl t.«at»
+  unfold PendingListedAttestation retriesListedInput
+  simp only [hr, failedInputs_eq_filter, hi, failedEvidence, he]
+
+theorem pendingListedAttestation_putTask {s : State} {i : Nat} {u : Task}
+    (h : DoneOnly.shape u = DoneOnly.shape (s.tasks.getD i default)) (t : Task) :
+    PendingListedAttestation s t ↔ PendingListedAttestation { s with tasks := putTask s.tasks i u } t := by
+  apply pendingListedAttestation_state rfl rfl rfl _ t
+  exact (map_key_set h).symm
+
 /-- The wait for a verifying keeps the invariant: it writes the wait of one task the guard holds (`Carried.held`). -/
 theorem waitVerifying_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
     Keeps P (waitVerifying st ti) := by
@@ -1444,7 +1458,7 @@ theorem waitVerifying_keeps {P : List (String × Int64)} {st : Stepping} (h : Ke
       · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hn] at hh
         exact absurd hh (by decide)
     exact waitWrite_keeps h hti WaitVerifying (fun _ => holdable_not_occupant hh) (by decide)
-      (fun _ hc => Carried.held hc hh rfl)
+      (fun _ hc => Carried.held hc hh rfl ((pendingListedAttestation_putTask rfl _).mp))
 
 /-- The end of the waits for a verifying keeps the invariant: each writes the wait of one task that waited for a
 verifying (`Carried.released`). -/
@@ -1472,6 +1486,7 @@ theorem releaseVerifying_keeps {P : List (String × Int64)} {st : Stepping} (h :
     · rintro (⟨-, hw'⟩ | ⟨-, hw'⟩) <;> rw [hV] at hw' <;> exact absurd hw' (by decide)
     · rw [← hr]
       exact Carried.released hc hV rfl
+        ((pendingListedAttestation_putTask (by simp [releasedTask, DoneOnly.shape, hV]; split <;> rfl) _).mp)
 
 /-! ## `rejoinAttester` -/
 

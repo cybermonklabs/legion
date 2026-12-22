@@ -764,7 +764,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     ((Z.s.tasks.getD j default).state = TaskPassed →
         ¬ SettleAttest.AttestationComplete Z.s (Z.s.tasks.getD j default)) ∧
       (SettleAttest.Rejoins Z.s (Z.s.tasks.getD j default) →
-        (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false ∨
+        (stepAt (Z.s.tasks.getD j default) (SettleAttest.rejoinPlace (Z.s.tasks.getD j default))).2 = false ∨
           aTaskVerifies (SettleAttest.settleAt Z j).s.tasks = true ∧
             verifyingHeld (Z.s.tasks.getD j default) = Z.s.tasks.getD j default) ∧
       (SettleAttest.MovesOn Z.s (Z.s.tasks.getD j default) →
@@ -776,11 +776,11 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
   -- no task the rule rejoins at its first attesting place; while a task verifies, its hold is already recorded
   have noRej : ∀ k, k < Z.s.tasks.length →
       SettleAttest.Rejoins Z.s (Z.s.tasks.getD k default) →
-      (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2 = false ∨
+      (stepAt (Z.s.tasks.getD k default) (SettleAttest.rejoinPlace (Z.s.tasks.getD k default))).2 = false ∨
         aTaskVerifies (SettleAttest.settleAt Z k).s.tasks = true ∧
           verifyingHeld (Z.s.tasks.getD k default) = Z.s.tasks.getD k default := by
     intro k hk hr
-    cases hok : (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2
+    cases hok : (stepAt (Z.s.tasks.getD k default) (SettleAttest.rejoinPlace (Z.s.tasks.getD k default))).2
     · exact Or.inl rfl
     · right
       obtain ⟨hno, hyes⟩ := (hR k hk).2.1 hr hok
