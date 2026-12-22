@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -107,7 +108,10 @@ func bootV87ReleaseBinary(t *testing.T, db earlyV87Databases) v87EarlierBoot {
 	file, err := json.Marshal(map[string]any{
 		"project": cfg.Project, "bind": "127.0.0.1", "port": cfg.Port, "daemon_url": cfg.DaemonURL,
 		"postgres_dsn": cfg.PostgresDSN, "state_dir": cfg.StateDir, "operator_token_file": cfg.OperatorTokenFile,
-		"dispatch_url": cfg.DispatchURL, "dispatch_token_file": cfg.DispatchTokenFile, "dispatch_token_broker": true,
+		// No dispatch_token_broker: the release's config check refuses it on the tmux runtime (a tmux
+		// daemon has no pod identity to trade), so the daemon reads the scratch board's bearer from
+		// dispatch_token_file as written above.
+		"dispatch_url": cfg.DispatchURL, "dispatch_token_file": cfg.DispatchTokenFile,
 		"envoy_url": cfg.EnvoyURL, "nats_urls": cfg.NatsURLs, "admission_cap": 16,
 		"projects": map[string]any{cfg.Project: map[string]any{}}, "runtime": "tmux",
 		"github_apps": map[string]any{"implement": map[string]any{"app_id": "1", "token_command": app("implement")},
@@ -141,10 +145,16 @@ exit 97
 		t.Fatal(err)
 	}
 	omp, _ := standinOMP(t, home, v28ReleaseDaemonAPIVersion, pane)
+	// The release's config check requires the daemon's launcher directory first on PATH and a gh
+	// that is the real binary (LEGION_GH_PATH), as archivedDaemonEnv gives the other archived boots.
 	env := append(fixtureenv.Isolated(home),
-		"PATH="+strings.Join([]string{tmuxOnlyDir(t, tmuxPath), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator)),
+		"PATH="+strings.Join([]string{workerbin.LauncherDir(cfg.StateDir), tmuxOnlyDir(t, tmuxPath), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME="+home, "TMUX_TMPDIR="+cfg.StateDir, "TMUX=", liveOmpPathEnv+"="+omp, "LEGION_LISTEN_FD=3")
-	if gh, err := exec.LookPath("gh"); err == nil && os.Getenv(toolEnv("gh")) == "" {
+	gh := os.Getenv(toolEnv("gh"))
+	if gh == "" {
+		gh, _ = exec.LookPath("gh")
+	}
+	if gh != "" {
 		env = append(env, toolEnv("gh")+"="+gh)
 	}
 	env = sharedScratchBroker().withDaemonIdentity(env)
