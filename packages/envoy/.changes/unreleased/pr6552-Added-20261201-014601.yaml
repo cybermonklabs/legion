@@ -2,7 +2,7 @@ kind: Added
 body: |-
   Dispatch keeps each issue's count of what references it in the background, so the two issue
   pages read it rather than count it. Each statement that writes a relation the count reads leaves
-  a mark in its own transaction (statement triggers of migrations `20261221090001` to `20261221090014`),
+  a mark in its own transaction (statement triggers of migrations `20261222060001` to `20261222060014`),
   and a worker in each process counts each marked issue again with the same statement, in one
   snapshot, stores the count and acknowledges the marks it read in one transaction, then, when
   the count changed, tells the open pages through the live socket's new `backlink_count` view; a
@@ -33,9 +33,9 @@ body: |-
   beside them. The fill and the sweep plan no parallel worker, and a write that changes
   nothing the count reads runs no mark insert. Each process logs and records once a minute the age of its oldest unacknowledged
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
-  the sweep's lease and one for the socket's relay, 130 in all. On `envoy-infra:gcp:Dispatch`'s
+  the sweep's lease and one for the socket's relay, 129 in all. On `envoy-infra:gcp:Dispatch`'s
   default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit
-  three app pods holding connections at once (390) and refuse four (520), as at 128 a pod: a
+  three app pods holding connections at once (387) and refuse four (516), as at 127 a pod: a
   deployment that holds four or more at once, a roll's surge pod and its terminating pods counted
   in, sets `databaseTier` for that count.
 time: 2026-12-01T01:46:01Z

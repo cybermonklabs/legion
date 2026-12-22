@@ -577,7 +577,7 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 // the forms queue each source whose edges a delete removes; the kept ask count's four marking
 // triggers (migration 20261221015412_backlink_counts_refs_triggers), which mark each ask a mention
 // row names; and the four issue_backlink_mark_refs_* triggers, the backlink count's
-// statement-level marks (migration 20261221090013), which mark each write of refs for the issue's
+// statement-level marks (migration 20261222060013), which mark each write of refs for the issue's
 // count kept in the background.
 var refsTriggers = []string{
 	"backlink_mark_refs_delete", "backlink_mark_refs_insert", "backlink_mark_refs_truncate", "backlink_mark_refs_update",
