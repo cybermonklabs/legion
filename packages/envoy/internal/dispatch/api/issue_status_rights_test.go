@@ -138,7 +138,44 @@ func TestTheManagingArchitectCannotReopenAClosedChild(t *testing.T) {
 	}
 }
 
-func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild(t *testing.T) {
+func TestManagingArchitectParksAndResumesItsChild(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	architect := rig.provenSession(t, childStatusArchitect)
+	unrelated := rig.provenSession(t, "ses-architect-of-other-tree")
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	other := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, other, architectOf("ses-architect-of-other-tree"))
+	for _, route := range childStatusRoutes {
+		for _, move := range []struct{ before, after string }{
+			{"in_progress", "backlog"}, {"backlog", "todo"}, {"icebox", "todo"},
+		} {
+			t.Run(route.name+"/"+move.before+" to "+move.after, func(t *testing.T) {
+				child := rig.issue(t, nil, root, move.before)
+				before := childStatusSnapshotOf(t, rig, root, child)
+				requireChildStatusRefusal(t, route.write(t, rig, unrelated, child, move.after, false),
+					"STATUS_WRITE_NOT_PERMITTED", move.after)
+				requireChildStatusUnchanged(t, rig, before, root, child)
+
+				requireTaken(t, "the managing architect sets "+move.after, route.write(t, rig, architect, child, move.after, false), http.StatusOK)
+				(ruleRig{database: rig.database}).requireIssue(t, child, move.after, root)
+				requireChildStatusUnchanged(t, rig, before[:1], root)
+				var status, statusRole string
+				var rights bool
+				if err := rig.database.Pool.QueryRow(t.Context(), `select payload->>'status',
+					coalesce(payload->>'status_role', ''), coalesce((payload->>'status_rights')::boolean, false)
+					from events where issue_key = $1 and type = 'issue.updated' order by seq desc limit 1`, child).
+					Scan(&status, &statusRole, &rights); err != nil || status != move.after || statusRole != "" || !rights {
+					t.Fatalf("%s transition event: status %q, status role %q, rights %t, err %v; want authorized %q with no controller attribution",
+						child, status, statusRole, rights, err, move.after)
+				}
+			})
+		}
+	}
+}
+
+func TestChildTodoRequiresTheCurrentManagingArchitect(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
 	architect := rig.provenSession(t, childStatusArchitect)
@@ -174,7 +211,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 
 	patch := childStatusRoutes[0]
 	for _, row := range []struct{ prior, current, reason string }{
-		{"", "backlog", "paused"}, {"", "icebox", "paused"}, {"", "in_progress", "started"},
+		{"", "in_progress", "started"},
 		{"backlog", "triage", "paused"}, {"in_progress", "triage", "started"}, {"todo", "triage", "paused"},
 	} {
 		t.Run(row.prior+" to "+row.current, func(t *testing.T) {
@@ -265,7 +302,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		}
 	})
 
-	t.Run("only the controller or a person moves a paused child back to todo", func(t *testing.T) {
+	t.Run("the controller and a person keep their child status authority", func(t *testing.T) {
 		controller := rig.provenSession(t, childStatusController)
 		person := rig.credential(t, "a personal token holding person")
 		for _, as := range []legionCredential{controller, person} {
