@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // backClock answers its times in turn, then its last one for good.
@@ -37,7 +36,7 @@ func TestAPointAppliesAtOrAfterItsDueTimeWhenTheClockStepsBack(t *testing.T) {
 	pool := pointPool(t)
 	p := tallyPoint("s", 1)
 	openObligation(t, pool, p)
-	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), pointTally{}).
+	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), pointTally{}).
 		WithClock(&backClock{times: []time.Time{epoch, epoch.Add(-time.Second)}})
 
 	if delivered, err := runner.DeliverPoint(t.Context(), p); err != nil || !delivered {

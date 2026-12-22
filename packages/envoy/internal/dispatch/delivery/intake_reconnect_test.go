@@ -377,7 +377,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	// issue.deployed event to write once its row is written. Without them the row would read zero
 	// events whatever happened, and measure nothing.
 	seedDeployRun(t, ctx, pool, 9777, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatalf("record the deploy of run 9777: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)

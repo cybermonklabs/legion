@@ -20,25 +20,25 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
 
 1. **Read:** issue, agreed spec, PR, reviews, threads, each plan task thread, `dispatch results`, `dispatch steps`, `dispatch handoff-read` if a tester step.
    Use each command's `--help`.
-   Keep `<head>` as the full 40-character id the last worker step passed, not the merge commit.
+   Keep `<head>` as the last worker step's full lowercase commit ID, not the merge commit.
    Never refresh it, even from the PR.
-   - A pass must stand at the last step's head for each `before_merge` check.
+   - A pass must stand at the last step's head for each `before_merge` check whose `dispatch results` lists this PR (`#<n>` in the issue's repo, else `<owner>/<repo>#<n>`; once merged, maybe only `--json` `compared_with`). Never use `--at`.
    - A check with `ci_check` takes its pass from CI's result. A fail, and a run that concluded `skipped`, `neutral` or `cancelled`, are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it.
    - A run that has not concluded is neither a pass nor a fail. Never wait for it: name it as step 3 says, and go on.
-2. **Start the goal check where your task has no acceptance step.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the pull request body and the diff. Read its answer with `wait` in step 5.
-3. **Answer the bot threads.** Where your task has no reviewer step, list the pull request's unresolved threads that a bot opened. A thread that needs a fix is a defect for step 6: leave it open. On each other thread, reply `Declined: <reason>` and resolve it with `gh api graphql -f owner=<owner>` (`resolveReviewThread`), since an opaque node id does not select Legion's credential owner. In your comment (step 7), name each declined thread by node id with its reason. Name there also each run of step 1 that has not concluded, with the time you read it: it may open more threads.
+2. **Start the goal check where your task has no acceptance step.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the PR body and the diff. Read its answer with `wait` in step 5.
+3. **Answer the bot threads.** Where your task has no reviewer step, list the PR's unresolved threads that a bot opened. A thread that needs a fix is a defect for step 6: leave it open. On each other thread, reply `Declined: <reason>` and resolve it with `gh api graphql -f owner=<owner>` (`resolveReviewThread`), since an opaque node id does not select Legion's credential owner. In your comment (step 7), name each declined thread by node id with its reason. Name there also each run of step 1 that has not concluded, with the time you read it: it may open more threads.
 4. **List the learnings.** Write what this issue taught that no skill says yet. It can be a constraint that the spec did not state, or a choice between two working options. It can also be an approach that failed, or reusable code.
    - Keep a point only if it changes what a later agent does.
    - Search Dispatch with two or three query words. Search the repository's docs, and the skills and role prompts that the point would change. Use `dispatch search --help` for query arguments. Drop a point that one of them holds.
    - Each point cites evidence of this change: the file and symbol, or text quoted from the file. It names the commit that you read it at. Never a line number, which the next edit above it moves.
 5. **Cross-check the learnings.** Give `task(agent="fresh-reader")` the issue, the body, the diff and your points. Ask it to show each point wrong, or true of this issue alone. Ask it also to name a reusable learning that you missed. Then read its answer, and the answer of step 2, with `wait`. Drop each point that it shows to be wrong or true only here.
-6. **Report each defect** by the route your task gives. Use `report_defect` for an ordinary open issue, including one whose pull request merged. For a closed issue or a merge into another issue's branch, publish findings to the tree's root architect's topic named in the task instead; that architect puts an unmet requirement to the person as one decision. Report:
+6. **Report each defect** by the route your task gives. Use `report_defect` for an ordinary open issue, including one whose PR merged. For a closed issue or a merge into another issue's branch, publish findings to the tree's root architect's topic named in the task instead; that architect puts an unmet requirement to the person as one decision. Report:
    - each requirement that step 2 found unmet, except one another open sibling carries, which stays pending
-   - a `before_merge` check with no pass at that head, other than a failed `ci_check`. A `ci_check` that names `ci-ok`, a test job or a name that no run answers, and a check whose `run` is a whole test suite, have wrong words: send each to the architect's topic on your `Legion addressing` line as a finding instead.
+   - a `before_merge` check of step 1 with no pass at that head, other than a failed `ci_check`. A `ci_check` that names `ci-ok`, a test job or a name that no run answers, and a check whose `run` is a whole test suite, have wrong words: send each to the architect's topic on your `Legion addressing` line as a finding instead.
    - a defect that you see in the work, such as a bot thread that needs a fix
    - a finding that a review named as a defect of the change and that the work did not fix. A smaller finding is no defect, since a defect holds the close: step 7 records it in the learnings comment.
 
-   For `report_defect`, give the issue, the defect with its evidence, and the last step's head as 40 lower-case hex.
+   For `report_defect`, give the issue, the defect with its evidence, and the last worker step's full lowercase commit ID.
    For a defect about a check, give the check's block id.
    An answer of `recorded`, `same` or `joined` records the defect for the issue's next change; the report starts no change and moves no phase.
    Never call `request_backward_move`, and do not wait for an architect's answer.
