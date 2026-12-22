@@ -104,3 +104,13 @@ func HostPermissions(machineID string) Permissions {
 func IntakeReceiverPermissions() Permissions {
 	return rules(natsgrant.IntakeReceiver())
 }
+
+// ClickHousePermissions is the grant of the event store's NATS reader, Redpanda Connect, as a
+// static user holds it (natsgrant.ClickHouse): the info, pull and acknowledgements of ClickHouse's
+// two durables, clickhouse-notifications and clickhouse-ci, and every reply inbox. It holds no
+// consumer create, so each durable must exist before the reader binds it. A gcp:NatsHub or
+// gcp:ClusteredNatsHub user with clickHouse holds it; the auth service answers the reader's
+// broker-minted credential with the same grant.
+func ClickHousePermissions() Permissions {
+	return rules(natsgrant.ClickHouse())
+}
