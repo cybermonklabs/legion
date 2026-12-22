@@ -83,10 +83,6 @@
     "packages/pi-legion/extensions/legion-phase-stall-omp.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Delays a loopback HTTP stand-in answer to a real spawned Oh My Pi subprocess checking its own wall-clock bound."
-    },
-    "packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts": {
-      "category": "timing-as-subject",
-      "reason": "Its row tests that the spawned stand-in server still answers 11 s after the request, past Bun's default idle timeout of 10 s: the span is the subject."
     }
   }
 }
