@@ -138,9 +138,18 @@ const (
 	longestWait = 6 * time.Hour
 )
 
-// stepArgs are the step query's arguments at cutoff and now.
+// copyTTL is how long after storage a CI copy expires (contracts.GitHubCICopyTTL where the build
+// has route D's receipts); the step's query takes the cutoff less it as $7 where it binds a seventh.
+const copyTTL = 12 * time.Hour
+
+// stepArgs are query's arguments at cutoff and now: the six every build's dueNeeds takes, and the
+// copies' expiry cutoff where query binds a seventh.
 func stepArgs(query string, cutoff, now time.Time) []any {
-	return []any{waitW.Microseconds(), waitG.Microseconds(), waitGJob.Microseconds(), cutoff, now, longestWait.Microseconds()}
+	args := []any{waitW.Microseconds(), waitG.Microseconds(), waitGJob.Microseconds(), cutoff, now, longestWait.Microseconds()}
+	if strings.Contains(query, "$7") {
+		args = append(args, cutoff.Add(-copyTTL))
+	}
+	return args
 }
 
 // Backlog is one reading of the needs the step's query finds due: how many objects one pass would
