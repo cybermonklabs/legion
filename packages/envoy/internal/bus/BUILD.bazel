@@ -49,6 +49,7 @@ go_library(
         "nats.go",
         "no_stream.go",
         "payload_size.go",
+        "private_projects_writer.go",
         "publish_transport.go",
         "reach.go",
         "reconnecting.go",
