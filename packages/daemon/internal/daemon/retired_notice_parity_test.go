@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -35,7 +36,7 @@ func retiredNoticeOutcome(t *testing.T, keep bool) retiredNoticeResult {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func retiredUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func retiredMergeForwardOutcome(t *testing.T, keep bool) retiredMergeForwardResu
 	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
 	publisher := &holderPublisher{}
 	runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +216,7 @@ func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
 	ctx := context.Background()
 	publisher := &holderPublisher{}
 	runner, sup, pool, logs := mergeForwardRunner(t, publisher, nil)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}

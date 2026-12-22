@@ -999,6 +999,17 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// Nobody is told, for the step record's reasons: the plan is history of a run that went
 		// on without it, and the line is what says Dispatch does not hold it.
 		told = r.recordDropped(row, "plan", value.ID, cause)
+	case record.AttestationRecord:
+		key := fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place)
+		// With no step record, there is no *dispatch.Error for the shared log helper to read.
+		if errors.Is(cause, errAttestationNoStep) {
+			told = func() {
+				r.log.Warn("outbox attestation record names no step record and is dropped; Dispatch does not hold the attestation",
+					"row", row.ID, "issue", row.Issue, "attestation", key, "error", kept)
+			}
+		} else {
+			told = r.recordDropped(row, "attestation", key, cause)
+		}
 	case record.HookPrompt:
 		// The issue is told, since the prompt's words reach nobody otherwise, in one message for
 		// each role and each hour (tellHookPromptUndelivered): the first prompt of the role that
@@ -1128,18 +1139,17 @@ func (r *outbox) finishRefusedRow(ctx context.Context, tx pgx.Tx, row record.Out
 	return nil
 }
 
-// recordDropped is the one line that says Dispatch refused a record of the record lane for good
-// and its row dropped it: kind is the record's kind, step or plan, which names the record in the
-// message and is the log key its id goes under (refusalDropped).
+// recordDropped logs a permanent refusal of a record-lane write. The kind (step, plan or
+// attestation) names the log field that carries its record ID or attestation key.
 func (r *outbox) recordDropped(row record.OutboxRow, kind, id string, cause error) func() {
 	return r.refusalDropped("outbox "+kind+" record refused by Dispatch and dropped", row, kind, id, cause)
 }
 
 // refusalDropped is the Warn line message that says Dispatch refused a write of the record lane
-// for good and its row was finished: it names the row, its issue, the record's id under idKey,
-// and the status and the code Dispatch refused the write with. The refusal is read as Dispatch's
-// own error, not through dispatch.PermanentRefusal, which answers nothing for a 403 such as
-// STEP_WRITER; recordRefused ended the row only on a *dispatch.Error, so the refusal is set.
+// for good and its row was finished. It names the row, the issue, the record ID or attestation
+// key under idKey, and the status and code of the refusal. It reads Dispatch's own error, not
+// dispatch.PermanentRefusal, which answers nothing for a 403 such as STEP_WRITER. recordRefused
+// ends a row only on a *dispatch.Error, so the refusal is set.
 func (r *outbox) refusalDropped(message string, row record.OutboxRow, idKey, id string, cause error) func() {
 	var refusal *dispatch.Error
 	errors.As(cause, &refusal)
@@ -2465,10 +2475,7 @@ func (r *outbox) publishStepExperiment(ctx context.Context, row record.OutboxRow
 	return nil
 }
 
-// stepWriteOf is the step write of payload's fields, the rating, the commits and the experiment
-// aside: the identity of the run, and each field of its start or its end that payload carries.
-// Answers stay nil where payload's are, and an empty list stays an empty list, which Dispatch
-// keeps as a step with no call.
+// Dispatch distinguishes omitted answers from an empty list, which records a step with no call.
 func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
 	var answers *[]dispatch.ModelCalls
 	if payload.Answers != nil {
@@ -2481,7 +2488,8 @@ func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
 	return dispatch.StepWrite{Task: payload.Task, Step: payload.Step, Kind: payload.Kind, Role: payload.Role,
 		Type: payload.Type, Agent: payload.Agent, Generation: payload.Generation, Session: payload.Session,
 		Model: payload.Model, SetModel: payload.SetModel, Answers: answers, Profile: payload.Profile, StartedAt: payload.StartedAt,
-		EndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report}
+		EndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report,
+		StepPullRequest: (*dispatch.StepPullRequest)(payload.StepPullRequest)}
 }
 
 // publishPlanRecord writes the plan one run of an issue carries out onto Dispatch, under the row's
@@ -2498,7 +2506,14 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask(task)
+		tasks[i] = dispatch.PlanTask{ID: task.ID, Steps: task.Steps, Needs: task.Needs}
+		if task.Attesters != nil {
+			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
+			for j, attester := range *task.Attesters {
+				attesters[j] = dispatch.PlanAttester(attester)
+			}
+			tasks[i].Attesters = &attesters
+		}
 	}
 	plan := dispatch.PlanWrite{Generation: payload.Generation, Source: payload.Source,
 		PlanDocument: (*dispatch.PlanDocument)(payload.PlanDocument), Tasks: tasks}
@@ -2508,12 +2523,31 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	return nil
 }
 
-// recordRefused is whether Dispatch refused a step record, a rating, a record's commits, a variant
-// or a plan in a way no retry changes: an issue it does not have (404 ISSUE_NOT_FOUND), a body it
-// will never take (a coded 400 the shared rule calls final, which leaves out the refusal of a field
-// this daemon added by a Dispatch from before #2461; a refusal naming the rating is no such
-// refusal, since no Dispatch refused the rating by name), a writer its route refuses (403
-// STEP_WRITER, which the step, the rating, the commits, the experiment and the plan routes all
+var errAttestationNoStep = errors.New("the attestation names no step record: no run of its step raised its entry")
+
+func (r *outbox) publishAttestationRecord(ctx context.Context, row record.OutboxRow, payload record.AttestationRecord) error {
+	if r.dispatch == nil {
+		return errors.New("attestation record executor has no Dispatch client")
+	}
+	err := errAttestationNoStep
+	if payload.Step != "" {
+		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
+		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
+			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
+		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
+	}
+	if err != nil {
+		return fmt.Errorf("write the attestation of task %s by %s step %d of %s: %w", payload.Task, payload.Attester, payload.Place, row.Issue, err)
+	}
+	return nil
+}
+
+// recordRefused is whether Dispatch refused a step record, a rating, a record's commits, a variant,
+// a plan or an attestation in a way no retry changes: an issue it does not have (404
+// ISSUE_NOT_FOUND), a body it will never take (a coded 400 the shared rule calls final, which
+// leaves out the refusal of a field this daemon added by a Dispatch from before #2461; no Dispatch
+// refused the rating by name), a writer its route refuses (403
+// STEP_WRITER, which the step, rating, commits, experiment, plan and attestation routes all
 // answer: the daemon names its own session on every write, so the route's rule and the daemon's
 // disagree) and an id of another issue (409 STEP_OTHER_ISSUE, or PLAN_OTHER_ISSUE for a plan).
 // Everything else retries: a handler's 404 NOT_FOUND, which the code, not the status, tells from

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -275,7 +276,7 @@ func newResetBootRig(t *testing.T) *resetBootRig {
 	t.Helper()
 	r := &resetBootRig{stateRig: newStateRig(t), issue: stateIssue()}
 	ctx := context.Background()
-	st, err := store.Open(ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, r.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

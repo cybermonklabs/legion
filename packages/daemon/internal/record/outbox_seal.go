@@ -55,3 +55,4 @@ func (AgentMessage) outboxPayload()             {}
 func (CoreOutage) outboxPayload()               {}
 func (CorePoint) outboxPayload()                {}
 func (GatewayClass) outboxPayload()             {}
+func (AttestationRecord) outboxPayload()        {}

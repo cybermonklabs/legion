@@ -38,10 +38,9 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 	// read's merge snapshots and ancestry comparisons use its own failed-read retry.
 	githubRetry := outboxkit.Retry{Budgets: []githubrest.Budget{githubrest.BudgetCore, githubrest.BudgetSecondary}}
 	issueBranchRetry := outboxkit.Retry{Permanent: issueBranchRefused, Budgets: githubRetry.Budgets}
-	// The step record and the plan record, the record lane's two kinds, the role holders' and the
-	// project controller's publications and the outage write wait on a Dispatch router's 404 for
-	// their write (Retry.RouteWait): a Dispatch older than the route answers it, and so does the
-	// older build while a release rolls out, so the daemon and Dispatch deploy in either order.
+	// The record lane's writes, the role holders' and project controller's publications, and the
+	// outage write wait on a Dispatch router's 404 (Retry.RouteWait): it means the write route
+	// has not deployed yet, so the daemon and Dispatch can deploy in either order.
 	stepRecordRetry := outboxkit.Retry{Permanent: recordRefused, RouteWait: true}
 	stateEventRetry := outboxkit.Retry{Permanent: stateEventRefused}
 	return []outboxkit.Entry{
@@ -139,6 +138,12 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		effect(r, r.stepRecord, stepRecordRetry),
 		// No validator: a plan record is history of a run that went on without it, as a step record is.
 		effect(r, r.publishPlanRecord, stepRecordRetry),
+		// No validator: Dispatch orders the attestation against the one it holds. A row queued
+		// without a step record must finish refused so the executor's failure is logged.
+		effect(r, r.publishAttestationRecord, outboxkit.Retry{
+			Permanent: func(err error) bool { return errors.Is(err, errAttestationNoStep) || recordRefused(err) },
+			RouteWait: true,
+		}),
 		// record.LaneState
 		// No validator, for each of the three state kinds: a state event is owed in its sequence
 		// whatever moved since, and once the listener takes its message stateEvents finishes it with
