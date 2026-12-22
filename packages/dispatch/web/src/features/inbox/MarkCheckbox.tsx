@@ -58,9 +58,7 @@ export function ThreadMarkCheckbox({
 }): ReactNode {
   return (
     <ThreadLine thread={thread}>
-      {(line) => (
-        <MarkCheckbox id={rowId(row)} marked={marked} name={line ?? ""} onMark={onMark} />
-      )}
+      {(line) => <MarkCheckbox id={rowId(row)} marked={marked} name={line ?? ""} onMark={onMark} />}
     </ThreadLine>
   );
 }

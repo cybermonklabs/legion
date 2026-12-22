@@ -181,10 +181,7 @@ function Choice({
  * type parameter cannot stand for all of them. The caller, which knows each section's own type,
  * narrows the value it is handed back.
  */
-export function DisplayMenu({
-  renderPanel: Panel,
-  ...props
-}: DisplayMenuProps): ReactNode {
+export function DisplayMenu({ renderPanel: Panel, ...props }: DisplayMenuProps): ReactNode {
   return Panel === undefined ? <RadioDisplayMenu {...props} /> : <Panel {...props} />;
 }
 

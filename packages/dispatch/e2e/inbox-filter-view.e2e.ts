@@ -69,7 +69,7 @@ async function openSeededInbox(page: Page): Promise<void> {
   await expect(page.locator("[data-inbox-row]"), "Alice's seeded Inbox rows").toHaveCount(9);
 }
 
-async function escape(page: Page, layer: Locator): Promise<void> {
+async function closeWithEscape(page: Page, layer: Locator): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(layer).toHaveCount(0);
 }
@@ -151,7 +151,7 @@ test("Filter shows an applied count and no chips @phone", async ({ page }) => {
   await expect(
     priority.getByRole("option", { exact: true, name: "P2, 0 rows", selected: false })
   ).toBeVisible();
-  await escape(page, priority);
+  await closeWithEscape(page, priority);
   await filter.getByRole("button", { exact: true, name: "Clear filters" }).click();
   await expect(trigger).toHaveAccessibleName("Filter");
   await expect(page).toHaveURL(
@@ -219,16 +219,18 @@ test("Filter fits its fields and both panels keep every choice @phone", async ({
       for (const [name, labels] of Object.entries(inboxChoices)) {
         const field = filterField(filter, name);
         await expect(field).toBeVisible();
-        const fieldHeight = await field.evaluate((element) => element.getBoundingClientRect().height);
+        const fieldHeight = await field.evaluate(
+          (element) => element.getBoundingClientRect().height
+        );
         expect.soft(fieldHeight, name).toBe(height);
         const list = await expectFilterChoices(page, filter, name, labels);
-        const heights = await list.getByRole("option").evaluateAll((options) =>
-          options.map((option) => option.getBoundingClientRect().height)
-        );
+        const heights = await list
+          .getByRole("option")
+          .evaluateAll((options) => options.map((option) => option.getBoundingClientRect().height));
         expect.soft([...new Set(heights)], `${name} choice heights`).toEqual([height]);
-        await escape(page, list);
+        await closeWithEscape(page, list);
       }
-      await escape(page, filter);
+      await closeWithEscape(page, filter);
 
       await showPhoneOptions(page);
       const view = await openDisplayMenu(page);
@@ -247,7 +249,7 @@ test("Filter fits its fields and both panels keep every choice @phone", async ({
           await expect(options.nth(index)).toHaveAccessibleName(label);
           await expect(options.nth(index)).toHaveValue(value);
         }
-        await escape(page, panel);
+        await closeWithEscape(page, panel);
       }
     });
   }
@@ -262,9 +264,9 @@ test("Done stays reachable from the head and keeps its Filter choices @phone", a
   const filter = await openFilterFields(page);
   await expect(filter.getByRole("button", { name: /^Filter by / })).toHaveCount(6);
   for (const [field, labels] of Object.entries(doneChoices)) {
-    await escape(page, await expectFilterChoices(page, filter, field, labels));
+    await closeWithEscape(page, await expectFilterChoices(page, filter, field, labels));
   }
-  await escape(page, filter);
+  await closeWithEscape(page, filter);
   await pressDone(page, "inbox");
   await expect(page).not.toHaveURL(/[?&]show=done/);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(9);
@@ -286,10 +288,10 @@ test("Filter and View take keyboard focus on first open and return it one level 
   await page.keyboard.press("ArrowRight");
   const priorityChoices = filter.getByRole("listbox", { exact: true, name: "Priority options" });
   await expect(priorityChoices).toBeFocused();
-  await escape(page, priorityChoices);
+  await closeWithEscape(page, priorityChoices);
   await expect(priority).toBeFocused();
   await expect(filter).toBeVisible();
-  await escape(page, filter);
+  await closeWithEscape(page, filter);
   await expect(filterTrigger).toBeFocused();
 
   const viewTrigger = await displayTrigger(page);
@@ -305,7 +307,7 @@ test("Filter and View take keyboard focus on first open and return it one level 
   await page.keyboard.press("ArrowDown");
   await expect(sortChoices.getByRole("radio", { exact: true, name: "Priority" })).toBeFocused();
   await expect(newest).toBeChecked();
-  await escape(page, sortChoices);
+  await closeWithEscape(page, sortChoices);
   await expect(sort).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect(newest).toBeFocused();
@@ -315,6 +317,6 @@ test("Filter and View take keyboard focus on first open and return it one level 
   await expect(sortChoices).toHaveCount(0);
   await expect(sort).toBeFocused();
   await expect(view).toBeVisible();
-  await escape(page, view);
+  await closeWithEscape(page, view);
   await expect(viewTrigger).toBeFocused();
 });

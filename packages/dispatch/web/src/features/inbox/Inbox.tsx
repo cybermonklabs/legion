@@ -6,7 +6,6 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -175,16 +174,16 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import { useInboxOpenTiming } from "./inbox-open-timing";
 import {
   InboxFilterField as InboxFieldControl,
   InboxFilterPanel,
   renderInboxPanel,
   renderInboxView,
 } from "./InboxPanels";
+import { InboxRowShell } from "./InboxRowShell";
+import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
-import { InboxRowShell } from "./InboxRowShell";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
@@ -4802,7 +4801,7 @@ function InboxBody({
             rows={drawn[0]?.rows ?? []}
           />
         ) : (
-          <ul className="space-y-3">
+          <ul className={mode === "cards" ? "space-y-3" : undefined}>
             {drawn.flatMap(({ band, rows: visible }, index) =>
               groupItems({
                 folded: folded.has(band.key),

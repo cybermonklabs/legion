@@ -18,34 +18,35 @@ import { openInbox, seedInbox } from "./keyboard-inbox";
 import { expect, type Page, test } from "./test";
 
 async function expectCompactRows(page: Page, width: number, height: number): Promise<void> {
-  const ids = await test.step("set up an ungrouped list with one question and one reply", async () => {
-    await setLiveSessions([THREAD_SESSION]);
-    await createProject({ key: "CORE", name: "Core" });
-    const issue = await createIssue({ project: "CORE", title: "Mirror retries" });
-    const ask = await createAsk(
-      issue.key,
-      {
-        question:
-          "The mirror has drifted from the ledger twice this month. A replay would cost the eastern region a whole day of its writes. Do we replay it now, or wait for the next freeze?",
-      },
-      asSession()
-    );
-    const audit = await createIssue({ project: "CORE", title: "Audit clock" });
-    const reply = await seedCommentThread(
-      audit.key,
-      "Please fix the flaky clock test before the freeze.",
-      "Done: the clock test is green, and it now waits for the mirror's clock before it reads."
-    );
-    const expected = [ask.id, replyRowId(reply)].sort();
+  const ids =
+    await test.step("set up an ungrouped list with one question and one reply", async () => {
+      await setLiveSessions([THREAD_SESSION]);
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Mirror retries" });
+      const ask = await createAsk(
+        issue.key,
+        {
+          question:
+            "The mirror has drifted from the ledger twice this month. A replay would cost the eastern region a whole day of its writes. Do we replay it now, or wait for the next freeze?",
+        },
+        asSession()
+      );
+      const audit = await createIssue({ project: "CORE", title: "Audit clock" });
+      const reply = await seedCommentThread(
+        audit.key,
+        "Please fix the flaky clock test before the freeze.",
+        "Done: the clock test is green, and it now waits for the mirror's clock before it reads."
+      );
+      const expected = [ask.id, replyRowId(reply)].sort();
 
-    await page.setViewportSize({ width, height });
-    await page.goto("/?group=none");
-    await expect.poll(async () => (await drawnIds(inboxList(page))).sort()).toEqual(expected);
-    for (const id of expected) await expect(inboxRow(page, id)).toBeVisible();
-    if (width === 1440) await expect(inboxPane(page)).toBeVisible();
-    else await expect(readingView(page)).toHaveCount(0);
-    return expected;
-  });
+      await page.setViewportSize({ width, height });
+      await page.goto("/?group=none");
+      await expect.poll(async () => (await drawnIds(inboxList(page))).sort()).toEqual(expected);
+      for (const id of expected) await expect(inboxRow(page, id)).toBeVisible();
+      if (width === 1440) await expect(inboxPane(page)).toBeVisible();
+      else await expect(readingView(page)).toHaveCount(0);
+      return expected;
+    });
 
   await nextFrames(page);
   const boxes = await inboxList(page)

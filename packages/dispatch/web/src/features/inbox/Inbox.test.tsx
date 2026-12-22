@@ -1053,8 +1053,10 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
     // A session the registry does not list and no listed ask names reads by its short id.
     expect(within(emptyState).getByText("No open asks from session:idle-ses…")).toBeTruthy();
     expect(screen.queryByText("Which approach?")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Filter.*1$/ }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
     await user.click(
-      screen.getByRole("button", { name: "Remove Asks from session:idle-ses… filter" })
+      within(panel).getByRole("button", { name: "Remove Asks from session:idle-ses… filter" })
     );
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"));
   } finally {
@@ -1171,7 +1173,9 @@ test("under a host that owns the filter, removing the agent narrowing tells the 
   try {
     await user.click(screen.getByRole("button", { name: "Filter · 2" }));
     const panel = await screen.findByRole("dialog", { name: "Filter" });
-    await user.click(within(panel).getByRole("button", { name: "Remove Asks from Planner filter" }));
+    await user.click(
+      within(panel).getByRole("button", { name: "Remove Asks from Planner filter" })
+    );
     expect(changes).toEqual([{ assignees: [], item: undefined, q: "Planner" }]);
     expect(screen.getByTestId("location").textContent).toBe("/agents");
   } finally {
@@ -6975,7 +6979,9 @@ function markOf(id: string): HTMLElement {
 }
 
 function markIsChecked(box: HTMLElement): boolean {
-  return box instanceof HTMLInputElement ? box.checked : box.getAttribute("aria-checked") === "true";
+  return box instanceof HTMLInputElement
+    ? box.checked
+    : box.getAttribute("aria-checked") === "true";
 }
 
 /** Lists `count` comment threads in the Inbox, and `asks`, each card's issue, comments and thread
@@ -10803,7 +10809,7 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
     const trigger = screen.getByRole("button", { name: "View" });
     await user.click(trigger);
     const menu = screen.getByRole("dialog", { name: "View" });
-    const field = within(menu).getByRole("button", { exact: true, name: "Sort by" });
+    const field = within(menu).getByRole("button", { name: "Sort by" });
     act(() => field.focus());
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "View" })).not.toBeInTheDocument();

@@ -2534,7 +2534,9 @@ test("below 1280 px clearing the agent filter beside the column keeps a row's wa
     // link does, that is no row's opening.
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
+    await user.click(screen.getByRole("button", { name: /^Filter.*1$/ }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
+    await user.click(within(panel).getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 

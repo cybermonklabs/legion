@@ -433,9 +433,10 @@ function rowsAround(element: Element): Element[] {
   return rows;
 }
 
-/** The one checkbox a row draws for its mark (the project List's `Select <key>`, the Inbox's
- *  mark): the reader empties a selection from a row by it, from the bar itself otherwise. */
-const MARK = 'input[type="checkbox"], [data-row-part="selection"] button[role="checkbox"]';
+/** The control the reader presses to mark a row, not the shared checkbox's backing input:
+ *  the selection bar hands focus back to the control it can actually show. */
+const MARK =
+  'input[type="checkbox"]:not([aria-hidden="true"]), [data-row-part="selection"] button[role="checkbox"]';
 
 /** Whether `element` is a row's mark: the one checkbox a row draws (`MARK`), inside a row by
  *  `row-marker.ts`'s one rule (`ROW_SELECTOR`). A press on one is read apart (`pressOnRowMark`),

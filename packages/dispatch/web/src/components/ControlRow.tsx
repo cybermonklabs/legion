@@ -14,13 +14,20 @@ import {
 } from "react";
 
 import { focusOnDocument } from "../features/shell/roving";
-import { observeStrip } from "../hooks/observe-strip";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { observeStrip } from "../hooks/observe-strip";
 import { useLeavingWatch } from "../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent, card } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { BarAction, type BarActionProps } from "./BarAction";
-import { type BarTone, badged, barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "./bar-look";
+import {
+  type BarTone,
+  badged,
+  barButton,
+  FUNNEL_GLYPH,
+  INFO_GLYPH,
+  SLIDERS_GLYPH,
+} from "./bar-look";
 import { Chip } from "./Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "./ColumnsMenu";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "./control-names";
@@ -29,8 +36,8 @@ import { type FilterChip, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
 import { useNarrowBar } from "./narrow-bar";
-import { closeUnderDialogs, EnclosingPanel } from "./panel-nesting";
 import { PANEL_FRAME, PanelTrigger, type PanelTriggerProps } from "./PanelTrigger";
+import { closeUnderDialogs, EnclosingPanel } from "./panel-nesting";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
@@ -113,7 +120,9 @@ export function ControlPopover({
   const triggerName = countShown && name !== undefined ? `${name} · ${count}` : name;
   const glyph = look?.icon;
   const className =
-    appearance?.kind === "class" ? appearance.className : barButton(size, tone, glyph !== undefined);
+    appearance?.kind === "class"
+      ? appearance.className
+      : barButton(size, tone, glyph !== undefined);
   return (
     <Popover onOpenChange={onOpenChange} open={open}>
       <PopoverTrigger

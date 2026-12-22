@@ -2077,7 +2077,10 @@ test("a filter link opened in another tab does not hand focus on when the sideba
   const planner = listedSession(sessionIds.planner, `Planner ${"W".repeat(90)}`);
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Keep the panel link's focus in place" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Keep the panel link's focus in place",
+  });
   const asker = {
     actor: {
       id: planner.session_id,
@@ -2113,7 +2116,9 @@ test("a filter link opened in another tab does not hand focus on when the sideba
     await expect(live).toBeVisible();
     const fit = await panel.evaluate((node) => {
       const rect = node.getBoundingClientRect();
-      return rect.left >= 0 && rect.right <= window.innerWidth && node.scrollWidth <= node.clientWidth;
+      return (
+        rect.left >= 0 && rect.right <= window.innerWidth && node.scrollWidth <= node.clientWidth
+      );
     });
     expect(fit, "the long agent name must not push the Filter panel outside the window").toBe(true);
     const viewport = page.viewportSize();

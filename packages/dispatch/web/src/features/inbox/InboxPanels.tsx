@@ -25,8 +25,8 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-import { CONTROL } from "../../components/control-names";
 import { ControlPopover } from "../../components/ControlRow";
+import { CONTROL } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import type { ViewPanelProps } from "../../components/ViewPanel";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -79,10 +79,9 @@ export function InboxFilterPanel({
         {children}
       </div>
       {agent === undefined ? null : (
-        <div
+        <fieldset
           aria-label="Agent"
-          className="mt-1 flex items-center justify-between gap-2 px-2"
-          role="group"
+          className="mt-1 flex min-w-0 items-center justify-between gap-2 px-2"
         >
           <Link
             aria-label={`Open live conversation with ${agent.name}`}
@@ -102,7 +101,7 @@ export function InboxFilterPanel({
           >
             Remove
           </Button>
-        </div>
+        </fieldset>
       )}
       {clear === undefined ? null : (
         <div className="mt-1 flex items-center justify-between gap-2 border-t border-border px-2 pt-1">
@@ -302,7 +301,13 @@ function ViewField({
           <Icon name="chevron-down" />
         </span>
       </MenuTrigger>
-      <MenuPopup align="start" aria-label={label} className="w-56" container={container} role="group">
+      <MenuPopup
+        align="start"
+        aria-label={label}
+        className="w-56"
+        container={container}
+        role="group"
+      >
         <MenuRadioGroup onValueChange={section.onChange} value={section.value}>
           {section.options.map((option) => {
             const checked = option.value === section.value;
@@ -320,14 +325,16 @@ function ViewField({
                       }
                     : undefined
                 }
-                render={({ children, className, ...item }, state) => (
+                render={(
+                  { "aria-checked": _checked, children, className, role: _role, ...item },
+                  state
+                ) => (
                   <label className="relative block">
                     <input
                       {...item}
                       checked={checked}
                       className="peer absolute inset-0 size-full cursor-pointer opacity-0"
                       readOnly
-                      role={undefined}
                       type="radio"
                       value={option.value}
                     />
@@ -355,7 +362,7 @@ function InboxViewFields({ sections }: { readonly sections: readonly DisplayMenu
   return (
     <div className={PANEL_SCROLL}>
       {["List", "Threads"].map((group) => (
-        <div aria-label={group} className="grid gap-1 px-1 pb-1" key={group} role="group">
+        <fieldset aria-label={group} className="grid min-w-0 gap-1 px-1 pb-1" key={group}>
           <span className="px-2 pt-1 text-xs font-semibold text-text-muted">{group}</span>
           {sections
             .filter((section) => (section.id === "order") === (group === "Threads"))
@@ -373,7 +380,7 @@ function InboxViewFields({ sections }: { readonly sections: readonly DisplayMenu
                 section={section}
               />
             ))}
-        </div>
+        </fieldset>
       ))}
     </div>
   );
