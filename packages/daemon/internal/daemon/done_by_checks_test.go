@@ -1072,18 +1072,19 @@ func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T
 		r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
 	}
 
+	// Dispatch marks the child's todo with its ancestor in backlog, and admission records nothing of
+	// an unrecorded issue such an event names (admit's applyFact): the child waits in Dispatch, and
+	// the tree takes it once the ancestor leaves backlog. The next case is the control, a child the
+	// daemon records under the same root.
 	t.Run("a backlog ancestor still stops work", func(t *testing.T) {
 		parent := file("A parked parent", root)
 		r.person(http.MethodPatch, "/api/v1/issues/"+parent, map[string]string{"status": "backlog"}, http.StatusOK, nil)
 		child := file("Work under the parked parent", parent)
-		todo(child)
-		state, _ := settled(t, r.d, "report the backlog ancestor of "+child, func(state api.State) bool {
-			return slices.ContainsFunc(state.Admission.Held, func(held api.HeldIssue) bool {
-				return held.Issue == child && held.Reason == record.HeldAncestry
-			})
-		})
-		if got := state.Issues[child]; got.Phase != phase.Admitted || got.Slot != nil {
-			t.Fatalf("%s under the backlog ancestor: %s; want admitted with no slot", child, stateOf(got))
+		var moved createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &moved)
+		r.awaitProcessed("dispatch", r.issueEventID(child, moved.LastSeq))
+		if got, recorded := r.d.state().Issues[child]; recorded {
+			t.Fatalf("%s under the backlog ancestor: %s; want no record of it while its ancestor stands in backlog", child, stateOf(got))
 		}
 	})
 
@@ -1114,10 +1115,10 @@ func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T
 }
 
 // A child filed after the boot holds its root's close (c-children-read). After the daemon's boot,
-// the architect files a child of the merged root in backlog in Dispatch. The root's check passes,
-// and the root stays in verifying, close-wait.md naming the child, until the child moves to
-// icebox: the controller's tick reads the root's children from Dispatch again, and the root
-// closes at that read.
+// the architect files a child of the merged root in Dispatch, which files it in triage. The root's
+// check passes, and the root stays in verifying, close-wait.md naming the child, until a person
+// moves the child to icebox (an architect's icebox, as its backlog, Dispatch refuses): the
+// controller's tick reads the root's children from Dispatch again, and the root closes at that read.
 func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{controllerWake: 2 * time.Second, issues: []doneByChecksIssueSpec{
@@ -1131,17 +1132,17 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	architect := r.worker(claim.RoleArchitect)
 	child := r.fileChild(architect, "Bolts tighten after the merge")
 	passed := r.awaitResultFact(r.record("pass", doneByChecksMergeCommit))
-	inBacklog := r.awaitCloseRead(root, "the pass with the child filed", passed, func(read doneByChecksRead) error {
+	inTriage := r.awaitCloseRead(root, "the pass with the child filed", passed, func(read doneByChecksRead) error {
 		block, held := read.check(doneByChecksCheck)
 		if !held || block.PassStands.Answer != dispatch.PassStandsYes {
 			return fmt.Errorf("%s answers %+v, want yes", doneByChecksCheck, block.PassStands)
 		}
-		if filed, listed := read.child(child); !listed || filed.Status != "backlog" {
-			return fmt.Errorf("the read's children name %s as %+v, want it in backlog", child, filed)
+		if filed, listed := read.child(child); !listed || filed.Status != "triage" {
+			return fmt.Errorf("the read's children name %s as %+v, want it in triage", child, filed)
 		}
 		return nil
 	})
-	r.awaitIssue(root, "the child in backlog", func(issue api.Issue) error {
+	r.awaitIssue(root, "the child in triage", func(issue api.Issue) error {
 		if err := inVerifying(issue); err != nil {
 			return err
 		}
@@ -1150,14 +1151,14 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 		}
 		return nil
 	})
-	r.awaitCloseWaitDocument(root, "the child in backlog", child)
-	// The wait starts from the read that named the child in backlog, not from the write: a close
+	r.awaitCloseWaitDocument(root, "the child in triage", child)
+	// The wait starts from the read that named the child in triage, not from the write: a close
 	// read's read_at is when it began, before it read the children (outbox.closeRead), so the read
 	// that sees the move can begin before the write. Each read that read the children before the
-	// write names the child in backlog and does not hold, and close_reads keeps only the newest
+	// write names the child in triage and does not hold, and close_reads keeps only the newest
 	// read, so the read that holds read the children after the move.
-	r.sessionStatus(child, architect, "icebox")
-	r.awaitCloseRead(root, "the child's move to icebox", inBacklog.readAt, func(read doneByChecksRead) error {
+	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "icebox"}, http.StatusOK, nil)
+	r.awaitCloseRead(root, "the child's move to icebox", inTriage.readAt, func(read doneByChecksRead) error {
 		if filed, listed := read.child(child); listed && filed.Status != "icebox" {
 			return fmt.Errorf("the read's children name %s as %+v, want it in icebox", child, filed)
 		}
@@ -1167,9 +1168,9 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 }
 
 // fileChild is c's session filing a child of the walk's issue in Dispatch, as a role's `dispatch
-// create` files one, and moving it to backlog, where Dispatch files it elsewhere. It answers the
-// child's key. Dispatch takes the create only from an architect it names on the walk's issue or
-// above it, so the create waits for Dispatch to name c's session (awaitHolds).
+// create` files one, which Dispatch files in triage, out of the workflow. It answers the child's
+// key. Dispatch takes the create only from an architect it names on the walk's issue or above it,
+// so the create waits for Dispatch to name c's session (awaitHolds).
 func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 	t := r.t
 	t.Helper()
@@ -1187,10 +1188,10 @@ func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 	if err := json.Unmarshal(body, &filed); err != nil || filed.Key == "" {
 		t.Fatalf("decode %s's child of %s %s: %v", c.token, r.key, body, err)
 	}
-	if filed.Status != "backlog" {
-		r.sessionStatus(filed.Key, c, "backlog")
+	if filed.Status != "triage" {
+		t.Fatalf("%s's child %s of %s is filed in %s, want triage, the status Dispatch files a new issue in", c.token, filed.Key, r.key, filed.Status)
 	}
-	t.Logf("%s filed %s under %s after the boot, in backlog", c.token, filed.Key, r.key)
+	t.Logf("%s filed %s under %s after the boot, in triage", c.token, filed.Key, r.key)
 	return filed.Key
 }
 
@@ -1820,8 +1821,11 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 // stays open. Before that read a result of the after_merge check at a commit before the merge asked
 // for the failure's bound assessment, and the tester's look passed it, so the failure's own
 // assessment answers it and only the look's check without a pass keeps the repair open. The
-// admitted case awaits gate registration; the other parks its planning work in Dispatch. Both
-// keep the production failure and task at the read, then admission lets the repair continue.
+// admitted case awaits gate registration. In the other a person stops the repair's planning work
+// in Dispatch backlog and returns it with todo before the reads: a stop ends every writer of the
+// repair, its production look among them, and no read of its checks is judged while it stands
+// (checksJudged), and the return restores the same run at the same entry. Both keep the
+// production failure and task at the read, then admission lets the repair continue.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1874,19 +1878,29 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				return *got
 			}
 			tester := r.worker(claim.RoleTester)
+			testerStopped, testerLaunches := false, 0
 			if scenario.held {
 				registerGate()
 				planner := r.worker(claim.RolePlanner)
 				r.taskOf(planner)
+				plannerLaunches := len(owner.launchesOfRole(claim.RolePlanner))
 				r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
 				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner's session to end, its claim queued with the session kept", func() bool {
 					c := r.d.claim(planner.token)
 					return claimHeldIn(c, supervise.StateQueued, nil) && c.Session != ""
 				})
-				testwait.Eventually(t, "the backup stop to release its slot", func() bool {
+				testwait.Eventually(t, "the backlog stop to release its slot", func() bool {
 					row := r.issueRow(r.key)
 					return row.DispatchStatus == "backlog" && row.Phase == phase.Planning && row.BacklogStopped
 				})
+				testerStopped = claimHeldIn(r.d.claim(tester.token), supervise.StateQueued, nil)
+				testerLaunches = len(owner.launchesOfRole(claim.RoleTester))
+				r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "todo"}, http.StatusOK, nil)
+				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the return of the stopped planning work, its planner started again", func() bool {
+					row := r.issueRow(r.key)
+					return row.BacklogAt == nil && row.Phase == phase.Planning && len(owner.launchesOfRole(claim.RolePlanner)) > plannerLaunches
+				})
+				planner.relaunched()
 			} else {
 				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
 			}
@@ -1918,6 +1932,13 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			// A pass at main's head before the merge holds no merge, so the after_merge check still
 			// answers no result, and the result asks for the assessment all the same.
 			r.awaitResultFact(r.record("pass", doneByChecksBaseCommit))
+			if testerStopped {
+				// The stop ended the tester's session too, and only the look's start launches it again.
+				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the look's start of the stopped tester", func() bool {
+					return len(owner.launchesOfRole(claim.RoleTester)) > testerLaunches
+				})
+				tester.relaunched()
+			}
 			lookOpened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
 			assessed := r.reportLook(tester, lookOpened, 1, lookID, "pass", nil)
 			tester.endTurn()
@@ -1990,10 +2011,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair has %d production checks and %d queued looks, want the predecessor's failed check, the passed assessment and no new look", checks, looks)
 			}
 
-			if scenario.held {
-				r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "todo"}, http.StatusOK, nil)
-				r.awaitIssue(r.key, "the same planning work after readmission", inPhase(phase.Planning))
-			} else {
+			if !scenario.held {
 				registerGate()
 			}
 			r.walkPlanning()

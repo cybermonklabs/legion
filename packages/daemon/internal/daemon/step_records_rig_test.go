@@ -1011,6 +1011,28 @@ func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved created
 	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
 }
 
+// issueEventID is the id under which the daemon's consumer applies the event Dispatch stored at
+// sequence seq of key's feed (dispatch-<id>, as Dispatch's publisher names it), for a wait on its
+// processed_events row.
+func (r *stepRecordsRig) issueEventID(key string, seq int64) string {
+	t := r.t
+	t.Helper()
+	var feed []struct {
+		ID  int64 `json:"id"`
+		Seq int64 `json:"seq"`
+	}
+	if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d", key, seq-1), &feed); err != nil {
+		t.Fatalf("read the event of %s at sequence %d: %v", key, seq, err)
+	}
+	for _, event := range feed {
+		if event.Seq == seq {
+			return fmt.Sprintf("dispatch-%d", event.ID)
+		}
+	}
+	t.Fatalf("the feed of %s after sequence %d holds %+v, want an event at sequence %d", key, seq-1, feed, seq)
+	return ""
+}
+
 // report is handoffReport of the walk's issue.
 func (r *stepRecordsRig) report(session, word string) string {
 	return handoffReport(r.key, session, word)
