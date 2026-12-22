@@ -553,10 +553,11 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 // refused, the reasons compareVersion gives already, names that task (a change of it beyond its
 // text, plan.RunningChange), so no task is named twice.
 func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
-	merging, ok := stored.MergingTask()
-	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
+	one := stored.MergingTasks()
+	if len(one) != 1 || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == one[0] }) {
 		return nil
 	}
+	merging := one[0]
 	if task, _ := stored.TaskOf(merging); !task.State.RunningOrHeld() && task.State != record.TaskPassed {
 		return nil
 	}
@@ -587,7 +588,7 @@ func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []pla
 	if len(sinks) != 1 || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == sinks[0] }) {
 		return nil
 	}
-	if merging, ok := stored.MergingTask(); ok && merging == sinks[0] {
+	if merging := stored.MergingTasks(); slices.Contains(merging, sinks[0]) {
 		return nil
 	}
 	if task, ok := stored.TaskOf(sinks[0]); !ok || !task.State.StepsPassed() {
@@ -610,8 +611,7 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 	if task.State != record.TaskRunning {
 		return false
 	}
-	merging, _ := stored.MergingTask()
-	w := walkOfTask(fact.Issue, stored, task, merging)
+	w := walkOfTask(fact.Issue, stored, task)
 	_, role, lost := w.lostWork(w.Place, e.cfg.Deployment)
 	if !lost {
 		return false
@@ -740,9 +740,14 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	// Before DeleteTasks and PutPlan: the end of a retro is named on its task's retro place, which
-	// the task removed here no longer has once its rows go (nameRetroEnd).
+	// the task removed here no longer has once its rows go (nameRetroEnd). Each task that merged by
+	// itself and merges no more under the version ends its retro beside its merge.
 	if given.recorded && given.stored != nil {
-		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
+		next := plan.MergingOf(fact.Plan, e.cfg.Deployment)
+		for _, merging := range given.stored.MergingTasks() {
+			if slices.Contains(next, merging) {
+				continue
+			}
 			key := record.TaskRetroKey{Issue: given.issue.Key, Generation: given.issue.Generation, Task: merging}
 			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, key, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err

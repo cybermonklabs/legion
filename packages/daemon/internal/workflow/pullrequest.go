@@ -116,12 +116,12 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 				}
 				// A sibling task's pull request does not replace this slot binding's pull request:
 				// only a pull request of the binding's task does, the task whose branch it is on,
-				// else the task that merges, as every read of a pull request's task reads it
+				// else the plan's one task that merges, as every read of a pull request's task reads it
 				// (pullRequestScopeIn). A run with no plan rows has no sibling task.
 				if stored != nil {
 					task, held := stored.TaskOfBranch(*issue, pr.Repo, pr.Branch)
-					if !held {
-						task, _ = stored.MergingTask()
+					if merging := stored.MergingTasks(); !held && len(merging) == 1 {
+						task = merging[0]
 					}
 					ends = task == issue.SlotBinding.Task
 				}
@@ -1114,11 +1114,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
-	// The issue's merge is the pull request of its task that merges (Walk.Merges: the task of a run
-	// with no plan rows, the one task of a plan of one, and the one task no task needs), which the
-	// scope reads (pullRequestScope). This handler writes the issue's merge snapshot only for the
-	// merge of that task, and takes only that merge (closeMerged): a merged pull request of a task
-	// another task needs is no merge of the issue, and the architect is told of it below as of a
+	// The merge of a task is the pull request of a task that merges by itself (Walk.Merges: the task
+	// of a run with no plan rows, each task no task needs, and each task that says it merges), which
+	// the scope reads (pullRequestScope). This handler writes the issue's merge snapshot only for the
+	// merge of such a task, and takes only that merge (closeMerged): a merged pull request of a task
+	// that does not merge by itself is no merge of the issue, and the architect is told of it below as of a
 	// merge outside merging. Pull requests are keyed by repository and number, so a second pull
 	// request on a branch replaces no row. A generation's clear saves deleted merge evidence in
 	// the issue's snapshot (clearPullRequests); that evidence alone opens no production check.
@@ -2240,9 +2240,12 @@ type MergeAt struct {
 // request moves (pullRequestScope); and whether the workflow works that task's merge at head
 // (leftMergingAt). The task's own standing decides, never the phase the issue's other tasks give
 // it, so the merge of one task is judged while another task works a step or is held. The pull
-// request must be the own pull request of the task's merge (taskMergeRow), or one the issue
-// links. The facts that write the read and the merger's message (dequeued, mergeQueueReadDone)
-// and the daemon's outbox rows that read the pull request and deliver the message read it through
+// request must be the own pull request of the task's merge (record.Store.MergeRunPullRequestRow
+// of that task), or one the issue links. A pull request on no task's branch is the merge of the
+// plan's one merging task; where the plan has several, none of them is picked for it, and the
+// read answers why rather than failing the fact. The facts that write the read and the merger's
+// message (dequeued, mergeQueueReadDone) and the daemon's outbox rows that read the pull request
+// and deliver the message read it through
 // this one read, so all four judge it from the same records. It is exported for those outbox
 // rows (the daemon's mergingAt). The pull request is its row alone: no caller writes it back, and
 // none reads what it remembers of its settled heads.
@@ -2262,7 +2265,21 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 		return at, nil
 	}
 	at.PullRequest = pr
-	s, err := pullRequestScope(ctx, store, tx, *issue, *pr)
+	stored, err := store.Plan(ctx, tx, key, issue.Generation)
+	if err != nil {
+		return MergeAt{}, err
+	}
+	if stored != nil {
+		if _, on := pullRequestScopeOn(*issue, stored, *pr); !on && len(stored.MergingTasks()) != 1 {
+			at.Left = fmt.Sprintf("no task of the issue holds pull request %s, and %d of its tasks merge", prName(pr.Repo, pr.Number),
+				len(stored.MergingTasks()))
+			return at, nil
+		}
+	}
+	s, err := pullRequestScopeIn(*issue, stored, *pr)
+	if err == nil {
+		s, err = scopeWithRun(ctx, store, tx, s)
+	}
 	if err != nil {
 		return MergeAt{}, err
 	}
@@ -2273,7 +2290,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	}
 	var own *record.PullRequest
 	if s.at() == phase.Merging && !pr.Linked {
-		if own, err = taskMergeRow(ctx, store, tx, s); err != nil {
+		if own, err = store.MergeRunPullRequestRow(ctx, tx, key, s.Task()); err != nil {
 			return MergeAt{}, err
 		}
 	}
@@ -2295,21 +2312,10 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	return at, err
 }
 
-// taskMergeRow is the row of the own pull request of the merge s's task stands at: the one the
-// latest run of that merge names at the task's generation, open or ended, none where that run names
-// none, and before its first run the task's own (record.Store.PullRequestRowOfTask), as
-// scopePullRequestRow reads a task's own pull request.
-func taskMergeRow(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	pr, ran, err := store.PullRequestRowOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
-	if err != nil || ran {
-		return pr, err
-	}
-	return store.PullRequestRowOfTask(ctx, tx, s.taskID)
-}
-
 // leftMergingAt says why the workflow no longer works the merge of s's task at head of pr, the pull
 // request the merge queue names, or "" while it does. own is the own pull request of that merge
-// (taskMergeRow), read only for a task at its merge and a pull request the issue does not link.
+// (record.Store.MergeRunPullRequestRow of the task), read only for a task at its merge and a pull
+// request the issue does not link.
 func leftMergingAt(s TaskScope, lingers bool, pr record.PullRequest, own *record.PullRequest, head string) string {
 	issue := s.issue
 	switch at := s.at(); {

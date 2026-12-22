@@ -239,7 +239,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
 	if err != nil {
 		return err
 	}
@@ -665,20 +665,22 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 	return paths, nil
 }
 
-// mergesOfRun is each merge of issue's set that the record admits as a merge of its run, the
-// issue's own first and then the set's in its order (pullRequestSet), and the row the issue's merge
-// snapshot names (snapshotRow), nil for none. A merge counts where GitHub made it in the run
-// (madeInRun); the issue's own row counts also where it merged as its task's own
-// (record.PullRequest.MergedAsOwn) whatever its date, since the at-merge rule records the own merge
-// of a task standing at its merge as the run's whenever GitHub made it (earlierRunChange), and a
-// merged own row the clear leaves is this generation's. A merge of another pull request of the set
-// counts only where it went into no other issue's branch (record.PullRequest.MergedIntoIssueBase)
-// and is no other task's. Where none counts, the merge the snapshot names, while the record holds
-// its row merged, is the run's one merge (heldSnapshotMerge), whose reader names the caller in its
-// log line. Each merge it answers opens a production check of its own (the leave,
-// openChecksInVerifying), and the newest of them is the merge snapshot (newestMergeOfRun).
+// mergesOfRun is each merge of issue's set that the record admits as a merge of its run, each own
+// pull request of a task that merges first (record.Store.MergePullRequestRows: each task of its plan
+// that merges by itself, in task id order, and the one task of a run with no plan rows) and then the
+// set's in its order (pullRequestSet), and the row the issue's merge snapshot names (snapshotRow),
+// nil for none. A merge counts where GitHub made it in the run (madeInRun); an own row counts also
+// where it merged as its task's own (record.PullRequest.MergedAsOwn) whatever its date, since the
+// at-merge rule records the own merge of a task standing at its merge as the run's whenever GitHub
+// made it (earlierRunChange), and a merged own row the clear leaves is this generation's. A merge of
+// another pull request of the set counts only where it went into no other issue's branch
+// (record.PullRequest.MergedIntoIssueBase) and is no task's but one that merges. Where none counts,
+// the merge the snapshot names, while the record holds its row merged, is the run's one merge
+// (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
+// production check of its own (the leave, openChecksInVerifying), and the newest of them is the
+// merge snapshot (newestMergeOfRun).
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
-	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	owns, err := e.store.MergePullRequestRows(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -690,16 +692,31 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return nil, nil, err
 	}
-	snapshot := e.snapshotRow(issue, own, set)
+	var snapshot *record.PullRequest
+	for at := range owns {
+		if snapshot = e.snapshotRow(issue, &owns[at], nil); snapshot != nil {
+			break
+		}
+	}
+	if snapshot == nil {
+		snapshot = e.snapshotRow(issue, nil, set)
+	}
 	var merges []*record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged && ownMergeOfRun(own, issue, run) {
-		merges = append(merges, own)
+	for at := range owns {
+		if own := &owns[at]; own.State == record.PullRequestMerged && ownMergeOfRun(own, issue, run) {
+			merges = append(merges, own)
+		}
+	}
+	ownTask := func(task string) bool {
+		return slices.ContainsFunc(owns, func(own record.PullRequest) bool { return own.Task == task })
+	}
+	isOwn := func(pr record.PullRequest) bool {
+		return slices.ContainsFunc(owns, func(own record.PullRequest) bool { return e.samePullRequest(own, pr) })
 	}
 	for at := range set {
 		pr := &set[at]
-		otherTask := pr.Task != "" && (own == nil || pr.Task != own.Task)
-		if pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
-			!madeInRun(pr, false, issue, run) {
+		otherTask := pr.Task != "" && !ownTask(pr.Task)
+		if pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || otherTask || isOwn(*pr) || !madeInRun(pr, false, issue, run) {
 			continue
 		}
 		merges = append(merges, pr)
@@ -1039,7 +1056,7 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 
 // closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key, "")
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
 		return judgedMerge{}, err
 	}
@@ -1273,7 +1290,7 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 // or not, and before any run the one the record ranks (record.Store.MergeRunPullRequestRow), is
 // open, or merged while a link of its set holds the close.
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, member.Key)
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, member.Key, "")
 	if err != nil || pr == nil {
 		return false, err
 	}

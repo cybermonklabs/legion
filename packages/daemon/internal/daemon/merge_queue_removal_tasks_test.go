@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // TestAMergeQueueRemovalReachesTheMergerOfItsOwnTask holds that a pull request GitHub takes out of
@@ -162,8 +163,9 @@ func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.
 				step = started.place.Position
 			}
 			run, err := r.records.StartRun(ctx, tx, id, started.place, record.RunStart{Claim: started.worker.Token, StartedAt: now,
-				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: started.task, Step: step, Kind: started.place.Kind, Role: string(started.worker.Role),
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
+						Task: started.task, Step: step, Kind: started.place.Kind, Role: string(started.worker.Role),
 						Agent: string(started.worker.Token), Generation: 1, StartedAt: &now}
 				}})
 			if err != nil {

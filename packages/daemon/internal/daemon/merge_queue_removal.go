@@ -164,7 +164,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	}
 	what := "the merge-queue removal of " + row.Issue
 	if at.Merger == "" {
-		return wait.Errorf("%s waits for the start of task %s's merger: no merge run of that task is open", what, at.Task)
+		return routineWaiting{wait.Errorf("%s waits for the start of task %s's merger: no merge run of that task is open", what, at.Task)}
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *at.Issue, phase: phase.Merging, token: at.Merger, role: claim.RoleMerger,
 		what: what, message: payload.Message(row.Issue, at.PullRequest.Repo), attributes: attributes,
