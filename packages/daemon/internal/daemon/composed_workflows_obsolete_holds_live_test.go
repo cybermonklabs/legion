@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -448,88 +445,6 @@ func startObsoleteHoldsDaemon(t *testing.T, proof liveProof, board *scratchDispa
 	}
 	r.boot()
 	return r
-}
-
-func assertObsoleteReviewBeforeBoot(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture, old obsoleteReviewHandoff) {
-	t.Helper()
-	got := readObsoleteReviewHandoff(t, pool, f, old.Repo)
-	if !sameObsoleteReviewHandoff(old, got) || got.PullHead != old.PullHead ||
-		got.Verdict != old.Verdict || got.VerdictHead != old.VerdictHead ||
-		got.PullVerdict != old.PullVerdict || got.PullVerdictHead != old.PullVerdictHead {
-		t.Fatal("obsolete-holds migration changed the accepted review handoff or decided the review round before boot")
-	}
-}
-
-func observeObsoleteReview(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixture, saved obsoleteReviewHandoff, episode int64) int {
-	t.Helper()
-	pool := r.st.Pool()
-	var launches int
-	var deliveredEntry int64
-	var phaseAtObservation phase.Phase
-	if episode <= 0 {
-		t.Fatal("obsolete-holds review boot has no exact saved review debt")
-	}
-	switch f.Form {
-	case "review-handoff-undecided":
-		phaseAtObservation = phase.Reviewing
-		deliveredEntry = f.Entry.Entry
-		launches = observeObsoleteHoldsLaunch(t, r, f, nil, episode)
-		assertObsoleteReviewBeforeBoot(t, pool, f, saved)
-	case "review-handoff-approved":
-		r.waitPhase(phase.Accepting)
-		phaseAtObservation = phase.Accepting
-		testwait.Eventually(t, "the approved review to close its obsolete debt without a delivery", func() bool {
-			var open bool
-			if err := pool.QueryRow(t.Context(), `select exists (select from core_live_obligations where core='workflow'
-				and project=$1 and issue=$2 and generation=$3 and subject=$4 and episode=$5)`,
-				f.Project, f.Issue, f.Generation, obsoleteHoldsSubject(f), episode).Scan(&open); err != nil {
-				t.Fatal(err)
-			}
-			return !open
-		})
-		r.d.stop()
-		if launches = len(launchesSince(r.rt, f.Entry.Claim, 0)); launches != 0 ||
-			len(roleStartRows(t, pool, f.Issue, claim.RoleReviewer)) != 0 ||
-			coreKeySpent(t, pool, f.Issue, fmt.Sprintf("delivered:%d", episode)) {
-			t.Fatal("obsolete-holds launched or queued the reviewer of a round already approved at the current head")
-		}
-		if got := readObsoleteReviewHandoff(t, pool, f, saved.Repo); !sameObsoleteReviewHandoff(saved, got) {
-			t.Fatal("settling the approved review changed the accepted technical handoff")
-		}
-	case "review-handoff-stale-approval":
-		worker := r.workerForObsoleteHoldsClaim(f.Entry)
-		worker.take()
-		delivery := obsoleteHoldsDelivery(t, pool, worker.token)
-		if delivery.Task != f.Task || delivery.Generation != f.Generation || delivery.Entry < f.Entry.Entry {
-			t.Fatal("obsolete-holds stale approval did not leave a review to take on the original issue and task")
-		}
-		deliveredEntry = delivery.Entry
-		var currentHead, currentVerdict string
-		if err := pool.QueryRow(t.Context(), `select head_sha, coalesce(review_decision->>'state','') from pull_requests
-			where lower(repo)=lower($1) and number=$2 and issue=$3`, saved.Repo, f.Pull, f.Issue).Scan(&currentHead, &currentVerdict); err != nil ||
-			currentHead != saved.PullHead || currentVerdict == "approved" || r.d.state().Issues[f.Issue].Phase != phase.Reviewing {
-			t.Fatalf("obsolete-holds credited stale approval for the new head: head=%q verdict=%q: %v", currentHead, currentVerdict, err)
-		}
-		phaseAtObservation = phase.Reviewing
-		r.d.stop()
-		if launches = len(launchesSince(r.rt, f.Entry.Claim, 0)); launches != 1 {
-			t.Fatalf("obsolete-holds launched the reviewer of the new unapproved head %d times, want one", launches)
-		}
-	default:
-		t.Fatalf("unknown review-hold live case %q", f.Form)
-	}
-	status, raw := r.agent(http.MethodGet, "/api/v1/issues/"+f.Issue+"/handoffs/review/latest", nil)
-	var handoff handoffRecord
-	if status != http.StatusOK || json.Unmarshal(raw, &handoff) != nil || handoff.ID != saved.Handoff ||
-		handoff.Version != saved.Version || handoff.StepSession != saved.Session ||
-		fmt.Sprintf("%x", sha256.Sum256([]byte(handoff.Body))) != saved.ReportSHA256 {
-		t.Fatal("the restored Dispatch did not serve the original accepted reviewer handoff")
-	}
-	composedCapture(t, f.Form+"-review-outcome.json", map[string]any{
-		"saved_review": saved, "episode": episode, "reviewer_launches": launches, "reviewer_delivery_entry": deliveredEntry,
-		"phase": phaseAtObservation, "complete": true,
-	})
-	return launches
 }
 
 func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixture) {
@@ -1115,95 +1030,6 @@ func runObsoleteHoldsPredecessor(t *testing.T, role, test string, env []string, 
 	if err != nil || !strings.Contains(string(out), "--- PASS: "+test+" (") {
 		t.Fatalf("obsolete-holds %s driver did not pass %s: %v; see %s", role, test, err, log)
 	}
-}
-
-func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveProof, board *scratchDispatch, f obsoleteHoldsFixture, episode int64) {
-	t.Helper()
-	versions, err := os.ReadFile(os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_MIGRATIONS"))
-	if err != nil || len(versions) == 0 {
-		t.Fatal("obsolete-holds way back requires the exact predecessor's nonempty migration set")
-	}
-	held := map[int]bool{}
-	for _, line := range strings.Fields(string(versions)) {
-		version, err := strconv.Atoi(line)
-		if err != nil || version <= 0 || held[version] {
-			t.Fatalf("obsolete-holds way back has an invalid predecessor migration %q", line)
-		}
-		held[version] = true
-	}
-	pool := proof.st.Pool()
-	// The deploy's way-back command compares migration sets in reverse application order.
-	rows, err := pool.Query(t.Context(), `select version from schema_version order by applied_at desc, version desc`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var selected []int
-	for rows.Next() {
-		var version int
-		if err := rows.Scan(&version); err != nil {
-			rows.Close()
-			t.Fatal(err)
-		}
-		if !held[version] {
-			selected = append(selected, version)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	rows.Close()
-	if len(selected) != 1 || selected[0] != pins.Migration {
-		t.Fatalf("obsolete-holds way back selected %v, want only migration %d", selected, pins.Migration)
-	}
-	block, err := migrations.WayBack(pins.Migration)
-	if err != nil || strings.TrimSpace(block) == "" {
-		t.Fatalf("obsolete-holds way back does not have its migration's published block: %v", err)
-	}
-	sql := filepath.Join(t.TempDir(), "way-back.sql")
-	if err := os.WriteFile(sql, []byte(strings.ReplaceAll(block, "<PROJECT>", f.Project)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	composedPostgresTool(t, "psql", proof.cfg.PostgresDSN, "-X", "-v", "ON_ERROR_STOP=1", "-f", sql)
-	currentBinary, currentDir, currentDist := board.binary, board.dir, board.webDist
-	root := os.Getenv("LEGION_E2E_COMPOSED_PREDECESSOR_ROOT")
-	driver := os.Getenv("LEGION_E2E_COMPOSED_PREDECESSOR_DRIVER")
-	board.binary = filepath.Join(filepath.Dir(driver), "bin", "dispatch")
-	board.dir, board.webDist = filepath.Join(root, "packages", "envoy"), filepath.Join(root, "packages", "dispatch", "web", "dist")
-	board.start()
-	runObsoleteHoldsPredecessor(t, "PREDECESSOR", "TestComposedWorkflowsObsoleteHoldsWayBackBoot", []string{
-		"LEGION_E2E_COMPOSED_WAY_BACK_REVISION=" + pins.Predecessor,
-		"LEGION_E2E_COMPOSED_WAY_BACK_DISPATCH=" + board.base,
-		"LEGION_E2E_COMPOSED_WAY_BACK_BEARER=" + board.token,
-		"LEGION_E2E_COMPOSED_WAY_BACK_FIXTURE=" + filepath.Join(composedEvidence(t), f.Form+"-operations.json"),
-		"LEGION_E2E_COMPOSED_TRANSFER_DAEMON=" + proof.cfg.PostgresDSN,
-	}, "obsolete-holds-way-back-test.log")
-	board.stop()
-	board.binary, board.dir, board.webDist = currentBinary, currentDir, currentDist
-	var receipt struct {
-		Revision string `json:"revision"`
-		Issue    string `json:"issue"`
-		Launches int    `json:"launches"`
-		Pause    int64  `json:"pause"`
-		Complete bool   `json:"complete"`
-	}
-	readObsoleteHoldsJSON(t, filepath.Join(composedEvidence(t), f.Form+"-way-back-boot.json"), &receipt)
-	if receipt.Revision != pins.Predecessor || receipt.Issue != f.Issue || receipt.Pause != f.Pause || receipt.Launches != 0 || !receipt.Complete {
-		t.Fatal("obsolete-holds did not observe the exact stopped predecessor boot on the same paused fixture")
-	}
-	pause := f
-	readObsoleteHoldsFixture(t, pool, &pause)
-	if pause.Pause != f.Pause || pause.Phase == "held" {
-		t.Fatal("obsolete-holds way back ended the project's pause or resurrected its hold")
-	}
-	assertObsoleteHoldsPausedOrQueued(t, pool, f, episode)
-	count, err := proof.st.Migrate(t.Context())
-	if err != nil || count != 1 {
-		t.Fatalf("obsolete-holds reapplication applied %d migrations, want one: %v", count, err)
-	}
-	assertObsoleteHoldsPausedOrQueued(t, pool, f, episode)
-	composedCapture(t, f.Form+"-way-back-migration.json", map[string]any{
-		"selected": selected, "reapplied": count, "preceding_boot": receipt.Revision,
-	})
 }
 
 func obsoleteHoldsExecutableDigest(t *testing.T, executable string) string {
