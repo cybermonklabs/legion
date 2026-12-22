@@ -636,10 +636,10 @@ func TestTheDaemonRunsTheTmuxLegionTmuxPathNames(t *testing.T) {
 	}
 }
 
-// Provisioning relies on jj 0.38's configuration layout (minimumJJ), so boot refuses a jj older
-// than 0.38, or one whose version it cannot read, naming what it found and LEGION_JJ_PATH, whether
-// the jj came from the override or from PATH; 0.38 itself and later releases, a build's suffix
-// included, pass.
+// A jj before 0.44 cannot work a SHA-256 repository: it refuses `jj git init --colocate` there and
+// has no `jj git clone --object-hash` (minimumJJ). So boot refuses a jj older than 0.44, or one
+// whose version it cannot read, naming what it found and LEGION_JJ_PATH, whether the jj came from
+// the override or from PATH; 0.44 itself and later releases, a build's suffix included, pass.
 func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -647,10 +647,10 @@ func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing
 		override      bool
 		refused       []string
 	}{
-		{"jj 0.37.0 on PATH", "jj 0.37.0", false, []string{"is 0.37.0, older than 0.38", "LEGION_JJ_PATH"}},
-		{"jj 0.37.0 at the override", "jj 0.37.0-abc123", true, []string{"is 0.37.0-abc123, older than 0.38", "LEGION_JJ_PATH"}},
+		{"jj 0.43.0 on PATH", "jj 0.43.0", false, []string{"is 0.43.0, older than 0.44", "LEGION_JJ_PATH"}},
+		{"jj 0.43.0 at the override", "jj 0.43.0-abc123", true, []string{"is 0.43.0-abc123, older than 0.44", "LEGION_JJ_PATH"}},
 		{"a version it cannot read", "jujutsu, probably", false, []string{`printed "jujutsu, probably"`, "LEGION_JJ_PATH"}},
-		{"jj 0.38.0", "jj 0.38.0", false, nil},
+		{"jj 0.44.0", "jj 0.44.0", false, nil},
 		{"jj 1.0.0 at the override", "jj 1.0.0", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

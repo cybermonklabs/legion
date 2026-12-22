@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -51,7 +53,7 @@ import (
 // step's report): a deployment role's row holds the commit its step's newest run read
 // (keepsOneCommit), and a plan role's row holds its own agent's newest review on the same task
 // and role, kept in the review history of the row's agent (recordReview). It gets that sentence
-// only where the commit is spelled as a head (reviewround.IsHead), and none where its row holds no
+// only where the commit is a full commit id (commitid.Valid), and none where its row holds no
 // head, as in the step's first run of a generation. Where its row holds no commit, other is the
 // newest head another agent reviewed on that task and role (record.AnotherAgentsReview), the same
 // place included, named where it is spelled as a head in a sentence of its own, ` Commit another
@@ -81,9 +83,9 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *
 
 func namingReviewHead(task, head, other string) string {
 	switch {
-	case reviewround.IsHead(head):
+	case commitid.Valid(head):
 		return task + reviewround.CommitSentence(head)
-	case reviewround.IsHead(other):
+	case commitid.Valid(other):
 		return task + reviewround.AnotherAgentsSentence(other)
 	}
 	return task

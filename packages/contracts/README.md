@@ -27,6 +27,7 @@ Change the source and regenerate; never edit these by hand.
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
   `listenerwire/native/envelope_generated.go` (only the schema's raw-field reading that
   `StatedSender` uses), `internal/contracts/generated.go` (the aliases and shared constants),
+  `commitid/commitid_generated.go` (the commit-id form, from `src/commit-id.ts`),
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
@@ -38,7 +39,9 @@ Change the source and regenerate; never edit these by hand.
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
   `listenerwire/native/subjects_generated.go`, `records_generated.go` and `frames_generated.go`
   (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
-  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+  in `packages/daemon` `internal/core/lean/Cores/CommitId.lean` (the commit-id form of the
+  workflow core's Lean copy, from `src/commit-id.ts`), and here `src/block-schema.generated.ts`
+  and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

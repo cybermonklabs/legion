@@ -1,6 +1,7 @@
 package conflicts
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -275,33 +276,43 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 	respond(w, struct{}{})
 }
 
+// deleteStagingRefs deletes each of req's refs the origin holds. It reads them first, which needs
+// no clone, and the push that deletes them runs in the clone, made where it has none in the object
+// format of the ids the origin answered (createFor): a push names its refs in its repository's
+// format, and a request to delete names no commit.
 func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
-	if err := r.prepare(ctx, req.remote(), nil); err != nil {
+	if err := r.makeDirs(); err != nil {
 		return err
 	}
-	r.objects.RLock()
-	defer r.objects.RUnlock()
-	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
+	read := &gitRunner{repo: r, dir: r.home, via: req.remote()}
 	names := make([]string, len(req.Refs))
 	for i, ref := range req.Refs {
 		names[i] = "refs/heads/" + ref
 	}
-	refs, err := g.remoteStagingRefs(ctx, names)
+	refs, err := read.remoteStagingRefs(ctx, names)
 	if err != nil {
 		return err
 	}
 	args := []string{"push", "--", "origin"}
+	commit := ""
 	for _, ref := range names {
-		if refs[ref] != "" {
+		if sha := refs[ref]; sha != "" {
 			args = append(args, ":"+ref)
+			commit = cmp.Or(commit, sha)
 		}
 	}
 	if len(args) == 3 {
 		return nil
 	}
+	if err := r.createFor(ctx, commit); err != nil {
+		return err
+	}
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
 	if _, err := g.run(ctx, nil, args...); err != nil {
 		// Another worker may have completed the same delete while this request was in flight.
-		remaining, readErr := g.remoteStagingRefs(ctx, names)
+		remaining, readErr := read.remoteStagingRefs(ctx, names)
 		if readErr != nil || len(remaining) != 0 {
 			return err
 		}

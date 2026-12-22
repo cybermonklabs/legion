@@ -25,11 +25,13 @@ import (
 )
 
 // The repository the snippet tests read, the commit its main branch names, a commit the link
-// names itself, the commit the branches whose names hold a / name, and the commit of the tag v1.
+// names itself and one of a SHA-256 repository's 64 digits, the commit the branches whose names
+// hold a / name, and the commit of the tag v1.
 const (
 	snippetRepository = "acme/widgets"
 	snippetBranchHead = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 	snippetCommit     = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+	snippetCommit256  = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6"
 	snippetSlashHead  = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
 	snippetTagHead    = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
 )
@@ -206,7 +208,7 @@ type snippetRig struct {
 }
 
 // newSnippetRig builds the rig, its GitHub holding acme/widgets's main branch at snippetBranchHead
-// and the file main.go, of 30 lines, at both that commit and snippetCommit; the branch
+// and the file main.go, of 30 lines, at that commit, snippetCommit and snippetCommit256; the branch
 // feature/snippets, whose name holds a /, at snippetSlashHead with main.go; and the tag v1 at
 // snippetTagHead, which holds no fix/main.go, beside the branch v1/fix at snippetSlashHead.
 func newSnippetRig(t *testing.T) *snippetRig {
@@ -221,6 +223,7 @@ func newSnippetRig(t *testing.T) *snippetRig {
 		files: map[string]string{
 			snippetRepository + "@" + snippetBranchHead + ":main.go": snippetLines(30),
 			snippetRepository + "@" + snippetCommit + ":main.go":     snippetLines(30),
+			snippetRepository + "@" + snippetCommit256 + ":main.go":  snippetLines(30),
 			snippetRepository + "@" + snippetSlashHead + ":main.go":  snippetLines(30),
 			snippetRepository + "@" + snippetTagHead + ":README.md":  snippetLines(3),
 		},
@@ -599,23 +602,29 @@ func TestASnippetOfAFileOverTheBoundIsNoSnippet(t *testing.T) {
 	requireQueries(t, rig.github, sent, 0, "the second read of huge.go")
 }
 
-// A second draw of a link at a commit, of the same lines or of others, asks GitHub nothing.
+// A second draw of a link at a commit of either format, of the same lines or of others, asks
+// GitHub nothing, also where the link writes the commit in upper case.
 func TestASecondSnippetAtACommitAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
-	rig := newSnippetRig(t)
-	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	sent := rig.github.sent()
-	answer, _ := rig.snippet(t, "alice", snippetRepository, snippetCommit, "main.go", 10, 20)
-	requireLines(t, answer, snippetCommit, 10, 20)
-	if queries := rig.github.queries(sent); queries != 1 {
-		t.Fatalf("the first read asked GitHub %q, want one GraphQL request", rig.github.since(sent))
+	for _, commit := range []string{snippetCommit, snippetCommit256} {
+		t.Run(fmt.Sprintf("%d digits", len(commit)), func(t *testing.T) {
+			t.Parallel()
+			rig := newSnippetRig(t)
+			rig.privateProjectNaming(t, "VAULT", snippetRepository)
+			sent := rig.github.sent()
+			answer, _ := rig.snippet(t, "alice", snippetRepository, commit, "main.go", 10, 20)
+			requireLines(t, answer, commit, 10, 20)
+			if queries := rig.github.queries(sent); queries != 1 {
+				t.Fatalf("the first read asked GitHub %q, want one GraphQL request", rig.github.since(sent))
+			}
+			sent = rig.github.sent()
+			answer, _ = rig.snippet(t, "alice", snippetRepository, commit, "main.go", 10, 20)
+			requireLines(t, answer, commit, 10, 20)
+			answer, _ = rig.snippet(t, "alice", snippetRepository, strings.ToUpper(commit), "main.go", 5, 0)
+			requireLines(t, answer, commit, 5, 5)
+			requireQueries(t, rig.github, sent, 0, "the second reads")
+		})
 	}
-	sent = rig.github.sent()
-	answer, _ = rig.snippet(t, "alice", snippetRepository, snippetCommit, "main.go", 10, 20)
-	requireLines(t, answer, snippetCommit, 10, 20)
-	answer, _ = rig.snippet(t, "alice", snippetRepository, strings.ToUpper(snippetCommit), "main.go", 5, 0)
-	requireLines(t, answer, snippetCommit, 5, 5)
-	requireQueries(t, rig.github, sent, 0, "the second reads")
 }
 
 // A read at a commit that a branch's read resolved to asks GitHub nothing: the branch's read kept

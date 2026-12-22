@@ -20,7 +20,7 @@
 # fails ends the run non-zero, naming it. The proof waits out the minute between the two reads,
 # which no setting shortens, so a run takes more than a minute.
 #
-# Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
+# Run it from a checkout on a Linux host with go, git, jj 0.44 or later (the daemon's boot refuses
 # to start without them), awk and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/conflict-no-takeover.sh

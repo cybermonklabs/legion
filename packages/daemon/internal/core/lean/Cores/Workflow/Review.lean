@@ -1,3 +1,4 @@
+import Cores.CommitId
 import Cores.Workflow.Attest
 import Cores.Workflow.Held
 
@@ -18,8 +19,6 @@ def MergeStateUnknown : String := "unknown"
 def MergeabilityUnknown : String := "UNKNOWN"
 def MergeabilityMergeable : String := "MERGEABLE"
 def HeadChecksRunning : String := "running"
-
-def noCommit : String := "0000000000000000000000000000000000000000"
 
 def nullMergeableFloor : Int64 := 90 * 1000
 def nullMergeableTellAfter : Int64 := 30 * 60 * 1000
@@ -125,7 +124,7 @@ def stuckRoleMessageWords (reason : String) : String :=
 /-! ## The round -/
 
 def codeOnItsWay (pr : PullRequest) : Bool :=
-  pr.pushes.any fun p => p.sha != noCommit && (p.before == "" || p.before == pr.head)
+  pr.pushes.any fun p => !CommitId.isZero p.sha && (p.before == "" || p.before == pr.head)
 
 def approvalStands (pr : PullRequest) (reviewed : String) : Bool :=
   reviewed != "" && reviewed == pr.head && !codeOnItsWay pr

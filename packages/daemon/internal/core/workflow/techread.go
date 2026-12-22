@@ -1,6 +1,10 @@
 package workflow
 
-import "cmp"
+import (
+	"cmp"
+
+	"github.com/sjawhar/envoy/commitid"
+)
 
 // technicalReadOwed is the engine's technicalReviewReadOwed: a reviewer's completion with no
 // decision at the confirmed conflicting head of its task's open pull request may be a technical
@@ -38,26 +42,12 @@ func reviewedHead(s State, row Row, entry Run, r Report) Row {
 		}
 		return row
 	}
-	if !isHead(r.Commit) {
+	if !commitid.Valid(r.Commit) {
 		return row
 	}
 	row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: entry.Claim, Head: r.Commit, Entry: entry.Entry})
 	row.ReviewedHead = r.Commit
 	return row
-}
-
-// isHead is reviewround.IsHead, the one spelling of a head GitHub reports, which
-// TestIsHeadIsReviewroundsSpelling holds the two to.
-func isHead(commit string) bool {
-	if len(commit) != 40 {
-		return false
-	}
-	for _, c := range []byte(commit) {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 func putReviewRead(reviews []ReviewRead, read ReviewRead) []ReviewRead {

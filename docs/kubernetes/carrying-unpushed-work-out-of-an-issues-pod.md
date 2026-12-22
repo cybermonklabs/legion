@@ -64,19 +64,31 @@ K=$1 ws=$2 git=/w/$K-git.tar tree=/w/$K-tree.tar
 refuse() { echo "refused: $*" >&2; exit 1; }
 bad=$(tar -tvf "$git" | awk '$1 !~ /^[-d]/'); test -z "$bad" || refuse "$git holds $bad"
 bad=$(tar -tvf "$tree" | awk '$1 !~ /^[-dl]/'); test -z "$bad" || refuse "$tree holds $bad"
-cd "$(mktemp -d)" && git init -q --bare pod.git
-tar -C pod.git --exclude=objects/info -xf "$git" objects refs \
-  $(tar -tf "$git" | grep -x packed-refs || true)
-id=
-for g in $(tar -tf "$git" | grep '^worktrees/[^/]*/gitdir$'); do
-  case $(tar -xOf "$git" "$g") in "$ws/.git" | */"${ws#/legion/}/.git") id=${g%/gitdir} ;; esac
+cd "$(mktemp -d)"
+id= packed_refs=
+for g in $(tar -tf "$git" | grep -Ex 'worktrees/[^/]*/gitdir|packed-refs'); do
+  if test "$g" = packed-refs; then
+    packed_refs=$g
+  else
+    case $(tar -xOf "$git" "$g") in "$ws/.git" | */"${ws#/legion/}/.git") id=${g%/gitdir} ;; esac
+  fi
 done
 test -n "$id" || refuse "no worktree record names $ws"
 base=$(tar -xOf "$git" "$id/HEAD")
-echo "$base" | grep -Eqx '[0-9a-f]{40}' || refuse "$id/HEAD is not a commit id"
-git -C pod.git update-ref refs/rescue-base "$base"
-git init -q work && cd work
-git fetch -q ../pod.git 'refs/jj/*:refs/jj/*' 'refs/heads/*:refs/rescue/*' \
+case "$base" in '' | *[!0-9a-f]*) refuse "$id/HEAD is not a commit id" ;; esac
+# Ask Git for the ID width of each format without reading configuration from the pod.
+pod_git=
+for fmt in sha1 sha256; do
+  candidate=pod-$fmt.git
+  git init -q --bare --object-format="$fmt" "$candidate"
+  example=$(git -C "$candidate" hash-object --stdin </dev/null)
+  if test "${#base}" -eq "${#example}"; then pod_git=$candidate; break; fi
+done
+test -n "$pod_git" || refuse "$id/HEAD is not a commit id"
+tar -C "$pod_git" --exclude=objects/info -xf "$git" objects refs ${packed_refs:+"$packed_refs"}
+git -C "$pod_git" update-ref refs/rescue-base "$base"
+git init -q --object-format="$fmt" work && cd work
+git fetch -q "../$pod_git" 'refs/jj/*:refs/jj/*' 'refs/heads/*:refs/rescue/*' \
   'refs/remotes/origin/*:refs/remotes/origin/*' refs/rescue-base:refs/rescue-base
 git symbolic-ref HEAD "refs/heads/rescue-$K" && git reset -q "$base"
 tar -xf "$tree"

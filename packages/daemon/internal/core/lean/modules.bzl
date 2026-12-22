@@ -223,6 +223,7 @@ MODULES = {
     "Cores.Codec": [
         "Cores.Core",
     ],
+    "Cores.CommitId": [],
     "Cores.Core": [],
     "Cores.Core.Link": [
         "Cores.Codec",
@@ -1559,6 +1560,7 @@ MODULES = {
         "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.Review": [
+        "Cores.CommitId",
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
     ],

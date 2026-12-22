@@ -31,7 +31,7 @@ The project uses `config.Project{}`, with no experiment override.
 - `PLAN_TASK_SIZE_EVIDENCE_DIR`: an optional directory for the transcript and the Dispatch, daemon and driver logs.
 
 The shared wrapper checks for Go, awk and python3, and its loopback guard requires libpq.
-Whole-daemon boot also needs git and jj 0.38 or later.
+Whole-daemon boot also needs git and jj 0.44 or later.
 The wrapper owns a native JetStream broker and passes `LEGION_E2E_NATS_URL`; it does not fall back to Docker.
 A direct test invocation must also supply a broker through `LEGION_E2E_NATS_URL`.
 The package test harness's own NATS pool requires both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` when those inputs select an existing server.

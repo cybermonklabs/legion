@@ -15,16 +15,20 @@ import (
 
 // TestRESTRouteNamesItsTemplate: each part of a REST path that names one object is a placeholder:
 // the owner and repository after /repos/, an owner after /orgs/ and /users/, every all-digit
-// segment, every 40-hex commit, and everything after /contents/, /git/refs/, /git/ref/,
-// /git/matching-refs/, /releases/tags/, /compare/ and /branches/, which is a path, a ref or a tag
-// of its own that may hold slashes, but never after an owner or a repository that bears one of
-// those words as its name. Other segments, the words of GitHub's API, stay as written, a trailing
-// slash stays (GitHub answers such a path 404), and a query never reaches the route.
+// segment, every full commit id of either object format in either case (and not one digit fewer),
+// and everything after /contents/, /git/refs/, /git/ref/, /git/matching-refs/, /releases/tags/,
+// /compare/ and /branches/, which is a path, a ref or a tag of its own that may hold slashes, but
+// never after an owner or a repository that bears one of those words as its name. Other segments,
+// the words of GitHub's API, stay as written, a trailing slash stays (GitHub answers such a path
+// 404), and a query never reaches the route.
 func TestRESTRouteNamesItsTemplate(t *testing.T) {
 	for _, row := range []struct{ method, path, want string }{
 		{http.MethodGet, "/repos/acme/a/actions/runs/9/jobs", "/repos/{owner}/{repo}/actions/runs/{id}/jobs"},
 		{http.MethodGet, "/repos/Acme/a.b/pulls/550/reviews", "/repos/{owner}/{repo}/pulls/{id}/reviews"},
 		{http.MethodGet, "/repos/acme/a/commits/0123456789abcdef0123456789abcdef01234567/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF/status", "/repos/{owner}/{repo}/commits/{sha}/status"},
+		{http.MethodGet, "/repos/acme/a/commits/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde/status", "/repos/{owner}/{repo}/commits/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde/status"},
 		{http.MethodGet, "/repos/acme/a/contents/docs/a/b.md", "/repos/{owner}/{repo}/contents/{path}"},
 		{http.MethodGet, "/repos/acme/a/git/refs/heads/feature/x", "/repos/{owner}/{repo}/git/refs/{path}"},
 		{http.MethodGet, "/repos/acme/a/compare/main...feature/x", "/repos/{owner}/{repo}/compare/{path}"},
@@ -53,13 +57,19 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 }
 
 func TestRESTRouteReusesSegments(t *testing.T) {
-	// One allocation splits the input, one joins the result, and one prefixes it.
-	var route string
-	allocs := testing.AllocsPerRun(100, func() {
-		route = restRoute("/repos/acme/a/actions/runs/9/jobs")
-	})
-	if route != "/repos/{owner}/{repo}/actions/runs/{id}/jobs" || allocs > 3 {
-		t.Fatalf("route = %q, allocations = %g; want normalized route with at most 3 allocations", route, allocs)
+	// One allocation splits the input, one joins the result, and one prefixes it: a segment with
+	// upper-case letters whose length is no commit id's is not copied to be read as one.
+	for _, row := range []struct{ path, want string }{
+		{"/repos/acme/a/actions/runs/9/jobs", "/repos/{owner}/{repo}/actions/runs/{id}/jobs"},
+		{"/repos/acme/a/actions/workflows/CI.yml/runs", "/repos/{owner}/{repo}/actions/workflows/CI.yml/runs"},
+	} {
+		var route string
+		allocs := testing.AllocsPerRun(100, func() {
+			route = restRoute(row.path)
+		})
+		if route != row.want || allocs > 3 {
+			t.Fatalf("restRoute(%s) = %q, allocations = %g; want %q with at most 3 allocations", row.path, route, allocs, row.want)
+		}
 	}
 }
 

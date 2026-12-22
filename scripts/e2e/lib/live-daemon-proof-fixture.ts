@@ -56,7 +56,7 @@ cp "$LIVE_DAEMON_STAND_IN_DIR/driver" "$out"`
   script(
     join(bin, "jj"),
     `[ "$1" = --version ] || { echo "the fixture's jj answers --version alone" >&2; exit 1; }
-echo "jj 0.38.0"`
+echo "jj 0.44.0"`
   );
   script(
     join(dir, "nats-server"),

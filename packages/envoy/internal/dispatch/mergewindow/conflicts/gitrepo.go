@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // maintainEvery is how many fetches, comparisons and forward-merge answers a repository runs
@@ -116,7 +118,11 @@ var keepFetchedRefs = 1024
 // scratch, so simultaneous questions cannot move each other's change, priority and landed names,
 // which also label conflict markers. maintaining is set while a pass runs, and maintenance counts
 // the running passes; maintainAt is the work count MaintainAfter placed the next pass at, 0 for
-// none. statsMu guards gitStats, passes and baseMoves, what the repository did for Stats.
+// none. statsMu guards gitStats, passes and baseMoves, what the repository did for Stats. format
+// is the clone's object format, which every comparison repository takes too: zero until the first
+// fetch reads it from a clone made before or takes it from the commit that makes the clone
+// (create). create writes it under fetch, before any comparison reads it, and under objects too
+// where it replaces an empty clone for a commit of the other format.
 type repository struct {
 	fetch            sync.Mutex
 	objects          sync.RWMutex
@@ -124,6 +130,8 @@ type repository struct {
 	maintainAt       atomic.Int64
 	maintaining      atomic.Bool
 	maintenance      sync.WaitGroup
+	name             string
+	format           commitid.Format
 	dir              string
 	scratch          string
 	home             string
@@ -145,33 +153,6 @@ type repository struct {
 	gitStats         map[string]GitCommandStats
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
-	// format is the object format the repository's clone is made in, sha1 or sha256: the format
-	// of the commits a fetch names (objectFormatOf), else what the clone on disk reads as, recorded
-	// by create; nil before the first clone. Every comparison repository is made in it, since git
-	// fetches into no repository of another format. Written under r.fetch.
-	format atomic.Pointer[string]
-}
-
-// objectFormat is the object format the repository's clone and comparisons are made in: the one
-// create recorded, else sha1.
-func (r *repository) objectFormat() string {
-	if format := r.format.Load(); format != nil {
-		return *format
-	}
-	return "sha1"
-}
-
-// objectFormatOf is the object format a whole commit id is spelled in: sha256 for 64 hex digits,
-// sha1 for 40, and "" for anything else (shaRule).
-func objectFormatOf(sha string) string {
-	switch {
-	case !shaRule.MatchString(sha):
-		return ""
-	case len(sha) == 64:
-		return "sha256"
-	default:
-		return "sha1"
-	}
 }
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
@@ -374,6 +355,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 	// loose-object directories among them, is built from dir.
 	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
+		name:             repo,
 		dir:              dir,
 		scratch:          filepath.Join(h.gitDir, ".comparisons"),
 		home:             filepath.Join(h.gitDir, ".home"),
@@ -436,13 +418,10 @@ func (r *repository) recordHaveCommit(sha string) {
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
-	named := ""
-	for _, sha := range shas {
-		if named = objectFormatOf(sha); named != "" {
-			break
-		}
+	if err := r.create(ctx, firstCommit(shas)); err != nil {
+		return false, err
 	}
-	if err := r.create(ctx, named); err != nil {
+	if err := r.holdsFormatOf(shas); err != nil {
 		return false, err
 	}
 	var unknown []string
@@ -520,35 +499,82 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	return true, err
 }
 
-// create makes the clone when it has none, in the object format named, the format of the commits
-// the request names, or with none named the format already recorded, else sha1. It initialises a
-// repository beside the clone and renames it into place, so a setup that stops part of the way
-// leaves no clone; a directory with no HEAD is no clone and is replaced, and what the repository
-// kept of it, its known commits, its kept results and its base, goes with it. An empty clone of the
-// other format than named, which a request that named no commit (a staging-ref delete) made before
-// the format was known, is replaced too, since git fetches into no repository of another format:
-// under the objects lock, which callers take after r.fetch as moveBase does, so no question reads
-// it, and with the pooled comparison repositories, made in its format. A clone that holds objects
-// is kept, and the request fails at its fetch, as for a commit the origin lacks: the worker's API
-// takes a whole commit of either length from its caller, and one of the wrong length must not wipe
-// the clone's commits and kept results. The clone's remote lives in no file: every git call names
-// it (execute). Callers must hold r.fetch.
-func (r *repository) create(ctx context.Context, named string) error {
+// firstCommit is the first commit shas names, "" for none.
+func firstCommit(shas []string) string {
+	for _, sha := range shas {
+		if sha != "" {
+			return sha
+		}
+	}
+	return ""
+}
+
+// makeDirs makes the worker's own directories and the clone's parent.
+func (r *repository) makeDirs() error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("prepare the worker's git directories: %w", err)
 		}
 	}
+	return nil
+}
+
+// createFor makes the clone, where it has none, in the object format of commit (create), and
+// refuses a commit of another format than the clone's (holdsFormatOf). It takes fetch, as a fetch
+// does.
+func (r *repository) createFor(ctx context.Context, commit string) error {
+	r.fetch.Lock()
+	defer r.fetch.Unlock()
+	if err := r.create(ctx, commit); err != nil {
+		return err
+	}
+	return r.holdsFormatOf([]string{commit})
+}
+
+// holdsFormatOf refuses, naming both formats, a commit id of shas in another object format than
+// the clone's: git can neither fetch it into the clone nor push it from there. A value that is no
+// commit id, which parseCommit keeps from every request, is git's to refuse.
+func (r *repository) holdsFormatOf(shas []string) error {
+	for _, sha := range shas {
+		if format, ok := commitid.FormatOf(sha); ok && format != r.format {
+			return fmt.Errorf("%s is a %s commit id, and the clone of %s holds %s commits", sha, format.Name(), r.name, r.format.Name())
+		}
+	}
+	return nil
+}
+
+// create makes the clone when it has none. It initialises a repository beside the clone and
+// renames it into place, so a setup that stops part of the way leaves no clone; a directory with
+// no HEAD is no clone and is replaced, and what the repository kept of it, its known commits, its
+// kept results and its base, goes with it. The clone's remote lives in no file: every git call
+// names it (execute). The clone's object format is that of commit, the first commit the request
+// that makes the clone names, which a caller has held to commitid.Pattern; with no commit, it is
+// the one r holds, read from a clone made before where r holds none. With no format known and no
+// commit, it makes no clone and answers an error. Callers hold fetch.
+//
+// An empty clone of another format than commit's, which a request whose commits the origin lacks
+// made, is replaced too, since git fetches into no repository of another format: under the objects
+// lock, which callers take after fetch as moveBase does, so no question reads it, and with the
+// pooled comparison repositories, made in its format. A clone that holds objects is kept, and the
+// commit is refused (holdsFormatOf): a request of the wrong format must not wipe the clone's
+// commits and kept results.
+func (r *repository) create(ctx context.Context, commit string) error {
+	if err := r.makeDirs(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err == nil {
-		if r.format.Load() == nil {
+		if r.format == (commitid.Format{}) {
 			out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "rev-parse", "--show-object-format")
 			if err != nil {
-				return fmt.Errorf("read the clone's object format: %w", err)
+				return fmt.Errorf("read the object format of the clone of %s: %w", r.name, err)
 			}
-			kept := strings.TrimSpace(string(out))
-			r.format.Store(&kept)
+			format, ok := commitid.FormatNamed(strings.TrimSpace(string(out)))
+			if !ok {
+				return fmt.Errorf("the clone of %s is in the object format %q, which no commit id of commitid names", r.name, strings.TrimSpace(string(out)))
+			}
+			r.format = format
 		}
-		if named == "" || named == r.objectFormat() {
+		if named, ok := commitid.FormatOf(commit); !ok || named == r.format {
 			return nil
 		}
 		if held, err := r.holdsObjects(ctx); err != nil || held {
@@ -565,11 +591,13 @@ func (r *repository) create(ctx context.Context, named string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	format := named
-	if format == "" {
-		format = r.objectFormat()
+	format, ok := commitid.FormatOf(commit)
+	if !ok {
+		format = r.format
 	}
-	r.format.Store(&format)
+	if format == (commitid.Format{}) {
+		return fmt.Errorf("no commit names the object format of a clone of %s", r.name)
+	}
 	clear(r.haveCommits)
 	r.landings.clear()
 	r.befores.clear()
@@ -587,7 +615,7 @@ func (r *repository) create(ctx context.Context, named string) error {
 		return err
 	}
 	g := gitRunner{repo: r, dir: made}
-	if err := g.initBare(ctx); err != nil {
+	if err := g.initBare(ctx, format); err != nil {
 		_ = os.RemoveAll(made)
 		return err
 	}
@@ -595,6 +623,7 @@ func (r *repository) create(ctx context.Context, named string) error {
 		_ = os.RemoveAll(made)
 		return err
 	}
+	r.format = format
 	return nil
 }
 
@@ -824,7 +853,7 @@ func (r *repository) borrowComparison(ctx context.Context) (string, error) {
 		return "", err
 	}
 	g := gitRunner{repo: r, dir: dir}
-	if err := g.initBare(ctx); err != nil {
+	if err := g.initBare(ctx, r.format); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
@@ -1036,7 +1065,7 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true, unchanged: true}
-	if err := g.initBare(ctx); err != nil {
+	if err := g.initBare(ctx, r.format); err != nil {
 		return "", nil, err
 	}
 	return g.judge(ctx, base, q)
@@ -1537,10 +1566,10 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 	return false, err
 }
 
-// initBare makes the runner's directory an empty bare repository in its repository's object
-// format (repository.objectFormat).
-func (g *gitRunner) initBare(ctx context.Context) error {
-	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+g.repo.objectFormat(), "--", g.dir)
+// initBare makes the runner's directory an empty bare repository of the object format format: a
+// comparison repository reads the clone's object store, so it takes the clone's format.
+func (g *gitRunner) initBare(ctx context.Context, format commitid.Format) error {
+	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+format.Name(), "--", g.dir)
 	return err
 }
 

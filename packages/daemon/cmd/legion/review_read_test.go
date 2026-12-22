@@ -144,3 +144,37 @@ func TestReviewReadBaseReadsTheLaunchBaseTip(t *testing.T) {
 		}
 	}
 }
+
+// A reviewer's launch at a SHA-256 repository names its recorded head and its base tip in 64
+// digits, and a review read takes each as it takes a SHA-1 launch's 40. A value one digit short of
+// a format or one past it names no commit, and the read refuses it, naming its variable.
+func TestAReviewReadTakesALaunchOfEitherFormat(t *testing.T) {
+	t.Parallel()
+	git, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha1, sha256 := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	launch := func(head, base string) workspaceProcess {
+		return workspaceProcess{environ: []string{reviewWorkspaceEnv + "=" + t.TempDir(), workspace.ReviewHeadEnv + "=" + head,
+			workspace.ReviewBaseEnv + "=" + base, workspace.ReviewGitExecEnv + "=" + git}}
+	}
+	for _, tc := range []struct{ name, head, base, refused string }{
+		{name: "a SHA-1 launch", head: sha1, base: sha1},
+		{name: "a SHA-256 launch", head: sha256, base: sha256},
+		{name: "a head of 63 digits", head: sha256[:63], base: sha256, refused: workspace.ReviewHeadEnv},
+		{name: "a head of 65 digits", head: sha256 + "b", base: sha256, refused: workspace.ReviewHeadEnv},
+		{name: "a base of 63 digits", head: sha256, base: sha256[:63], refused: workspace.ReviewBaseEnv},
+		{name: "a base of 65 digits", head: sha256, base: sha256 + "b", refused: workspace.ReviewBaseEnv},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := readReviewLaunch(launch(tc.head, tc.base), true)
+			switch {
+			case tc.refused == "" && (err != nil || got.head != tc.head || got.base != tc.base):
+				t.Fatalf("readReviewLaunch = %+v, %v; want head %s and base %s", got, err, tc.head, tc.base)
+			case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+				t.Fatalf("readReviewLaunch = %+v, %v; want a refusal naming %s", got, err, tc.refused)
+			}
+		})
+	}
+}

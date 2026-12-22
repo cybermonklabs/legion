@@ -232,7 +232,7 @@ bash tool alone, so a `gh`, `git` or `jj` before `bin/` answers in the wrappers'
 The directory itself need not exist yet: a deployment's first boot passes this check and then
 writes the wrappers.
 The daemon resolves at boot a
-jj of 0.38 or later — the jj bound it refuses to boot below (`resolveTools`, naming
+jj of 0.44 or later — the jj bound it refuses to boot below (`resolveTools`, naming
 `LEGION_JJ_PATH`, its own override for the jj it runs) — and the real `gh` (`LEGION_GH_PATH`, or the
 first `gh` on its `PATH` past `bin/`, refused when that is a script), which every pane is told as `LEGION_GH_PATH`. A pane's GitHub identity is
 a set of files that binary reads, one directory per GitHub owner the role's App is installed on,
@@ -2278,9 +2278,10 @@ holds the store lock only for its jj commands on the clone and the move of the w
 left (from a removal, or a provision stopped after its `workspace-reset` renamed the directory
 aside) is deleted by the issue's next provision or removal before either takes the lock.
 
-A store may be made before the daemon's first boot, with the same jj the daemon uses, as the
-daemon's user: a colocated `jj git clone https://github.com/<owner>/<repo>` into the clone path,
-then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreachable-commits false`.
+Before the daemon's first boot, you can make a store as its user with the same Jujutsu binary the daemon uses.
+For a SHA-1 repository, run `jj git clone --colocate https://github.com/<owner>/<repo> <clone>`.
+For a SHA-256 repository, use Jujutsu 0.44 or later and add `--object-hash=sha256`.
+Then run `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreachable-commits false`.
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 

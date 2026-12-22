@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -1031,8 +1033,9 @@ type WorkspaceWork struct {
 }
 
 // MaxWorkspaceWorkMergedHeads is the most merged heads one WorkspaceWork carries. A hundred merged
-// pull requests are more than one issue's tree merges, and a hundred ids, about 4 KiB, keep the
-// request one line far inside MaxFrameBytes and the launcher's read's command line short.
+// pull requests are more than one issue's tree merges, and a hundred ids, at most about 7 KB of
+// 64-digit ones, keep the request one line far inside MaxFrameBytes and the launcher's read's
+// command line short.
 const MaxWorkspaceWorkMergedHeads = 100
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
@@ -1360,7 +1363,7 @@ var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
 // Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
 // head is put into the read's jj revset and git command line (workspace.ReadWork,
-// workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
+// workspace.ReadAllWork), so a frame carries only commit ids there (commitid.Valid), and at most
 // MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
@@ -1374,7 +1377,7 @@ func (f WorkspaceWork) Validate() error {
 		return fmt.Errorf("%w: workspace-work carries %d merged heads, limit %d", ErrMalformedFrame, len(f.MergedHeads), MaxWorkspaceWorkMergedHeads)
 	}
 	for i, head := range f.MergedHeads {
-		if !commitIDShape.MatchString(head) {
+		if !commitid.Valid(head) {
 			return fmt.Errorf("%w: workspace-work mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(head))
 		}
 	}
@@ -1386,11 +1389,12 @@ func (f WorkspaceWork) Validate() error {
 // MaxWorkspaceWorkCommits, a count below the commits it lists, or a head or a commit that is not a
 // commit id.
 //
-// A commit id is 40 lowercase hexadecimal digits (commitIDShape), the ids jj prints for a git
-// repository, and the daemon reads no other: the head and the commits come from the jj of the pod,
-// which the pod's agent controls, and the daemon writes them into a hold record that every issue
-// pod's agent reads (read_release_records) and into the message it sends the role (ASVS
-// v5.0.0-2.2.1). A refusal's head and commits are read as nothing, and are checked all the same.
+// A commit id is a full commit id in lower-case hex of either object format (commitid.Valid), the
+// ids jj prints for a git repository, and the daemon reads no other: the head and the commits come
+// from the jj of the pod, which the pod's agent controls, and the daemon writes them into a hold
+// record that every issue pod's agent reads (read_release_records) and into the message it sends
+// the role (ASVS v5.0.0-2.2.1). A refusal's head and commits are read as nothing, and are checked
+// all the same.
 func (f WorkspaceWorkResult) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1399,7 +1403,7 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
 	case f.OK && f.Head == "":
 		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
-	case f.Head != "" && !commitIDShape.MatchString(f.Head):
+	case f.Head != "" && !commitid.Valid(f.Head):
 		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
 	case len(f.Commits) > MaxWorkspaceWorkCommits:
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
@@ -1407,16 +1411,12 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
 	}
 	for i, commit := range f.Commits {
-		if !commitIDShape.MatchString(commit) {
+		if !commitid.Valid(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
 	return nil
 }
-
-// commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
-// digits.
-var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // cutForError is at most the first 64 bytes of a value a refusal names, so a refusal of a long
 // value stays one short line.

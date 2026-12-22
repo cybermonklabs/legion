@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COMMIT_ID } from "./commit-id";
 import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
 import { goBlankPattern } from "./go-blank";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
@@ -3500,7 +3501,7 @@ export function legionHandoffReportRules(
  * (`HANDOFF_REPORT_UNEXPECTED`). A completion sent again at the same key with another report is
  * refused `HANDOFF_RETRY_CHANGED`, and one whose record Dispatch did not take
  * `DISPATCH_WRITE_FAILED`, which the same completion sent again cures. `commit` on such a
- * completion is the head the report names (`head`, the 40-character lower-case commit the work the
+ * completion is the head the report names (`head`, the full lower-case commit id the work the
  * report covers was done against), which is what a completion of an earlier phase entry is taken
  * at. The plugin refuses the implementer's completion before it goes when its `implement` report
  * names no head, when the commit its task's working copy stands on (`@-`, in the directory the
@@ -3631,10 +3632,7 @@ export const LegionReviewSubmitRequest = z
   .strictObject({
     grantId: nonEmptyString,
     event: z.enum(LEGION_REVIEW_EVENTS),
-    head: z
-      .string()
-      .regex(/^[0-9a-f]{40}$/)
-      .optional(),
+    head: z.string().regex(COMMIT_ID).optional(),
     body: z.string(),
     comments: z
       .array(
@@ -4003,7 +4001,7 @@ export const LegionReviewAssignRequest = z.strictObject({
   issue: nonEmptyString,
   repo: nonEmptyString,
   pullRequest: z.number().int().positive(),
-  head: z.string().regex(/^[0-9a-f]{40}$/),
+  head: z.string().regex(COMMIT_ID),
 });
 
 /** `api.PlanRegisterRequest`, register_plan (contract 219): the owner of an issue, an architect of

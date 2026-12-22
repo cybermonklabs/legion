@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // mainCommit is one commit of main's first-parent history as git gives it.
@@ -47,7 +49,7 @@ func firstParentHistory(ctx context.Context, dir, ref string) ([]mainCommit, err
 	history := []mainCommit{}
 	for line := range strings.Lines(string(out)) {
 		fields := strings.Fields(line)
-		if len(fields) < 2 || len(fields[0]) != 40 {
+		if len(fields) < 2 || !commitid.Valid(fields[0]) {
 			return nil, fail(fmt.Errorf("a line that is no commit: %q", line))
 		}
 		at, err := time.Parse(time.RFC3339, fields[1])
@@ -107,9 +109,6 @@ func (l *activityLog) page(ctx context.Context) ([]mainUpdate, error) {
 // compareKey names a force push as GitHub's compare names its range.
 func compareKey(update mainUpdate) string { return update.Before + "..." + update.After }
 
-// createdFrom is the before of the update that created main: the all-zero commit.
-var createdFrom = strings.Repeat("0", 40)
-
 // historyIndex is, by commit, its place on history, tip first.
 func historyIndex(history []mainCommit) map[string]int {
 	at := make(map[string]int, len(history))
@@ -121,11 +120,11 @@ func historyIndex(history []mainCommit) map[string]int {
 
 // forced is whether update moved main to a commit on history from a commit not below it there, as a
 // force push does: which commits it brought depends on its merge base (arrivals). The update that
-// created main came from createdFrom, and is not forced.
+// created main came from the zero commit (commitid.Zero), and is not forced.
 func forced(at map[string]int, update mainUpdate) bool {
 	i, found := at[update.After]
 	j, below := at[update.Before]
-	return found && update.Before != createdFrom && (!below || j <= i)
+	return found && !commitid.Zero(update.Before) && (!below || j <= i)
 }
 
 // forcedUpdates is each update of activity that is forced on history.
@@ -157,7 +156,7 @@ func arrivals(history []mainCommit, activity []mainUpdate, bases map[string]stri
 		}
 		end := i + 1
 		switch {
-		case update.Before == createdFrom:
+		case commitid.Zero(update.Before):
 			end = len(history)
 		case forced(at, update):
 			if j, onHistory := at[bases[compareKey(update)]]; onHistory && j >= i {

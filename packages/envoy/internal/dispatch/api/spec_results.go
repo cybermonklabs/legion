@@ -46,8 +46,7 @@ type specCheckResultInput struct {
 
 // specCheckResultsQuery is GET /api/v1/projects/{key}/results's query.
 type specCheckResultsQuery struct {
-	// Commit is the commit whose results the read answers, 40 lowercase hex characters, or 64 for a
-	// SHA-256 repository.
+	// Commit is the commit whose results the read answers, a whole commit id (commitid.Valid).
 	Commit string `query:"commit"`
 	// Check, when given, keeps the results of that check alone.
 	Check string `query:"check"`

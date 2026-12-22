@@ -18,6 +18,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/redact",
+        "//packages/envoy/commitid",
         "//packages/envoy/steprecord",
     ],
 )

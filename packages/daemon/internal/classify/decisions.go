@@ -1213,10 +1213,10 @@ func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
 // (record.Move.Repeats), and look the same until their synchronize moves the head. The daemon
 // lands no merge meanwhile: the merger merges, and it merges the head its review approved.
 //
-// A push to no commit (GitHub's zero commit, commitid.Zero, of either length) is GitHub's deletion
-// of the branch. It names no code, so
-// it is never on its way, and the path does not run through it. A release before the deletion
-// guard (intake's decodePush) stored such a push as it stored any push, so a record can hold one.
+// A push to no commit (commitid.Zero, every digit 0 in the repository's format) is GitHub's
+// deletion of the branch. It names no code, so it is never on its way, and the path does not run
+// through it. A release before the deletion guard (intake's decodePush) stored such a push as it
+// stored any push, so a record can hold one.
 //
 // A merged record keeps no pushes once its merge named the head, since that head is final
 // (workflow's merged), and it records no push after the merge (workflow's push). So a merged

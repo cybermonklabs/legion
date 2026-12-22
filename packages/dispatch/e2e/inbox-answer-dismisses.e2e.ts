@@ -538,9 +538,13 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     // The keyboard alone: `j` and `k` select the first ask, `l` steps into its pane, Tab reaches
     // Ship, Space picks it, Tab reaches Answer, and Enter presses it.
     await selectWithKeys(page, first);
+    // The pane can still show the row before the selected one, or show the selected row before it
+    // draws that row's controls, and a Tab from the scroller with nothing focusable after it leaves
+    // the page and comes back at its top, so each walk steps in once its own target is drawn.
+    const ship = pane.getByTestId(`ask-${first}`).getByRole("radio", { name: "Ship" });
+    await expect(ship).toBeVisible();
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
-    const ship = pane.getByRole("radio", { name: "Ship" });
     await tabWalk(page, 40)(ship, "Tab reaches the Ship option");
     await page.keyboard.press("Space");
     await expect(ship).toBeChecked();
@@ -580,9 +584,10 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     const replyPath = `/api/v1/issues/${issue.key}/comments`;
     const reply = await holdCommittedPost(page, replyPath);
     await selectWithKeys(page, replyRowId(thread));
+    const box = pane.getByRole("textbox", { name: "Reply" });
+    await expect(box).toBeVisible();
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
-    const box = pane.getByRole("textbox", { name: "Reply" });
     await tabWalk(page, 40)(box, "Tab reaches the reply box");
     await page.keyboard.type("Then I take it from six.");
     // The reply box's own Send, which reads "Sending…" while its write is out.

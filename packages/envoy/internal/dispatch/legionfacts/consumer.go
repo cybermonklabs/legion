@@ -541,7 +541,7 @@ type idleProbe struct {
 // next pass a feed's row starts, which is when a pass reads it today where no wake comes.
 func idlePass(ctx context.Context, deps Deps, safe int64, now time.Time) (idleProbe, error) {
 	standing := deps.kept.standing
-	if !releaseCommit.MatchString(deps.Build) || standing == nil || !standing.settled || deps.Workflow.pending() {
+	if !releaseCommit(deps.Build) || standing == nil || !standing.settled || deps.Workflow.pending() {
 		return idleProbe{}, nil
 	}
 	cursors, committed, err := readCursors(ctx, deps.Pool)

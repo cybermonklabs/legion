@@ -3,13 +3,12 @@ package workspace
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const (
@@ -90,7 +89,7 @@ func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, r
 // ancestor. Walk from both tips and stop at every common ancestor rather than sorting history
 // by committer date. An already visited commit can receive a mark by another path later.
 func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right string) ([]string, error) {
-	if !reviewround.IsHead(left) || !reviewround.IsHead(right) {
+	if !store.isID(left) || !store.isID(right) {
 		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
 	}
 	tips := [2]string{left, right}
@@ -270,7 +269,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []string) error {
 	err := store.readEach(ctx, "commit", ids, false, func(i int, body []byte) error {
 		id := ids[i]
-		parents, err := reviewCommitParents(id, body)
+		parents, err := reviewCommitParents(store.format, id, body)
 		if err == nil {
 			store.commits[id] = parents
 		}
@@ -306,7 +305,7 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 	if len(present) > 0 {
 		if readErr := store.readEach(ctx, "commit", present, false, func(i int, body []byte) error {
 			id := present[i]
-			parents, parseErr := reviewCommitParents(id, body)
+			parents, parseErr := reviewCommitParents(store.format, id, body)
 			if parseErr == nil {
 				store.commits[id] = parents
 			}
@@ -321,30 +320,35 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 	return &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
 }
 
-// reviewCommitParents is the parents of the verified commit oid as Git reads them from its object
-// (parse_commit_buffer in Git's commit.c): the "parent <id>" lines that directly follow its first
-// line, "tree <id>". Git takes no "parent" header that follows another header, and nor does this.
-// A commit Git refuses to parse, whose first line is no tree or whose parent line names no full
-// ID or ends the commit, is refused. Git reads an ID's hex digits in either case.
-func reviewCommitParents(oid string, body []byte) ([]string, error) {
-	const treeLine, parentLine = len("tree ") + 41, len("parent ") + 41
-	var id [20]byte
-	if len(body) <= treeLine || !bytes.HasPrefix(body, []byte("tree ")) || body[treeLine-1] != '\n' || !reviewHexID(&id, body[len("tree "):treeLine-1]) {
+// reviewCommitParents is the parents of the verified commit oid, an object of format, as Git reads
+// them from its object (parse_commit_buffer in Git's commit.c): the "parent <id>" lines that
+// directly follow its first line, "tree <id>", each id a full one of format. Git takes no "parent"
+// header that follows another header, and nor does this. A commit Git refuses to parse, whose first
+// line is no tree or whose parent line names no full ID or ends the commit, is refused. Git reads an
+// ID's hex digits in either case, and each parent is answered in lower case.
+func reviewCommitParents(format commitid.Format, oid string, body []byte) ([]string, error) {
+	treeLine, parentLine := len("tree ")+format.HexLength()+1, len("parent ")+format.HexLength()+1
+	if len(body) <= treeLine || !bytes.HasPrefix(body, []byte("tree ")) || body[treeLine-1] != '\n' || !reviewHexID(body[len("tree "):treeLine-1]) {
 		return nil, fmt.Errorf("review commit %s does not open with its tree", oid)
 	}
 	var parents []string
 	for rest := body[treeLine:]; len(rest) >= parentLine && bytes.HasPrefix(rest, []byte("parent ")); rest = rest[parentLine:] {
 		line := rest[:parentLine]
-		if len(rest) == parentLine || line[parentLine-1] != '\n' || !reviewHexID(&id, line[len("parent "):parentLine-1]) {
+		digits := line[len("parent ") : parentLine-1]
+		if len(rest) == parentLine || line[parentLine-1] != '\n' || !reviewHexID(digits) {
 			return nil, fmt.Errorf("review commit %s has the parent line %q, which Git cannot read", oid, line)
 		}
-		parents = append(parents, hex.EncodeToString(id[:]))
+		parents = append(parents, strings.ToLower(string(digits)))
 	}
 	return parents, nil
 }
 
-// reviewHexID decodes the 40 hex digits of an object ID into id, and is whether they are that.
-func reviewHexID(id *[20]byte, digits []byte) bool {
-	n, err := hex.Decode(id[:], digits)
-	return err == nil && n == len(id)
+// reviewHexID is whether digits are some hex digits, of either case.
+func reviewHexID(digits []byte) bool {
+	for _, digit := range digits {
+		if !('0' <= digit && digit <= '9' || 'a' <= digit && digit <= 'f' || 'A' <= digit && digit <= 'F') {
+			return false
+		}
+	}
+	return len(digits) > 0
 }

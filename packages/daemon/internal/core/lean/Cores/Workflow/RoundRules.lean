@@ -106,7 +106,7 @@ instance (row : Row) : Decidable (Completed row) := by unfold Completed; infer_i
 /-- doc.go lines 717-718 and 725: a push the pull request holds that leaves its head or names none it replaced, a
 deletion aside, is code on its way. -/
 def CodeOnItsWay (pr : PullRequest) : Prop :=
-  ∃ p ∈ pr.pushes, p.sha ≠ noCommit ∧ (p.before = "" ∨ p.before = pr.head)
+  ∃ p ∈ pr.pushes, CommitId.isZero p.sha = false ∧ (p.before = "" ∨ p.before = pr.head)
 
 instance (pr : PullRequest) : Decidable (CodeOnItsWay pr) := by unfold CodeOnItsWay; infer_instance
 

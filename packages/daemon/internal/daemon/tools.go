@@ -181,16 +181,22 @@ func RefuseScriptGH(gh string) error {
 	return nil
 }
 
-// minimumJJ is the oldest jj the daemon runs, as major and minor: 0.38, the release that moved a
-// repository's and a workspace's own configuration out of the repository and into the config
-// home, under the id `.jj/repo/config-id` or `.jj/workspace-config-id` names (jj's CHANGELOG,
-// 0.38.0). Provisioning and removal assume that layout: the runner removes a `.jj/repo/config.toml`
-// with no config-id beside it as a legacy file jj would migrate into the configuration it reads
-// (internal/workspace, disarmLegacyConfig), and on a jj before 0.38 that file is the repository's
-// live configuration, the one `jj config set --repo` writes Legion's own
-// git.abandon-unreachable-commits into. The worker image's jj is 0.46; this holds the host's jj,
-// which the tmux runtime runs, to the same layout.
-var minimumJJ = [2]int{0, 38}
+// minimumJJ is the oldest jj the daemon runs, as major and minor: 0.44, the first release that
+// works a SHA-256 repository at all and has `jj git clone --object-hash`, which a clone of one
+// passes (internal/workspace, objectHashArgs). Measured with release binaries on a SHA-256
+// repository: 0.38, 0.40, 0.42 and 0.43 refuse `jj git init --colocate` there, reading
+// `extensions.objectFormat=sha256` as invalid, and 0.44, 0.45 and 0.46 run every jj command the
+// daemon runs; `--object-hash` is absent from cli/src/commands/git/clone.rs at 0.43.0. It also
+// keeps out every jj before 0.38, the release that moved a repository's and a workspace's own
+// configuration out of the repository and into the config home, under the id
+// `.jj/repo/config-id` or `.jj/workspace-config-id` names (jj's CHANGELOG, 0.38.0). Provisioning
+// and removal assume that layout: the runner removes a `.jj/repo/config.toml` with no config-id
+// beside it as a legacy file jj would migrate into the configuration it reads (internal/workspace,
+// disarmLegacyConfig), and on a jj before 0.38 that file is the repository's live configuration,
+// the one `jj config set --repo` writes Legion's own git.abandon-unreachable-commits into. The
+// worker image's jj is 0.46; this holds the host's jj, which the tmux runtime runs, to the same
+// floor.
+var minimumJJ = [2]int{0, 44}
 
 // jjVersionTimeout bounds `jj --version`, which starts no other process.
 const jjVersionTimeout = 30 * time.Second

@@ -23,7 +23,7 @@ It shares the run around its checks (`liveTasksRun`) with the driver of [`tasks.
 
 ## Prerequisites
 
-- A Linux host with `go`, `git`, `jj` 0.38 or later, `awk` and `python3`.
+- A Linux host with `go`, `git`, `jj` 0.44 or later, `awk` and `python3`.
   The daemon's boot refuses to start without `go`, `git` and `jj`.
 
 - It needs no `bun` and no `bun install`.
