@@ -18,8 +18,10 @@ import (
 // The capability census decides its module-wide conditions in the test pass of package api over
 // the packages that pass loads, so internal/dispatch/api/served_test.go blank-imports each package
 // the served binary links that package api does not. These tests hold that list to the binary as
-// packages/envoy/docker/Dockerfile builds it, the one build of the deployed binary: its GOOS, cgo
-// setting and tags, for each architecture the image is built for (servedArches).
+// packages/envoy/docker/Dockerfile builds it, the one build of ./cmd/dispatch whose output the
+// image copies: its GOOS, cgo setting and tags, for each architecture the image is built for
+// (servedArches). The Dockerfile's other builds of ./cmd/dispatch, such as the acceptance stage's
+// test-hooks server, serve no deployment.
 
 const (
 	servedModule   = "github.com/sjawhar/envoy"
@@ -32,20 +34,23 @@ const (
 // builder (`$(go env GOARCH)`), and the image is built on builders of each.
 var servedArches = []string{"amd64", "arm64"}
 
-// servedBuild is how the Dockerfile builds ./cmd/dispatch: its GOOS, its cgo setting and its
-// build tags.
+// servedBuild is how the Dockerfile builds ./cmd/dispatch: its GOOS, its cgo setting, its build
+// tags and the file it writes (-o).
 type servedBuild struct {
-	goos string
-	cgo  bool
-	tags []string
+	goos   string
+	cgo    bool
+	tags   []string
+	output string
 }
 
-// readServedBuild reads the one go build of ./cmd/dispatch in dockerfile, a RUN command whose
-// continued lines it joins and whose && steps it splits: the settings before go (CGO_ENABLED and
-// GOOS, which must be literal, and GOARCH, which servedArches stand for) and its flags (-ldflags
-// and -o, whose values name no package, -tags, literal, and -trimpath). It fails on no such build,
-// on more than one, and on a setting, a flag or a variable it cannot read.
+// readServedBuild reads the one go build of ./cmd/dispatch in dockerfile whose output a COPY
+// --from of the Dockerfile copies, a RUN command whose continued lines it joins and whose &&
+// steps it splits: the settings before go (CGO_ENABLED and GOOS, which must be literal, and
+// GOARCH, which servedArches stand for) and its flags (-ldflags, whose value names no package, -o,
+// -tags, literal, and -trimpath). It fails on no such build, on more than one, and on a setting, a
+// flag or a variable of any build of ./cmd/dispatch it cannot read.
 func readServedBuild(dockerfile string) (servedBuild, error) {
+	copied := copiedPaths(dockerfile)
 	var found []servedBuild
 	for _, command := range runCommands(dockerfile) {
 		for _, step := range splitSteps(command) {
@@ -58,16 +63,35 @@ func readServedBuild(dockerfile string) (servedBuild, error) {
 			if err != nil {
 				return servedBuild{}, err
 			}
-			found = append(found, each)
+			if copied[each.output] {
+				found = append(found, each)
+			}
 		}
 	}
 	switch len(found) {
 	case 0:
-		return servedBuild{}, errors.New("the Dockerfile holds no go build of ./cmd/dispatch")
+		return servedBuild{}, errors.New("the Dockerfile holds no go build of ./cmd/dispatch whose output it copies")
 	case 1:
 		return found[0], nil
 	}
-	return servedBuild{}, fmt.Errorf("the Dockerfile holds %d go builds of ./cmd/dispatch, and the served configuration is the one build's", len(found))
+	return servedBuild{}, fmt.Errorf("the Dockerfile copies the output of %d go builds of ./cmd/dispatch, and the served configuration is the one build's", len(found))
+}
+
+// copiedPaths is each source path a COPY --from instruction of dockerfile copies.
+func copiedPaths(dockerfile string) map[string]bool {
+	copied := map[string]bool{}
+	for _, line := range strings.Split(dockerfile, "\n") {
+		words := strings.Fields(line)
+		if len(words) < 3 || words[0] != "COPY" || !slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, "--from=") }) {
+			continue
+		}
+		for _, word := range words[1 : len(words)-1] {
+			if !strings.HasPrefix(word, "--") {
+				copied[word] = true
+			}
+		}
+	}
+	return copied
 }
 
 func readBuildStep(words []string, at int) (servedBuild, error) {
@@ -108,6 +132,9 @@ func readBuildStep(words []string, at int) (servedBuild, error) {
 			}
 			index++
 			value = words[index]
+		}
+		if flag == "-o" {
+			each.output = value
 		}
 		if flag != "-tags" {
 			continue
@@ -355,14 +382,19 @@ func TestServedTestFileListsTheServedPackages(t *testing.T) {
 func TestTheServedBuildIsReadOrRefused(t *testing.T) {
 	t.Parallel()
 	const good = "RUN build=x \\\n    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \\\n    go build -ldflags \"-X main.c=${C} $build\" -o /out/envoy-dispatch ./cmd/dispatch \\\n    && CGO_ENABLED=0 GOOS=linux go build -o /out/l ./cmd/listener\n"
+	const copied = "COPY --from=build /out/envoy-dispatch /usr/local/bin/envoy-dispatch\n"
 	for _, each := range []struct {
 		name, dockerfile, refusal string
 		want                      servedBuild
 	}{
-		{name: "the build", dockerfile: good, want: servedBuild{goos: "linux"}},
-		{name: "tags", dockerfile: "RUN GOOS=linux CGO_ENABLED=1 go build -tags a,b -trimpath ./cmd/dispatch\n", want: servedBuild{goos: "linux", cgo: true, tags: []string{"a", "b"}}},
+		{name: "the build", dockerfile: good + copied, want: servedBuild{goos: "linux"}},
+		{name: "tags", dockerfile: "RUN GOOS=linux CGO_ENABLED=1 go build -tags a,b -trimpath -o /out/envoy-dispatch ./cmd/dispatch\n" + copied,
+			want: servedBuild{goos: "linux", cgo: true, tags: []string{"a", "b"}}},
+		{name: "a test build beside it", dockerfile: good + "RUN CGO_ENABLED=0 GOOS=linux go build -tags testhooks -o /out/dispatchd-test ./cmd/dispatch\n" + copied,
+			want: servedBuild{goos: "linux"}},
 		{name: "no build", dockerfile: "RUN CGO_ENABLED=0 GOOS=linux go build ./cmd/listener\n", refusal: "no go build of ./cmd/dispatch"},
-		{name: "two builds", dockerfile: good + good, refusal: "2 go builds"},
+		{name: "a build the image does not copy", dockerfile: good, refusal: "no go build of ./cmd/dispatch whose output it copies"},
+		{name: "two builds", dockerfile: good + good + copied, refusal: "2 go builds"},
 		{name: "a variable", dockerfile: "RUN CGO_ENABLED=0 GOOS=$TARGETOS go build ./cmd/dispatch\n", refusal: "cannot resolve"},
 		{name: "a variable in the tags", dockerfile: "RUN GOOS=linux go build -tags $TAGS ./cmd/dispatch\n", refusal: "cannot resolve"},
 		{name: "an unknown flag", dockerfile: "RUN GOOS=linux go build -race ./cmd/dispatch\n", refusal: "-race, a flag the test does not know"},
