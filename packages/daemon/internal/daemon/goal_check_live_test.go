@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -606,10 +607,17 @@ func (r *goalLive) configureGH(repo *archRepo, number int, head, evidenceFile, w
 	t := r.t
 	bin := t.TempDir()
 	path := filepath.Join(bin, "gh")
+	help, err := exec.LookPath("gh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	pullPath := fmt.Sprintf("repos/%s/pulls/%d", repo.full(), number)
 	comparePath := "repos/" + repo.full() + "/compare/main..." + head
 	writeProofFile(t, path, fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
+case "$*" in
+  '--help'|'pr --help'|'pr view --help'|'api --help') exec %q "$@" ;;
+esac
 case "${1:-} ${2:-}" in
   'api '%s|'api /'%s) path=${2#/} ;;
   'api '%s/files|'api /'%s/files)
@@ -627,12 +635,33 @@ case "${1:-} ${2:-}" in
   *) printf 'Scratch GitHub: use gh api %%s or %%s/files\n' %q %q >&2; exit 2 ;;
 esac
 exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
-`, pullPath, pullPath, pullPath, pullPath, repo.git.Dir(), "main..."+head, evidenceFile, r.github, comparePath, evidenceFile,
+`, help, pullPath, pullPath, pullPath, pullPath, repo.git.Dir(), "main..."+head, evidenceFile, r.github, comparePath, evidenceFile,
 		number, fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number), fmt.Sprintf("%s#%d", repo.full(), number), pullPath, pullPath, pullPath, r.github))
 	if err := os.Chmod(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r.rt.environment = append(r.rt.environment, "PATH="+bin+":"+filepath.Dir(r.cli)+":"+workerbin.Path(os.Getenv("PATH"), r.cfg.StateDir))
+	owners := filepath.Join(bin, "owners")
+	configDir := filepath.Join(owners, strings.SplitN(repo.full(), "/", 2)[0])
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := workerbin.Install(r.cfg.StateDir, r.rt.legion, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
+		t.Fatal(err)
+	}
+	ghEnv := []string{
+		"PATH=" + workerbin.Path(filepath.Dir(r.cli)+":"+os.Getenv("PATH"), r.cfg.StateDir),
+		"LEGION_GH_PATH=" + path, "GH_CONFIG_DIR=" + configDir, "LEGION_GH_OWNERS_DIR=" + owners,
+		"GH_TOKEN=", "GITHUB_TOKEN=", "GH_HOST=",
+	}
+	r.rt.environment = append(r.rt.environment, ghEnv...)
+	runGH := func(args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, filepath.Join(workerbin.LauncherDir(r.cfg.StateDir), "gh"), args...)
+		cmd.Dir = r.rt.workDir(repo.full(), r.key)
+		cmd.Env = append([]string{"HOME=" + r.home}, ghEnv...)
+		return cmd.CombinedOutput()
+	}
 	instructions, err := os.ReadFile(r.cfg.InstructionsPath)
 	if err != nil {
 		t.Fatal(err)
@@ -642,13 +671,12 @@ exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
 		fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number)+
 		" --json state,statusCheckRollup,reviewDecision,reviews`. The scratch GitHub returns the raw pull-request metadata including its head."+
 		"\nRead the changed files separately with `gh api "+pullPath+"/files`.\n")
-	wrong, err := exec.Command(path, "pr", "view", fmt.Sprint(number+1)).CombinedOutput()
+	wrong, err := runGH("pr", "view", fmt.Sprint(number+1))
 	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || !strings.Contains(string(wrong), "has no pull request") {
 		t.Fatalf("fixture gh did not refuse a different pull request: %s (%v)", wrong, err)
 	}
-	cmd := exec.Command(path, "pr", "view", fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number),
+	out, err := runGH("pr", "view", fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number),
 		"--json", "state,statusCheckRollup,reviewDecision,reviews")
-	out, err := cmd.CombinedOutput()
 	var got struct {
 		Number int `json:"number"`
 		Head   struct{ SHA string }
@@ -657,7 +685,7 @@ exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
 		t.Fatalf("fixture gh did not read pull request %d: %s (%v)", number, out, err)
 	}
 	r.keepJSON("pull-request.json", json.RawMessage(out))
-	files, err := exec.Command(path, "api", pullPath+"/files").CombinedOutput()
+	files, err := runGH("api", pullPath+"/files")
 	type change struct{ Filename, Patch string }
 	var changes []change
 	if err != nil || json.Unmarshal(files, &changes) != nil || !slices.ContainsFunc(changes, func(file change) bool {
