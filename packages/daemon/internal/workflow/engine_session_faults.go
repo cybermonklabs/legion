@@ -23,8 +23,12 @@ import (
 // the architect is the one who acts on it, and a person reads the issue (#4065). An issue the
 // record does not hold tells nobody.
 //
-// An incompatibility can leave the transcript available for inspection. The headline names the
-// notice kind, so using session-lost would tell the architect it was gone before they read why.
+// A missing session, a Claude Code session without a transcript, or a changed Claude Code role
+// profile uses session-lost. If neither the older launcher nor Oh My Pi resumes by ID, or the
+// pod cannot guarantee the required Oh My Pi resume directory, the notice uses session-forgotten.
+// A backend or Claude Code role change also uses session-forgotten: the old transcript may still exist.
+// The notice headline names the kind, so the architect can distinguish these cases before reading
+// the detail.
 //
 // The detail of a lost session can be the runtime's own account of the failed resume, which
 // carries a session file name and a transport error from outside the daemon, and this sentence is

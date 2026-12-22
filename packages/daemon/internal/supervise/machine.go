@@ -207,6 +207,8 @@ const (
 	// deleted, and its store still holds it.
 	SessionLossResumeDirectoryUnknown SessionLoss = "resume-directory-unknown"
 
+	// SessionLossBackendChanged leaves the transcript for the backend that wrote it.
+	// SessionLossClaudeRoleChanged avoids resuming with the earlier role's system prompt.
 	SessionLossBackendChanged    = SessionLoss(worksession.BackendChanged)
 	SessionLossClaudeRoleChanged = SessionLoss(worksession.ClaudeRoleChanged)
 )
@@ -6062,13 +6064,17 @@ const (
 // the repository of the spec it started that process with, which the launch records as the one
 // the process works where the place it runs in names none (workingRepository):
 //
+// A recorded file's names must be held before this try can resume or forget the session.
+// A backend change leaves the old transcript intact because neither backend can resume the
+// other's session (SessionLossBackendChanged). A Claude Code role change also starts fresh:
+// resuming would keep the earlier role's system prompt (SessionLossClaudeRoleChanged).
+//
 //   - A claim that records a session file resumes that file, but for a Claude Code claim whose
 //     transcript ran another role profile than this launch: a resumed Claude Code session keeps
 //     the system prompt of its earlier launch whatever this launch names (SessionLossProfileChanged),
-//     so it would run the other profile's roles. Such a claim holds its session's names as a
-//     resume does (holdRecorded, below), then forgets the session, writes that forget before the
-//     spawn, and spawns a fresh agent in the same try, charged nothing (startFresh); the forget's
-//     line names the launch's generation and both profiles. The transcript's profile is
+//     so it would run the other profile's roles. The claim records the forget before spawning
+//     a fresh agent in the same try, charged nothing (startFresh). The warning names both profiles
+//     and the launch generation. The transcript's profile is
 //     SessionRun.Profile, recorded with its session and file: a newer actual launch row can
 //     change LaunchProfile before the locator write, or a final from before a restart can make
 //     that value unknown, without changing which transcript the claim records. writeTry pins the
@@ -6134,6 +6140,8 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
 	}
+	// A forget of an ID-only session does not resume it or use it for enrollment, so it needs
+	// no holdByID. The Claude Code no-file path has the same rule.
 	if m.claim.SessionFile != "" {
 		if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 			return runtime.Locator{}, wayFile, ghrepo.Repository{}, err
@@ -6425,9 +6433,8 @@ func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, la
 // ("supervise: the recorded session is found nowhere"). startFresh writes the runtime's answer
 // beside it, which for a session the pod's launcher could not look up names the pod, and for a pod
 // that cannot show its Oh My Pi takes --resume-in-cwd names the pod, its image and its record of
-// its maker, and writes none for a Claude Code claim's session with no file
-// (SessionLossClaudeNoFile) or whose last launch ran another role profile
-// (SessionLossProfileChanged): the runtime was asked nothing.
+// its maker. A backend, Claude Code role, or role profile change needs no runtime answer, nor
+// does a Claude Code session with no file: none of these launches attempted a resume.
 func forgetLine(cause SessionLoss) string {
 	switch cause {
 	case SessionLossNotResumedByID:
