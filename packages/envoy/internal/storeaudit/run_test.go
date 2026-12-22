@@ -15,9 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/storesites"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The hubs a run's account holds (dispatch://INFRA-9444/spec, "The hubs").
@@ -51,7 +54,8 @@ type run struct {
 	// withoutAdded leaves the register's added settings out of the launch, but for the rig's
 	// connection settings (connectionSetting).
 	withoutAdded bool
-	// hold, where set, is how long a served start runs after its events, in place of the window.
+	// hold, where set, is how long a served start runs after its serving point, in place of the
+	// window after its events.
 	hold time.Duration
 }
 
@@ -199,19 +203,19 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
 		s := l.start(t, name)
 		report := startReport{}
-		served := false
+		var served time.Time
 		if r.process.ServingPoint != "" {
 			if after, ok := l.servingPoint(s, r.serving); ok {
-				served = true
+				served = s.began.Add(after)
 				report.ServedAfter = after.Round(time.Millisecond).String()
 			}
 		}
 		stop := make(chan struct{})
 		var failures <-chan []string
-		if served {
+		if !served.IsZero() {
 			failures = l.readiness(t, s, stop)
 		}
-		if i == 0 && served {
+		if i == 0 && !served.IsZero() {
 			res.Events = append(res.Events, c.drive(t, list, acc, r, l, s)...)
 		}
 		if r.process.ServingPoint == "" {
@@ -221,10 +225,10 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			}
 		} else {
 			end := time.Now().Add(r.window(t))
-			if served && r.hold > 0 {
-				end = time.Now().Add(r.hold)
+			if !served.IsZero() && r.hold > 0 {
+				end = served.Add(r.hold)
 			}
-			if !served {
+			if served.IsZero() {
 				// A start that served no point within r.serving has run since it began: it runs on
 				// to one window from its start, and no further.
 				end = s.began.Add(r.window(t))
@@ -281,12 +285,12 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 
 // readAccount reads each connection of every account opened since the run's calloutd started, and
 // keeps each one of the run's process or of the run's account: a connection of the process in
-// another account, or one in the account that is neither the process's nor the target's own
-// users', fails the run (Decision 7).
+// another account, or one in the account that is neither the process's nor of the target's own
+// user, the account's admin, fails the run (Decision 7).
 func (c *cluster) readAccount(t *testing.T, res *result, acc *runAccount, id identity, since time.Time) {
 	t.Helper()
 	for _, conn := range c.connections(t, since) {
-		ours := strings.HasPrefix(conn.Name, "storeaudit ")
+		ours := conn.User == acc.public
 		process := conn.User == id.user()
 		if !process && conn.Account != acc.name {
 			continue
@@ -303,7 +307,9 @@ func (c *cluster) readAccount(t *testing.T, res *result, acc *runAccount, id ide
 
 // readWrites reads the run's three sources: its account's audit events and stream requests, as
 // the admin's subscriptions took them, and the members' permissions violation lines of its
-// account since marks. Each records the store requests it shows, and each write.
+// account since marks. Each records the store requests it shows, and each write. Each leaves out
+// the target's own requests: an audit event or a violation line by the admin's user, and a request
+// whose reply has targetInbox.
 func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []int, acc *runAccount) {
 	t.Helper()
 	for _, msg := range l.events.all() {
@@ -312,6 +318,7 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 			Server  string `json:"server"`
 			Client  struct {
 				Name    string `json:"name"`
+				User    string `json:"user"`
 				Account string `json:"acc"`
 			} `json:"client"`
 		}
@@ -319,7 +326,7 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 			t.Errorf("read an audit event: %v: %s", err, msg.Data)
 			continue
 		}
-		if strings.HasPrefix(event.Client.Name, "storeaudit ") || strings.HasSuffix(event.Client.Name, "/hub admin") {
+		if event.Client.User == acc.public {
 			continue
 		}
 		if request, ok := streamRequest(event.Subject); ok {
@@ -330,6 +337,9 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 		}
 	}
 	for _, msg := range l.requests.all() {
+		if strings.HasPrefix(msg.Reply, targetInbox+".") {
+			continue
+		}
 		if request, ok := streamRequest(msg.Subject); ok {
 			res.requested[request] = true
 			if request.verb.Write() {
@@ -337,7 +347,7 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 			}
 		}
 	}
-	for _, line := range c.violations(marks, acc.name) {
+	for _, line := range c.violations(marks, acc) {
 		_, quoted, found := strings.Cut(line, "Subject ")
 		if !found {
 			continue
@@ -412,6 +422,10 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 			driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped", n))
 		case "role-routed-outbox":
 			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s))
+		case "ci-verification-read":
+			driven = append(driven, "ci-verification-read: "+ciVerificationRead(t, s))
+		case "ci-state-recreated":
+			driven = append(driven, "ci-state-recreated: "+c.recreateCIState(t, acc, s))
 		default:
 			t.Errorf("the register names the event %s of %s, which the rig has no driver for", event.Name, event.Process)
 		}
@@ -443,41 +457,140 @@ func (c *cluster) claimRole(t *testing.T, acc *runAccount) string {
 // the role and session buckets.
 func roleRoutedComment(t *testing.T, s *started) string {
 	t.Helper()
-	send := func(method, path, body string) (int, string) {
-		request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(s.port)+path, bytes.NewBufferString(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("X-Dispatch-User", "storeaudit")
-		request.Header.Set("Content-Type", "application/json")
-		response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
-		if err != nil {
-			return 0, err.Error()
-		}
-		defer response.Body.Close()
-		var answer bytes.Buffer
-		_, _ = answer.ReadFrom(response.Body)
-		return response.StatusCode, answer.String()
-	}
-	var out []string
-	status, body := send(http.MethodPost, "/api/v1/projects", `{"key":"AUDIT","name":"Store audit"}`)
-	out = append(out, fmt.Sprintf("project %d", status))
-	status, body = send(http.MethodPost, "/api/v1/issues", `{"project":"AUDIT","title":"Role mention","spec":"A role is mentioned.","force":true}`)
-	out = append(out, fmt.Sprintf("issue %d", status))
-	var issue struct {
-		Key string `json:"key"`
-	}
-	if err := json.Unmarshal([]byte(body), &issue); err != nil || issue.Key == "" {
-		t.Errorf("create the issue a role is mentioned on: %d %s", status, body)
+	key, out := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
+	if key == "" {
 		return strings.Join(out, ", ")
 	}
-	status, body = send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`)
+	status, body := s.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`)
 	out = append(out, fmt.Sprintf("comment %d", status))
 	if status != http.StatusCreated && status != http.StatusOK {
 		t.Errorf("post the role-routed comment: %d %s", status, body)
 	}
 	time.Sleep(5 * time.Second)
 	return strings.Join(out, ", ")
+}
+
+// The repository and pull request of the head the CI verification read asks about, of which the CI
+// record bucket holds no record.
+const (
+	ciReadOwner = "storeaudit"
+	ciReadRepo  = "ci-verification"
+)
+
+// ciVerificationRead reads, through Dispatch's API as a person, the CI verification stamp of a head
+// of the repository of an issue it creates. The read's reader of the CI record bucket opens it
+// (cistore.OpenReader, through cmd/dispatch's ciRecordStamps), finds no record of the head and
+// answers 404.
+func ciVerificationRead(t *testing.T, s *started) string {
+	t.Helper()
+	key, out := newIssue(t, s, "CIREAD", `"title":"CI verification","spec":"A head is read.","repo":"`+ciReadOwner+"/"+ciReadRepo+`"`)
+	if key == "" {
+		return strings.Join(out, ", ")
+	}
+	path := "/api/v1/ci-verification?issue=" + key + "&owner=" + ciReadOwner + "&repo=" + ciReadRepo + "&number=1&sha=" + strings.Repeat("a", 40)
+	status, body := s.call(t, http.MethodGet, path, "")
+	out = append(out, fmt.Sprintf("GET %s %d", path, status))
+	if status != http.StatusNotFound {
+		t.Errorf("read the CI verification of a head the CI record bucket holds no record of: %d %s, want 404", status, body)
+	}
+	return strings.Join(out, ", ")
+}
+
+// ciVerifyWatcher is the name of Dispatch's watch of the CI verify requests (cistore.VerifyWatch),
+// which each read of it logs as "<name> cache warm-up" and its own end as "<name> watcher stopped".
+const ciVerifyWatcher = "ci verify requests"
+
+// recreateCIState deletes, as acc's admin, the CI record bucket under Dispatch's watch of the
+// verify requests, once the first verify pass has made and read that watch, and then makes it again
+// with its maker, `envoy-infra buckets create`, at the copies it had. nats.go cannot make the
+// watch's ordered consumer again on a missing stream, so the watcher ends; only then is the bucket
+// made, since a consumer made again on a new stream would follow it and the watcher would not end.
+// The next verify pass's listing makes the watcher again on the new bucket
+// (cistore.VerifyWatch.repair, kvwatch.Watcher.Rewatch), whose read logs another warm-up. It
+// answers each step, for the report.
+func (c *cluster) recreateCIState(t *testing.T, acc *runAccount, s *started) string {
+	t.Helper()
+	stream := "KV_" + bus.CIStateBucket
+	warmUp, stopped := ciVerifyWatcher+" cache warm-up", ciVerifyWatcher+" watcher stopped"
+	awaitCount(t, s, warmUp, 1)
+	steps := []string{"first verify pass read the watch"}
+	ended := strings.Count(s.Output.String(), stopped)
+	conn := c.admin(t, acc, 0)
+	defer conn.Close()
+	js, err := conn.JetStream(nats.MaxWait(30 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatalf("read %s on %s: %v", stream, acc.name, err)
+	}
+	if err := js.DeleteStream(stream); err != nil {
+		t.Fatalf("delete %s on %s: %v", stream, acc.name, err)
+	}
+	steps = append(steps, fmt.Sprintf("admin deleted %s at %d copies", stream, info.Config.Replicas))
+	awaitCount(t, s, stopped, ended+1)
+	steps = append(steps, ciVerifyWatcher+" watcher stopped")
+	reads := strings.Count(s.Output.String(), warmUp)
+	steps = append(steps, c.bucketsCreate(t, acc, []string{bus.CIStateBucket}, info.Config.Replicas))
+	awaitCount(t, s, warmUp, reads+1)
+	return strings.Join(append(steps, "second verify pass made the watch again and read it"), ", ")
+}
+
+// awaitCount waits until s's output holds text n times, and fails t at once where s exits first.
+func awaitCount(t *testing.T, s *started, text string, n int) {
+	t.Helper()
+	exited := false
+	count := testwait.Until(t, fmt.Sprintf("%d lines of %q", n, text), func() (int, bool) {
+		count := strings.Count(s.Output.String(), text)
+		if count < n && s.exited() {
+			exited = true
+			return strings.Count(s.Output.String(), text), true
+		}
+		return count, count >= n
+	})
+	if exited && count < n {
+		t.Fatalf("the process exited with %d lines of %q, before %d", count, text, n)
+	}
+}
+
+// call sends one request to Dispatch's API as the person the rig's identity header names, and
+// answers its status and body, or 0 and the error where no answer came.
+func (s *started) call(t *testing.T, method, path, body string) (int, string) {
+	t.Helper()
+	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(s.port)+path, bytes.NewBufferString(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Dispatch-User", "storeaudit")
+	request.Header.Set("Content-Type", "application/json")
+	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer response.Body.Close()
+	var answer bytes.Buffer
+	_, _ = answer.ReadFrom(response.Body)
+	return response.StatusCode, answer.String()
+}
+
+// newIssue creates, through Dispatch's API as a person, the project whose key is project and in it
+// an issue of fields, the members of the issue's create beside its project. It answers the issue's
+// key, "" where the create failed, which fails t, and each call's status, for the report.
+func newIssue(t *testing.T, s *started, project, fields string) (string, []string) {
+	t.Helper()
+	status, _ := s.call(t, http.MethodPost, "/api/v1/projects", `{"key":"`+project+`","name":"Store audit `+project+`"}`)
+	out := []string{fmt.Sprintf("project %d", status)}
+	status, body := s.call(t, http.MethodPost, "/api/v1/issues", `{"project":"`+project+`",`+fields+`,"force":true}`)
+	out = append(out, fmt.Sprintf("issue %d", status))
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal([]byte(body), &issue); err != nil || issue.Key == "" {
+		t.Errorf("create an issue of %s: %d %s", project, status, body)
+		return "", out
+	}
+	return issue.Key, out
 }
 
 // githubStandIn is a stand-in for GitHub's API that Dispatch's App calls: the webhook delivery

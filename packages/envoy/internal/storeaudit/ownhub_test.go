@@ -121,6 +121,65 @@ func ownHubPart(units []ownHubUnit, k, parts int) []ownHubUnit {
 	return part
 }
 
+// The parts below, and the partition test after them, are in the shard deal's order (audit_test.go):
+// the last ten share their shards with audit_test.go's first ten.
+
+func TestTheWebhookListenerServesOnItsOwnHubPart1(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, 1)
+}
+
+func TestTheWebhookListenerServesOnItsOwnHubPart2(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, 2)
+}
+
+func TestTheWebhookListenerServesOnItsOwnHubPart3(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, 3)
+}
+
+func TestTheWebhookListenerServesOnItsOwnHubPart4(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, 4)
+}
+
+func TestDispatchServesOnItsOwnHubPart1(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.Dispatch, 1)
+}
+
+func TestDispatchServesOnItsOwnHubPart2(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.Dispatch, 2)
+}
+
+func TestTheListenerBesideDispatchServesOnItsOwnHubPart1(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, 1)
+}
+
+func TestTheListenerBesideDispatchServesOnItsOwnHubPart2(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, 2)
+}
+
+func TestTheListenerBesideDispatchServesOnItsOwnHubPart3(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, 3)
+}
+
+func TestTheListenerBesideDispatchServesOnItsOwnHubPart4(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.DispatchListener, 4)
+}
+
+func TestTheWebhookListenerServesOnItsOwnHubPart5(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, 5)
+}
+
+func TestTheWebhookListenerServesOnItsOwnHubPart6(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, 6)
+}
+
+func TestTheWebhookListenerServesOnItsOwnHubPart7(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, 7)
+}
+
+func TestTheWebhookListenerServesOnItsOwnHubPart8(t *testing.T) {
+	servesOnItsOwnHub(t, storesites.WebhookListener, 8)
+}
+
 // TestEachOwnHubRunFallsInOnePart holds the split, without a hub: each own-hub run of each serving
 // process under each grant falls in exactly one of its process's parts, and no part is empty, so
 // each Part test makes a run.
@@ -146,62 +205,6 @@ func TestEachOwnHubRunFallsInOnePart(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart1(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 1)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart2(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 2)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart3(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 3)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart4(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 4)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart5(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 5)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart6(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 6)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart7(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 7)
-}
-
-func TestTheWebhookListenerServesOnItsOwnHubPart8(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.WebhookListener, 8)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart1(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 1)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart2(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 2)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart3(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 3)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart4(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 4)
-}
-
-func TestDispatchServesOnItsOwnHubPart1(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.Dispatch, 1)
-}
-
-func TestDispatchServesOnItsOwnHubPart2(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.Dispatch, 2)
 }
 
 // servesOnItsOwnHub runs each unit of part k of the process's own-hub runs as a subtest
