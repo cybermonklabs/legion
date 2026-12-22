@@ -77,7 +77,11 @@
       "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-jobs",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs.>",
       "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-state-events",
-      "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>"
+      "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
+      "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+      "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+      "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+      "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events"
     ],
     "subscribe": ["_INBOX.>"],
     "publish_deny": [],

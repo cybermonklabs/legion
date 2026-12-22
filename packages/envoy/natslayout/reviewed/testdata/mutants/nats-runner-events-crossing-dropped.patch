@@ -1,0 +1,43 @@
+# nats-runner-events-crossing-dropped: the reviewed rows of Dispatch's merge-bot-runner-events durable say none of its five operations crosses out of CLIENTS, though CLIENTS' imports carry each at both steps.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+--- a/packages/envoy/natslayout/reviewed/supported-operations.json
++++ b/packages/envoy/natslayout/reviewed/supported-operations.json
+@@ -652,31 +652,31 @@
+     "kind": "dispatch",
+     "operation": "request",
+     "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+-    "crosses": true
++    "crosses": false
+   },
+   {
+     "kind": "dispatch",
+     "operation": "request",
+     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.notifications.legion.p1.mergebot.run.started",
+-    "crosses": true
++    "crosses": false
+   },
+   {
+     "kind": "dispatch",
+     "operation": "request",
+     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+-    "crosses": true
++    "crosses": false
+   },
+   {
+     "kind": "dispatch",
+     "operation": "request",
+     "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+-    "crosses": true
++    "crosses": false
+   },
+   {
+     "kind": "dispatch",
+     "operation": "ack",
+     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.1.1.1.1.0",
+-    "crosses": true
++    "crosses": false
+   },
+ 
+   {
