@@ -11,9 +11,9 @@
 --
 -- Plan writers start adding attests only after this release runs everywhere. Stop them from
 -- adding it before rollback. With the current daemons running, clear the blockers as
--- docs/rollbacks/20261221101726_plan_task_attests.md describes. The check cannot tell whether a
--- plan's giver still owns the issue. A newer plan from an earlier owner can hide a generation-zero
--- plan. The runbook's saved list still includes that issue.
+-- docs/rollbacks/20261221101726_plan_task_attests.md describes. After an issue leaves the workflow,
+-- a newer plan from an earlier owner can hide a generation-zero plan that a fresh run would take.
+-- Check the issues in the runbook's saved list before requesting a fresh run.
 -- Run the way back with every daemon on the database stopped.
 --
 -- begin;
@@ -42,7 +42,6 @@
 --           or exists (
 --             select 1 from issues i
 --             where i.key = selected.issue and i.phase in ('admitted', 'awaiting_person')
---               and not exists (select 1 from issue_plans own where own.issue = i.key and own.generation = i.generation)
 --           )
 --         )
 --     ) then

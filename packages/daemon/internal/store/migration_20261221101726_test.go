@@ -18,6 +18,8 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 		finish
 		giveAtZero
 		giveAtCurrent
+		passOverEarlier
+		leaveWithEarlier
 	)
 	waitingAtZero := planRows{0, 1, 0, "waiting", "waiting", "waiting", true}
 	waitingCopy := planRows{1, 1, 0, "waiting", "waiting", "waiting", true}
@@ -36,11 +38,17 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 		{"drained plan carried on orphan readmission", "testing", 2, applies, false, []planRows{
 			{1, 1, 0, "done", "done", "running", true}, {2, 1, 0, "done", "done", "done", true},
 		}},
-		{"newer plan at the issue generation supersedes generation zero", "admitted", 1, applies, false, []planRows{
-			waitingAtZero, {1, 2, 1, "waiting", "waiting", "waiting", false},
+		{"selected current plan supersedes generation zero", "testing", 1, applies, false, []planRows{
+			waitingAtZero, {1, 2, 1, "done", "done", "done", false},
 		}},
 		{"newer plan at the issue generation still has a list", "admitted", 1, finish, false, []planRows{
 			waitingAtZero, {1, 2, 1, "waiting", "waiting", "waiting", true},
+		}},
+		{"first step passes over the earlier owner's current plan", "admitted", 1, passOverEarlier, false, []planRows{
+			waitingAtZero, {1, 2, 1, "waiting", "waiting", "waiting", false},
+		}},
+		{"backlog ends the block before the first step", "admitted", 1, leaveWithEarlier, false, []planRows{
+			waitingAtZero, {1, 2, 1, "waiting", "waiting", "waiting", false},
 		}},
 		{"drained copy given again", "testing", 1, applies, true, []planRows{waitingAtZero, doneCopy}},
 		{"unfinished copy given again", "testing", 1, finish, true, []planRows{waitingAtZero, waitingCopy}},
@@ -48,7 +56,7 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 			{generation: 0, version: 1}, {0, 2, 1, "waiting", "waiting", "waiting", true}, doneCopy,
 		}},
 		{"first step can take a plan from a generation the issue left", "admitted", 2, giveAtCurrent, false, []planRows{doneCopy}},
-		{"current plan displaces the earlier generation's plan", "admitted", 2, applies, false, []planRows{
+		{"a current plan does not clear the block before the first step", "awaiting_person", 2, finish, false, []planRows{
 			doneCopy, {2, 2, 1, "waiting", "waiting", "waiting", false},
 		}},
 	} {
@@ -67,15 +75,16 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 				tree, status, giver = "LEGION-207", "backlog", "legion-legion-legion-207-architect"
 			}
 			if tc.generation != 0 {
-				exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-					values ($1, $2, 'LEGION', 'Test the integration', $3, $4, $5, 'A', 1)`,
+				exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, awaiting_ask)
+					values ($1, $2, 'LEGION', 'Test the integration', $3, $4, $5, 'A', 1,
+						case when $3 = 'awaiting_person' then 'test-ask' end)`,
 					issue, tree, tc.phase, tc.generation, status)
 			}
 			var givenAt time.Time
 			if err := st.Pool().QueryRow(t.Context(), `select now()`).Scan(&givenAt); err != nil {
 				t.Fatal(err)
 			}
-			give := func(p planRows) {
+			give := func(p planRows, giver string) {
 				t.Helper()
 				exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 					values ($1, $2, $3, 'owner', 'integration-plan', $4, $5)`,
@@ -104,7 +113,11 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 			}
 			var wantSelection, wantAfter []string
 			for _, p := range tc.plans {
-				give(p)
+				planGiver := giver
+				if (tc.drain == passOverEarlier || tc.drain == leaveWithEarlier) && p.generation == tc.generation {
+					planGiver = "legion-legion-legion-207-architect"
+				}
+				give(p, planGiver)
 				if p.integration != "" {
 					selection := "NULL"
 					if p.attests {
@@ -126,7 +139,8 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 				t.Fatalf("the integration tasks before rollback select %q, want %q", got, wantSelection)
 			}
 			back := wayBackOf(t, planTaskAttestsVersion, "the release that stores explicit attests")
-			if tc.drain != applies {
+			refuse := func() {
+				t.Helper()
 				const tasks = `select to_jsonb(t)::text from plan_tasks t order by generation, task`
 				before := rowsAsText(t, st, tasks)
 				const refusal = "ERROR: finish or cancel plans with explicit attests and stop new attests registrations before rollback (SQLSTATE P0001)"
@@ -140,14 +154,31 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 				if got := timesRecorded(t, st, planTaskAttestsVersion); got != 1 {
 					t.Fatalf("version rows after refusal = %d, want one", got)
 				}
+			}
+			finishCurrent := func() {
+				t.Helper()
+				exec(`update plan_tasks set state = 'done' where issue = $1 and generation = $2`, issue, tc.generation)
+				exec(`update issues set phase = 'done', awaiting_ask = null where key = $1`, issue)
+			}
+			if tc.drain != applies {
+				refuse()
 				switch tc.drain {
 				case finish:
-					exec(`update plan_tasks set state = 'done' where issue = $1 and generation = $2`, issue, tc.generation)
+					finishCurrent()
 				case giveAtZero:
-					give(planRows{0, 3, 2, "waiting", "waiting", "waiting", false})
+					give(planRows{0, 3, 2, "waiting", "waiting", "waiting", false}, giver)
 				case giveAtCurrent:
-					give(planRows{tc.generation, 3, 2, "waiting", "waiting", "waiting", false})
+					give(planRows{tc.generation, 3, 2, "waiting", "waiting", "waiting", false}, giver)
 					wantAfter = append(wantAfter, "NULL")
+					refuse()
+					finishCurrent()
+				case passOverEarlier:
+					exec(`delete from issue_plans where issue = $1 and generation = $2`, issue, tc.generation)
+					give(planRows{tc.generation, 1, 0, "waiting", "waiting", "waiting", true}, giver)
+					finishCurrent()
+				case leaveWithEarlier:
+					exec(`update plan_tasks set state = 'left' where issue = $1 and generation = $2`, issue, tc.generation)
+					exec(`update issues set phase = 'done', status = 'backlog' where key = $1`, issue)
 				}
 			}
 			if err := runWayBack(t, st, back); err != nil {

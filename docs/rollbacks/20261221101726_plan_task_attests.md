@@ -29,7 +29,6 @@ where selected.attests is not null
     or exists (
       select 1 from issues i
       where i.key = selected.issue and i.phase in ('admitted', 'awaiting_person')
-        and not exists (select 1 from issue_plans own where own.issue = i.key and own.generation = i.generation)
     )
   )
 order by selected.issue, selected.generation;
@@ -41,14 +40,15 @@ order by selected.issue, selected.generation;
 2. For a listed generation-zero plan, have its owner register a later version without `attests`.
    If Dispatch shows an unrecorded issue as done or canceled, move it to `backlog` before registering the new version.
    Give each implementation task the testing or review it needs under the default selection from `needs`.
-   The new version clears the generation-zero blocker whether Legion registers it at generation zero or at the issue's current generation.
+   A new plan at the current generation can supersede the generation-zero plan without deleting its stored list.
+   If the issue still waits for its first step and that list remains, follow step 3.
 
-3. If the issue still waits for its first step and has no plan at its current generation, have its owner register a plan without `attests` at that generation or let the first step run.
+3. If an issue still waits for its first step and any generation holds a list, let the first step run or move the issue to `backlog`.
    If the first step takes a plan with a list, finish or cancel the run as in step 1.
    For a parked child whose merge history has been answered, request new work: that starts a next change whose first step writes a newer row.
-   For a root that left before its first step, re-admit it and drain it as in step 1.
+   For a root that left before its first step and still appears in the blocking read, re-admit it and drain it as in step 1.
    For a member held at `admitted` while its tree lingers, release it into a tree that adopts it, or re-admit the root.
-   For an issue in the default-steps group, the owner cannot register a plan, so only letting the first step run clears it.
+   For an issue in the default-steps group, the owner cannot register a plan; its first step selects the project's default steps.
 
 4. Repeat the blocking read.
    If you cannot drain a listed plan, keep the current release.
