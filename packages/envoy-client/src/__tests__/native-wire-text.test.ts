@@ -20,6 +20,7 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
+import { tailRegistration } from "../../test/native/frame-builders";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import {
   clusterHooks,
@@ -208,11 +209,13 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
       periods,
       random: cryptoRandomBytes,
     });
+    const tailAt = formatNatsTimeStamp(1_800_000_000_000_000_000n);
     const result: CatchupTailResult = {
       mailbox_stream_id: "1".repeat(32),
       tail_seq: 1,
-      tail_at: formatNatsTimeStamp(1_800_000_000_000_000_000n),
+      tail_at: tailAt,
       predecessor_mail: false,
+      registration: tailRegistration("1".repeat(32), 1, tailAt),
     };
     const valid = (requestId: string) =>
       encodeCatchup("CatchupTailAnswer", { request_id: requestId, result });

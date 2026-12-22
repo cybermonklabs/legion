@@ -77,8 +77,15 @@ export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 /** The identity of the mailbox stream: on a copy, the stream it was written under; on a service
  *  frame, the stream the service read the copy from. */
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
-/** A session copy's or marker's predecessor on its mailbox subject. A refusal marker carries none:
- *  it is no link of its mailbox's predecessor chain. */
+/**
+ * A session copy's or marker's predecessor on its mailbox subject, `<sequence> <unix
+ * milliseconds>` (`formatMailboxPredecessor`, `parseMailboxPredecessor`): the sequence of the
+ * message stored before it there and that message's write time, absent where the subject held
+ * none; its header line is at most 63 bytes. The write time is fan-out's clock when the
+ * predecessor's acknowledgement arrived, or when fan-out confirmed a duplicate answer as its own; a
+ * term marker names the stored time of the message it follows. Fan-out writes it with no
+ * condition, since a publish carries one subject condition.
+ */
 export const MAILBOX_PREDECESSOR_HEADER = "Envoy-Mailbox-Predecessor";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
@@ -160,7 +167,7 @@ export type ServiceFrameKind = (typeof SERVICE_FRAME_KINDS)[number];
 export const MAILBOX_KINDS = ["session", "role"] as const;
 export type MailboxKind = (typeof MAILBOX_KINDS)[number];
 export const FRAME_ITEM_TYPES = ["copy", "marker", "gap"] as const;
-export const MARKER_KINDS = ["registration", "rebuild_complete", "gap", "refusal"] as const;
+export const MARKER_KINDS = ["registration", "rebuild_complete", "term", "gap", "refusal"] as const;
 export type MarkerKind = (typeof MARKER_KINDS)[number];
 /** The limits fan-out refuses a copy at, which a refusal marker names in `Envoy-Refusal-Limit`:
  *  `copies`, the number of a mailbox's copies (1,024), and `bytes`, their size as published
@@ -298,6 +305,47 @@ export function parseSequence(value: string): bigint | undefined {
   return seq <= SEQUENCE_MAX ? seq : undefined;
 }
 
+/** The latest write time `Envoy-Mailbox-Predecessor` names, in milliseconds since the Unix epoch:
+ *  the last whole millisecond of the largest stored time a stream keeps, a signed 64-bit count of
+ *  nanoseconds. */
+export const MAILBOX_PREDECESSOR_TIME_MAX_MS = Number(INT64_MAX / 1_000_000n);
+
+/** The form of an `Envoy-Mailbox-Predecessor` value: a sequence above 0, one space, and a write
+ *  time in milliseconds since the Unix epoch, each decimal with no sign and no leading zero. */
+export const MAILBOX_PREDECESSOR_PATTERN = /^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$/;
+
+/** An `Envoy-Mailbox-Predecessor` value: the sequence of the message stored before a write on its
+ *  mailbox subject, and that message's write time in milliseconds since the Unix epoch. */
+export interface MailboxPredecessor {
+  readonly seq: bigint;
+  readonly unixMs: bigint;
+}
+
+/** The `Envoy-Mailbox-Predecessor` value of `predecessor`, `<sequence> <unix milliseconds>`. It
+ *  throws for a sequence of 0 or past SEQUENCE_MAX and for a write time below 0 or past
+ *  MAILBOX_PREDECESSOR_TIME_MAX_MS. The Go twin is `native.FormatMailboxPredecessor`. */
+export function formatMailboxPredecessor(predecessor: MailboxPredecessor): string {
+  const { seq, unixMs } = predecessor;
+  if (seq < 1n || seq > SEQUENCE_MAX) throw new RangeError(`${seq} is no predecessor's sequence`);
+  if (unixMs < 0n || unixMs > BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS)) {
+    throw new RangeError(`${unixMs} ms is no stored time`);
+  }
+  return `${seq} ${unixMs}`;
+}
+
+/** The predecessor an `Envoy-Mailbox-Predecessor` value names, or undefined for any text
+ *  `formatMailboxPredecessor` does not write: another separator or more than one, a sign, a
+ *  leading zero, a sequence of 0, or a number past its range. A reader answers `unavailable` for a
+ *  value it refuses. The Go twin is `native.ParseMailboxPredecessor`. */
+export function parseMailboxPredecessor(value: string): MailboxPredecessor | undefined {
+  const match = MAILBOX_PREDECESSOR_PATTERN.exec(value);
+  if (match === null) return undefined;
+  const seq = BigInt(match[1] as string);
+  const unixMs = BigInt(match[2] as string);
+  if (seq > SEQUENCE_MAX || unixMs > BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS)) return undefined;
+  return { seq, unixMs };
+}
+
 /** The latest time `Envoy-Refusal-First` and `Envoy-Refusal-Last` name, in milliseconds since the
  *  Unix epoch: the last whole millisecond of the largest stored time a stream keeps, a signed
  *  64-bit count of nanoseconds. */
@@ -430,10 +478,12 @@ const ROLE_COPY_ENVOY_BYTES =
  * `Envoy-Session-Contexts` line, each line at its longest: `Nats-TTL: 72h`; `Nats-Msg-Id` with the
  * copy id and a retry nonce; the mailbox fence's expected last sequence (a sequence of at most 20
  * digits) and its subject (the fence prefix and a partition of at most 20 digits); the mailbox
- * stream identity at STREAM_ID_MAX_BYTES; and the session copy's `Envoy-` lines at their longest:
+ * stream identity at STREAM_ID_MAX_BYTES; the session copy's `Envoy-` lines at their longest:
  * `Envoy-Publication-Digest` (64 hex), `Envoy-Origin-Subject` at SUBJECT_MAX_BYTES,
  * `Envoy-Origin-Project` at PROJECT_KEY_MAX_BYTES, the source stream identity at
- * STREAM_ID_MAX_BYTES and the source sequence at 20 digits.
+ * STREAM_ID_MAX_BYTES and the source sequence at 20 digits; and `Envoy-Mailbox-Predecessor` at
+ * its longest, a 20-digit sequence and the latest write time, which fan-out writes beside the
+ * builder's lines on every copy and marker that follows another message on its mailbox subject.
  */
 export const FANOUT_COPY_HEADER_BASE_BYTES =
   HEADER_PREAMBLE.length +
@@ -450,6 +500,10 @@ export const FANOUT_COPY_HEADER_BASE_BYTES =
   ) +
   headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
   SESSION_COPY_ENVOY_BYTES +
+  headerLineBytes(
+    MAILBOX_PREDECESSOR_HEADER,
+    DIGITS_U64 + 1 + String(MAILBOX_PREDECESSOR_TIME_MAX_MS).length
+  ) +
   LINE_END.length;
 
 /**
@@ -635,14 +689,14 @@ export function serviceFrameHeaderMaxBytes(contextCap: number): number {
  * sourced head, fits it. nats-server compares a message's header block and payload with
  * `max_msg_size`, never its subject (v2.15.3, `server/stream.go`, line 7721), so the head subject,
  * at most SUBJECT_MAX_BYTES, counts toward no size. A sourced head is a head value of at most
- * 82,589 bytes, the size with every field at its longest, whose encoding the catch-up service's
+ * 83,154 bytes, the size with every field at its longest, whose encoding the catch-up service's
  * contracts declare, under a header block of at most 4,608 bytes: the 256 bytes of headers any
  * context record carries and the source's `Nats-Stream-Source` header, whose fields are the bucket
  * stream's name, the revision, the source's two filters and two transforms, the origin subject, as
- * long as the head subject, and the bucket's identity. So the limit is 82,589 + 4,608 = 87,197
+ * long as the head subject, and the bucket's identity. So the limit is 83,154 + 4,608 = 87,762
  * bytes. A deployment may set a higher one, and each budget below takes it.
  */
-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 82_589 + 4_608;
+export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_154 + 4_608;
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {
@@ -702,7 +756,7 @@ export function serviceFrameMaxBytes(sourceLimit: number, contextCap: number): n
  * The encoded size of the largest role service frame with its wire overhead, the least byte bound
  * an ordered role catch-up request names (`RoleCatchupRequest.max_bytes`):
  * ROLE_SERVICE_FRAME_HEADER_MAX_BYTES + NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES +
- * NATS_MAX_CONTROL_LINE_BYTES + 2 = 10,526 + 87,197 + 4,096 + 2 = 101,821 bytes.
+ * NATS_MAX_CONTROL_LINE_BYTES + 2 = 10,526 + 87,762 + 4,096 + 2 = 102,386 bytes.
  * - The header block is the largest a service frame of a role copy carries. A role copy carries no
  *   `Envoy-Session-Contexts`, so that block does not depend on the context cap: its value at the
  *   largest cap the contracts admit, SESSION_CONTEXTS_MAX_IDS, is its value at every cap.
@@ -881,11 +935,13 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
 }
 
 /** The kinds of marker fan-out writes into a session mailbox: a registration, the end of a
- *  partition's rebuild, the copies fan-out refused to the mailbox, and each session gap kind, which
- *  a gap marker carries in `Envoy-Gap-Kind` under `Envoy-Marker: gap`. */
+ *  partition's rebuild, the content-free term marker of an owner term's first write to the mailbox,
+ *  the copies fan-out refused to the mailbox, and each session gap kind, which a gap marker carries
+ *  in `Envoy-Gap-Kind` under `Envoy-Marker: gap`. */
 export type FanoutMarkerKind =
   | "registration"
   | "rebuild_complete"
+  | "term"
   | "refusal"
   | (typeof SESSION_GAP_KINDS)[number];
 
@@ -929,11 +985,15 @@ export interface FanoutMarkerInput {
   readonly refusalFirstMs?: bigint;
   readonly refusalLastMs?: bigint;
   readonly refusalLimit?: RefusalLimit;
-  /** The partition whose mailbox fence the publish checks, and the fence's sequence. */
+  /** For every kind but `term`, the partition whose mailbox fence the publish checks, and the
+   *  fence's sequence; a term marker names neither. */
   readonly fencePartition: bigint;
   readonly fenceSeq: bigint;
-  /** The retry nonce fan-out recorded before a re-store under the marker's id: 32 lowercase hex
-   *  characters. */
+  /** A term marker's condition: the last sequence of its own mailbox subject that its writer
+   *  read, which the publish expects there, 0 for a subject that holds none. */
+  readonly expectedSeq?: bigint;
+  /** The retry nonce fan-out recorded before a re-store under the marker's id, or, on a term
+   *  marker, the fresh nonce of each publish: 32 lowercase hex characters. */
   readonly nonce?: string;
 }
 
@@ -976,6 +1036,18 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
   const refusalLimit: string = input.refusalLimit ?? "";
   const refusal =
     refusalCount !== 0n || refusalFirstMs !== 0n || refusalLastMs !== 0n || refusalLimit !== "";
+  const fenced = input.fencePartition !== 0n || input.fenceSeq !== 0n;
+  if (input.kind === "term") {
+    if (registration || rebuild || gap || loss || refusal || fenced) {
+      throw new TypeError(
+        "a term marker names no registration record, recovery, gap, loss, refusal or fence: its one condition is its own mailbox subject's last sequence"
+      );
+    }
+    return;
+  }
+  if ((input.expectedSeq ?? 0n) !== 0n) {
+    throw new TypeError("only a term marker names an expected sequence of its own mailbox subject");
+  }
   if (input.kind === "registration") {
     if (
       !isStreamId(sourceStreamId) ||
@@ -1056,12 +1128,13 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
  * the inputs of its kind and its mailbox subject, framed as every native digest is
  * (`fanoutMarkerDigest`): a rebuild_complete marker's recovery id, a refusal marker's count and
  * first time, each as a sequence, a `context_unknown` marker's loss identity, as its 32 bytes, as a
- * copy's id takes its publication digest, and any other gap marker's stream identity and first
- * sequence. So a retried registration, rebuild, refusal marker or gap writes the same id into the
- * same mailbox, and the duplicate window stores it once, while each mailbox's marker has an id of
- * its own, a change of a registration's pair, a refusal marker that counts more refusals or a later
- * loss of one context another. A refusal marker's frame carries each input of its id, republished
- * or in a catch-up frame, so a library computes the id from the frame. The Go twin is
+ * copy's id takes its publication digest, any other gap marker's stream identity and first
+ * sequence, and none for a term marker. So a retried registration, rebuild, refusal marker or gap
+ * writes the same id into the same mailbox, and the duplicate window stores it once, while each
+ * mailbox's marker has an id of its own, a change of a registration's pair, a refusal marker that
+ * counts more refusals or a later loss of one context another; each publish of a term marker takes
+ * a nonce of its own. A refusal marker's frame carries each input of its id, republished or in a
+ * catch-up frame, so a library computes the id from the frame. The Go twin is
  * `native.FanoutMarkerID`.
  */
 export function fanoutMarkerId(input: FanoutMarkerInput): string {
@@ -1077,13 +1150,15 @@ export function fanoutMarkerId(input: FanoutMarkerInput): string {
     );
   }
   const kindInputs =
-    input.kind === "rebuild_complete"
-      ? [input.recoveryId as string]
-      : input.kind === "refusal"
-        ? [input.refusalCount as bigint, input.refusalFirstMs ?? 0n]
-        : input.kind === "context_unknown"
-          ? [{ digest: input.gapLoss as string }]
-          : [input.gapStreamId as string, input.gapFirstSeq as bigint];
+    input.kind === "term"
+      ? []
+      : input.kind === "rebuild_complete"
+        ? [input.recoveryId as string]
+        : input.kind === "refusal"
+          ? [input.refusalCount as bigint, input.refusalFirstMs ?? 0n]
+          : input.kind === "context_unknown"
+            ? [{ digest: input.gapLoss as string }]
+            : [input.gapStreamId as string, input.gapFirstSeq as bigint];
   return fanoutMarkerDigest(input.kind, kindInputs, input.mailboxSubject);
 }
 
@@ -1096,11 +1171,13 @@ export function fanoutMarkerId(input: FanoutMarkerInput): string {
  * and a registration marker's `Envoy-Source-Stream-Id` and `Envoy-Source-Seq`, a refusal marker's
  * `Envoy-Refusal-Count`, `Envoy-Refusal-First`, `Envoy-Refusal-Last` and `Envoy-Refusal-Limit`, or
  * a gap marker's `Envoy-Gap-Kind`, which a `context_unknown` marker follows with
- * `Envoy-Gap-Context` and `Envoy-Gap-Loss`. It carries no `Envoy-Publication-Digest`, origin,
- * `Envoy-Session-Contexts` or `Envoy-Mailbox-Predecessor` line, so `decodeFrame` takes it as the
- * marker it is, and its block keeps `copyHeaderMaxBytes` of every context cap. It refuses a marker
- * `fanoutMarkerId` refuses, a mailbox stream id that is no stream id and a nonce that is no random
- * id. The Go twin is `native.BuildFanoutMarkerHeader`.
+ * `Envoy-Gap-Context` and `Envoy-Gap-Loss`. A term marker carries its nonce on every publish, and
+ * its condition is its own mailbox subject's last sequence, `expectedSeq`, in place of the fence's.
+ * It carries no `Envoy-Publication-Digest`, origin or `Envoy-Session-Contexts` line, so
+ * `decodeFrame` takes it as the marker it is, and its block keeps `copyHeaderMaxBytes` of every
+ * context cap. It refuses a marker `fanoutMarkerId` refuses, a mailbox stream id that is no stream
+ * id, a nonce that is no random id and a term marker with no nonce. The Go twin is
+ * `native.BuildFanoutMarkerHeader`.
  */
 export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders {
   const id = fanoutMarkerId(input);
@@ -1110,9 +1187,19 @@ export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders
   if (input.nonce !== undefined && !isRandomId(input.nonce)) {
     throw new TypeError("a retry nonce is 32 lowercase hex characters");
   }
+  if (input.kind === "term" && input.nonce === undefined) {
+    throw new TypeError("each publish of a term marker carries a nonce of its own");
+  }
   const gapKind = isSessionGapKind(input.kind) ? input.kind : undefined;
   const ttl = input.kind === "refusal" ? REFUSAL_MARKER_TTL : FANOUT_COPY_TTL;
   const headers = fanoutWriterHeaders(ttl, id, input.nonce, input.fencePartition, input.fenceSeq);
+  if (input.kind === "term") {
+    headers[2] = [
+      NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
+      formatSequence(input.expectedSeq ?? 0n),
+    ];
+    headers[3] = [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER, input.mailboxSubject];
+  }
   headers.push(
     [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
     [MARKER_HEADER, gapKind === undefined ? input.kind : "gap"]
@@ -1243,7 +1330,7 @@ export type FrameItem =
       readonly marker: "registration";
       readonly marker_source: MarkerSource;
     }
-  | { readonly type: "marker"; readonly marker: "rebuild_complete" }
+  | { readonly type: "marker"; readonly marker: "rebuild_complete" | "term" }
   | { readonly type: "marker"; readonly marker: "refusal"; readonly refusal: MarkerRefusal }
   | { readonly type: "gap"; readonly gap: FrameGap };
 
@@ -1510,8 +1597,8 @@ function readItem(
       },
     };
   }
-  // A role mailbox holds role copies and the role service's gap markers; registration, rebuild
-  // and refusal markers are fan-out's, in session mailboxes.
+  // A role mailbox holds role copies and the role service's gap markers; registration, rebuild,
+  // term and refusal markers are fan-out's, in session mailboxes.
   if (
     !(MARKER_KINDS as readonly string[]).includes(marker) ||
     (mailbox === "role" && marker !== "gap")
@@ -1537,7 +1624,7 @@ function readItem(
     if (seq < 1n) refuse("invalid_header", SOURCE_SEQ_HEADER);
     return { type: "marker", marker, marker_source: { stream_id: sourceStreamId, seq } };
   }
-  if (marker === "rebuild_complete") {
+  if (marker === "rebuild_complete" || marker === "term") {
     forbid(map, GAP_HEADERS);
     return { type: "marker", marker };
   }
@@ -1858,6 +1945,17 @@ export function decodeCatchupGap(text: string): CatchupGap | null | undefined {
   return { kind: kind as CatchupGap["kind"], first_seq: BigInt(firstSeq) };
 }
 
+/** The JSON text of a catch-up answer's `gap` as a page and an answer carry it: null for none,
+ *  else `{kind, first_seq}`. It throws for a kind outside CATCHUP_GAP_KINDS and a first sequence
+ *  past JSON_SEQUENCE_MAX; `decodeCatchupGap` reads back what it writes. The Go twin is
+ *  `native.AppendCatchupGap`. */
+export function encodeCatchupGap(gap: CatchupGap | null): string {
+  if (gap === null) return "null";
+  if (!CATCHUP_GAP_KINDS.includes(gap.kind))
+    throw new TypeError(`${gap.kind} is no catch-up gap kind`);
+  return `{"kind":${jsonString(gap.kind)},"first_seq":${wholeNumberText(gap.first_seq, JSON_SEQUENCE_MAX)}}`;
+}
+
 /**
  * The field of a catch-up tail answer that names `restored_through`: the last sequence of
  * ENVOY_MAILBOXES that a restore recovered while writers were held, from the restore's recovery
@@ -1954,14 +2052,96 @@ export function encodeStoredReadPage(page: StoredReadPage): string {
   if (page.messages.length > STORED_READ_PAGE_MAX_ITEMS) {
     throw new RangeError(`a page holds at most ${STORED_READ_PAGE_MAX_ITEMS} messages`);
   }
-  if (page.gap !== null && !CATCHUP_GAP_KINDS.includes(page.gap.kind)) {
-    throw new TypeError(`${page.gap.kind} is no catch-up gap kind`);
+  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${encodeCatchupGap(page.gap)},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
+}
+
+/** A JSON value of a page read as an object of the fields named K, each possibly absent. */
+type PageFields<K extends string> = { readonly [P in K]?: unknown };
+
+function pageObject<K extends string>(what: string, value: unknown): PageFields<K> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError(`${what} is not a JSON object`);
   }
-  const gap =
-    page.gap === null
-      ? "null"
-      : `{"kind":${jsonString(page.gap.kind)},"first_seq":${wholeNumberText(page.gap.first_seq, JSON_SEQUENCE_MAX)}}`;
-  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${gap},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
+  return value as PageFields<K>;
+}
+
+/** The bytes of standard base64 with padding, refused unless `text` is their one encoding. */
+function canonicalBase64(what: string, text: string): Uint8Array {
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+  } catch {
+    throw new TypeError(`${what} is not standard base64`);
+  }
+  if (base64(bytes, BASE64_ALPHABET, true) !== text)
+    throw new TypeError(`${what} is not canonical base64`);
+  return bytes;
+}
+
+/**
+ * A stored-read page read from its JSON text as `encodeStoredReadPage` writes it, ignoring a field
+ * it does not know: a `stream_id`, at most STORED_READ_PAGE_MAX_ITEMS messages, each with its
+ * `seq`, a `subject` of 1 to SUBJECT_MAX_BYTES bytes, `stored_at` in `Nats-Time-Stamp`'s form and
+ * its `envelope` in canonical standard base64, `next_seq`, `gap` (`decodeCatchupGap`),
+ * `bound_ended` and `max_wait_ms: 30000`. It throws for anything else. The Go twin is
+ * `native.DecodeStoredReadPage`.
+ */
+export function decodeStoredReadPage(text: string): StoredReadPage {
+  const page = pageObject<
+    "stream_id" | "messages" | "next_seq" | "gap" | "bound_ended" | "max_wait_ms"
+  >("a stored-read page", readNativeJson(text));
+  const streamId = page.stream_id;
+  if (typeof streamId !== "string" || !isStreamId(streamId)) {
+    throw new TypeError("the page's stream_id is no stream id");
+  }
+  const messages = page.messages;
+  if (!Array.isArray(messages) || messages.length > STORED_READ_PAGE_MAX_ITEMS) {
+    throw new TypeError(
+      `the page's messages is not a list of at most ${STORED_READ_PAGE_MAX_ITEMS}`
+    );
+  }
+  const items = messages.map((entry, i): StoredReadItem => {
+    const what = `the page's messages[${i}]`;
+    const item = pageObject<"seq" | "subject" | "stored_at" | "envelope">(what, entry);
+    if (!isWholeNumber(item.seq, JSON_SEQUENCE_MAX))
+      throw new TypeError(`${what} seq is not a sequence`);
+    const subject = item.subject;
+    if (typeof subject !== "string" || subject === "" || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
+      throw new TypeError(`${what} subject is not a subject`);
+    }
+    const stamp = item.stored_at;
+    const storedAt = typeof stamp === "string" ? parseNatsTimeStamp(stamp) : undefined;
+    if (storedAt === undefined || formatNatsTimeStamp(storedAt) !== stamp) {
+      throw new TypeError(`${what} stored_at is not a Nats-Time-Stamp`);
+    }
+    const envelope = item.envelope;
+    if (typeof envelope !== "string") throw new TypeError(`${what} envelope is not base64`);
+    return {
+      seq: BigInt(item.seq),
+      subject,
+      stored_at_ns: storedAt,
+      envelope: canonicalBase64(`${what} envelope`, envelope),
+    };
+  });
+  if (!isWholeNumber(page.next_seq, JSON_SEQUENCE_MAX)) {
+    throw new TypeError("the page's next_seq is not a sequence");
+  }
+  if (!("gap" in page)) throw new TypeError("the page has no gap");
+  const gap = decodeCatchupGap(JSON.stringify(page.gap));
+  if (gap === undefined) throw new TypeError("the page's gap is not a catch-up gap or null");
+  if (typeof page.bound_ended !== "boolean") {
+    throw new TypeError("the page's bound_ended is not true or false");
+  }
+  if (page.max_wait_ms !== STORED_READ_MAX_WAIT_MS) {
+    throw new TypeError(`the page's max_wait_ms is not ${STORED_READ_MAX_WAIT_MS}`);
+  }
+  return {
+    stream_id: streamId,
+    messages: items,
+    next_seq: BigInt(page.next_seq),
+    gap,
+    bound_ended: page.bound_ended,
+  };
 }
 
 /** The encoded bytes `item` takes in a page, before the comma between it and the next: the item

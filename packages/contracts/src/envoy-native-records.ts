@@ -729,8 +729,8 @@ export function parseEnvoyTransitionReason(reason: string): string | undefined {
 /** Whether `subject` is a followed subject: a NATS subject under `notifications.` of at most
  *  SUBJECT_MAX_BYTES, whose tokens are non-empty, with `*` and `>` only as whole tokens and `>`
  *  only last, and no white space as Go's `unicode.IsSpace` reads it or control character
- *  (`BLANK_OR_CONTROL`). */
-function isFollowedSubject(subject: string): boolean {
+ *  (`BLANK_OR_CONTROL`). The Go twin is `native.ValidFollowedSubject`. */
+export function isFollowedSubject(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return false;
   if (BLANK_OR_CONTROL.test(subject)) return false;
   const tokens = subject.split(".");

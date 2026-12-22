@@ -67,6 +67,8 @@ import {
   JSON_SEQUENCE_MAX,
   MAILBOX_KINDS,
   MAILBOX_PREDECESSOR_HEADER,
+  MAILBOX_PREDECESSOR_PATTERN,
+  MAILBOX_PREDECESSOR_TIME_MAX_MS,
   MAILBOX_STREAM_ID_HEADER,
   MARKER_HEADER,
   MARKER_KINDS,
@@ -291,7 +293,7 @@ ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
 )
 
 ${constBlock(
-  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 82,589 bytes under its 4,608-byte header block, its subject not counted.\n// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least\n// byte bound of an ordered role catch-up request.",
+  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 83,154 bytes under its 4,608-byte header block, its subject not counted.\n// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least\n// byte bound of an ordered role catch-up request.",
   [
     ["SubjectMaxBytes", SUBJECT_MAX_BYTES],
     ["NatsMaxControlLineBytes", NATS_MAX_CONTROL_LINE_BYTES],
@@ -314,6 +316,7 @@ ${constBlock(
     ["StoredReadPageMaxItems", STORED_READ_PAGE_MAX_ITEMS],
     ["StoredReadMaxWaitMs", STORED_READ_MAX_WAIT_MS],
     ["NotificationsSourceLimitMinBytes", NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES],
+    ["MailboxPredecessorTimeMaxMs", MAILBOX_PREDECESSOR_TIME_MAX_MS],
   ]
 )}
 ${constBlock("// The words of a role receipt answer (receipt.go).", [
@@ -383,5 +386,9 @@ ${constBlock(
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = ${goRegexp(STREAM_ID_PATTERN)}
+
+// mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
+// of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
+var mailboxPredecessorPattern = ${goRegexp(MAILBOX_PREDECESSOR_PATTERN)}
 `;
 }

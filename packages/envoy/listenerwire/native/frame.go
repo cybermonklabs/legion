@@ -355,8 +355,8 @@ func (r *frameReader) item(f *Frame, body []byte) (FrameItem, error) {
 	if !isMarker {
 		return r.copyItem(f)
 	}
-	// A role mailbox holds role copies and the role service's gap markers; registration, rebuild
-	// and refusal markers are fan-out's, in session mailboxes.
+	// A role mailbox holds role copies and the role service's gap markers; registration, rebuild,
+	// term and refusal markers are fan-out's, in session mailboxes.
 	if !slices.Contains(markerKinds, marker) || (f.Mailbox == MailboxKindRole && marker != MarkerGap) {
 		return FrameItem{}, refusal(RefusalInvalidHeader, HeaderMarker)
 	}
@@ -906,11 +906,11 @@ type CatchupGap struct {
 	FirstSeq uint64 `json:"first_seq"`
 }
 
-// DecodeCatchupGap reads a catch-up answer's gap from its JSON, which checkJSONText takes: nil
+// DecodeCatchupGap reads a catch-up answer's gap from its JSON, which CheckJSONText takes: nil
 // for null, else {kind, first_seq} with a kind of catchupGapKinds and a first sequence from 1 to
-// JSONSequenceMax (wholeNumber).
+// JSONSequenceMax (WholeNumber).
 func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
-	if err := checkJSONText(raw); err != nil {
+	if err := CheckJSONText(raw); err != nil {
 		return nil, fmt.Errorf("native: a catch-up gap: %w", err)
 	}
 	var fields map[string]json.RawMessage
@@ -924,11 +924,29 @@ func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
 	if json.Unmarshal(fields["kind"], &kind) != nil || !slices.Contains(catchupGapKinds, kind) {
 		return nil, fmt.Errorf("native: a catch-up gap's kind %s is none of %v", fields["kind"], catchupGapKinds)
 	}
-	firstSeq, ok := wholeNumber(fields["first_seq"], JSONSequenceMax)
+	firstSeq, ok := WholeNumber(fields["first_seq"], JSONSequenceMax)
 	if !ok || firstSeq < 1 {
 		return nil, fmt.Errorf("native: a catch-up gap's first_seq %s is no sequence from 1", fields["first_seq"])
 	}
 	return &CatchupGap{Kind: kind, FirstSeq: firstSeq}, nil
+}
+
+// AppendCatchupGap appends gap as a catch-up answer and a stored-read page write it: null for no
+// gap, else {"kind","first_seq"}. It refuses a kind outside catchupGapKinds and a first sequence
+// past JSONSequenceMax; DecodeCatchupGap reads back what it writes.
+func AppendCatchupGap(dst []byte, gap *CatchupGap) ([]byte, error) {
+	if gap == nil {
+		return append(dst, "null"...), nil
+	}
+	if !slices.Contains(catchupGapKinds, gap.Kind) {
+		return nil, fmt.Errorf("native: %q is no catch-up gap kind", gap.Kind)
+	}
+	dst = append(AppendJSONString(append(dst, `{"kind":`...), gap.Kind), `,"first_seq":`...)
+	dst, err := appendJSONSequence(dst, gap.FirstSeq)
+	if err != nil {
+		return nil, err
+	}
+	return append(dst, '}'), nil
 }
 
 // DecodeRestoredThrough reads a catch-up tail answer's restored_through (RestoredThroughField),
@@ -938,7 +956,7 @@ func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
 // created. The tail answer's decoder reads its identity and tail and passes them with the field's
 // JSON text, raw, which is nil where the answer carries no such field, as for an identity no
 // restore created: then it is nil. Otherwise it is a whole number from 0 to the tail, read from text
-// checkJSONText takes. A restored_through above the tail is refused, as is any other value, JSON
+// CheckJSONText takes. A restored_through above the tail is refused, as is any other value, JSON
 // null among them, and an identity ValidStreamID refuses.
 func DecodeRestoredThrough(mailboxStreamID string, tail uint64, raw json.RawMessage) (*uint64, error) {
 	if !ValidStreamID(mailboxStreamID) {
@@ -947,10 +965,10 @@ func DecodeRestoredThrough(mailboxStreamID string, tail uint64, raw json.RawMess
 	if raw == nil {
 		return nil, nil
 	}
-	if err := checkJSONText(raw); err != nil {
+	if err := CheckJSONText(raw); err != nil {
 		return nil, fmt.Errorf("native: restored_through: %w", err)
 	}
-	restoredThrough, ok := wholeNumber(raw, JSONSequenceMax)
+	restoredThrough, ok := WholeNumber(raw, JSONSequenceMax)
 	if !ok {
 		return nil, fmt.Errorf("native: restored_through %s is no whole number from 0 to %d", raw, uint64(JSONSequenceMax))
 	}

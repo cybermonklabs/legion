@@ -82,6 +82,7 @@ import {
   REGISTRATION_STREAM,
   REGISTRATION_STREAM_ID,
   registrationMarkerSource,
+  tailRegistration,
 } from "./frame-builders";
 
 /**
@@ -1389,12 +1390,31 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
           applyProgress(context, request.progress, identity);
         }
         const boundary = boundaries.get(identity);
+        const registered = inForce.get(context)?.result;
         const result: CatchupTailResult = {
           mailbox_stream_id: identity,
           tail_seq: tail,
           tail_at: at,
           predecessor_mail: await predecessorMail(sid, ctx, identity, tail),
           ...(boundary === undefined ? {} : { restored_through: Number(boundary) }),
+          // A context registered through no request of the stand-in's names the frames' own.
+          registration:
+            registered === undefined
+              ? tailRegistration(identity, tail, at)
+              : {
+                  change: registered.commit.change,
+                  seq: registered.commit.registration_seq,
+                  stream: registered.commit.registration_stream,
+                  watermark: {
+                    mailbox_stream_id: registered.mailbox_stream_id,
+                    seq: registered.commit.watermark.seq,
+                    at: registered.commit.watermark.at,
+                  },
+                  accounted_seq: registered.accounted_seq,
+                  ...(registered.accounted_at === undefined
+                    ? {}
+                    : { accounted_at: registered.accounted_at }),
+                },
         };
         return { request_id, result };
       }

@@ -18,9 +18,11 @@ import {
 } from "../src/assignee-acceptance";
 import {
   BROKER_REQUEST_REASON_MAX,
+  CATCHUP_SENDING_LIFE_MS,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   CHECK_STATES_UNSETTLED,
+  CLOCK_SKEW_BOUND_MS,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
@@ -120,6 +122,7 @@ import {
   POST_HISTORY_PAGE_LIMIT,
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
+  PUBLISH_ACK_WINDOW_MS,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
@@ -252,7 +255,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
-import { renderEnvoyCatchupGo } from "./gen-go-envoy-catchup";
+import { renderCatchupResolutionVectors, renderEnvoyCatchupGo } from "./gen-go-envoy-catchup";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
@@ -480,6 +483,26 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
+
+// ClockSkewBound is the bound on the skew between an Envoy program's clock and each NATS server's
+// clock: fan-out and catch-up take a message as gone from a stream by its stored time only once it
+// is more than the stream's age and this bound older than their own clock reads. Generated from
+// CLOCK_SKEW_BOUND_MS in packages/contracts, whose doc comment states the rule, so neither program
+// can lower the bound alone.
+const ClockSkewBound = ${CLOCK_SKEW_BOUND_MS} * time.Millisecond
+
+// PublishAckWindow is J, the longest time between a publish into a session mailbox and its
+// acknowledgement within which fan-out takes the acknowledgement's arrival on its own clock as the
+// stored message's write time when it names that message as a later copy's predecessor. Generated
+// from PUBLISH_ACK_WINDOW_MS in packages/contracts, whose doc comment states the rule.
+const PublishAckWindow = ${PUBLISH_ACK_WINDOW_MS} * time.Millisecond
+
+// CatchupSendingLife is L, the longest life of a catch-up sending connection: Cipher's callout makes
+// a catchup-answer user expire at the earlier of its token's expiry and its server's iat plus L, and
+// catch-up's confirmation record waits L and its margin after the read it names. Generated from
+// CATCHUP_SENDING_LIFE_MS in packages/contracts, whose doc comment states the rule, so Cipher and
+// catch-up read one L.
+const CatchupSendingLife = ${CATCHUP_SENDING_LIFE_MS} * time.Millisecond
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -2234,13 +2257,21 @@ const outputs = [
     language: "go",
   },
   {
-    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
-    rendered: renderEnvoyNativeTokenGo(),
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/catchup_generated.go"),
+    rendered: renderEnvoyCatchupGo(),
     language: "go",
   },
   {
-    path: resolve(import.meta.dir, "../../envoy/listenerwire/catchup_generated.go"),
-    rendered: renderEnvoyCatchupGo(),
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/listenerwire/testdata/catchup/CatchupResolutionVector.json"
+    ),
+    rendered: renderCatchupResolutionVectors(),
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
+    rendered: renderEnvoyNativeTokenGo(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
@@ -2270,7 +2301,7 @@ const fmt = Bun.which("gofmt");
 
 // `--check` pipes each Go render through gofmt and compares every render with the committed
 // file, writing nothing, so CI fails on a generated file that no longer matches the TypeScript or
-// the schema it comes from.
+// the schema it comes from. It names every stale file before it fails, so one run reports them all.
 if (process.argv.includes("--check")) {
   if (fmt === null) {
     throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
@@ -2280,6 +2311,7 @@ if (process.argv.includes("--check")) {
   // Unset, `--check` compares the committed files.
   const checkRoot = process.env.GEN_GO_CHECK_ROOT;
   const repoRoot = resolve(import.meta.dir, "../../..");
+  let stale = 0;
   for (const { path: output, rendered, language } of outputs) {
     const path = checkRoot ? resolve(checkRoot, relative(repoRoot, output)) : output;
     let expected = rendered;
@@ -2304,10 +2336,10 @@ if (process.argv.includes("--check")) {
       console.error(
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
-      process.exit(1);
+      stale++;
     }
   }
-  process.exit(0);
+  process.exit(stale === 0 ? 0 : 1);
 }
 
 for (const { path, rendered } of outputs) {

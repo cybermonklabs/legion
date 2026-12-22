@@ -237,7 +237,7 @@ func TestFrameVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
 	atLeast(t, "builds", len(vectors.Builds), 24)
-	atLeast(t, "decodes", len(vectors.Decodes), 91)
+	atLeast(t, "decodes", len(vectors.Decodes), 94)
 	atLeast(t, "catch-up gaps", len(vectors.CatchupGaps), 17)
 	atLeast(t, "service frame header bounds", len(vectors.ServiceFrameHeaderBounds), 4)
 	largestRole, largestSession, largestSessionBase := 0, 0, 0

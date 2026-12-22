@@ -33,6 +33,7 @@ go_test(
         "envelope_blank_fields_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
+        "health_live_test.go",
         "health_test.go",
         "legion_handoff_test.go",
         "outage_test.go",
@@ -48,6 +49,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/contracts:fixtures/envelope-blank-fields.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
         "//packages/contracts:fixtures/role-claim.json",  # keep
@@ -62,20 +64,25 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/testcheckout",
     ],
 )
 
-# The tests of listenerwire_test's //go:build natslive files, in its build with that tag: the
-# catch-up wire's vectors and the recovery chain, which start no server.
+# The tests of listenerwire_test's //go:build natslive files, in its build with that tag. Each
+# starts its NATS server in the test process (internal/testnats), on localhost, and dials it.
 # keep
 go_tagged_test(
     name = "listenerwire_natslive_test",
     of = "listenerwire_test",
     deadline = 600,
     tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts
@@ -90,6 +97,15 @@ filegroup(
         "role_claim_generated.go",
     ] + glob(["testdata/catchup/*.json"]),
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The resolver's shared vectors, which internal/contextstate's tests read; no production code
+# embeds them.
+# keep
+filegroup(
+    name = "reads_contextstate",
+    srcs = ["testdata/catchup/CatchupResolutionVector.json"],
+    visibility = ["//packages/envoy/internal/contextstate:__pkg__"],
 )
 
 # The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`

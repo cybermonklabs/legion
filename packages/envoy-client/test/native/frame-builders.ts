@@ -5,6 +5,7 @@ import {
   buildRoleCopyHeader,
   buildServiceFrame,
   CATCHUP_REPLAY_HEADER,
+  type CatchupTailRegistration,
   type CatchupTailResult,
   contextId,
   ENVOY_MAILBOXES_STREAM,
@@ -263,8 +264,27 @@ const CONTEXT_RECORDS_STREAM_ID = "r4Cd9tLmXq2wNb7K";
 
 /** The registration the frames' context is registered under, which its marker names. */
 const REGISTRATION = { registration_seq: 1, registration_stream: REGISTRATION_STREAM } as const;
+/** REGISTRATION's change id. */
+const REGISTRATION_CHANGE = "7".repeat(32);
 /** The catch-up request that reads the context's marker in `activate`. */
 const ACTIVATION_REQUEST = "8".repeat(32);
+
+/** The registration in force a tail answer of the frames' context names: REGISTRATION, whose
+ *  captured triple and first watermark are `identity` at `tailSeq` and `tailAt`. */
+export function tailRegistration(
+  identity: string,
+  tailSeq: number,
+  tailAt: string
+): CatchupTailRegistration {
+  return {
+    change: REGISTRATION_CHANGE,
+    seq: REGISTRATION.registration_seq,
+    stream: REGISTRATION.registration_stream,
+    watermark: { mailbox_stream_id: identity, seq: tailSeq, at: tailAt },
+    accounted_seq: tailSeq,
+    accounted_at: tailAt,
+  };
+}
 
 /**
  * The inputs of a registration marker whose resolved pair is (`sourceStreamId`, `sourceSeq`), a
@@ -325,13 +345,15 @@ export function activate(m: FrameAcceptance, at: bigint, identity = IDENTITY_I):
 export const TAIL_0 = "d".repeat(32);
 export const TAIL_1 = "e".repeat(32);
 
-/** A tail answer naming `identity`, at tail 100, that names no `restored_through`. */
-export function tail(identity: string): CatchupTailResult {
+/** A tail answer naming `identity`, at tail `tailSeq`, that names no `restored_through`. */
+export function tail(identity: string, tailSeq = 100): CatchupTailResult {
+  const tailAt = "2026-12-12T00:00:00Z";
   return {
     mailbox_stream_id: identity,
-    tail_seq: 100,
-    tail_at: "2026-12-12T00:00:00Z",
+    tail_seq: tailSeq,
+    tail_at: tailAt,
     predecessor_mail: false,
+    registration: tailRegistration(identity, tailSeq, tailAt),
   };
 }
 
@@ -347,12 +369,7 @@ export function activatedMachine(): FrameAcceptance {
   });
   m.connected();
   m.tailSent(TAIL_0);
-  m.tailAnswered(TAIL_0, {
-    mailbox_stream_id: IDENTITY_I,
-    tail_seq: 50,
-    tail_at: "2026-12-12T00:00:00Z",
-    predecessor_mail: false,
-  });
+  m.tailAnswered(TAIL_0, tail(IDENTITY_I, 50));
   activate(m, 10n);
   return m;
 }

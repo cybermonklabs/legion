@@ -114,6 +114,7 @@ const (
 	ItemTypeGap               = "gap"
 	MarkerRegistration        = "registration"
 	MarkerRebuildComplete     = "rebuild_complete"
+	MarkerTerm                = "term"
 	MarkerGap                 = "gap"
 	MarkerRefusal             = "refusal"
 	GapKindRetention          = "retention"
@@ -135,7 +136,7 @@ const (
 )
 
 var (
-	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerGap, MarkerRefusal}
+	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerTerm, MarkerGap, MarkerRefusal}
 	// sessionGapKinds are the kinds a session mailbox's gap marker names.
 	sessionGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown}
 	// roleGapKinds are the kinds of a role message's gap.
@@ -159,7 +160,7 @@ var (
 // (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
-// 82,589 bytes under its 4,608-byte header block, its subject not counted.
+// 83,154 bytes under its 4,608-byte header block, its subject not counted.
 // RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least
 // byte bound of an ordered role catch-up request.
 const (
@@ -172,18 +173,19 @@ const (
 	JetStreamHeaderMaxBytes            = 65535
 	JSONSequenceMax                    = 9007199254740991
 	RefusalTimeMaxMs                   = 9223372036854
-	FanoutCopyHeaderBaseBytes          = 4715
+	FanoutCopyHeaderBaseBytes          = 4778
 	RoleCopyHeaderMaxBytes             = 4496
-	SessionContextsMaxIDs              = 870
+	SessionContextsMaxIDs              = 869
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
-	RoleServiceFrameMaxBytes           = 101821
+	RoleServiceFrameMaxBytes           = 102386
 	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000
-	NotificationsSourceLimitMinBytes   = 87197
+	NotificationsSourceLimitMinBytes   = 87762
+	MailboxPredecessorTimeMaxMs        = 9223372036854
 )
 
 // The words of a role receipt answer (receipt.go).
@@ -278,3 +280,7 @@ const (
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
+// of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
+var mailboxPredecessorPattern = regexp.MustCompile(`^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$`)

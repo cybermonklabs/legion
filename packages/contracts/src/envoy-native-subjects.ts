@@ -84,6 +84,9 @@ export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as c
 /** The catch-up visibility subject, whose one record catch-up writes: one literal subject of
  *  ENVOY_NOTIFICATIONS, with no token after it, a named control family that answers no project. */
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
+/** Catch-up's witness of a new sending connection (CatchupWitness), one subject for every
+ *  replica's witness. */
+export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.catchup.witness" as const;
 /** The KV buckets of presence, session positions, transfers and context records. */
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
@@ -497,6 +500,7 @@ export function envoyNativeFamilies(): string[] {
     `${ENVOY_DEAD_LETTER_PREFIX}>`,
     AGENT_INPUT_CUT_SUBJECT,
     ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+    ENVOY_CATCHUP_WITNESS_SUBJECT,
     `${ENVOY_RETIRE_PREFIX}>`,
   ];
 }

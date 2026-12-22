@@ -14,7 +14,7 @@ import (
 // holder holds, an ordered pair of the holder generation and then a count. The role service checks
 // the receipt against the lease's pair and refuses one at another pair (ReceiptRefusalOtherPair),
 // and a receipt moves the position of its one message's project. A number is a whole number from 0
-// to JSONSequenceMax (wholeNumber).
+// to JSONSequenceMax (WholeNumber).
 //
 // A receipt with no more fields is a handled receipt: the host handled the message. A refusal
 // receipt carries refusal last: the holder's library refused the message permanently, as one the
@@ -28,7 +28,7 @@ import (
 // catch-up could store the record, but the mailbox would stop at the message.
 //
 // The codecs of the role service's wire and of the token answer (this file, leaseread.go and
-// tokenanswer.go) write one text for each value, their strings as appendJSONString writes them. A
+// tokenanswer.go) write one text for each value, their strings as AppendJSONString writes them. A
 // decoder reads the fields, writes them again and takes the text only when it is what it wrote, so
 // white space, another field order, a field twice, an unknown field, a field of another lease
 // result and an escape the writer does not write are each refused, in both languages alike, and
@@ -77,16 +77,16 @@ func (r RoleReceiptRequest) Equal(o RoleReceiptRequest) bool {
 // appendRoleReceiptRequest appends the text of r, whatever its values.
 func appendRoleReceiptRequest(dst []byte, r RoleReceiptRequest) []byte {
 	dst = fmt.Appendf(dst, `{"protocol":%d,"role":`, RoleReceiptRequestProtocol)
-	dst = appendJSONString(dst, r.Role)
+	dst = AppendJSONString(dst, r.Role)
 	dst = append(dst, `,"project":`...)
-	dst = appendJSONString(dst, r.Project)
+	dst = AppendJSONString(dst, r.Project)
 	dst = fmt.Appendf(dst, `,"receipt_seq":%d,"holder_generation":%d,"holder_epoch":%d`, r.ReceiptSeq, r.HolderGeneration, r.HolderEpoch)
 	if f := r.Refusal; f != nil {
 		dst = append(dst, `,"refusal":{"reason":`...)
-		dst = appendJSONString(dst, f.Reason)
+		dst = AppendJSONString(dst, f.Reason)
 		if f.Detail != "" {
 			dst = append(dst, `,"detail":`...)
-			dst = appendJSONString(dst, f.Detail)
+			dst = AppendJSONString(dst, f.Detail)
 		}
 		dst = append(dst, '}')
 	}
@@ -104,7 +104,7 @@ func EncodeRoleReceiptRequest(r RoleReceiptRequest) ([]byte, error) {
 }
 
 // DecodeRoleReceiptRequest reads a role receipt request, refusing one the role service must not
-// act on: text checkJSONText refuses, not a JSON object, another protocol, a missing, unknown or
+// act on: text CheckJSONText refuses, not a JSON object, another protocol, a missing, unknown or
 // malformed field, a role or project RoleMailboxSubject refuses, a receipt_seq of 0, a refusal
 // readRefusal refuses, and any text but the one EncodeRoleReceiptRequest writes for what it holds.
 func DecodeRoleReceiptRequest(data []byte) (RoleReceiptRequest, error) {

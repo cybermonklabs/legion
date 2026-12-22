@@ -29,7 +29,8 @@ import { GITHUB_TOPIC_PREFIX } from "./subject";
 
 /** The bound of each text field of a token answer, in bytes. */
 export const TOKEN_ANSWER_LIMITS = {
-  /** Token answers carry raw profile names and versions, not transfer-state digests. */
+  /** The profile name and version a token answer carries are visible ASCII of at most 64 bytes
+   *  each. A transfer state names its target profile's version by digest, so it bounds neither. */
   admission_profile: 64,
   admission_profile_version: 64,
   /** A canonical scope is one word. The bound is the profile's own, beside it: the broker's

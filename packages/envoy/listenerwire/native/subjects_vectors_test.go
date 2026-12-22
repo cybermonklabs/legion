@@ -153,6 +153,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"authorityIndexSubject":          func([]any) (string, error) { return native.AuthorityIndexSubject, nil },
 	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
 	"catchupVisibilitySubject":       func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
+	"catchupWitnessSubject":          func([]any) (string, error) { return native.CatchupWitnessSubject, nil },
 }
 
 // sessionIDBuilders are the builders that take a session id, each in the session_id_bound

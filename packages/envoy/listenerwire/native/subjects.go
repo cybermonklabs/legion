@@ -334,6 +334,7 @@ func Families() []string {
 		DeadLetterPrefix + ">",
 		AgentInputCutSubject,
 		CatchupVisibilitySubject,
+		CatchupWitnessSubject,
 		RetirePrefix + ">",
 	}
 }

@@ -12,6 +12,7 @@
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
     "notifications.envoy.catchup.visibility",
+    "notifications.envoy.catchup.witness",
     "notifications.envoy.retire.>"
   ],
   "builders": [
@@ -214,6 +215,11 @@
       "fn": "catchupVisibilitySubject",
       "args": [],
       "want": "notifications.envoy.catchup.visibility"
+    },
+    {
+      "fn": "catchupWitnessSubject",
+      "args": [],
+      "want": "notifications.envoy.catchup.witness"
     },
     {
       "fn": "sessionServiceSubject",
