@@ -2451,8 +2451,8 @@ const REVIEWED_WAIT_SITES: readonly {
     bound:
       "requestInit merges openid-client's own signal and `signal` into the request's (:152); its " +
       "callers pass AbortSignal.timeout(BROKER_REQUEST_MS) (device-login.ts, brokerConfiguration) and the trade's " +
-      "AbortSignal.any([closed, attempt]) (token-client.ts:754), attempt being " +
-      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:749)",
+      "AbortSignal.any([closed, attempt]) (token-client.ts:730), attempt being " +
+      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:725)",
   },
   {
     file: "packages/cipher-client/src/device-login.ts",
@@ -2484,6 +2484,13 @@ const REVIEWED_WAIT_SITES: readonly {
     count: 1,
     bound:
       "DispatchClient's default fetchImpl (its constructor's `fetchImpl = fetch`), called by #fetch for the requests of #sendOnce and #attempt",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-http.ts",
+    text: "fetchImpl(input, init)",
+    count: 1,
+    bound:
+      "readingTokenExpiry's wrapper forwards init, and so the caller's signal, to the fetchImpl it wraps; every DispatchClient request passes its deadline signal in init (#sendOnce and #attempt), and the open-asks mode does not reach readingTokenExpiry",
   },
   {
     file: "packages/envoy-client/src/session-answers.ts",
@@ -2556,7 +2563,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the broker client's default fetch (:485), handed to each trade's request (:1209) and called at " +
+      "the broker client's default fetch (:463), handed to each trade's request (:1151) and called at " +
       "broker-request.ts:253 under the trade's signal",
   },
   {
@@ -2573,7 +2580,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "a person sign-in's default fetch (:103), called only at :115 under openid-client's timeout",
+      "a person sign-in's default fetch (:100), called only at :110 under openid-client's timeout",
   },
   {
     file: "packages/cipher-client/src/pool-identity.ts",

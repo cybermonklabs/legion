@@ -37,16 +37,9 @@ import (
 // registration it can give no consumer is refused, since nothing else delivers to a session.
 const sessionDeliveryConsumer = "consumer"
 
-// The headers of a relay frame and the replies to it (packages/envoy/cmd/listener/session_relay.go).
-const (
-	relayHeaderSubject   = "Envoy-Subject"
-	relayHeaderStreamSeq = "Envoy-Stream-Seq"
-	relayHeaderDelivered = "Envoy-Delivered"
-	relayHeaderStoredAt  = "Envoy-Stored-At"
-	relayHeaderGap       = "Envoy-Gap"
-	relayHeaderStreamID  = "Envoy-Stream-Id"
-)
-
+// The replies to a relay frame (packages/envoy/cmd/listener/session_relay.go). The frame's headers
+// are the bus.RelayHeader* names, which bus.RelayFrameHeader writes
+// (packages/envoy/internal/bus/relay_frame.go).
 var (
 	relayReplyReceived = []byte("received")
 	relayReplyDone     = []byte("done")
@@ -77,9 +70,7 @@ type relayFrameRec struct {
 // received, and the counts of the frames and replies.
 type relaySessions struct {
 	epochs []string // by NATS connection
-	// consumer is set for each session whose last registration answered consumer.
-	consumer []atomic.Bool
-	mu       sync.Mutex
+	mu     sync.Mutex
 	// answers holds each session's last answer: the delivery mode it named, "" before one and
 	// for an answer that named no consumer delivery.
 	answers []string
@@ -98,7 +89,7 @@ type relaySessions struct {
 }
 
 func newRelaySessions(sessions, conns int) *relaySessions {
-	r := &relaySessions{epochs: make([]string, conns), consumer: make([]atomic.Bool, sessions), answers: make([]string, sessions),
+	r := &relaySessions{epochs: make([]string, conns), answers: make([]string, sessions),
 		streams: make([]string, sessions), written: make([]uint64, sessions),
 		seen: make([]map[uint64]struct{}, sessions), frames: newCollector[relayFrameRec](1 << 16)}
 	for i := range r.epochs {
@@ -111,9 +102,6 @@ func newRelaySessions(sessions, conns int) *relaySessions {
 	}
 	return r
 }
-
-// relayed reports whether session's last registration answered consumer.
-func (r *relaySessions) relayed(session int) bool { return r.consumer[session].Load() }
 
 // answered records session's registration answer; a consumer answer naming another stream than
 // the session's resume point starts the resume point again on that stream.
@@ -128,7 +116,6 @@ func (r *relaySessions) answered(session int, mode, streamID string) {
 	if prev != "" && prev != mode {
 		r.modeChanges.Add(1)
 	}
-	r.consumer[session].Store(mode == sessionDeliveryConsumer)
 }
 
 // switchStream starts session's resume point on streamID when it names another stream. Under mu.
@@ -181,16 +168,16 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 		now := time.Now().UnixNano()
 		r.reply(m, relayReplyReceived)
 		r.frameCount.Add(1)
-		rec := relayFrameRec{Session: session, Subject: m.Header.Get(relayHeaderSubject), Recv: now}
-		rec.Seq, _ = strconv.ParseUint(m.Header.Get(relayHeaderStreamSeq), 10, 64)
-		rec.Delivered, _ = strconv.Atoi(m.Header.Get(relayHeaderDelivered))
-		if t, err := time.Parse(time.RFC3339Nano, m.Header.Get(relayHeaderStoredAt)); err == nil {
+		rec := relayFrameRec{Session: session, Subject: m.Header.Get(bus.RelayHeaderSubject), Recv: now}
+		rec.Seq, _ = strconv.ParseUint(m.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
+		rec.Delivered, _ = strconv.Atoi(m.Header.Get(bus.RelayHeaderDelivered))
+		if t, err := time.Parse(time.RFC3339Nano, m.Header.Get(bus.RelayHeaderStoredAt)); err == nil {
 			rec.StoredAt = t.UnixNano()
 		}
 		if rec.Delivered > 1 {
 			r.redelivered.Add(1)
 		}
-		if m.Header.Get(relayHeaderGap) == "true" {
+		if m.Header.Get(bus.RelayHeaderGap) == "true" {
 			r.gaps.Add(1)
 		}
 		_, rec.Duplicate = r.seen[session][rec.Seq]
@@ -223,7 +210,7 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 		}
 		rec.Done = r.reply(m, relayReplyDone)
 		r.frames.add(rec)
-		r.wrote(session, m.Header.Get(relayHeaderStreamID), rec.Seq)
+		r.wrote(session, m.Header.Get(bus.RelayHeaderStreamID), rec.Seq)
 	}
 }
 
