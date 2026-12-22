@@ -18,6 +18,23 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+const sightWorkflowChangesDay = "2026-12-07"
+
+func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange) }
+
+func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	plan := uuid.NewString()
+	at := sightWorkflowChangesDay + "T10:00:00Z"
+	seedExec(t, tour.database, "a plan of HIDDEN's issue",
+		`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('plan', $1, 'plan', 'project', 'live', jsonb_build_object('issue', $2::text), $3::text::timestamptz, '{}', 0)`, plan, f.hidden.issue, at)
+	seedExec(t, tour.database, "a write of HIDDEN's plan",
+		`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('plan', $1, 'issue', 'value', $2, $3::text::timestamptz, '{}', 0)`, plan, f.hidden.issue, at)
+	f.walkMarkers = append(f.walkMarkers, plan)
+}
+
 // hiddenMarkers is what of HIDDEN's fixture an answer can name: HIDDEN's key, which every key of
 // its issues starts with, the ids of its rows, its session and that session's file, the handoff
 // the seeds write where they ran, and what the seeds of sightWalkSeeds add (walkMarkers).
@@ -250,6 +267,8 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		// The day seedHiddenDesignGateChange records a change of HIDDEN's issue on, at every
 		// project's values, as the route reads no project from its query.
 		return []string{"day=" + sightDesignGateDay}
+	case strings.HasSuffix(pattern, "/workflow-changes"):
+		return []string{"day=" + sightWorkflowChangesDay}
 	}
 	return nil
 }
@@ -329,6 +348,8 @@ var sightBlindExempt = map[string]string{
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v2/projects/{key}/exclusion-roster": "the configured broker service alone may read it; the walk uses people. " +
+		"TestProjectExclusionRosterAdmitsOnlyTheProjectReader checks a successful read and refusals.",
 	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
 		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
 	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +

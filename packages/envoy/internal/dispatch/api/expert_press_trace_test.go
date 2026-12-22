@@ -82,8 +82,12 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
-	// Each request also resolves its caller's viewer once, in the sight gate before its handler
-	// (holdToSight, access.VisibleProjectsSQL): one statement and one round trip of every count.
+	// Each request resolves its caller's viewer once before its handler, adding one statement and
+	// one round trip. When withinSeenTarget runs first, holdToSight reuses that viewer. The fixture
+	// has no private projects, so the caller sees every row without a separate ask or issue lookup.
+	// A caller who cannot see every row also needs that lookup (seenAskStatement, seenIssueStatement).
+	// The cold and kept comment reads and the keyed send have no hidden-target check, but still
+	// pay for the resolve in holdToSight.
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no

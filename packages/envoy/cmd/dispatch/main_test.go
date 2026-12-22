@@ -1509,9 +1509,9 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 // makes this the cold case; the warm one, which production actually runs, is the unbounded one,
 // and TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound measures it: a
 // probe over a health connection already open, to a database that then stops answering.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (the client's 5 s timeout around a 2 s unanswered probe).
 func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 5 s timeout
-	// around a 2 s unanswered probe).
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
@@ -1575,9 +1575,9 @@ func (unansweringBucket) Healthy(ctx context.Context) error {
 // file store's bucket both stop answering. Each probe is bounded at two seconds on its own, so
 // run one after the other they took four, and the compose healthcheck and the deploy script
 // read that silence as a dead process; run side by side they take two.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (the client's 3 s timeout around a 2 s probe and a 2 s bucket).
 func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 3 s timeout
-	// around a 2 s probe and a 2 s bucket).
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
@@ -1823,6 +1823,9 @@ func envGetter(values map[string]string) settingValues {
 // under the `memory` tag) drive a real Dispatch process and read its own resident memory.
 const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 
+// lazyTemplatesEnv lets comparisons that use their own database fixtures skip eager preparation.
+const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
+
 // dispatchTestParallelism is how many of this package's parallel tests run at once when the
 // command line names no -parallel (TestMain). Most of them wait - on a Dispatch process they
 // started, on Postgres, on a product timer - rather than compute: serially the test binary and its
@@ -1836,15 +1839,26 @@ var dispatchTestParallelism = 8
 
 var twoBuildCLIDir string
 
+// serverTag is the build tag of every Dispatch server these tests build, as every launcher of a
+// server for a test builds it: testhooks, the build that holds the test hooks and the
+// DISPATCH_TEST_* settings the tests start servers with.
+const serverTag = "testhooks"
+
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. The test process takes its database connection budget through
 // storetest.RunProcesses before building its templates and sizing dispatchSlots. A copy run as
 // the server exits before that setup and never starts tests recursively (dispatchCopyRefusal).
+// Build comparisons set lazyTemplatesEnv to defer template preparation until a test needs it.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
 		os.Exit(0)
+	}
+	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
+	if set && lazyTemplates != "1" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+		os.Exit(1)
 	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
@@ -1857,8 +1871,8 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				return m.Run()
-			}, issueSessionsBootTemplate, restoreTemplate)
+				return testwait.Run(m)
+			}, !set, issueSessionsBootTemplate, restoreTemplate)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
@@ -2777,8 +2791,16 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if len(gone) == 0 || len(gone) > 10 {
 			t.Fatalf("%d rows marked 'version' name spec version %d of %s (%v); the line names ten at most, and the test needs one to ten", len(gone), number, artifact, gone)
 		}
-		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, artifact, number); err != nil {
-			t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+		// The update that sets the markdown null keeps the row's vector (artifact_versions_search
+		// keeps it, as for a row turned into a delta), so a statement of its own nulls the vector
+		// after it.
+		for _, statement := range []string{
+			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+			`update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement, artifact, number); err != nil {
+				t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+			}
 		}
 		code, out := runKeywordVersionsRestore(t, database)
 		want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
@@ -3371,9 +3393,9 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 // bounds and with the client's deadline on a fake clock; this one holds how soon, at a
 // deployment's. Each reading is the machine's load as much as the read's work, so CI never runs
 // this row.
+//
+//nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
 func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
-	// Not parallel: it holds each read's time on the machine's clock to the client's deadline, which
-	// the load of the package's parallel tests could push past.
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
 }
 

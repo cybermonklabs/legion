@@ -44,6 +44,8 @@ var _ = declareSettingGroup(settingGroup{
 				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
 				" Other authenticated callers, including unlisted verified service accounts, get `403 PROJECT_REPOSITORY_READER_REQUIRED` from this route." +
 				" This list grants only the repositories route. A verified service-account token gets `401 UNAUTHORIZED` on API routes with no account list and on `/ws/live`, even with both lists unset."},
+		{Name: "DISPATCH_EXCLUSION_ROSTER_READERS", Required: "no",
+			Description: "Whitespace-separated `PROJECT=service` entries authorizing only `GET /api/v2/projects/{key}/exclusion-roster` for their exact project. The broker must verify a read-only credential naming that service and a session of the same name, no person and no project scope. Wildcards, duplicate projects and malformed entries refuse startup. Unset, no caller may read a roster."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

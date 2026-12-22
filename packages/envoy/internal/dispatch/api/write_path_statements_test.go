@@ -48,8 +48,9 @@ type writePathCount struct {
 // and one statement below its count without the gate: the creates' related check after the
 // commit (relatedCheckOf, through callerViewer), and the Spec tab's read mark's document check
 // after the document's project lookup (readsDocumentProjectOf, from withinSeenDocument, through
-// requestViewer). Each task of the write path that changes a write lowers
-// its row here in its own pull request, which states the counts before and after.
+// requestViewer). The hidden-target checks on comments, ask actions and thread marks take that
+// same viewer, so their resolve is not counted again. Each task of the write path that changes a
+// write states the counts before and after in its pull request.
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
@@ -61,7 +62,7 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"decline":        {12, 30},
 		"patch-priority": {20, 23},
 		"patch-status":   {17, 20},
-		"status-change":  {31, 34},
+		"status-change":  {30, 33},
 		"dismiss":        {15, 17},
 		"thread-read":    {8, 11},
 		"issue-state":    {7, 10},

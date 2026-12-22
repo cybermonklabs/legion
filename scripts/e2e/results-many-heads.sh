@@ -199,7 +199,7 @@ head_commit=$(git -C "$root" rev-parse HEAD)
 changed=$(git -C "$root" status --porcelain | wc -l)
 head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
-go -C "$root/packages/envoy" build -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 note "built the head's envoy-dispatch from $head_commit ($changed paths changed in the working copy)"
@@ -212,7 +212,7 @@ git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
   fail "could not fetch the baseline $baseline from the checkout's origin"
 git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
   fail "could not take packages/envoy out of the baseline $baseline"
-go -C "$work/baseline-src/packages/envoy" build -o "$base_bin" ./cmd/dispatch ||
+go -C "$work/baseline-src/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch ||
   fail "the baseline's ./cmd/dispatch did not build"
 head_sha256=$(sha256sum "$head_bin" | cut -c1-64)
 base_sha256=$(sha256sum "$base_bin" | cut -c1-64)

@@ -60,7 +60,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // speedCustomPlans is how many runs of a prepared statement on one connection Postgres plans for
@@ -259,10 +258,9 @@ func speedCorpusReadings(t *testing.T) speedReadings {
 //
 // The page is the heaviest the corpus holds: the chain as deep as the parent-depth cap, the
 // issue that states every priority the store holds, and the issues below both.
+//
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestAdvancesListingSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
 	readings := speedCorpusReadings(t)
 	reference := readings.advancesUnread
 	t.Log(reference.String())
@@ -342,10 +340,9 @@ func TestAdvancesListingSpeed(t *testing.T) {
 //
 // Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
 // temporary files reads and writes temporary blocks, which no count here reads.
+//
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestPrioritiesReadSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
 	readings := speedCorpusReadings(t)
 	paged := readings.pagedIssues
 	for _, read := range []speedRequestWork{paged, readings.prioritiesFull, readings.prioritiesLite} {
@@ -825,15 +822,13 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 
 // speedLiterals writes a statement's arguments as the list an EXECUTE names after the statement,
 // since an EXECUTE under EXPLAIN takes no bound parameter: a string, a flag, a number, a list of
-// strings, an empty list of numbers and a time are every value the arguments of the reads counted
-// here hold, and the person access.Resolve names (a *string) beside them, the statement the sight
-// gate sends for each request; any other stops the test rather than be written wrong. Each is
-// written as pgx sends it: a nil list of strings, a nil time and a nil person as null, as GET
-// /api/v2/issues sends the keys of no ref= (issueListFiltersV2's $19) and a window it was given no
-// bound of and a credential of no person sends its person, and an empty list as '{}'. A statement
-// that takes no argument is named with no list. Every harness that EXPLAINs a statement it
-// prepared writes its arguments here (prioritiesReadServer.explain, forcedPlan.explain,
-// countSpeedStatement).
+// strings, an empty list of numbers, a time, an optional string and a JSON document are the
+// values used by the reads. As in pgx, nil lists, times and strings are null, and an empty list
+// is '{}'. The sight gate's viewer query can name no person (access.VisibleProjectsSQL's $1).
+// Reference visibility sends JSON as text for its jsonb parameter (refs.VisibilityArg). Unknown
+// types and invalid JSON stop the test. A statement that takes no argument is named with no
+// list. The harnesses that replay prepared statements all use this function
+// (prioritiesReadServer.explain, forcedPlan.explain, countSpeedStatement).
 func speedLiterals(t *testing.T, arguments []any) string {
 	t.Helper()
 	if len(arguments) == 0 {
@@ -874,6 +869,11 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				t.Fatalf("write %v as a literal: only the empty list is written", value)
 			}
 			literals = append(literals, "'{}'")
+		case []byte:
+			if !json.Valid(value) {
+				t.Fatalf("write %q as a literal: only a JSON document is written", value)
+			}
+			literals = append(literals, quote(string(value)))
 		case *time.Time:
 			if value == nil {
 				literals = append(literals, "null")
@@ -902,7 +902,7 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 		t.Fatalf("the page holds %d issues of %d, want %d of %d",
 			len(issues), total, speedCorpusPage, speedCorpusIssues)
 	}
-	rows := make(map[string]model.IssueSummary, len(issues))
+	rows := make(map[string]displaymodel.IssueSummary, len(issues))
 	for _, issue := range issues {
 		rows[issue.Key] = issue
 	}
@@ -938,7 +938,7 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 	t.Helper()
 	ctx := context.Background()
-	page := decodeBody[model.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
+	page := decodeBody[displaymodel.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
 	if len(page.Issues) != speedCorpusPage || page.Total != speedCorpusIssues {
 		t.Fatalf("the paged listing holds %d issues of %d, want %d of %d",
 			len(page.Issues), page.Total, speedCorpusPage, speedCorpusIssues)

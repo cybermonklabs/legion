@@ -123,7 +123,23 @@ import (
 // openChecksIfMerged. A check kept for replacement stays open in that branch.
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
+//
+// Last, once every write above is made, the leave drops in tx each read of the
+// issue that waits to run and that nothing will use (dropUnreadRows): the read of its checks where
+// neither a judge nor an open production check's look reads it (ChecksReadUsed), and the read of an
+// ancestor's approval request where no step of it waits on that request any more, which a root's
+// own leave ends (leaveBases). Left queued, such a read would run, and fail and retry while its
+// route fails, with nobody to use what it read. A row a lane runs now is left to its executor,
+// which asks the same question before and after its call.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
+		return err
+	}
+	return e.dropUnreadRows(ctx, tx, issue.Key)
+}
+
+// leaveSteps is every write of the leave but its drop of the reads nothing will use (leave).
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
@@ -411,6 +427,78 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
 }
 
+// dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
+// the issue as the leave left it: each read of its checks where nothing reads them
+// (ChecksReadUsed), and each read of an ancestor's approval request no step waits on
+// (dropUnwaitedBasisSeeds). Only a row no live lease holds is deleted (record.Store.OutboxWaiting),
+// since a deleted row's call already on the wire would go on, and its lane would log the row as one
+// another lane finished: such a row ends at its own run, whose executor asks the same question.
+func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	used, err := ChecksReadUsed(ctx, e.store, tx, *issue)
+	if err != nil {
+		return err
+	}
+	if !used {
+		if err := e.dropUnreadCloseReads(ctx, tx, *issue); err != nil {
+			return err
+		}
+	}
+	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
+}
+
+// dropUnreadCloseReads deletes each read of issue's checks that waits to run. It stops where the
+// store refuses a delete, since the next read would answer the same row again.
+func (e *Engine) dropUnreadCloseReads(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindCloseRead)
+		if err != nil || !found {
+			return err
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it",
+			"issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
+	}
+}
+
+// dropUnwaitedBasisSeeds deletes each read of an ancestor's approval request of key that waits to
+// run where no step of key waits on that request at the seed's registration and generation in a
+// step the deployment gates, the one fence the read's fact applies under (pendingBasisRead). It
+// stops at the first seed a step still waits on, at a row it cannot decode, and where the store
+// refuses a delete: the seed's executor asks the same question of any row behind it.
+func (e *Engine) dropUnwaitedBasisSeeds(ctx context.Context, tx pgx.Tx, key string) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindPendingBasisSeed)
+		if err != nil || !found {
+			return err
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		seed, ok := payload.(record.PendingBasisSeed)
+		if err != nil || !ok {
+			return nil
+		}
+		waits, err := PendingBasisSeedWaits(ctx, e.store, tx, key, seed)
+		if err != nil {
+			return err
+		}
+		if waits && e.gatesStep(seed.Step.OrSpec()) {
+			return nil
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the pending-basis seed no step waits on",
+			"issue", key, "row", row.ID, "step", seed.Step, "ask", seed.Ask)
+	}
+}
+
 // leaveState is the state the task of w is in once its issue leaves the workflow at status: done
 // where the status is done, which is a merged pull request's close and a person's close alike, and
 // left at any other status (backlog, icebox, triage), where the issue goes out before its task is
@@ -589,12 +677,15 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 // mergesOfRun is each merge of issue's set that the record admits as a merge of its run, the
 // issue's own first and then the set's in its order (pullRequestSet), and the row the issue's merge
 // snapshot names (snapshotRow), nil for none. A merge counts where GitHub made it in the run
-// (madeInRun), and a merge of another pull request of the set only where it went into no other
-// issue's branch (record.PullRequest.MergedIntoIssueBase) and is no other task's. Where none counts,
-// the merge the snapshot names, while the record holds its row merged, is the run's one merge
-// (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
-// production check of its own (the leave, openChecksInVerifying), and the newest of them is the
-// merge snapshot (newestMergeOfRun).
+// (madeInRun); the issue's own row counts also where it merged as its task's own
+// (record.PullRequest.MergedAsOwn) whatever its date, since the at-merge rule records the own merge
+// of a task standing at its merge as the run's whenever GitHub made it (earlierRunChange), and a
+// merged own row the clear leaves is this generation's. A merge of another pull request of the set
+// counts only where it went into no other issue's branch (record.PullRequest.MergedIntoIssueBase)
+// and is no other task's. Where none counts, the merge the snapshot names, while the record holds
+// its row merged, is the run's one merge (heldSnapshotMerge), whose reader names the caller in its
+// log line. Each merge it answers opens a production check of its own (the leave,
+// openChecksInVerifying), and the newest of them is the merge snapshot (newestMergeOfRun).
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
@@ -610,7 +701,7 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	snapshot := e.snapshotRow(issue, own, set)
 	var merges []*record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
+	if own != nil && own.State == record.PullRequestMerged && ownMergeOfRun(own, issue, run) {
 		merges = append(merges, own)
 	}
 	for at := range set {
@@ -717,6 +808,14 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 // madeInRun says whether GitHub made the merge of pr in issue's run.
 func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record.RunRetro) bool {
 	return changedInRun(pr.MergedAt, own, issue, run)
+}
+
+// ownMergeOfRun says whether pr, the issue's own merged row, is a merge of issue's run: GitHub made
+// it in the run (madeInRun), or it merged as its task's own whatever its date
+// (record.PullRequest.MergedAsOwn). The leave (mergesOfRun) and the door of a done
+// (mergedThisGeneration) both count the own row by it.
+func ownMergeOfRun(pr *record.PullRequest, issue record.Issue, run *record.RunRetro) bool {
+	return madeInRun(pr, true, issue, run) || pr.MergedAsOwn
 }
 
 // changedInRun says whether a change GitHub made at made to a pull request of issue's set is of its run.
@@ -1118,19 +1217,6 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // (record.Issue.CarriesRun is false at phase.Admitted), so the new root carries none either, and
 // its re-admission is another tree's work arriving rather than its own coming back: it is
 // checked against its blockers as any other arrival is (blockers.Exempt).
-//
-// Under a done root the rule is the member's own state and not why it waited: its tree closed
-// and it never started. A member standing at admitted is handed over whatever held it there — an
-// unfinished Dispatch blocker, an ancestor the daemon had accepted (record.HeldUnderAccepted),
-// such an ancestor that left the workflow during the linger, the children-first wait of a parent
-// whose own children are still open, or the admission cap alone, which counts issues and so
-// leaves a released child standing at admitted for a slot. The last two are ordinary rather than
-// rare under that cap, which is why the state and not the hold is read. Nothing would start such
-// a member where it stands: its tree has closed, the line offers a slot to nothing of a closed
-// tree, and a status it already carries moves nobody, so a member left todo at admitted in a
-// closed tree is left there for good — which is the whole of what the hand-over prevents. The
-// hold is not read because it can be gone by the expiry while the member still stands there: an
-// ancestor that held it can merge, or be moved to done or to backlog, during the linger.
 //
 // It is the record's status (record.Issue.Status) that says a member is in the workflow, under
 // either rule, and under a done root the phase is not read at all: a member a person took out of
