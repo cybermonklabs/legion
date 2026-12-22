@@ -734,20 +734,23 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 // because it could not be shown to be the message's (noticeVerdict), and any frame that carries a
 // repository gap mark (bus.RelayHeaderGap) are answered nak, so the relay that sent it delivers it
 // again after the nak delay, when this replica may have the answer or the read, and re-marks the
-// session's gap itself (onReply); none is counted, since it is not yet withheld for good, and a
-// done would acknowledge a message the client never received or clear a gap mark on a frame that
-// never reached it. Every other is answered done with the Envoy-Relay-Withheld header
-// (relayHeaderWithheld), so the relay acknowledges its message undelivered and sends it no
-// receipt, and counted under reason. A relay of an earlier release reads the word done alone and
-// acknowledges it as before. A frame no relay sent has a receipt no relay awaits, and that answer
-// reaches nobody. A frame withheld for want of an answer is logged only when it starts a run of
-// them (unknownNaks), and so is a held notice (noticeHolds), with cause, why it was held: the relay
-// delivers each again at each nak, 1 s rising to 30 s apart, for as long as it cannot be judged.
+// session's gap itself (onReply); none counts in the socket's own series (repositories.withheld),
+// since it is not yet withheld for good, and a done would acknowledge a message the client never
+// received or clear a gap mark on a frame that never reached it. The relay counts such an answer
+// as the message's refusal only where no refusal of it counted before (onReply, refusedLocked).
+// Every other is answered done with the Envoy-Relay-Withheld header (relayHeaderWithheld), so the
+// relay acknowledges its message undelivered and sends it no receipt, and counted under reason. A
+// relay of an earlier release reads the word done alone and acknowledges it as before. A frame no
+// relay sent has a receipt no relay awaits, and that answer reaches nobody. A frame withheld for
+// want of an answer is logged only when it starts a run of them (unknownNaks), and so is a held
+// notice (noticeHolds), with cause, why it was held: the relay delivers each again at each nak, 1 s
+// rising to 30 s apart, for as long as it cannot be judged.
 //
 // The answer carries relayHeaderAnswer, relayAnswerWithheld, and the verdict's reason in
 // relayHeaderAnswerReason, so the owning relay counts it as its refusal of the message, under that
-// reason, and never as the session's receipt, completion or nak; its body is the word a relay that
-// reads no header acts on.
+// reason, except an answer to a too-large notice, which it counts under too_large (onReply), and
+// never as the session's receipt, completion or nak; its body is the word a relay that reads no
+// header acts on.
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := bus.RelayReplyDone
 	switch {

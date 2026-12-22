@@ -3971,10 +3971,13 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	withheld, reason := relayAnswerOf(msg)
 	// An answer to a too-large notice stands for a message the session never received whole: it
-	// counts no receipt or completion, its done settling the message under the refusal its notice's
-	// publish counted (sendFrame), while its nak, which has the message sent again, counts as the
-	// session's nak.
-	if receipt.notice && reply != bus.RelayReplyNak {
+	// counts no receipt or completion. Any marked answer to a notice (withhold), and any of the
+	// session's answers but its own nak, which has the message sent again and counts as the
+	// session's nak, is the message's too_large refusal, whichever reaches the record first: the
+	// notice's publish (sendFrame), or an answer that arrives before sendFrame counts, such as an
+	// edge socket's nak of a notice it holds, marked withheld under the hold's reason. A done
+	// settles the message.
+	if receipt.notice && (withheld || reply != bus.RelayReplyNak) {
 		withheld, reason = true, refusalTooLarge
 	}
 	m.replyCountedLocked(receipt.relay, receipt.identity, reply, withheld, reason)
