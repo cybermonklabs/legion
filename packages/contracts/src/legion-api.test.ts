@@ -1358,6 +1358,12 @@ test("the state reader keeps the producer's operator fault evidence", () => {
   ).toEqual(faults);
 });
 
+test("the state reader accepts partial operator fault records", () => {
+  const faults = [{}, { kind: "intake-gave-up", issue: "LEGION" }];
+  const state = LegionStateResponse.parse({ ...fixtureBody("state.json"), operatorFaults: faults });
+  expect(state.operatorFaults).toEqual(faults);
+});
+
 // `workers` is keyed by a plain string, so the schema no longer holds the role names and the gate
 // above cannot see a role the Go side adds. The key list it held is held here instead: every
 // worker key of every golden is a role of the step grammar, one of Legion's six or a role of the

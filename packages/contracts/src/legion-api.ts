@@ -2166,12 +2166,12 @@ const legionPaused = z.object({
 });
 
 const legionOperatorFault = z.object({
-  kind: z.string(),
-  issue: z.string(),
-  dedupe: z.string(),
+  kind: z.string().optional(),
+  issue: z.string().optional(),
+  dedupe: z.string().optional(),
   noticeRow: z.number().int().positive().optional(),
-  openedAt: timestamp,
-  evidence: z.record(z.string(), z.unknown()),
+  openedAt: timestamp.optional(),
+  evidence: z.record(z.string(), z.unknown()).optional(),
 });
 
 /** `api.State`, the body of `GET /legion/v1/state`. `controllerLocator` is absent until a session
