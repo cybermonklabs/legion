@@ -663,6 +663,14 @@ MODULES = {
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
     ],
+    "Cores.Workflow.Acquire": [],
+    "Cores.Workflow.Acquire.Axioms": [
+        "Cores.Workflow.Faults.Acquire",
+    ],
+    "Cores.Workflow.Acquire.Link": [
+        "Cores.Codec",
+        "Cores.Workflow.Acquire",
+    ],
     "Cores.Workflow.AgentWaitRules": [
         "Cores.Workflow.Step",
     ],
@@ -748,6 +756,9 @@ MODULES = {
     "Cores.Workflow.Fact": [
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Faults.Acquire": [
+        "Cores.Workflow.Acquire",
     ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
         "Cores.Workflow.RejoinRound",
@@ -1972,6 +1983,10 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "acquire": [
+        "Cores.Workflow.Acquire.Axioms",
+        "Cores.Workflow.Acquire.Link",
+    ],
     "tree": [
         "Cores.Tree",
     ],

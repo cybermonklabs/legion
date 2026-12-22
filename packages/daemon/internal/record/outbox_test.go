@@ -525,7 +525,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
-	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
+	every := append(records, OutboxKindDispatchStatus, OutboxKindTakeIn, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
@@ -619,6 +619,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindCheckBound:       "every row",
 		OutboxKindControllerNotice: "",
 		OutboxKindDispatchStatus:   "",
+		OutboxKindTakeIn:           "",
 		OutboxKindDispatchMessage:  "",
 		OutboxKindGateSeed:         "",
 		// A pending-basis seed reads Dispatch and applies what it read as a fact, as the gate seed
@@ -1923,6 +1924,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
 			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
 			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
+		{Kind: TakeInRefusedNotice, Claim: "legion-legion-legion-208-architect",
+			Reason: "Take-in of LEGION-209 was refused: TAKE_IN_HELD. Its architect is still working."},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},

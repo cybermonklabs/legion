@@ -631,6 +631,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly intakeDiscard: (body: object) => Promise<unknown>;
     readonly gateRegister: (body: object) => Promise<unknown>;
     readonly waveRelease: (body: object) => Promise<unknown>;
+    readonly takeIn: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
@@ -812,6 +813,12 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "wave-release.json",
     ],
     [
+      "takeIn",
+      "/legion/v1/children/take-in",
+      { grantId: "grant-208", issue: "LEGION-210", parent: "LEGION-208", includeChildren: false },
+      "take-in.json",
+    ],
+    [
       "phaseBackward",
       "/legion/v1/phase/backward",
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
@@ -886,6 +893,17 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       body,
     });
   }
+});
+
+test("stop_task keeps the message of an accepted no-op", async () => {
+  const answer = daemonFixture("task-stop-awaiting-plan.json");
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: daemon(() => Response.json(answer)).fetch,
+  });
+  await expect(
+    client.taskStop({ grantId: "grant-208", issue: "LEGION-209", task: "default" })
+  ).resolves.toEqual(answer);
 });
 
 // The contract entry 20261204223640 (several-tasks): register_plan's answer names each task's

@@ -286,10 +286,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := setup
-					request.Path = maps.Clone(request.Path)
-					request.Path[missing.Param] = missing.Value
-					contract.holdRefusal(t, route, tour, request, missing.Code)
+					contract.holdRefusal(t, route, tour, missing.request(setup), missing.Code)
 				})
 			}
 			if route.Auth != authPublic {

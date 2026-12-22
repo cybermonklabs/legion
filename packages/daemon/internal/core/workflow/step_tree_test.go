@@ -69,7 +69,7 @@ func awaitingWords(held, cause, children, cycles, back string) string {
 		" Then LEG-7 goes back to the start it held by itself" + back + ", on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of LEG-7 runs on its head merged with the tip of the pull request's base branch." +
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (WAITING_ON_CHILDREN)." +
 		" A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it." +
-		" A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
+		" A child you released and a child you did not release leave the same way. " + record.EndChildRule
 }
 
 // heldNoticeWords is the retro-held notice of LEG-7 held while holding, with what the owner does

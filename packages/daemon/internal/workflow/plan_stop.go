@@ -255,10 +255,11 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // took plans, has no task to stop, and a task the plan does not hold is none either (TaskNotFound,
 // which lists the plan's tasks only where it has some): an issue with no plan rows changes
 // nothing. An issue that stands before its first step has no plan rows yet, and its task is one
-// that is not done: its task is one of the plan that step would walk. A next change takes no plan
-// of an earlier generation (planFirstStep), so without a plan of its own it stops only the task
-// default. Other runs take the newest plan their owner gave or the project's default steps, and
-// stopTask settles that plan as it stops the task. A task that plan does not hold is refused first,
+// that is not done: its task is one of the plan that step would walk.
+// A taken-in issue that still awaits its owner's plan has no task to stop.
+// A next change takes no earlier generation's plan (planFirstStep), so without a plan of its own
+// it stops only the default task. For other runs, stopTask settles the owner's newest plan or the
+// project's default steps as it stops the task. A task the plan does not hold is refused first,
 // naming the plan's tasks, and nothing is written. A
 // stop of a task already stopped changes nothing and is no refusal, so a retry of a stop already
 // applied finds it stopped. A task that is done, or left the workflow with its issue before it was
@@ -322,6 +323,15 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err
+		}
+		if waiting == nil {
+			taken, err := e.store.TakenIn(ctx, tx, *issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if taken {
+				return intake.Result{Unspent: true, TaskStopUnselected: true}, nil
+			}
 		}
 		tasks := []string{defaultTask}
 		if waiting != nil {

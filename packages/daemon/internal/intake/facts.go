@@ -505,6 +505,7 @@ type AdoptedChild struct {
 	Status    string
 	BlockedBy []string
 	Seq       int64
+	TakenIn   bool
 }
 
 func (ChildAdoption) namedIssue() (string, bool) { return "", false }
@@ -2444,7 +2445,7 @@ type HeldPlan struct {
 // id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
 // and its owner (plan.Task.Owner).
 type HeldBlock struct {
-	ID, PartOf, ParentRef, Owner string
+	ID, BlockID, PartOf, ParentRef, Owner string
 }
 
 // HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
@@ -2452,7 +2453,7 @@ type HeldBlock struct {
 func HeldPlanOf(read plan.Plan) HeldPlan {
 	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
 	for i, task := range read.Tasks {
-		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+		held.Tasks[i] = HeldBlock{ID: task.ID, BlockID: task.BlockID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
 	}
 	return held
 }
@@ -3334,14 +3335,15 @@ type Handler interface {
 // issue's applied sequence (settleObserved), that sequence; 0 for every other fact. Such an event
 // reached the handlers with the same mark (DispatchIssue.OutdatedBy); such a view reached none.
 type Result struct {
-	Refusal    *Refusal
-	Duplicate  bool
-	Unspent    bool
-	Defect     *DefectAnswer
-	Wait       *record.Run
-	WaitEnded  bool
-	Started    []claim.Role
-	OutdatedBy int64
+	Refusal            *Refusal
+	Duplicate          bool
+	Unspent            bool
+	TaskStopUnselected bool
+	Defect             *DefectAnswer
+	Wait               *record.Run
+	WaitEnded          bool
+	Started            []claim.Role
+	OutdatedBy         int64
 }
 
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
@@ -3730,7 +3732,7 @@ func ChildInOtherTree(key, tree, want string) *Refusal {
 // asked to join the tree of tree and cannot, for reason. The workflow's adoption and a release of
 // children both answer it.
 func ChildNotAdoptable(key, tree, reason string) *Refusal {
-	return &Refusal{Status: 409, Code: "CHILD_NOT_ADOPTABLE", Message: fmt.Sprintf("%s cannot join the tree of %s: %s", key, tree, reason)}
+	return TakeInRefused(key, tree, "CHILD_NOT_ADOPTABLE", reason)
 }
 
 // StepWorkerFence is the 409 HANDOFF_NOT_THE_STEPS_WORKER refusal of a completion from token, a
@@ -4171,6 +4173,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent
+		result.TaskStopUnselected = result.TaskStopUnselected || applied.TaskStopUnselected
 	}
 	return result, nil
 }

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An architect can take an unplanned, unclaimed issue into its live tree. Legion reserves the issue before asking Dispatch to move it, fences any independent start, and waits for the tree's selected plan instead of starting default work. Deploy Dispatch before enabling this operation.
+  If the connection drops after Dispatch takes the issue, the daemon retries with the same operation key and a fresh authentication proof.
+time: 2026-12-21T13:58:01Z
+custom:
+    Issue: pr11687

@@ -1,12 +1,13 @@
 # composed-workflows.sh
 
-This proof checks the issue scalar's reader release through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
-The default selects the available `readers` case.
+This proof checks composed workflows through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
+The default selects `readers`.
 
 Run this proof in CI or a build Job, not in an issue pod:
 
 ```sh
 bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --cases unplanned-takeover --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh \
@@ -28,12 +29,49 @@ Repository operations use `githubtest.GitRepository` and real Git.
 The public-admission fixture boots the full daemon without seeded issue, claim or progress rows.
 
 The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition`.
-Only `readers` is implemented in this release.
+`readers` and `unplanned-takeover` are available.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
 Each available case is one `TestComposedWorkflowsLive` subtest.
+When the command selects several cases, each gets its own broker and evidence subdirectory.
 The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
 The script then reads each named case's line the same way, and its completion record, in its own `cases` check.
 Its last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for a writer capture, `composed workflow writer capture cases`).
+
+## Taking in unplanned work
+
+`unplanned-takeover` starts with databases migrated by the pinned producer's Dispatch build and daemon store code.
+The current binaries migrate both stores before the case writes its first issue.
+The case creates issues with the CLI and moves them through the dashboard's person-authenticated route.
+It verifies the actor on each status event and seeds no workflow, claim or plan rows.
+
+- The queued root waits at a full admission cap.
+  A take-in reserves it before a slot frees up, so the admission pass cannot open a root for it.
+  It waits for the new owner's plan without a slot.
+  Another root fills the slot the parent gives back while it waits for the child.
+  Once the owner registers `selected`, the child waits once for its real demand and its first worker is the selected implementer on the original issue key.
+  The ordinary child architect belongs to the taking tree, not to a revived root.
+
+- The released root had an architect but no plan.
+  A person parks it in backlog and waits for cleanup to release the holder, then returns the issue to todo.
+  The new tree takes it without reopening the old one.
+
+- The promoted root had a queued architect start but no acting worker.
+  An outbox barrier holds the original row before it leases, and the test releases it after take-in.
+  The row finishes without a root launch.
+
+- The live-manager and silent-holder roots keep their architect claims.
+  The silent architect goes idle after a real worker-stream turn.
+  Both requests return HTTP 409 with the session's name and change no Dispatch link, event, daemon issue record or claim.
+
+- Two architects request the same issue at the fact transaction barrier.
+  The outbox holds the winning reservation while the other request is refused with the winner's tree.
+
+The daemon restarts with the stored Dispatch receipts queued for redelivery and an outbox row whose finish was lost.
+The proof checks one Dispatch receipt and one adopted generation for each accepted issue, one execution of the selected step, and one entry for each real capacity binding.
+`unplanned-takeover-complete.json` names the rows and records the migration counts, winning tree and replayed row.
+
+## Reader and writer capture
+
 
 The previous Dispatch build creates and migrates the reader case's database.
 The server built with `testhooks` migrates it forward before the case's first step.
@@ -77,8 +115,11 @@ It changes no production source or generated code.
 It accepts only the two forms that producer can write, never owner/part or multi-task states.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 This overlay compiles that release's `PlanDocument` as a test binary.
-The removal controls apply one patch to a disposable copy of the committed head.
-They require the named value or creatability assertion to fail.
-A build failure is not a successful control.
-Before it applies the patch, the control gives that copy node_modules of its own with `bun install --frozen-lockfile`.
+The controls archive one `HEAD` commit and apply the patch from that archive.
+The control run's `producer-manifest.json` records that same revision.
+Commit source and patch changes before measuring a control: it does not copy working-tree edits or untracked files.
+`remove-issue` and `drop-client-issue` require the named reader assertion to fail.
+`exclusive-ownership`, `plan-before-start`, `silent-holder` and `live-manager` select the takeover case and require its named [assertion](control-patches.md#take-in-assertions) to fail.
+Neither a build failure nor a fixture failure satisfies a control.
+The control installs the copy's dependencies with `bun install --frozen-lockfile`.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).

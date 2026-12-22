@@ -54,6 +54,8 @@ type projectionStore struct {
 	heldLifecycles map[string]treelifecycle.Lifecycle
 	gates          map[string]map[record.DesignStep]record.DesignGate
 	owed           []record.OwedStart
+	takingIn       map[string]string
+	takenIn        map[string]struct{}
 	rank           record.RankState
 	// assignments is every experiment answer the store holds, by the key of the unit it covers,
 	// in experiment order, as record.Store.Assignments answers them.
@@ -117,6 +119,14 @@ func (s projectionStore) Gates(_ context.Context, _ pgx.Tx, trees []string) (map
 
 func (s projectionStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.OwedStart, error) {
 	return s.owed, nil
+}
+
+func (s projectionStore) TakeInHolds(context.Context, pgx.Tx, []record.Issue) (map[string]string, map[string]struct{}, error) {
+	return s.takingIn, s.takenIn, nil
+}
+
+func (s projectionStore) PlansInForce(context.Context, pgx.Tx, string) ([]record.PlanVersion, error) {
+	return nil, nil
 }
 
 // WaitingRuns and Runs are the declared-wait reads of the line's facts (record.ReadLineFacts):

@@ -137,7 +137,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			c.TreeEpoch = 0
 			return s.putClaim(ctx, tx, c)
 		}
-		epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
+		epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree, c.Issue)
 		if err != nil {
 			return err
 		}
@@ -159,7 +159,7 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 		return nil
 	}
 	return Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
+		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.Issue, c.TreeEpoch); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
 		return nil
@@ -190,6 +190,11 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
+		}
+		if pending, err := treelifecycle.TakingIn(ctx, tx, []string{tree}); err != nil {
+			return err
+		} else if pending != "" {
+			return fmt.Errorf("cleanup of %s waits for its take-in by %s: %w", tree, pending, treelifecycle.ErrTakingIn)
 		}
 		var started, confirmed bool
 		err := tx.QueryRow(ctx, `select cleanup_started, cleanup_confirmed_at is not null from tree_lifecycles

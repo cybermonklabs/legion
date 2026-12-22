@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # The tests record_check_states_test runs; record_test skips them.
@@ -63,6 +64,7 @@ go_library(
         "outbox_pull_requests.go",
         "outbox_role_messages.go",
         "outbox_supervise.go",
+        "outbox_take_in.go",
         "outbox_task_copy_remove.go",
         "outbox_task_pull_requests_close.go",
         "outbox_validate.go",
@@ -126,6 +128,7 @@ go_library(
         "store_root_asks.go",
         "store_slots.go",
         "submitted_reviews.go",
+        "take_in.go",
         "todo_wake.go",
         "update_ask_key.go",
     ],
@@ -157,6 +160,20 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+go_control_test(
+    name = "control_composed_workflows_exclusive_ownership",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":record",
+    patch = "//scripts:e2e/controls/composed-workflows/exclusive-ownership.patch",
+)
+
+go_control_test(
+    name = "control_composed_workflows_plan_before_start",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":record",
+    patch = "//scripts:e2e/controls/composed-workflows/plan-before-start.patch",
 )
 
 # The census of the copy's writers reads every production Go file of the daemon: it is

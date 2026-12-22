@@ -19,6 +19,10 @@ import (
 // (OutboxRow.Issue), which a `pause_stop` row's own Issue is read against.
 func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	switch value := payload.(type) {
+	case TakeInWrite:
+		if _, err := uuid.Parse(value.Operation); err != nil {
+			return fmt.Errorf("outbox take-in requires an operation UUID: %w", err)
+		}
 	case StatusWrite:
 		// A row whose kind is not one of StatusRowKinds can never be queued, and one stored by an
 		// older release is given its kind by migration 20261102003600 before this release reads

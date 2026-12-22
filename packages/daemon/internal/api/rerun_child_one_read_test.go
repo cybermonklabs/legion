@@ -80,29 +80,15 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 	}
 }
 
-// rerun_child on a child the record still holds in the workflow is refused CHILD_RUNNING, and the
-// refusal says what the architect does next (dispatch://INFRA-3178/spec R1). The restart of a
-// running child is the owning architect's backlog, then rerun_child, and the daemon takes that
-// backlog from its Dispatch event, which the event consumer can deliver late. So the refusal reads
-// the child from Dispatch once. Where Dispatch already shows a status that takes the child out of
-// the workflow, the architect wrote its move and the daemon has not taken it yet, so the architect
-// calls again once read_record shows the child at phase done. That reason also says which writes
-// the daemon sets back, and that the architect writes backlog first when dispatch read no longer
-// shows its move. Where Dispatch shows the child running, the architect writes backlog first. A
-// failed read gives that second reason, and the refusal stands rather than failing 502. A rerun
-// the record takes writes todo at the sequence of its own reading of the child. No reason names an
-// operation the daemon no longer serves.
 func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 	wait := func(status string) string {
 		return "Dispatch shows " + status + " for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +
 			"Call rerun_child again when read_record shows LEGION-209 at phase done. " +
-			"If dispatch read --issue LEGION-209 no longer shows " + status + ", the daemon set the move back. " +
-			"In that case, write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). " +
-			"The daemon sets back a phase worker's write and a write by an architect that does not own LEGION-209. " +
-			"It also sets back a write of the status that Dispatch already showed."
+			"If dispatch read --issue LEGION-209 no longer shows " + status + ", ask a person or the project controller in Dispatch to move LEGION-209 to backlog. Give the reason for the restart."
 	}
-	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. " +
-		"Write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). Then call rerun_child again when read_record shows LEGION-209 at phase done."
+	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. " +
+		"Ask a person or the project controller in Dispatch to move LEGION-209 to backlog. Give the reason for the restart. " +
+		"Then call rerun_child again when read_record shows LEGION-209 at phase done."
 	for _, tc := range []struct {
 		name string
 		// shows is the status Dispatch shows for the child, "" for a read that fails.

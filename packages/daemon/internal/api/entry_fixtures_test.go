@@ -66,8 +66,8 @@ func rewritingFixtures() bool {
 //	    "addFieldPaths": ["<field path>"],
 //	    "removeFieldPaths": ["<field path>"]
 //	  }],
-//	  "answerRows": [{                       the rows it adds to answers.json, with no since
-//	    "id": "<AnswerID>", "routes": ["METHOD /path"], "noBody": false,
+//	  "answerRows": [{                       changes to answers.json, with no since
+//	    "id": "<AnswerID>", "routes": ["METHOD /added"], "removeRoutes": ["METHOD /removed"], "noBody": false,
 //	    "typedSettings": [{"key": "<settings key>"}, {"key": "<settings key>", "until": true}]
 //	  }],
 //	  "enumeratedRows": [{                   the rows it adds to enumerated-fields.json, with no since
@@ -79,7 +79,7 @@ func rewritingFixtures() bool {
 // An added answer's record is its addKeyPaths and addValues alone, and a removed answer's element
 // holds nothing but its change. A row of answerRows of an answer no row before it names is the
 // whole row, and arrives at the entry's number; one of an answer a row before it names holds only
-// the routes and the typed settings the entry adds to that row, and that row's own noBody. A typed
+// the routes it adds or removes, the typed settings it changes, and that row's own noBody. A typed
 // setting is its key alone: it is typed from the entry on. `"until": true` beside the key says the
 // entry takes the key off the settings instead: the row's typing of it with no end, which the row
 // before it holds, ends at the contract below the entry's number (contractEntry.endedSettings),
@@ -120,6 +120,7 @@ type routeChange struct {
 type entryAnswerRow struct {
 	ID            AnswerID            `json:"id"`
 	Routes        []string            `json:"routes"`
+	RemoveRoutes  []string            `json:"removeRoutes,omitempty"`
 	NoBody        bool                `json:"noBody"`
 	TypedSettings []entryTypedSetting `json:"typedSettings,omitempty"`
 }
@@ -426,8 +427,7 @@ func applyRouteChanges(changes []routeChange, routes map[string]map[string]bool,
 	return nil
 }
 
-// withAnswerRows is rows with entry's rows of answers.json added, each arriving at the entry's
-// number, and refused names a row that adds what the row before it holds.
+// withAnswerRows applies an entry's answer metadata without changing the earlier records.
 func withAnswerRows(entry numberedFixture, rows []Answer, refused func(string, ...any) error) ([]Answer, error) {
 	after := cloneAnswers(rows)
 	named := make([]string, len(entry.fixture.AnswerRows))
@@ -448,25 +448,27 @@ func withAnswerRows(entry numberedFixture, rows []Answer, refused func(string, .
 			typed = append(typed, TypedSetting{Key: setting.Key, Since: entry.number})
 		}
 		at := slices.IndexFunc(after, func(row Answer) bool { return row.ID == added.ID })
+		var before Answer
+		if at >= 0 {
+			before = after[at]
+		}
+		routes, err := changeAnswerRoutes(added.ID, before.Routes, added.Routes, added.RemoveRoutes)
+		if err != nil {
+			return nil, refused("%s", err)
+		}
 		if at < 0 {
 			if len(ended) > 0 {
 				return nil, refused("ends `settings.%s` on the %s row of answers.json, and no row before it names that answer", ended[0], added.ID)
 			}
-			row := Answer{ID: added.ID, Routes: slices.Clone(added.Routes), Since: entry.number, NoBody: added.NoBody}
+			row := Answer{ID: added.ID, Routes: slices.Clone(routes), Since: entry.number, NoBody: added.NoBody}
 			if len(typed) > 0 {
 				row.TypedSettings = typed
 			}
 			after = append(after, row)
 			continue
 		}
-		before := after[at]
 		if added.NoBody != before.NoBody {
 			return nil, refused("adds to the %s row of answers.json with noBody %t, and that row holds %t", added.ID, added.NoBody, before.NoBody)
-		}
-		for _, route := range added.Routes {
-			if slices.Contains(before.Routes, route) {
-				return nil, refused("adds %s to the %s row of answers.json, and that row holds it already", route, added.ID)
-			}
 		}
 		for _, setting := range typed {
 			if slices.ContainsFunc(before.TypedSettings, func(held TypedSetting) bool { return held.Key == setting.Key && held.Until == 0 }) {
@@ -481,8 +483,13 @@ func withAnswerRows(entry numberedFixture, rows []Answer, refused func(string, .
 			}
 			settings[held].Until = entry.number - 1
 		}
-		after[at].Routes = append(before.Routes, added.Routes...)
+		after[at].Routes = routes
 		after[at].TypedSettings = append(settings, typed...)
+	}
+	for _, added := range entry.fixture.AnswerRows {
+		if err := checkAnswerRouteOverlap(after, added.ID, added.Routes); err != nil {
+			return nil, refused("%s", err)
+		}
 	}
 	return after, nil
 }
@@ -695,10 +702,24 @@ func answerRowsOf(before, at []Answer, number int) ([]entryAnswerRow, error) {
 		} else {
 			was = before[position]
 		}
-		if was.Since != 0 && (was.Since != is.Since || was.NoBody != is.NoBody || !slices.Equal(was.Routes, is.Routes[:min(len(was.Routes), len(is.Routes))])) {
-			return nil, fmt.Errorf("the entry at %d edits the %s row of answers.json, which an entry fixture cannot write: an entry adds routes and typed settings to a row and edits none it holds", number, is.ID)
+		if was.Since != 0 && (was.Since != is.Since || was.NoBody != is.NoBody) {
+			return nil, fmt.Errorf("the entry at %d edits the arrival or noBody of the %s row of answers.json", number, is.ID)
 		}
-		row := entryAnswerRow{ID: is.ID, Routes: slices.Clone(is.Routes[len(was.Routes):]), NoBody: is.NoBody}
+		row := entryAnswerRow{ID: is.ID, Routes: []string{}, NoBody: is.NoBody}
+		for _, route := range was.Routes {
+			if !slices.Contains(is.Routes, route) {
+				row.RemoveRoutes = append(row.RemoveRoutes, route)
+			}
+		}
+		for _, route := range is.Routes {
+			if !slices.Contains(was.Routes, route) {
+				row.Routes = append(row.Routes, route)
+			}
+		}
+		routes, err := changeAnswerRoutes(is.ID, was.Routes, row.Routes, row.RemoveRoutes)
+		if err != nil || !slices.Equal(routes, is.Routes) {
+			return nil, fmt.Errorf("the entry at %d must preserve the held order of the %s row of answers.json and append new routes", number, is.ID)
+		}
 		if len(is.TypedSettings) < len(was.TypedSettings) {
 			return nil, fmt.Errorf("the entry at %d removes a typed setting of the %s row of answers.json, which an entry fixture cannot write: an entry adds or ends a typed setting and removes none", number, is.ID)
 		}
@@ -721,7 +742,7 @@ func answerRowsOf(before, at []Answer, number int) ([]entryAnswerRow, error) {
 			}
 			row.TypedSettings = append(row.TypedSettings, entryTypedSetting{Key: setting.Key})
 		}
-		if was.Since == 0 || len(row.Routes) > 0 || len(row.TypedSettings) > 0 {
+		if was.Since == 0 || len(row.Routes)+len(row.RemoveRoutes)+len(row.TypedSettings) > 0 {
 			rows = append(rows, row)
 		}
 	}
@@ -1283,6 +1304,50 @@ func TestAnEntryFixtureEndsATypedSetting(t *testing.T) {
 		t.Fatalf("the control, an entry that ends a key the row does not type, composed with %v, want the refusal %q", err, refusal)
 	}
 	t.Logf("the control is refused: %v", err)
+}
+
+func TestAnEntryFixtureMovesAnAnswerRoute(t *testing.T) {
+	const route = "POST /legion/v1/tasks/stop"
+	const other = "POST /legion/v1/signoff"
+	base := contractRecords{Contract: 275, Answers: []Answer{
+		{ID: AnswerEmptyObject, Routes: []string{route, other}, Since: 46},
+	}}
+	entry := numberedFixture{name: "20261222003251_task-stop-result", number: 276}
+	if err := json.Unmarshal([]byte(`{"answerRows":[
+		{"id":"task-stop","routes":["POST /legion/v1/tasks/stop"],"noBody":false},
+		{"id":"empty-object","routes":[],"removeRoutes":["POST /legion/v1/tasks/stop"],"noBody":false}
+	]}`), &entry.fixture); err != nil {
+		t.Fatal(err)
+	}
+	duplicate := entry
+	duplicate.fixture.AnswerRows = duplicate.fixture.AnswerRows[:1]
+	if _, err := composeEntries(base, []numberedFixture{duplicate}); err == nil ||
+		!strings.Contains(err.Error(), route+" belongs to both the empty-object and task-stop answers") {
+		t.Errorf("duplicate route: got %v, want a refusal naming both answers", err)
+	}
+	got, err := composeEntries(base, []numberedFixture{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Answer{
+		{ID: AnswerEmptyObject, Routes: []string{other}, Since: 46},
+		{ID: "task-stop", Routes: []string{route}, Since: 276},
+	}
+	if !reflect.DeepEqual(got[0].Answers, want) {
+		t.Errorf("composed answers = %+v, want %+v", got[0].Answers, want)
+	}
+	if !slices.Equal(base.Answers[0].Routes, []string{route, other}) {
+		t.Fatalf("entry edited the base: %+v", base.Answers)
+	}
+	rows, err := answerRowsOf(base.Answers, want, entry.number)
+	if err != nil {
+		t.Fatalf("encode the answer route move: %v", err)
+	}
+	entry.fixture.AnswerRows = rows
+	again, err := composeEntries(base, []numberedFixture{entry})
+	if err != nil || !reflect.DeepEqual(again[0].Answers, want) {
+		t.Fatalf("the encoded route move did not round-trip: %+v, %v", again, err)
+	}
 }
 
 // pairAddTestContract and pairRemoveTestContract are the ids of the wrongly ordered pair of check

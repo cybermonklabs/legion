@@ -434,6 +434,12 @@ var heldSentences = map[record.HeldReason]heldSentence{
 		return "Its tree's root, " + heldBy + ", has a request for new work that waits for the daemon's read of its earlier merge, " +
 			"and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."
 	}},
+	record.HeldTakingIn: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
+		return "Its take-in by the tree of " + heldBy + " is waiting for Dispatch."
+	}},
+	record.HeldAwaitingPlan: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(string) string {
+		return "It waits for an architect of its new tree to register its first plan."
+	}},
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
 			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +

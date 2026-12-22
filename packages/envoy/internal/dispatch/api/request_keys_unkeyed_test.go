@@ -176,7 +176,11 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// fails here. That every write the server mounts is a row of this table is the routes package's
 	// TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
-		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+		rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+		handler, served := rig.handler, rig.served
+		daemon := newBrokerCaller(t)
+		const daemonToken = "key-failure-census-daemon"
+		rig.broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, "TEST"))
 		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
 		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer.
 		createArtifactIssue(t, handler)
@@ -218,12 +222,19 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			if _, member, arm, union := unionProbe(route, nil); union && member == "kind" {
 				path = strings.ReplaceAll(path, "{kind}", arm)
 			}
-			// send sends the row's probe under key, none when key is empty, with every caller
-			// lookup failing while failing is set.
-			send := func(key string, failing bool) *httptest.ResponseRecorder {
+			probe := func(failing bool) *http.Request {
+				if !failing && isIssueTakeInRoute(route) {
+					return daemon.presenting(t, route.Method, path, daemonToken, map[string]any{})
+				}
 				request := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("X-Dispatch-User", "alice")
+				return request
+			}
+			// send sends the row's probe under key, none when key is empty, with every caller
+			// lookup failing while failing is set.
+			send := func(key string, failing bool) *httptest.ResponseRecorder {
+				request := probe(failing)
 				if key != "" {
 					request.Header.Set(contracts.IdempotencyKeyHeader, key)
 				}
@@ -239,7 +250,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Run("control", func(t *testing.T) {
 					want := int32(1)
 					switch {
-					case len(route.OAuthScopes) > 0:
+					case len(route.OAuthScopes) > 0 || isIssueTakeInRoute(route):
 						want = 0
 					case documentPathOf(route) != projectPathNone:
 						want = 0
@@ -263,9 +274,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, response.Code, response.Body.String())
 				}
 
-				mounted := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
-				mounted.Header.Set("Content-Type", "application/json")
-				mounted.Header.Set("X-Dispatch-User", "alice")
+				mounted := probe(false)
 				mounted.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 				answer := httptest.NewRecorder()
 				handler.ServeHTTP(answer, mounted)

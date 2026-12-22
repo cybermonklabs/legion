@@ -31,6 +31,7 @@ go_library(
         "rank.go",
         "signal_gate.go",
         "stalled.go",
+        "take_in.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/admit",
     visibility = ["//packages/daemon:__subpackages__"],

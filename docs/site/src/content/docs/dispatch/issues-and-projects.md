@@ -66,22 +66,58 @@ Board and its components; a linked GitHub issue or pull request can be taken off
 
 Legion, when it works an issue, moves that issue's status itself.
 
-Dispatch keeps a parent's status in line with its children's. A parent is done only when each child
-is done. While a child is in work (Todo, In progress, Testing, Needs review or Retro), its parent is
-in work too. Before the page changes the status of an issue that has a parent or an open child, it
-asks Dispatch what the change would do. When the change needs no question, the page saves it, even
-if you leave the page before Dispatch answers. When the change would break this rule, a dialog
-names the issues that stop it and offers a choice:
+In a project where Dispatch keeps the parent-status rule, a closed issue has no open issue below
+it, at any depth and in any project. The deployment lists those projects
+(`DISPATCH_PARENT_STATUS_RULE_PROJECTS`). Under the rule:
 
-- **Move them with it**: each open issue under it whose status is in another group takes the new
-  status too. The groups are not started (Triage, Icebox, Backlog), in work and done. So a child in
-  Icebox stays there when its parent moves to Backlog.
-- **Unlink them**: each open child stops being a child of this issue and keeps its status.
-- **Move the parents into work too**: each parent that is not in work moves to In progress.
+- Dispatch refuses to close an issue while an issue below it is open, including in Backlog.
+- Dispatch refuses to put an open issue under a closed parent if the parent or a closed ancestor
+  belongs to a listed project. Reopen the parent first, choose an open parent, or leave the issue
+  without a parent.
+- A person or the child's project controller can request new work by reopening a closed child in or below a listed project.
+  The controller's broker credential must prove its registered session; it does not need `controller_p0` for this write.
+  Reopening it also moves each closed ancestor in a listed project to In progress.
+  If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
+
+A parent can stay in Triage, Icebox or Backlog while its children are in work.
+
+For an architect's Todo permission, Dispatch follows the child's parent chain only within the child's project.
+In a project on the parent-status rule's list, Dispatch limits who can change a Legion child's status.
+The managing architect can move an unstarted, unpaused child from Triage to Todo using the broker credential for its current session.
+Repeating Todo on a child already in Todo does not start another run.
+Dispatch applies the same status checks to each issue in an `include_children` cascade.
+In listed projects, only a person or the project's proven controller can park a Legion child or move a Legion root to Backlog.
+The controller can do this without permission to set priority P0.
+The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
+In all other projects, Dispatch refuses proven agent sessions that move Legion work to Done, Triage, Backlog or Icebox.
+The project's proven daemon, its proven controller and a person keep their status authority there.
+In both listed and unlisted projects, a proven agent cannot move an open child in another project's Legion tree to Done, Triage, Backlog or Icebox.
+A person or the child's proven project controller can make those changes.
+Removing the `legion` label from any issue also needs a person or the project's controller.
+To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
+When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
+
+For moves, Dispatch follows each parent chain across projects to find the Legion tree.
+An architect can move a child within one tree only with a broker credential that proves its architect role on both chains in the child's project.
+An architect cannot detach a Legion child, give it to another tree, or use `unlink_children` to detach it, even if the child belongs to a different project.
+A person or the project's proven controller can make those moves.
+Changing the parent of an issue that will stay a Legion root needs a person or the project's proven controller.
+To bring unheld work into a live tree, use Legion's `take_in`, not a change to the issue's `parent` field.
+Use `include_children` if the issue has open descendants.
+A Dispatch claim on the issue or an open descendant stops the take-in.
+The issue keeps its agreed checks. The move does not record a passing result.
+
+Before the page closes an issue with an open child, it asks Dispatch what the close would do,
+even in a project that does not enforce the rule. If the close needs no confirmation, the page
+saves it even if you leave before Dispatch answers. When an open issue blocks the close, the
+dialog distinguishes direct children from open issues below a closed child. It offers:
+
+- **Move them with it**: each open issue below it closes too.
+- **Unlink them**: each open child stops being a child of this issue and keeps its status. The
+  page offers it only when each issue that stops the close is a child.
 - **Keep as it is** or **Cancel**: nothing changes. Escape does the same, and so does leaving the
   page while the dialog is open: a question nobody answers changes nothing.
 
-The page offers the first two when a child stops the change, and the third when a parent stops it.
 Each choice lists the changes it makes before you choose it. Dispatch leaves a comment on each
 other issue a choice changes. When a choice changed at least one other issue, the issue you moved
 gets one more comment that lists those changes.
@@ -125,12 +161,11 @@ An epic group's **Epic actions** can rename it, merge its open work into another
 Merge moves open direct children and open descendants reached through only closed intermediates. It posts the reason and closes the source only after every move succeeds; otherwise the source stays open and the notice identifies the failed moves.
 Closed issues keep their original parent and history.
 Move, Take out and New epic skip selected closed issues and report how many were skipped; New epic requires at least one open selection.
-Move, New epic and Merge keep a parent's status in line with its children's.
-When an issue you move is in work and the epic is not, the table asks first. **Move into work too** moves the epic, and each parent above it that is not in work, to In progress, and then makes the move.
-When the epic is done, the table asks to reopen it into In progress the same way (**Reopen it too**).
-The question lists each change it makes. **Cancel** changes nothing.
-**Finish** of an interrupted New epic or Merge asks the same question before it moves the epic, and refuses to move issues under an epic that has closed since.
-A new epic is not in work, so New epic asks before it makes the epic.
+Move and Merge put no open issue under a closed epic.
+When the epic is done, the table asks first. **Reopen it too** moves the epic to In progress, and Dispatch moves each closed issue above it in a listed project to In progress too; then the table makes the move.
+The question lists each change it makes, and says of each issue above the epic that it stands above it, since the table may not show that issue. **Cancel** changes nothing.
+The table does not ask to reopen an open epic or an epic it has just created.
+**Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
 Naming and renaming an epic happen in a dialog in the page, like creating an issue.
 If a new epic may duplicate another issue, **Create anyway** is an explicit choice.
 If Dispatch created the epic but lost its answer, the table says so and leaves the selected issues in place rather than guessing the new epic's key.
@@ -164,11 +199,11 @@ Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox and Done**
 opens them in full, and Dispatch remembers that choice.
 
-A card with a parent or an open child stays where it is while Dispatch checks the move. When the
-move would break the parent-status rule, the Board asks the same question as the issue page (see
-[Statuses](#statuses)). The card moves only after you confirm a choice. A card with no parent and
-no open child that you drop while Dispatch checks another move, before that move's question opens,
-moves at once, but Dispatch saves its move only after the other move ends.
+A card with an open child stays in place while Dispatch checks a drop into Done. When an open
+issue blocks the close, the Board asks the same question as the issue page (see
+[Statuses](#statuses)). If Dispatch refuses a drop because of an open issue the Board could not
+see below a closed child, the Board puts the card back before it asks. Other drops made while the
+check is pending appear at once, but Dispatch saves them only after the checked move ends.
 
 If someone else moved cards while you were dragging, the move fails with "The board changed while
 you were moving this card - refreshed, try again." The Board shows the fresh order.
@@ -219,7 +254,7 @@ These writes can make work P0:
 - Create a child with no priority of its own under a P0 parent.
 
 The controller can make all four writes in its own project with a broker credential that proves its registered session.
-Its Legion daemon registers that session in Dispatch only where the deployment's `legion.yaml` sets `controller_p0: true`.
+The daemon grants that exception only when `legion.yaml` sets `controller_p0: true`.
 A shared token does not prove the session.
 The parent's architect can also create a child with no priority of its own under a P0 parent under the existing architect rule.
 If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` and makes no change.

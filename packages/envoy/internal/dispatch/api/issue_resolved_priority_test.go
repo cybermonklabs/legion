@@ -1302,6 +1302,18 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 			rig.requireResolvedStatesKept(t, seed.issueNames, before)
 		})
 	},
+	"POST /api/v2/issues/{key}/take-in": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		root := rig.issue(t, []string{"legion"}, "", "in_progress")
+		requireTaken(t, "make the receiving tree P0", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+root,
+			map[string]any{"priority": 0}), http.StatusOK)
+		rig.publishRoles(t, root, architectOf(childStatusArchitect))
+		issue := rig.issue(t, nil, "", "triage")
+		before := childStatusSnapshotOf(t, rig, issue, root)
+		send := issueTakeInKeyedDaemon(t, rig)
+		requireP0Refusal(t, send(t, "/api/v2/issues/"+issue+"/take-in", issueTakeInTestBody(root, nil, root, childStatusArchitect, false)))
+		requireChildStatusUnchanged(t, rig, before, issue, root)
+	},
 }
 
 // resolvedP0Filters are the operations whose request body takes a priority or a parent that is no

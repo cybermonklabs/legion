@@ -3,7 +3,6 @@
 # pod. Reuses lib/live-daemon-proof.sh: loopback LEGION_TEST_PG_DSN (pgvector and CREATEDB),
 # Go, Bun after bun install, git, jj, jq, tar, awk, python3 and libpq are required. No model key,
 # live session database, Docker or OMP process is used. The library starts the real NATS server.
-# The only available case in the reader release is readers; unavailable requests fail outright.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -15,7 +14,7 @@ forms=
 control=
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
 usage() {
-  echo "usage: $0 [--cases readers] [--control remove-issue|drop-client-issue] [--evidence-dir DIR]" >&2
+  echo "usage: $0 [--cases readers,unplanned-takeover] [--control NAME] [--evidence-dir DIR]" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   exit 2
 }
@@ -31,6 +30,7 @@ while (($#)); do
     *) usage ;;
   esac
 done
+declared_cases=,
 if [[ -n "$writer" ]]; then
   [[ -z "$cases_given$control" && -n "$forms" ]] || usage
   [[ "$writer" == "$pinned" ]] || refuse_input "no capture implementation for producer $writer"
@@ -46,12 +46,11 @@ else
   [[ -z "$forms" ]] || usage
   [[ -n "$cases" && "$cases" != ,* && "$cases" != *, && "$cases" != *,,* ]] || usage
   IFS=, read -r -a selected_cases <<<"$cases"
-  declared_cases=,
   for item in "${selected_cases[@]}"; do
     case "$item" in
-      readers) ;;
-      index|identity|needs|unplanned-takeover|handover|subset|upgrade|views|child-wait-defaults|disposition)
-        refuse_input "case $item is not available in the reader release" ;;
+      readers|unplanned-takeover) ;;
+      index|identity|needs|handover|subset|upgrade|views|child-wait-defaults|disposition)
+        refuse_input "case $item is not available" ;;
       *) refuse_input "unknown case $item" ;;
     esac
     [[ "$declared_cases" != *",$item,"* ]] || refuse_input "duplicate case $item"
@@ -79,35 +78,43 @@ evidence=$(cd "$evidence" && pwd -P)
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
-# Controls change one cause in a disposable copy of the exact committed head. They run the same
-# case and require its specific behavioral failure; compilation or setup failure is not evidence.
 if [[ -n "$control" ]]; then
   case "$control" in
-    remove-issue) assertion='want since 17 and creatable_since' ;;
-    drop-client-issue) assertion='client dropped qualified workflow binding' ;;
+    remove-issue)
+      control_case=readers; assertion='want since 17 and creatable_since'
+      source=packages/envoy/internal/dispatch/pmdoc/schema/blocks.json ;;
+    drop-client-issue)
+      control_case=readers; assertion='client dropped qualified workflow binding'
+      source=packages/daemon/internal/dispatch/client.go ;;
+    exclusive-ownership)
+      control_case=unplanned-takeover; assertion='queued admission gave an independent reservation while take-in held it'
+      source=packages/daemon/internal/record/project.go ;;
+    plan-before-start)
+      control_case=unplanned-takeover; assertion='started an independent default pipeline before its owner selected a plan'
+      source=packages/daemon/internal/record/take_in.go ;;
+    silent-holder|live-manager)
+      control_case=unplanned-takeover; assertion="$control ownership: take_in gave"
+      source=packages/daemon/internal/core/workflow/acquire.go ;;
     *) refuse_input "unknown control $control" ;;
   esac
+  [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
+    refuse_input "control $control requires --cases $control_case"
   mkdir "$scratch/control"
-  git -C "$root" archive HEAD | tar -x -C "$scratch/control"
+  LEGION_E2E_COMPOSED_HARNESS_REVISION=$(git -C "$root" rev-parse --verify HEAD)
+  git -C "$root" archive "$LEGION_E2E_COMPOSED_HARNESS_REVISION" | tar -x -C "$scratch/control"
   (cd "$scratch/control" && bun install --frozen-lockfile) >"$evidence/control-bun-install.log" 2>&1 ||
     refuse_input "bun install in the control's copy failed; see $evidence/control-bun-install.log"
-  patch="$root/scripts/e2e/controls/composed-workflows/$control.patch"
+  patch="$scratch/control/scripts/e2e/controls/composed-workflows/$control.patch"
   cp "$patch" "$evidence/control.patch"
   git -C "$scratch/control" apply "$patch"
   export LEGION_E2E_COMPOSED_HARNESS_REVISION
-  LEGION_E2E_COMPOSED_HARNESS_REVISION=$(git -C "$root" rev-parse HEAD)
   status=0
-  bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
+  bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$control_case" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
-  # Fixed text, never a source-file assertion. This is the test's actual value/creatability failure.
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
     refuse_input "control failed before its required behavioral assertion; see $evidence/control.log"
   sha256sum "$patch" >"$evidence/control-source.sha256"
-  if [[ "$control" == remove-issue ]]; then
-    sha256sum "$scratch/control/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json" >>"$evidence/control-source.sha256"
-  else
-    sha256sum "$scratch/control/packages/daemon/internal/dispatch/client.go" >>"$evidence/control-source.sha256"
-  fi
+  sha256sum "$scratch/control/$source" >>"$evidence/control-source.sha256"
   jq -n --arg control "$control" --arg assertion "$assertion" --argjson status "$status" \
     '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
   echo "CONTROL $control: observed required behavioral failure (exit $status); evidence: $evidence"
@@ -128,19 +135,55 @@ git -C "$source_repo" archive "$pinned" >"$scratch/producer.tar"
 sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
 tar -xf "$scratch/producer.tar" -C "$scratch/previous"
 (cd "$scratch/previous" && bun install --frozen-lockfile --ignore-scripts)
-# The reader case starts the previous release's Dispatch, before and after the current one, and
-# runs that release's daemon client (PlanDocument) against the current server. The client's test
-# binary is compiled from the same archive with one _test.go file added after the Dispatch build;
-# no production source or generated file is rewritten, and the archive hash above is of the
-# unchanged producer. The overlay's own hash is recorded apart. A writer capture builds neither:
-# its driver builds the producer's Dispatch from the archive itself (LEGION_E2E_REPO_ROOT).
 reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
 reader_overlay_sha=
+previous_migrator=
 if [[ -z "$writer" ]]; then
   go -C "$scratch/previous/packages/envoy" build -tags testhooks -o "$scratch/previous-dispatch" ./cmd/dispatch
+fi
+if [[ "$declared_cases" == *,readers,* ]]; then
   cp "$root/$reader_overlay" "$scratch/previous/$reader_overlay"
   reader_overlay_sha=$(sha256sum "$scratch/previous/$reader_overlay" | awk '{print $1}')
   go -C "$scratch/previous/packages/daemon" test -c -tags e2e -o "$scratch/previous-plan-reader.test" ./internal/dispatch
+fi
+takeover_sha=
+previous_migrator_sha=
+if [[ "$declared_cases" == *,unplanned-takeover,* ]]; then
+  migrator=packages/daemon/cmd/composed-previous-migrator
+  mkdir "$scratch/previous/$migrator"
+  cat >"$scratch/previous/$migrator/main.go" <<'GO'
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+func main() {
+	ctx := context.Background()
+	db, err := store.Open(ctx, os.Getenv("LEGION_POSTGRES_DSN"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+	n, err := db.Migrate(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if n == 0 {
+		log.Fatal("previous daemon applied no migrations to the empty database")
+	}
+	fmt.Printf("previous daemon applied %d migrations\n", n)
+}
+GO
+  previous_migrator="$scratch/previous-daemon-migrate"
+  go -C "$scratch/previous/packages/daemon" build -o "$previous_migrator" ./cmd/composed-previous-migrator
+  previous_migrator_sha=$(sha256sum "$scratch/previous/$migrator/main.go" | awk '{print $1}')
+  takeover_sha=$(sha256sum "$root/packages/daemon/internal/daemon/composed_workflows_takeover_test.go" | awk '{print $1}')
 fi
 harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
 if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
@@ -149,18 +192,23 @@ harness_sha=$(sha256sum "$root/$harness_file" | awk '{print $1}')
 jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
   --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
   --arg reader_overlay "$reader_overlay" --arg reader_overlay_sha "$reader_overlay_sha" \
+  --arg takeover_sha "$takeover_sha" --arg previous_migrator_sha "$previous_migrator_sha" \
   --arg cases "$cases" --arg forms "$forms" --arg writer "$writer" \
   '{production_source:(if $writer == "" then $harness else $producer end), previous_source:$producer,
     harness_revision:$harness, harness_file:$harness_file, harness_file_sha256:$harness_sha,
-    previous_readers_on_current_server:(if $writer == "" then {
+    previous_readers_on_current_server:(if ($cases | split(",") | index("readers")) != null and $writer == "" then {
       cli:"packages/envoy-client/bin/dispatch.ts of previous_source, unchanged, under bun",
       daemon_client:"PlanDocument of previous_source packages/daemon/internal/dispatch, unchanged",
       daemon_client_overlay:$reader_overlay, daemon_client_overlay_sha256:$reader_overlay_sha,
       daemon_client_build:"go -C PREVIOUS/packages/daemon test -c -tags e2e ./internal/dispatch",
       server:"production_source Dispatch; previous_source Dispatch also creates and migrates the database before production_source migrates it forward, and gives the DOC_NEWER_CONTENT refusal"}
       else null end),
+    takeover_upgrade:(if $takeover_sha == "" then null else {
+      harness_sha256:$takeover_sha, previous_daemon_migrator_sha256:$previous_migrator_sha,
+      previous_daemon_store:"store.Migrate of previous_source packages/daemon/internal/store"
+    } end),
     cases:(if $writer == "" then $cases else "" end), forms:$forms, capture_writer:$writer,
-    command:(if $writer == "" then "bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR"
+    command:(if $writer == "" then "bash scripts/e2e/composed-workflows.sh --cases " + $cases + " --evidence-dir DIR"
       else "bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR" end),
     credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"
 proof_evidence=$evidence
@@ -198,12 +246,24 @@ set +e
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
     export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
-    # A missing manifest row must fail its real value/creation test, not be hidden by an already
-    # installed store's schema nodes. The process proof below independently reads the stored row.
-    go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
-    missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
+    export LEGION_E2E_COMPOSED_PREVIOUS_MIGRATOR="$previous_migrator"
+    if [[ "$declared_cases" == *,readers,* ]]; then
+      go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
+      missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
+    fi
     require_dispatch_cli
-    live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
+    if ((${#selected_cases[@]} == 1)); then
+      live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
+    else
+      driver="$scratch/composed-workflows.test"
+      build_daemon_driver "$driver"
+      for item in "${selected_cases[@]}"; do
+        (
+          export LEGION_E2E_COMPOSED_CASES="$item" LEGION_E2E_COMPOSED_EVIDENCE="$evidence/$item"
+          live_daemon_proof "$composed_label $item" composed-workflows TestComposedWorkflowsLive "$evidence/$item" "" "$driver"
+        )
+      done
+    fi
   fi
 )
 run_status=$?
@@ -213,8 +273,9 @@ set -e
 [[ "$run_status" -eq 0 ]] || fail "the run failed (status $run_status); its FAIL line is above"
 
 begin cases
-awk '{sub(/^ +/, ""); print}' "$evidence/proof.log" >"$evidence/case-results.log"
+: >"$evidence/case-results.log"
 if [[ -n "$writer" ]]; then
+  awk '{sub(/^ +/, ""); print}' "$evidence/proof.log" >"$evidence/case-results.log"
   for form in "${selected_forms[@]}"; do
     missing=$(go_tests_passed "$evidence/case-results.log" "TestComposedWorkflowsCaptureWriter/$form") || fail "capture form did not run: $missing"
     jq -e '.complete == true' "$evidence/$form-operations.json" >/dev/null || fail "incomplete capture form $form"
@@ -222,8 +283,11 @@ if [[ -n "$writer" ]]; then
   done
 else
   for item in "${selected_cases[@]}"; do
+    case_dir=$evidence
+    if ((${#selected_cases[@]} > 1)); then case_dir="$evidence/$item"; fi
+    awk '{sub(/^ +/, ""); print}' "$case_dir/proof.log" >>"$evidence/case-results.log"
     missing=$(go_tests_passed "$evidence/case-results.log" "TestComposedWorkflowsLive/$item") || fail "case did not run: $missing"
-    jq -e '.complete == true' "$evidence/$item-complete.json" >/dev/null || fail "incomplete case $item"
+    jq -e --arg name "$item" '.complete == true and .case == $name' "$case_dir/$item-complete.json" >/dev/null || fail "incomplete case $item"
   done
 fi
 pass

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch accepts a proven project's daemon taking unheld work into an architect's Legion tree.
+  Each project enforces who can change a Legion issue's parent or detach its children.
+  Proven agents cannot use status changes outside the parent-status rule to close or defer Legion work.
+time: 2026-12-21T13:58:28Z
+custom:
+  Issue: pr11687

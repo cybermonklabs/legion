@@ -312,6 +312,7 @@ var (
 	// PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own
 	// priority 0 from a credential that does not hold the p0 scope (refuseP0WithoutScope).
 	PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"}
+	MoveInheritsP0WithoutScope = Condition{"this parent move would make the issue inherit P0 without the required scope"}
 	// DeployInputInvalid is a deploy's repository, program, commit or deployed_at that the record
 	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
 	// currentDeploysIn).
@@ -500,6 +501,18 @@ var (
 	ParentLockContended        = Condition{"parent lock contended"}
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
+	TreeMoveForbidden          = Condition{"Legion tree move exceeds the writer's authority"}
+	TakeInForbidden            = Condition{"take-in lacks the issue project's daemon or the receiving tree's current architect"}
+	TakeInParentMoved          = Condition{"issue parent moved since the take-in read"}
+	TakeInHasHolder            = Condition{"issue, old tree or open descendant has a holder"}
+	TakeInHasChildren          = Condition{"take-in omitted include_children for open descendants"}
+	LegionStatusForbidden      = Condition{"Legion status move exceeds the writer's authority"}
+	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
+	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
+	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}
+	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
+	// person nor the project's proven controller.
+	LegionLabelRemovalNotPermitted = Condition{"legion label removal by a writer that is no person or controller"}
 	// StatusWriteInputInvalid is a marked status write's body (POST
 	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the

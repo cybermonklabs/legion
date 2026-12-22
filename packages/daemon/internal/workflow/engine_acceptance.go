@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// endChildrenFirst is what the refusals over children, sign_off's and close_root's while an issue
-// beneath is still in the workflow (one that waits in verifying refuses close_root's alone) or a
-// Dispatch child is open (acceptanceHolds), tell the architect to do: wait for its status write to
-// be taken, end a child by that write (record.EndChildRule), and ask the person about a child that
-// no move fits. hold is what the architect holds until the person answers.
 func endChildrenFirst(hold string) string {
 	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
@@ -35,12 +30,7 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 // (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
-// childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
-// children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
-// not the architect's to release or end (otherProjectChild), and a released child and an
-// unreleased one leave by the architect's own status write, by the rules for ending a child
-// (record.EndChildRule).
-const childrenLeave = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
+const childrenLeave = otherProjectChild + " A child you released and a child you did not release leave the same way. " + record.EndChildRule
 
 // otherProjectChild is what each text that tells a parent's architect to release and run each
 // open Dispatch child says of a child of another project, which counts as an open child of the

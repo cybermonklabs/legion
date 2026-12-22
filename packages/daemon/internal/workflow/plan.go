@@ -55,6 +55,9 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 	for i, w := range walks {
 		needs := append([]string{}, w.Needs...)
 		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
+		if task, ok := stored.TaskOf(w.Task); ok {
+			node.Tasks[i].BlockID = task.BlockID
+		}
 		if attesterLists != nil {
 			attesterLists[i] = attestersByTask[w.Task]
 			if attesterLists[i] == nil {
@@ -128,6 +131,20 @@ func takesNoPlan(group record.Assignment) bool {
 // steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
 // what it passed over names the group (tellNotTaken).
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	taken, err := e.store.TakenIn(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if taken {
+		selected, err := record.OwnersNewestPlan(ctx, e.store, tx, issue)
+		if err != nil {
+			return err
+		}
+		if selected == nil {
+			return fmt.Errorf("%s cannot start without a plan selected by its new tree", issue.Key)
+		}
+		return e.takeFirstPlan(ctx, tx, issue, selected, nil)
+	}
 	group, err := e.groupOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -239,6 +256,7 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
+		BlockID:        "default:" + PlanID(issue.Key, issue.Generation),
 		StepsByDefault: true, State: record.TaskWaiting}
 	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
 	return version, []record.PlanTask{task}, steps

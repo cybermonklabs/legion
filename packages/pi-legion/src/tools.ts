@@ -114,6 +114,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "register_plan",
     "stop_task",
     "release_children",
+    "take_in",
     "request_backward_move",
     "retry_or_escalate",
     "escalate",
@@ -167,6 +168,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
+  take_in: ["issue", "parent", "includeChildren", "task", "operation"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
   sign_off: ["issue", "task"],
@@ -660,6 +662,9 @@ function toolSchema(pi: PiApi): unknown {
       )
       .optional(),
     issues: z.array(z.string()).optional(),
+    parent: z.string().optional(),
+    includeChildren: z.boolean().optional(),
+    operation: z.string().optional(),
     task: z
       .string()
       .describe(
@@ -1128,7 +1133,7 @@ export function createLegionTool(deps: {
         "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
         "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
         "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
-        "of it runs. On an " +
+        "of it runs. A taken-in issue without a plan has no task to stop. The answer says that nothing stopped. On any other " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
         "current-generation plan or, without one, the project's default steps (task default) for a next change and the newest plan " +
         "you gave or the default steps for any other run. The daemon refuses a task the plan does not hold " +
@@ -1159,33 +1164,19 @@ export function createLegionTool(deps: {
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
-        "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
-        "End a child with your own status write in Dispatch. " +
-        "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-        "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-        "For a fold, name the carrier in the reason: the issue that carries the work. " +
-        "Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+        "take_in (issue, parent, includeChildren, task, operation) reserves an unplanned issue in your project as a child of a parent you own. " +
+        "Set includeChildren only to bring its open descendants too. A live or silent holder keeps its work. " +
+        "Set task only to a task in the parent's current plan. Legion tells the taking architect if Dispatch refuses the move. " +
+        "Repeat with the operation from the answer to check the result. After state is taken, " +
+        "register_plan for the child. Its first step waits for that plan and does not run default steps. " +
+        "Do not detach or give away a child. " +
+        "An architect cannot end, park or fold a child. Legion closes the child when its work is done and its checks pass. " +
+        "To fold it into another issue, park it, restart it or drop work that is no longer needed, ask a person or the project controller with dispatch ask. " +
+        "Name the child, the issue that will carry its work if it is a fold, and the reason. " +
+        "Before a fold, move each issue blocked_by the child onto the carrier: " +
         "dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-        "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-        "Before done on a running child, have its worker push the work that the carrier needs. " +
-        "Done stops workers the close does not keep. " +
-        "It keeps the agent and session of a retro it starts or finds open. " +
-        "A merged child's production-check worker is also kept. " +
-        "The pod stays while an agent it keeps still needs it. " +
-        "A move out of the workflow keeps the running turn of any agent it keeps. " +
-        "The daemon tells a kept phase turn that its phase work stops. " +
-        "For a retro's agent, the notice also says the retro follows. " +
-        "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
-        "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
-        "Do this before done, or at once after a done that you wrote first. " +
-        "Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-        "A restart is backlog, then rerun_child. " +
-        "Say why in a dispatch comment. " +
-        "Write no status on a child that is already done, because a move out of done ends an open production check. " +
-        "After each move, read the child back (dispatch read --issue <KEY>). " +
-        "When the daemon set the move back, write it again. " +
-        "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it. " +
-        "When a child can neither finish nor take one of these moves, ask the person. Hold the acceptance until they answer. " +
+        "Close any of the child's open pull requests that should not land with gh pr close. If a pull request is in the merge queue, remove it from the queue first. " +
+        "A Dispatch status change does not count until read_record shows it. " +
         "Past that refusal the daemon refuses it while a root whose design-gate step rests on the issue's approval is still " +
         "in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW, naming each one): that root's own architect, or a person, " +
         "moves it, and you sign off again once each one is done or out of the workflow. " +
@@ -1741,13 +1732,13 @@ export function createLegionTool(deps: {
             const issue = requiredString(parameters, operation, "issue");
             const task = requiredString(parameters, operation, "task");
             // A repeat after a stop that landed finds the task stopped and changes nothing.
-            await retryWhileDaemonRestarts(
+            const stopped = await retryWhileDaemonRestarts(
               "stop_task",
               async () =>
                 client.taskStop({ grantId: await mintClaimGrant(client, active), issue, task }),
               restart
             );
-            return jsonSuccess({});
+            return jsonSuccess(stopped);
           }
           case "release_children": {
             const issues = parameters.issues;
@@ -1756,6 +1747,37 @@ export function createLegionTool(deps: {
             }
             const grantId = await mintClaimGrant(client, active);
             return jsonSuccess(await client.waveRelease({ grantId, issues }));
+          }
+          case "take_in": {
+            const issue = requiredString(parameters, operation, "issue");
+            const parent = requiredString(parameters, operation, "parent");
+            const includeChildren = parameters.includeChildren ?? false;
+            if (typeof includeChildren !== "boolean") {
+              throw new Error("take_in's includeChildren must be true or false");
+            }
+            const id =
+              parameters.operation === undefined
+                ? crypto.randomUUID()
+                : requiredString(parameters, operation, "operation");
+            const reply = await retryWhileDaemonRestarts(
+              operation,
+              async () =>
+                client.takeIn({
+                  grantId: await mintClaimGrant(client, active),
+                  issue,
+                  parent,
+                  includeChildren,
+                  operation: id,
+                  ...namedTask(parameters, operation),
+                }),
+              restart
+            );
+            if (reply.state === "refused") {
+              throw new Error(
+                `${reply.code ?? "TAKE_IN_REFUSED"}: ${reply.message ?? "Dispatch refused the move"}`
+              );
+            }
+            return jsonSuccess({ operation: reply.operation, state: reply.state });
           }
           case "retry_or_escalate": {
             const decision = parameters.decision;

@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/record/take_in.go b/packages/daemon/internal/record/take_in.go
+--- a/packages/daemon/internal/record/take_in.go
++++ b/packages/daemon/internal/record/take_in.go
+@@ -53,7 +53,5 @@
+ func (s *Postgres) SettleTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn, moved map[string]uint64) error {
+-	if moved == nil {
+-		moved = map[string]uint64{}
+-	}
++	moved = map[string]uint64{}
+ 	tag, err := tx.Exec(ctx, `update take_ins set state = $2, moved = $3,
+ 		refusal_code = $4, refusal_message = $5,
+ 		issues = case when $2 = 'taken' then array(select unnest(issues) union select jsonb_object_keys($3) order by 1) else issues end

@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/record/project.go b/packages/daemon/internal/record/project.go
+--- a/packages/daemon/internal/record/project.go
++++ b/packages/daemon/internal/record/project.go
+@@ -1952,10 +1952,6 @@
+ 
+ 	var starting []LineEntry
+ 	for _, issue := range queued {
+-		if facts.TakingIn[issue.Key] != "" {
+-			hold(issue)
+-			continue
+-		}
+ 		if issue.Answered() {
+ 			hold(issue)
+ 			continue

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The architect's `take_in` tool reserves an unplanned, unclaimed Dispatch issue as a child of its tree. Repeat the same operation to read its result, then give the child its first plan with `register_plan`.
+time: 2026-12-21T13:58:01Z
+custom:
+    Issue: pr11687

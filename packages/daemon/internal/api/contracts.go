@@ -65,8 +65,8 @@ type contractEntry struct {
 	// standIns are rows of standIns: the keys the entry removes from the state, written back for
 	// a caller whose restore is below it.
 	standIns []standIn
-	// answers are whole rows of Answers, the answers the entry adds; answerRoutes are routes it
-	// adds to an answer older than it; identityAnswers are answers shapeAnswer serves the same to
+	// answers are whole rows of Answers; answerRoutes edits the routes an answer serves.
+	// identityAnswers are answers shapeAnswer serves the same to
 	// every contract (identityAnswer), each an answer no case of shapeAnswer named when the entry
 	// merged. A later entry that adds a key to one of them adds a case of shapeAnswer for it, which
 	// shapeAnswer reads before the identity answers, and leaves the merged entry's row as it is.
@@ -96,11 +96,56 @@ type contractEntry struct {
 	endedSettings []string
 }
 
-// answerRoutes is the routes an entry adds to answer, a row of Answers older than the entry: one
-// more route that answers that schema.
+// answerRoutes changes which routes serve an existing answer without editing its frozen row.
 type answerRoutes struct {
-	answer AnswerID
-	routes []string
+	answer       AnswerID
+	routes       []string
+	removeRoutes []string
+}
+
+func changeAnswerRoutes(answer AnswerID, before, added, removed []string) ([]string, error) {
+	for i, route := range added {
+		if slices.Contains(added[:i], route) {
+			return nil, fmt.Errorf("adds %s twice to the %s row of answers.json", route, answer)
+		}
+		if slices.Contains(before, route) {
+			return nil, fmt.Errorf("adds %s to the %s row of answers.json, and that row holds it already", route, answer)
+		}
+	}
+	for i, route := range removed {
+		if slices.Contains(removed[:i], route) {
+			return nil, fmt.Errorf("removes %s twice from the %s row of answers.json", route, answer)
+		}
+		if !slices.Contains(before, route) {
+			return nil, fmt.Errorf("removes %s from the %s row of answers.json, and that row does not hold it", route, answer)
+		}
+	}
+	if len(before) == 0 {
+		return added, nil
+	}
+	if len(added)+len(removed) == 0 {
+		return before, nil
+	}
+	routes := make([]string, 0, len(before)-len(removed)+len(added))
+	for _, route := range before {
+		if !slices.Contains(removed, route) {
+			routes = append(routes, route)
+		}
+	}
+	return append(routes, added...), nil
+}
+
+// The frozen registration route has two answers. Only routes newly claimed by an entry
+// can introduce an overlap here.
+func checkAnswerRouteOverlap(answers []Answer, answer AnswerID, added []string) error {
+	for _, route := range added {
+		for _, other := range answers {
+			if other.ID != answer && slices.Contains(other.Routes, route) {
+				return fmt.Errorf("%s belongs to both the %s and %s answers", route, other.ID, answer)
+			}
+		}
+	}
+	return nil
 }
 
 // enumeratedValues is the values an entry adds to the field of answer at keyPath, a row of
@@ -321,7 +366,6 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 		r.stateNarrowings = append(r.stateNarrowings, entry.bands...)
 		r.valueStrips = append(r.valueStrips, entry.valueStrips...)
 		r.standIns = append(r.standIns, entry.standIns...)
-		r.answers = append(r.answers, entry.answers...)
 		for _, id := range entry.identityAnswers {
 			r.identityAnswers[id] = true
 		}
@@ -331,12 +375,30 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 		r.acceptedByName = append(r.acceptedByName, entry.acceptedByName...)
 	}
 	for _, entry := range ordered {
-		for _, added := range entry.answerRoutes {
-			at := slices.IndexFunc(r.answers, func(answer Answer) bool { return answer.ID == added.answer })
+		r.answers = append(r.answers, entry.answers...)
+		for _, changed := range entry.answerRoutes {
+			at := slices.IndexFunc(r.answers, func(answer Answer) bool { return answer.ID == changed.answer })
 			if at < 0 {
-				return fmt.Errorf("%s adds routes to the %s answer, which Answers has no row for", entry.fileName(), added.answer)
+				return fmt.Errorf("%s changes routes on the %s answer, which Answers has no row for", entry.fileName(), changed.answer)
 			}
-			r.answers[at].Routes = append(slices.Clip(r.answers[at].Routes), added.routes...)
+			routes, err := changeAnswerRoutes(changed.answer, r.answers[at].Routes, changed.routes, changed.removeRoutes)
+			if err != nil {
+				return fmt.Errorf("%s: %w", entry.fileName(), err)
+			}
+			r.answers[at].Routes = routes
+		}
+		for _, row := range entry.answers {
+			if _, err := changeAnswerRoutes(row.ID, nil, row.Routes, nil); err != nil {
+				return fmt.Errorf("%s: %w", entry.fileName(), err)
+			}
+			if err := checkAnswerRouteOverlap(r.answers, row.ID, row.Routes); err != nil {
+				return fmt.Errorf("%s: %w", entry.fileName(), err)
+			}
+		}
+		for _, changed := range entry.answerRoutes {
+			if err := checkAnswerRouteOverlap(r.answers, changed.answer, changed.routes); err != nil {
+				return fmt.Errorf("%s: %w", entry.fileName(), err)
+			}
 		}
 		for _, added := range entry.enumeratedValues {
 			if !withValuesAdded(fields, added) {

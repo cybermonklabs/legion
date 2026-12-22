@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -482,6 +483,7 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time,
 ) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
 	facts.Now = now
+	facts.TakenInMayStart = core.TakenInMayStart
 	if rows == nil {
 		rows = map[string]Row{}
 	}

@@ -1,0 +1,31 @@
+{
+  "answers": [
+    {
+      "answer": "task-stop",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "message"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [
+    {
+      "id": "empty-object",
+      "routes": [],
+      "removeRoutes": [
+        "POST /legion/v1/tasks/stop"
+      ],
+      "noBody": false
+    },
+    {
+      "id": "task-stop",
+      "routes": [
+        "POST /legion/v1/tasks/stop"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

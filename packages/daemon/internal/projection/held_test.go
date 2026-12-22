@@ -150,12 +150,14 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	readingRoot := treeRoot("LEGION-198", "todo", phase.Done)
 	readingRoot.LingerUntil, readingRoot.MergeReadWaits = &releasedAt, true
 	readingMember := treeMember("LEGION-199", "LEGION-198", "LEGION-198", "todo", phase.Admitted)
+	taking := treeRoot("LEGION-200", "todo", phase.Admitted)
+	taken := treeMember("LEGION-1611", "LEGION-170", "LEGION-170", "todo", phase.Admitted)
 
 	store := projectionStore{
 		issues: []record.Issue{closedRoot, closedMember, parkedRoot, parkedMember, unlabelled, queuedRoot, underQueued,
 			askingRoot, askingMember, gatedRoot, gatedMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
 			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent,
-			readingRoot, readingMember},
+			readingRoot, readingMember, taking, taken},
 		slots: []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: projectedAt},
 			{Issue: "LEGION-160", Index: 1, AdmittedAt: projectedAt},
@@ -164,6 +166,8 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 			{Issue: "LEGION-196", Index: 6, AdmittedAt: projectedAt},
 		},
 		lifecycles: []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197"},
+		takingIn:   map[string]string{taking.Key: openRoot.Key},
+		takenIn:    map[string]struct{}{taken.Key: {}},
 		gates: map[string]map[record.DesignStep]record.DesignGate{
 			"LEGION-150": openGate("LEGION-150", opened),
 			"LEGION-160": shutGate("LEGION-160"),
@@ -202,6 +206,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-140", Reason: record.HeldAncestry, HeldBy: []string{"LEGION-130"}},
 		{Issue: "LEGION-151", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-150"}},
 		{Issue: "LEGION-161", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-160"}},
+		{Issue: "LEGION-1611", Reason: record.HeldAwaitingPlan},
 		{Issue: "LEGION-171", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
 		{Issue: "LEGION-172", Reason: record.HeldAtWork},
 		{Issue: "LEGION-174", Reason: record.HeldUnclassified},
@@ -211,6 +216,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-195", Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-196"}},
 		{Issue: "LEGION-197", Reason: record.HeldTaskStopped},
 		{Issue: "LEGION-199", Reason: record.HeldRootMergeRead, HeldBy: []string{"LEGION-198"}},
+		{Issue: "LEGION-200", Reason: record.HeldTakingIn, HeldBy: []string{"LEGION-170"}},
 	}
 	if !reflect.DeepEqual(got.Admission.Held, wantHeld) {
 		t.Fatalf("admission.held = %#v, want %#v", got.Admission.Held, wantHeld)
@@ -273,7 +279,8 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal the held row of %s: %v", row.Issue, err)
 		}
-		holds := !slices.Contains([]record.HeldReason{record.HeldLabelOff, record.HeldTaskStopped, record.HeldAtWork, record.HeldCloseWaits, record.HeldUnclassified}, row.Reason)
+		holds := !slices.Contains([]record.HeldReason{record.HeldLabelOff, record.HeldTaskStopped, record.HeldAtWork,
+			record.HeldCloseWaits, record.HeldUnclassified, record.HeldAwaitingPlan}, row.Reason)
 		if (row.HeldBy != nil) != holds || strings.Contains(string(wire), `"heldBy"`) != holds {
 			t.Errorf("the held row of %s reads %s, want heldBy carried %t under the word %s", row.Issue, wire, holds, row.Reason)
 		}

@@ -206,6 +206,9 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 		var queued []record.Issue
 		var unread []string
 		for _, issue := range issues {
+			if facts.TakingIn[issue.Key] != "" {
+				continue
+			}
 			if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != "todo" || issue.Parent == nil {
 				continue
 			}

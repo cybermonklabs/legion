@@ -1666,6 +1666,8 @@ const legionBlockedIssue = z.object({
  * `record.HeldAtWork` says which issues read it.
  */
 export const LEGION_HELD_REASONS = [
+  "taking_in",
+  "awaiting_plan",
   "root_merge_read",
   "tree_closed",
   "tree_parked",
@@ -3234,6 +3236,11 @@ export type LegionGrant = z.output<typeof LegionGrantResponse>;
  * the daemon adds to a fact route is caught by the golden drift test in `legion-api.test.ts`,
  * where each fact-route golden is `{}`, not at runtime. */
 export const LegionEmptyResponse = z.object({});
+
+/** `api.TaskStopResponse`: a message explains an accepted stop that had no task to change. */
+export const LegionTaskStopResponse = z.object({
+  message: nonEmptyString.optional(),
+});
 /** `api.HandoffCompleteResponse`: an empty object. The merger merges and the daemon merges
  * nothing, so no completion has anything to answer with. */
 export const LegionHandoffCompleteResponse = z.object({});
@@ -3246,6 +3253,14 @@ export const LegionWaveReleaseResponse = z.object({
   released: z.array(nonEmptyString).optional(),
   started: z.array(issueKey).optional(),
   held: z.array(legionBlockedIssue).optional(),
+});
+
+/** `api.TakeInResponse`. Repeat the same request with `operation` to read its settled result. */
+export const LegionTakeInResponse = z.object({
+  operation: z.uuid(),
+  state: z.enum(["pending", "taken", "refused"]),
+  code: nonEmptyString.optional(),
+  message: nonEmptyString.optional(),
 });
 
 /** `api.PauseView` as the pause and resume answers carry it (contract 178): the pause a pause
@@ -3826,6 +3841,15 @@ export const LegionWaveReleaseRequest = z.strictObject({
   issues: z.array(nonEmptyString),
 });
 
+export const LegionTakeInRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: issueKey,
+  parent: issueKey,
+  includeChildren: z.boolean(),
+  task: nonEmptyString.optional(),
+  operation: z.uuid().optional(),
+});
+
 /** `api.PhaseBackwardRequest`, a request to return an issue to an earlier phase: a phase worker's
  * on its own issue, or an architect's on an issue it owns, from `accepting`. An architect may own
  * more issues than its own, so its request names `issue` (required for that grant); a phase
@@ -4026,7 +4050,9 @@ export const LegionPlanRegisterRequest = z.strictObject({
  * since entry 20261125161152 (gate-basis), a stop of a parent that waits in `awaiting_children` on its open Dispatch
  * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each). A stop
  * on an issue that meets both is answered `PLAN_NOT_TAKEN`, since the daemon reads the issue's
- * group before anything of its plan. Each refusal writes nothing. */
+ * group before anything of its plan. Each refusal writes nothing. Since entry 20261221135801
+ * (take-in), a stop on an issue an architect took in whose new tree has not yet selected its plan
+ * succeeds and writes nothing: no task of that issue has started. */
 export const LegionTaskStopRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -4208,6 +4234,7 @@ const ISSUE_RECORD_READS = [
  * as any read is.
  */
 export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = {
+  LegionTakeInResponse: ["operation", "state"],
   LegionStateResponse: [
     "issues",
     ...ISSUE_RECORD_READS.map((field) => `issues{}.${field}`),

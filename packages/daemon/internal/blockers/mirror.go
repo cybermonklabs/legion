@@ -92,6 +92,24 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 				return intake.Result{}, fmt.Errorf("mirror the release's read of %s: %w", child.Issue, err)
 			}
 		}
+	case intake.TakeInSettled:
+		if !fact.Taken {
+			break
+		}
+		pending, err := m.store.TakeIn(ctx, tx, fact.Operation)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if pending == nil || pending.State != record.TakeInPending {
+			break
+		}
+		for _, shown := range fact.Readings {
+			reading := readingOf(intake.IssueStatus{Key: shown.Key, Project: m.project, Status: shown.Status,
+				Blockers: shown.Blockers, Seq: shown.Seq, Parent: shown.Parent, Labels: shown.Labels, Rank: shown.Rank})
+			if err := m.put(ctx, tx, reading); err != nil {
+				return intake.Result{}, err
+			}
+		}
 	case intake.ControllerTick:
 		for _, observed := range fact.Observed {
 			if err := m.put(ctx, tx, readingOf(observed)); err != nil {

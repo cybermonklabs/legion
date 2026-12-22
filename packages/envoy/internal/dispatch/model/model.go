@@ -226,6 +226,16 @@ func (c *Credential) Holds(scope string) bool {
 	return c != nil && slices.Contains(c.Scopes, scope)
 }
 
+// IsPerson reports whether the credential is the person themselves: it holds the person scope
+// (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
+// for its person and is not that person, as the api's personPodRequest refuses it a person's own
+// decision. A browser's cookie, a personal token holding person and a person-scoped broker token
+// are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
+// write is a person's own, rather than one made for them, reads this.
+func (c *Credential) IsPerson() bool {
+	return c.Holds(ScopePerson) && !c.PersonPod
+}
+
 // browserCredential is a person's own cookie: it holds every scope and names no agent that acted
 // for them. Every browser caller shares this one value, on the dashboard's hottest path, so nothing
 // writes it or appends to its Scopes.
@@ -2421,6 +2431,7 @@ type ArtifactHumanEditedEventPayload struct {
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
 	ID            string                `json:"id"`
+	BlockID       string                `json:"block_id,omitempty"`
 	Type          string                `json:"type"`
 	From          int                   `json:"from"`
 	To            int                   `json:"to"`
@@ -3020,17 +3031,37 @@ type IssueEventPayload struct {
 	Forced       *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.
 	P0Role string `json:"p0_role,omitempty"`
+	// StatusRights marks a protected status move Dispatch authorized: a Legion child's, or a Legion root's move to backlog.
+	StatusRights bool `json:"status_rights,omitempty"`
+	// StatusRole marks a transition by the project's proven status controller, not its P0 holder.
+	StatusRole string `json:"status_role,omitempty"`
 	// WriteID is present only on the issue event of a marked status write (POST
 	// /api/v2/issues/{key}/status-writes): the UUID its caller sent, which names the one write
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
 	WriteID string `json:"write_id,omitempty"`
+	// AcceptancePreviousStatus is set only on the close a project's proven Legion daemon makes
+	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
+	AcceptancePreviousStatus string         `json:"acceptance_previous_status,omitempty"`
+	TakenIn                  *TakeInReceipt `json:"taken_in,omitempty"`
+	// ClosedByPerson is set only on a close whose writer's credential holds the person scope and is
+	// no person's pod's token, whose agent acts for its person and is not that person (PersonPod). A
+	// bearer records its actor as a session even when a person writes with it, so the actor's kind
+	// alone cannot tell the proven daemon's acceptance undo that a person closed this issue.
+	ClosedByPerson bool `json:"closed_by_person,omitempty"`
 	// Cause is present only on an issue.updated that another issue's write appended on this one: a
 	// board move between equal neighbours rewrites the rank of each issue of their run, in any
 	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
 	// move's writer and whose Cause is {kind: "rank", issue: the moved issue}. The rewrite keeps the
 	// issue's place, so such an event asks nobody anything (events.Quiet).
 	Cause *IssueEventCause `json:"cause,omitempty"`
+}
+
+type TakeInReceipt struct {
+	Operation string `json:"operation" format:"uuid"`
+	Session   string `json:"session"`
+	BlockID   string `json:"block_id"`
+	Tree      string `json:"tree"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -4796,32 +4827,37 @@ type StepPlanDocument struct {
 // AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
 // or review step of the Legion daemon gave on the work of one task (PUT
 // /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
-// both serve, writes it). Generation, Task, Attester and Place are its key: the plan's generation,
-// the attested task, the attesting task and the place of the attesting step in that task. Step is
-// the attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
+// both serve, writes it). The key names the issue and the plan's generation, the attested
+// and attesting task slugs, and the place of the attesting step in its task. The optional
+// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs. Step is the
+// attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
 // the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
 // (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
 // null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
 type AttestationRecord struct {
-	Issue      string    `json:"issue"`
-	Generation int64     `json:"generation"`
-	Task       string    `json:"task"`
-	Attester   string    `json:"attester"`
-	Place      int       `json:"place"`
-	Step       string    `json:"step"`
-	Entry      int64     `json:"entry"`
-	Attempt    int64     `json:"attempt"`
-	SourceHead string    `json:"source_head"`
-	ReadHead   string    `json:"read_head"`
-	Verdict    string    `json:"verdict" enum:"pass,fail,read"`
-	Report     *string   `json:"report"`
-	Writer     Actor     `json:"writer"`
-	WrittenAt  time.Time `json:"written_at"`
+	Issue           string    `json:"issue"`
+	Generation      int64     `json:"generation"`
+	Task            string    `json:"task"`
+	Attester        string    `json:"attester"`
+	TaskBlockID     string    `json:"task_block_id,omitempty"`
+	AttesterBlockID string    `json:"attester_block_id,omitempty"`
+	Place           int       `json:"place"`
+	Step            string    `json:"step"`
+	Entry           int64     `json:"entry"`
+	Attempt         int64     `json:"attempt"`
+	SourceHead      string    `json:"source_head"`
+	ReadHead        string    `json:"read_head"`
+	Verdict         string    `json:"verdict" enum:"pass,fail,read"`
+	Report          *string   `json:"report"`
+	Writer          Actor     `json:"writer"`
+	WrittenAt       time.Time `json:"written_at"`
 }
 
-// IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which
-// /api/v1 and /api/v2 both serve), in the order of their generation, attested task, attesting task
-// and place; [] for an issue no daemon attested.
+// IssueAttestations is GET /issues/{key}/attestations on /api/v1 and /api/v2. It orders visible
+// verdicts by generation, attested task, attesting task and place. If the latest plan of a
+// generation gives any task a block ID, a verdict needs both block IDs and both must match.
+// If that plan has no block IDs or has not arrived, only verdicts without block IDs are visible.
+// An issue with no matching evidence answers [].
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`
@@ -4883,6 +4919,7 @@ type IssueSteps struct {
 // workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
 	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs"`
 	Attesters *[]PlanAttester `json:"attesters"`

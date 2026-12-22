@@ -136,6 +136,7 @@ function recordingDaemon(options: {
   const routes = [
     "gateRegister",
     "waveRelease",
+    "takeIn",
     "phaseBackward",
     "phaseRetry",
     "signOff",
@@ -423,7 +424,11 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   const state = {
     issues: { "LEGION-208": { key: "LEGION-208", phase: "held" } },
   };
-  const { calls, daemon } = recordingDaemon({ state });
+  const operation = "f229c725-8f51-4293-815b-2174bda25122";
+  const { calls, daemon } = recordingDaemon({
+    state,
+    answers: { takeIn: { operation, state: "pending" } },
+  });
   const run = async (session: LegionToolSession, parameters: Record<string, unknown>) =>
     createLegionTool({
       pi,
@@ -546,6 +551,27 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     run(architect, { op: "release_children", issues: ["LEGION-209"] })
   ).resolves.toMatchObject({ details: {} });
   expect(calls.at(-1)).toEqual(["waveRelease", { grantId: "grant-208", issues: ["LEGION-209"] }]);
+  await expect(
+    run(architect, {
+      op: "take_in",
+      issue: "LEGION-210",
+      parent: "LEGION-208",
+      includeChildren: true,
+      task: "server",
+      operation,
+    })
+  ).resolves.toMatchObject({ details: { operation, state: "pending" } });
+  expect(calls.at(-1)).toEqual([
+    "takeIn",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-210",
+      parent: "LEGION-208",
+      includeChildren: true,
+      task: "server",
+      operation,
+    },
+  ]);
   await expect(
     run(architect, { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" })
   ).resolves.toMatchObject({ details: {} });
@@ -1943,7 +1969,8 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
 });
 
 test("stop_task stops the task its block names, and is the architect's alone", async () => {
-  const { calls, daemon } = recordingDaemon({});
+  const stopped: { message?: string } = {};
+  const { calls, daemon } = recordingDaemon({ answers: { taskStop: stopped } });
   const run = (session: LegionToolSession, parameters: Record<string, unknown>) =>
     createLegionTool({
       pi,
@@ -1986,6 +2013,12 @@ test("stop_task stops the task its block names, and is the architect's alone", a
     });
   }
   expect(calls).toHaveLength(2);
+
+  stopped.message = "Nothing was stopped. This issue has no task until its tree registers a plan.";
+  await expect(run(architect, { issue: "LEGION-209", task: "default" })).resolves.toEqual({
+    content: [{ type: "text", text: JSON.stringify({ message: stopped.message }) }],
+    details: { message: stopped.message },
+  });
 });
 
 /** The pane a completion runs in: its workspace and issue. */
@@ -3888,6 +3921,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "register_plan",
       "stop_task",
       "release_children",
+      "take_in",
       "request_backward_move",
       "retry_or_escalate",
       "escalate",

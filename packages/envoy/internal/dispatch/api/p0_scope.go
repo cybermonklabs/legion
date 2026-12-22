@@ -83,34 +83,11 @@ func refuseP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, pr
 
 const controllerP0RoleName = "controller"
 
-func canUseControllerRole(writer issueWriter, project string) bool {
-	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		(writer.callerProject == "" || writer.callerProject == project)
-}
-
-// controllerP0Select finds the binding by its project key and matches the credential's session.
-const controllerP0Select = `select 1 from project_controllers where project_key = $1 and session = $2`
-
 // controllerP0Role returns "controller" for a proven, in-scope writer whose session matches
 // the written project's binding. This read takes no row lock.
 func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
-	if !canUseControllerRole(writer, project) {
-		return "", nil
-	}
-	role, err := queryControllerP0Role(ctx, q, controllerP0Select, project, writer.actor.ID)
-	if err != nil {
-		return "", fmt.Errorf("read the controller of %s: %w", project, err)
-	}
-	return role, nil
-}
-
-func queryControllerP0Role(ctx context.Context, q queryer, statement, project, session string) (string, error) {
-	var matched int
-	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+	matched, err := projectP0ControllerMatches(ctx, q, writer, project)
+	if err != nil || !matched {
 		return "", err
 	}
 	return controllerP0RoleName, nil
@@ -184,7 +161,8 @@ type priorityMove struct {
 	// own is the issue's own priority before the write, the column refuseP0WithoutScope judges.
 	own *int
 	// project is the written issue's project, not the parent's.
-	project string
+	project   string
+	reparents bool
 	// before and after are what the issue passes down before the write and after it. after.from is
 	// the issue the priority after the write comes from, which a refused clear names
 	// (p0ClearRefusal).
@@ -230,6 +208,7 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 		own = write.priority
 	}
 	if write.namesParent {
+		move.reparents = !stringPointersEqual(parent, write.parent)
 		parent = write.parent
 	}
 	if own != nil || parent == nil {
@@ -346,14 +325,14 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	role, err := queryControllerP0Role(ctx, tx, controllerP0Select+` for share`, project, session)
+	matched, err := lockProjectP0ControllerMatch(ctx, tx, project, session)
 	if err != nil {
-		return "", fmt.Errorf("lock the controller of %s: %w", project, err)
+		return "", err
 	}
-	if role == "" {
+	if !matched {
 		return "", patchP0Refusal(key, write, move, decision)
 	}
-	return role, nil
+	return controllerP0RoleName, nil
 }
 
 // patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.

@@ -1,0 +1,142 @@
+{
+  "post": {
+    "description": "Take an issue into a Legion tree in its project. Only the project's proven Legion daemon can call this route. Name the new parent and the current architect's session on that parent's chain. A parent outside the project or a Legion tree, or a session without the current role, returns 403 TAKE_IN_NOT_PERMITTED. Send tree as the root the daemon reserved. If the parent is under another Legion root, Dispatch refuses with 403 TAKE_IN_NOT_PERMITTED and names both roots. Send expected_parent as the parent you read, or null if there was none. A different parent returns 409 ISSUE_CHANGED. If the issue is already under the requested parent and tree, the answer is changed: false and Dispatch writes nothing. The no-op still returns the receipt if the architect changed. A Dispatch claim or role holder on the issue or an open descendant returns 409 TAKE_IN_HELD. An architect holder on the old parent chain also returns 409 TAKE_IN_HELD. Open descendants without include_children return 409 TAKE_IN_CHILDREN. A closed issue or receiving tree returns 409 ISSUE_CLOSED. Send operation as a UUID and Idempotency-Key. block_id names the taking task's plan block, or is empty. A successful move includes the taken_in receipt in its issue.updated event. The 200 answer gives the issue, the receipt and whether it changed. A replay returns the stored result. Moving the issue does not discharge its checks. The issue's ordinary parent, priority and closed-issue rules still apply.",
+    "operationId": "postApiV2IssuesByKeyTakeIn",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/IssueTakeInInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/IssueTakeInAnswer"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ParentStatusConflictBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_ISSUE": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_CHANGED": 409,
+      "ISSUE_CLOSED": 409,
+      "ISSUE_CYCLE": 409,
+      "ISSUE_NOT_FOUND": 404,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PARENT_CONTENDED": 409,
+      "PARENT_INPUT": 400,
+      "PARENT_STATUS_CONFLICT": 409,
+      "PARENT_TOO_DEEP": 409,
+      "PROJECT_SCOPE": 403,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TAKE_IN_CHILDREN": 409,
+      "TAKE_IN_HELD": 409,
+      "TAKE_IN_NOT_PERMITTED": 403,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "project"
+  }
+}

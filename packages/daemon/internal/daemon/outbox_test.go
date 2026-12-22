@@ -363,6 +363,10 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // check states or an outage write embeds it.
 type noArtifacts struct{}
 
+func (noArtifacts) TakeIn(context.Context, string, dispatch.TakeInRequest) (dispatch.TakeInAnswer, error) {
+	return dispatch.TakeInAnswer{}, errors.New("unexpected take-in")
+}
+
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }
@@ -1198,6 +1202,16 @@ func TestAMessagePostDispatchRefusesIsFinishedAndItsArchitectTold(t *testing.T) 
 		!strings.Contains(notice.Reason, "LEGION-208") || !strings.Contains(notice.Reason, "READY #42 at head") ||
 		strings.Contains(notice.Reason, "the rest of the packet") || !strings.Contains(notice.Reason, refusal.Error()) {
 		t.Fatalf("the notice = %+v, want message-refused to the architect naming the issue, the first line alone and Dispatch's refusal", notice)
+	}
+}
+
+// A take-in row's run settles every refusal it can settle and returns the rest to be retried:
+// finishing such a row refused would leave its issue reserved against admission for ever.
+func TestARefusedTakeInWriteIsNeverFinishedRefused(t *testing.T) {
+	t.Parallel()
+	row := mustOutboxRow(t, "LEGION-208", record.TakeInWrite{Operation: "6f1c2b8e-3d4a-4e5f-9a6b-7c8d9e0f1a2b"}, time.Now())
+	if permanentRefusal(row, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound}) {
+		t.Fatal("a take-in row refused 404 ISSUE_NOT_FOUND is finished refused, want it retried")
 	}
 }
 
@@ -2366,6 +2380,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindRetroBound: false,
 		// These write a status or a message on the Dispatch issue, not to a role.
 		record.OutboxKindDispatchStatus:  false,
+		record.OutboxKindTakeIn:          false,
 		record.OutboxKindDispatchMessage: false,
 		// These publish metadata or a document to Dispatch, not to a role.
 		record.OutboxKindGatedStepsPublish:        false,

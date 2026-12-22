@@ -16,6 +16,12 @@ import (
 // atomically deduplicate an event, update the record, and enqueue all of its effects.
 type Store interface {
 	MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (fresh bool, err error)
+	TakeIn(ctx context.Context, tx pgx.Tx, operation string) (*TakeIn, error)
+	PutTakeIn(ctx context.Context, tx pgx.Tx, take TakeIn) error
+	SettleTakeIn(ctx context.Context, tx pgx.Tx, take TakeIn, moved map[string]uint64) error
+	TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (pending map[string]string, taken map[string]struct{}, err error)
+	TakenIn(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error)
+	TakeInStarts(ctx context.Context, tx pgx.Tx, issue string) ([]TakeInStart, error)
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.
@@ -1069,9 +1075,9 @@ type Store interface {
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	// QueueOpenAttestations queues the write onto Dispatch of each attestation an open issue of
-	// project holds at its current generation that no queued row already writes, and answers how
-	// many it queued (Postgres.QueueOpenAttestations): the boot's send of what an earlier release
-	// wrote and queued no row of.
+	// project holds at its current generation that names its step record and that no queued row
+	// already writes, and answers how many it queued (Postgres.QueueOpenAttestations): the boot's
+	// send again of what left the queue.
 	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),

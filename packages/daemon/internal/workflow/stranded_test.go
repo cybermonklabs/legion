@@ -90,6 +90,10 @@ func (s *strandedStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.Ow
 	return nil, nil
 }
 
+func (s *strandedStore) TakeInHolds(context.Context, pgx.Tx, []record.Issue) (map[string]string, map[string]struct{}, error) {
+	return nil, nil, nil
+}
+
 // slotsOf is one admission slot for each of keys.
 func slotsOf(keys ...string) []record.Slot {
 	slots := make([]record.Slot, len(keys))

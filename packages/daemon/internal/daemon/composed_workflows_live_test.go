@@ -2,12 +2,6 @@
 
 package daemon
 
-// The initial reader case runs real Dispatch processes, the full daemon and the actual CLI. The
-// previous Dispatch build creates and migrates the database, the build under test migrates it
-// forward and serves the daemon and CLI, then the previous release's unchanged CLI and daemon
-// client read from the current server, and last the previous Dispatch build runs again. It reuses
-// public admission and agent-boundary fixtures; it never seeds workflow progress.
-
 import (
 	"context"
 	"encoding/json"
@@ -43,15 +37,19 @@ func TestComposedWorkflowsLive(t *testing.T) {
 	if cases == "" {
 		cases = "readers"
 	}
+	available := map[string]func(*testing.T){
+		"readers":            composedReaders,
+		"unplanned-takeover": composedUnplannedTakeover,
+	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {
-		if name != "readers" || seen[name] {
+		if available[name] == nil || seen[name] {
 			t.Fatalf("unknown, unavailable or duplicate composed-workflows case %q", name)
 		}
 		seen[name] = true
 	}
 	for _, name := range strings.Split(cases, ",") {
-		t.Run(name, composedReaders)
+		t.Run(name, available[name])
 	}
 }
 

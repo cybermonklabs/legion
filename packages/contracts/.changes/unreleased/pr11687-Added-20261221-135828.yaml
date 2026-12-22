@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Dispatch issue event and take-in response carry a receipt with the operation, architect session,
+  plan block and receiving tree. The issue update tool describes the move and status permissions.
+time: 2026-12-21T13:58:28Z
+custom:
+  Issue: pr11687

@@ -66,66 +66,14 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
-// EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
-// and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
-// backlog, icebox or triage on a child as it takes a person's move (workflow's
-// sessionStatusWrite). So the move is the architect's own status write in Dispatch, and no
-// operation of the legion tool makes it. Each thing the rule says stops a loss
-// that the move alone does not stop. A fold names its carrier, and the issues that wait on the
-// folded child wait on the carrier first, because done starts them. A running child's worker
-// pushes first, because done stops each worker that the close does not keep. The close keeps
-// the agent of a retro it starts or finds open (workflow's retro.go) and a merged child's
-// checking worker. The running turn and session of a kept agent continue, and a kept phase
-// turn gets the notice that its phase work stops (workflow's tellKeptTurns). An open pull request
-// leaves the merge queue and closes unless its work should land, because the daemon changes no
-// pull request.
-// Backlog and icebox are for a person's request or a restart, and finished work is done. A child
-// already done takes no status, because a move out of done ends its production check. And a read
-// back after each move finds a move that the daemon set back.
-//
-// It lives here because two packages send it, and api does not import workflow: workflow's
-// refusals and notices over children still in the workflow, and api's refusals of close_root on a
-// child and of the removed child route. The legion tool's description carries these words
-// (packages/pi-legion/src/tools.ts), and these tests hold the copies together:
-// TestTheEndChildRuleGolden in internal/api writes this constant and StatusNotTakenYet to
-// packages/contracts/fixtures/daemon-api/end-child-rule.json, and
-// packages/pi-legion/src/tools.test.ts holds the description to that file.
-const EndChildRule = "End a child with your own status write in Dispatch. " +
-	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+const EndChildRule = "An architect cannot end, park or fold a child. Legion closes the child when its work is done and its checks pass. " +
+	"To fold it into another issue, park it, restart it or drop work that is no longer needed, ask a person or the project controller with dispatch ask. " +
+	"Name the child, the issue that will carry its work if it is a fold, and the reason. " +
+	"Before a fold, move each issue blocked_by the child onto the carrier: " +
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-	"Before done on a running child, have its worker push the work that the carrier needs. " +
-	"Done stops workers the close does not keep. " +
-	"It keeps the agent and session of a retro it starts or finds open. " +
-	"A merged child's production-check worker is also kept. " +
-	"The pod stays while an agent it keeps still needs it. " +
-	"A move out of the workflow keeps the running turn of any agent it keeps. " +
-	"The daemon tells a kept phase turn that its phase work stops. " +
-	"For a retro's agent, the notice also says the retro follows. " +
-	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
-	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
-	"Do this before done, or at once after a done that you wrote first. " +
-	"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-	"A restart is backlog, then rerun_child. " +
-	"Say why in a dispatch comment. " +
-	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-	"After each move, read the child back (dispatch read --issue <KEY>). " +
-	"When the daemon set the move back, write it again."
+	"Close any of the child's open pull requests that should not land with gh pr close. If a pull request is in the merge queue, remove it from the queue first."
 
-// StatusNotTakenYet is the sentence that the architect's refusals over children still in the
-// workflow and the retro-held notice carry; workflow's endChildWords holds it with EndChildRule
-// and names each text that carries them. The daemon reads the architect's status write on a child
-// from that write's Dispatch event, and the event consumer can deliver the event after the
-// architect calls again. Until then the record holds the child in the workflow and the refusal
-// names it, so the architect waits for read_record to show its move (dispatch://INFRA-3178 R1).
-//
-// It lives here, beside EndChildRule, because the legion tool's description carries both texts
-// (packages/pi-legion/src/tools.ts). The tests that hold EndChildRule to that description
-// hold this sentence to it too: TestTheEndChildRuleGolden writes both to end-child-rule.json.
-const StatusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
+const StatusNotTakenYet = "A Dispatch status change does not count until read_record shows it."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
 // runs in (OutOfWorkflow) and its phase is short of done. One still admitted counts, since it
@@ -762,6 +710,9 @@ type LineEntry struct {
 // pass (the pass rule on admit's Admission.Apply): a read per tree, per gate or per slot would
 // cost the daemon a round trip for each of them on each pass.
 type LineFacts struct {
+	TakingIn        map[string]string
+	takenInPlans    map[string]bool
+	TakenInMayStart func(takenIn, selected bool) bool
 	// Lifecycles is the lifecycle of each tree root of the records, by root key. A tree with no
 	// row has no entry, which reads as a tree nothing has opened.
 	Lifecycles map[string]treelifecycle.Lifecycle
@@ -888,6 +839,14 @@ type LineFacts struct {
 	// (passOver); nil in facts ReadLineFacts did not read. Its maps fill on first read, so the
 	// facts of one pass are read on one goroutine.
 	pass *passChain
+}
+
+func (f LineFacts) takenInMayStart(key string) bool {
+	selected, takenIn := f.takenInPlans[key]
+	if !takenIn {
+		return true
+	}
+	return f.TakenInMayStart != nil && f.TakenInMayStart(takenIn, selected)
 }
 
 // KeepsSlot is the phase half of the facts' rule (SlotRule.KeepsSlot). It is what the grant
@@ -1142,6 +1101,24 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
 	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
+	}
+	pending, taken, err := store.TakeInHolds(ctx, tx, issues)
+	if err != nil {
+		return LineFacts{}, err
+	}
+	facts.TakingIn = pending
+	if len(taken) > 0 {
+		facts.takenInPlans = make(map[string]bool, len(taken))
+		for _, issue := range issues {
+			if _, ok := taken[issue.Key]; !ok {
+				continue
+			}
+			version, err := ownersNewestVersion(ctx, store, tx, issue)
+			if err != nil {
+				return LineFacts{}, err
+			}
+			facts.takenInPlans[issue.Key] = version != nil
+		}
 	}
 	// The children are read after the rest, since the gates say which issues are children-first
 	// candidates, an issue owing a start is a started parent (StartedParents), and the cycle walk
@@ -1740,6 +1717,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// at admitted as often as not, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
+		if facts.TakingIn[issue.Key] != "" {
+			continue
+		}
 		if issue.Answered() {
 			// An answered root belongs to this part whether or not its tree lifecycle still
 			// stands open, and whether or not it holds a slot row: its wait kept that row
@@ -1815,6 +1795,10 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 
 	var starting []LineEntry
 	for _, issue := range queued {
+		if facts.TakingIn[issue.Key] != "" {
+			hold(issue)
+			continue
+		}
 		if issue.Answered() {
 			hold(issue)
 			continue
@@ -1979,6 +1963,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 // names it under admission.blocked meanwhile.
 func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{}, line HeldFacts) bool {
 	if issue.Phase != phase.Admitted || issue.AwaitingPerson() || OutOfWorkflow(issue.Status) || queued {
+		return false
+	}
+	if line.Facts.TakingIn[issue.Key] != "" || !line.Facts.takenInMayStart(issue.Key) {
 		return false
 	}
 	root, recorded := line.ByKey[issue.Tree]

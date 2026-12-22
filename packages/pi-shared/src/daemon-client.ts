@@ -64,7 +64,10 @@ import {
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
+  LegionTakeInRequest,
+  LegionTakeInResponse,
   LegionTaskStopRequest,
+  LegionTaskStopResponse,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsRequest,
@@ -390,6 +393,9 @@ export interface LegionDaemonClient {
   readonly waveRelease: (
     input: z.input<typeof LegionWaveReleaseRequest>
   ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
+  readonly takeIn: (
+    input: z.input<typeof LegionTakeInRequest>
+  ) => Promise<z.output<typeof LegionTakeInResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -464,10 +470,10 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
   /** The owner's `stop_task` (contract 219): one task of the plan Legion runs for the issue stops,
    * and the issue is held `task-stopped` until a later version of the plan changes that task or,
-   * on a root, a person sets the root `todo`. */
+   * on a root, a person sets the root `todo`. A message explains when no task was stopped. */
   readonly taskStop: (
     input: z.input<typeof LegionTaskStopRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  ) => Promise<z.output<typeof LegionTaskStopResponse>>;
 }
 
 /** A request was answered with a status that is not success. `refusalShape` says by whom: true
@@ -1226,6 +1232,8 @@ export function createLegionDaemonClient(
       post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
     waveRelease: (input) =>
       post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
+    takeIn: (input) =>
+      post("/legion/v1/children/take-in", LegionTakeInRequest, LegionTakeInResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     phaseRetry: (input) =>
@@ -1264,6 +1272,6 @@ export function createLegionDaemonClient(
         input
       ),
     taskStop: (input) =>
-      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
+      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionTaskStopResponse, input),
   };
 }

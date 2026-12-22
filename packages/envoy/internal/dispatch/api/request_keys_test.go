@@ -1054,7 +1054,11 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // order in which a refused body claims no key, so `{}` would never reach the layer this holds.
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	rig := newLegionStatusRig(t)
+	issue := rig.issue(t, nil, "", "triage")
+	daemon := newBrokerCaller(t)
+	const daemonToken = "key-census-daemon"
+	rig.broker.Says(daemonToken, liveDaemonToken(daemon.jkt))
 	for _, route := range (&server{}).routes() {
 		if route.Method == http.MethodGet {
 			continue
@@ -1077,9 +1081,12 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Dispatch-User", "alice")
+		if isIssueTakeInRoute(route) {
+			request = daemon.presenting(t, route.Method, strings.Replace(route.Pattern, "{key}", issue, 1), daemonToken, map[string]any{})
+		}
 		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		rig.handler.ServeHTTP(response, request)
 		refused := strings.Contains(response.Body.String(), `"code":"`+contracts.IdempotencyKeyInvalid+`"`)
 		if keyedMethod(route) != refused {
 			t.Errorf("%s %s: status=%d body=%.200s, want the key judged only where keyedMethod keys the route",
