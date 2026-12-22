@@ -149,7 +149,11 @@ test.each([
   [{ kind: "decision", word: "Decision" }, "Decision"],
 ] as const)("general Row exposes %j beside, not inside, its fold", (value, name) => {
   const { container } = render(
-    <Row fold={{ expanded: false, label: "Unfold", onToggle: () => {} }} mark={value} title="Words" />
+    <Row
+      fold={{ expanded: false, label: "Unfold", onToggle: () => {} }}
+      mark={value}
+      title="Words"
+    />
   );
   const mark = part(container, "mark");
   const button = within(mark).getByRole("button", { name: "Unfold" });

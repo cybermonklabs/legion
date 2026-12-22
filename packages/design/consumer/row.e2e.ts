@@ -279,7 +279,8 @@ for (const [id, name] of TYPED_MARKS) {
         const target = await box(fold);
         const place = await box(mark);
         const outline = await fold.evaluate((node) => {
-          const { outlineColor, outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(node);
+          const computed = getComputedStyle(node);
+          const { outlineColor, outlineOffset, outlineStyle, outlineWidth } = computed;
           return { outlineColor, outlineOffset, outlineStyle, outlineWidth };
         });
         return {
@@ -339,11 +340,12 @@ async function foldPaint(page: Page, id: string) {
   const center = { x: x + width / 2, y: y + height / 2 };
   const words = (await box(part(host, "words"))).x;
   const left = Math.floor(center.x - 17);
+  // Keep neighbouring blocks out of the comparison; the fold target is 24 px tall.
   const clip = {
     x: left,
-    y: Math.floor(center.y - 17),
+    y: Math.floor(y),
     width: Math.ceil(words + 6) - left,
-    height: 34,
+    height: 24,
   };
   const screenshot = () => page.screenshot({ animations: "disabled", clip, scale: "css" });
   await expect(fold).toHaveAttribute("aria-expanded", "false");
@@ -385,8 +387,13 @@ async function foldPaint(page: Page, id: string) {
       for (let row = 0; row < clip.height; row++) {
         for (let column = 0; column < clip.width; column++) {
           const i = 4 * (row * clip.width + column);
-          if (closed[i] === open[i] && closed[i + 1] === open[i + 1] && closed[i + 2] === open[i + 2])
+          if (
+            closed[i] === open[i] &&
+            closed[i + 1] === open[i + 1] &&
+            closed[i + 2] === open[i + 2]
+          ) {
             continue;
+          }
           const x = clip.x + column + 0.5;
           const y = clip.y + row + 0.5;
           changed++;
