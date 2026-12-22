@@ -339,3 +339,52 @@ func TestPlanDocumentReadsANumericAttributeValue(t *testing.T) {
 		t.Fatalf("a size served as true = %v, want a refusal naming it", err)
 	}
 }
+
+// versionQueries serves version 1 of plan-1 with one task block and the artifact read, and answers
+// the query of each version read it received, in order.
+func versionQueries(t *testing.T) (*HTTPClient, *[]string) {
+	t.Helper()
+	const markdown = ":::plan_task{#a steps=\"implementer\"}\nDo the change.\n:::\n"
+	var queries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		switch r.URL.Path {
+		case "/api/v1/artifacts/plan-1/versions/1":
+			queries = append(queries, r.URL.RawQuery)
+			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 1, "blocks": []map[string]any{
+				{"id": "a", "type": "plan_task", "from": 0, "to": len(markdown) - 1, "token": "sha256:a"},
+			}})
+		case "/api/v1/artifacts/plan-1":
+			writeJSON(t, w, map[string]any{"id": "plan-1", "issue_key": "LEGION-12", "slug": "plan-md"})
+		default:
+			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)), &queries
+}
+
+// The gate reads one version's blocks (VersionBlocks) and asks Dispatch for no task identities:
+// Dispatch derives those from the document's earlier versions, so a read that asks for them could
+// fail on an unreadable earlier version and stop the gate, which needs none of them.
+func TestTheGatesVersionReadAsksForNoTaskIdentities(t *testing.T) {
+	client, queries := versionQueries(t)
+	if _, err := client.VersionBlocks(context.Background(), "plan-1", 1); err != nil {
+		t.Fatalf("the gate's read of version 1: %v", err)
+	}
+	if want := []string{"blocks=true"}; !reflect.DeepEqual(*queries, want) {
+		t.Fatalf("the gate's version read asked %q, want %q", *queries, want)
+	}
+}
+
+// The plan read (PlanDocument) asks Dispatch for each task's block identity, which register_plan
+// keeps on each task.
+func TestThePlanReadAsksForTaskIdentities(t *testing.T) {
+	client, queries := versionQueries(t)
+	if _, err := client.PlanDocument(context.Background(), "plan-1", 1); err != nil {
+		t.Fatalf("the plan read of version 1: %v", err)
+	}
+	if want := []string{"blocks=true&task-identities=true"}; !reflect.DeepEqual(*queries, want) {
+		t.Fatalf("the plan read asked %q, want %q", *queries, want)
+	}
+}

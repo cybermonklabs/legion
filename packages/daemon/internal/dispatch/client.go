@@ -1243,20 +1243,27 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 }
 
 // VersionBlocks reads one version of a document with its typed blocks, in one request: GET
-// /api/v1/artifacts/{id}/versions/{version}?blocks=true&task-identities=true, whose blocks Dispatch
-// reads from that version's own text, each under the id Dispatch's read gives it, the id it mints
-// for a block whose stored text names none included, and each plan task with its block identity.
-// Each block's text is its body, cut from the markdown of the same answer at the block's byte
-// range, without its opening line and its closing fence. A Dispatch that answers no blocks key
-// predates that read and gives ErrNoBlocks. An answer for another version, or a block whose range
-// is not a fenced block of its markdown, is an error naming it; a refusal of Dispatch's passes
-// through (Missing). A stored file's version answers ErrStoredFile, never a version with no blocks.
+// /api/v1/artifacts/{id}/versions/{version}?blocks=true, whose blocks Dispatch reads from that
+// version's own text, each under the id Dispatch's read gives it, the id it mints for a block whose
+// stored text names none included. Each block's text is its body, cut from the markdown of the same
+// answer at the block's byte range, without its opening line and its closing fence. A Dispatch that
+// answers no blocks key predates that read and gives ErrNoBlocks. An answer for another version, or
+// a block whose range is not a fenced block of its markdown, is an error naming it; a refusal of
+// Dispatch's passes through (Missing). A stored file's version answers ErrStoredFile, never a
+// version with no blocks.
 func (c *HTTPClient) VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error) {
+	return c.versionBlocks(ctx, artifactID, version, "blocks=true")
+}
+
+// versionBlocks is VersionBlocks with query as the version read's query. Only the plan read asks
+// for task identities: Dispatch derives them from the document's earlier versions, which the
+// gate's reads of one version do not need and must not fail on.
+func (c *HTTPClient) versionBlocks(ctx context.Context, artifactID string, version int, query string) ([]DocumentBlock, error) {
 	if version < 1 {
 		return nil, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
 	}
 	var response versionBlocksResponse
-	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?blocks=true&task-identities=true"
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?" + query
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return nil, err
 	}
@@ -1286,11 +1293,12 @@ func (c *HTTPClient) VersionBlocks(ctx context.Context, artifactID string, versi
 	return blocks, nil
 }
 
-// PlanDocument reads one version of a document with its typed blocks (VersionBlocks), then GET
+// PlanDocument reads one version of a document with its typed blocks, as VersionBlocks does but
+// with each plan task's block identity (?blocks=true&task-identities=true), then GET
 // /api/v1/artifacts/{id} for the issue carrying it. It answers each error VersionBlocks answers,
 // ErrNoBlocks and ErrStoredFile among them, never a plan with no blocks.
 func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
-	blocks, err := c.VersionBlocks(ctx, artifactID, version)
+	blocks, err := c.versionBlocks(ctx, artifactID, version, "blocks=true&task-identities=true")
 	if err != nil {
 		return DocumentVersion{}, err
 	}
