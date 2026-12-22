@@ -7,9 +7,10 @@ body: |-
   the workflow does not accept, Legion sets it back to the status the workflow chooses. An owning
   architect's done on a held child whose work merged moves the child to verifying and sets its
   board status to testing. Legion writes done after the last descendant closes and the parent's
-  checks pass, including when Dispatch repaired a parent recorded at phase done. A pull request
-  merge queues a fresh read of the issue's checks and descendants without changing its board
-  status. Legion opens no production check while a descendant remains open, including one in
+  checks pass. When Dispatch repairs a parent already recorded at phase done, the new close still
+  requires its Verification checks, but does not wait for a production check of the completed work.
+  A pull request merge queues a fresh read of the issue's checks and descendants without changing
+  its board status. Legion opens no production check while a descendant remains open, including one in
   backlog or icebox. A child moved away from a waiting parent asks for that parent's read at once.
   The controller's periodic report lists idle parents that have waited for a descendant for at
   least 24 hours.

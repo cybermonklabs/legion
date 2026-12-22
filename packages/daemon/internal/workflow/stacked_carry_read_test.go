@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -919,62 +920,88 @@ func TestAKeptChildIsCarriedByTheMergeOfItsBaseUnderItsTodo(t *testing.T) {
 	}
 }
 
-// Dispatch can reopen a closed parent while its phase stays done. If the base merges during that
-// repair, closing the parent again must carry its wait without another merge event.
+// A Dispatch repair must not make a closed parent wait for a new production check of its own
+// merge. A stacked check can still open once the parent is done again and its base has merged.
 func TestAReopenedParentCarriesItsStackedWaitWhenItClosesAgain(t *testing.T) {
 	t.Parallel()
-	const root, parent, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
-	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	pool, apply := stackedJoinTree(t)
-	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: base, Base: "main", HeadSHA: "head", State: record.PullRequestOpen})
-	seedPR(t, pool, record.PullRequest{Issue: parent, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: base, HeadSHA: "head", State: record.PullRequestOpen})
-	mergeChildAndClose(t, pool, apply, base, childAt)
+	const root, parent, child, repo, base = "ACME-0", "ACME-1", "ACME-2", "acme/widgets", "legion/ACME-0"
+	for _, scenario := range []string{"base_merged_during_repair", "base_merged_after_repair", "closed_without_a_merge"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+			pool, apply := stackedJoinTree(t)
+			stacked := scenario != "closed_without_a_merge"
+			if stacked {
+				seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: base, Base: "main", HeadSHA: "head", State: record.PullRequestOpen})
+				seedPR(t, pool, record.PullRequest{Issue: parent, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: base, HeadSHA: "head", State: record.PullRequestOpen})
+				mergeChildAndClose(t, pool, apply, base, childAt)
+			} else {
+				apply("person-closed-parent", intake.DispatchIssue{Key: parent, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
+					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", PersonActor: "person-1", StatusChanged: true})
+				closed := storedIssue(t, pool, parent)
+				if closed.Phase != phase.Done || closed.Merge.Complete() {
+					t.Fatalf("person's close left %s at phase %s with merge %+v; want done without a merge", parent, closed.Phase, closed.Merge)
+				}
+				// As in mergeChildAndClose, mirror the status observation the admission stub omits.
+				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
+				seedIssue(t, pool, closed)
+			}
+			if check := productionCheck(t, pool, parent); check != nil {
+				t.Fatalf("%s before Dispatch repair has a production check: %+v", parent, check)
+			}
+			writesBefore := len(statusWrites(t, pool, parent))
 
-	// The issue's earlier main-branch merge passed production. Its separate stacked wait on
-	// #43 is still standing, so that wait does not keep the repaired issue from closing again.
-	prior := storedIssue(t, pool, parent)
-	passedAt := childAt.Add(-time.Minute)
-	merge := record.Merge{Number: 41, Head: "head-41", SHA: "merge-41", Repo: repo, Base: "main", MergedAt: passedAt.Add(-time.Minute)}
-	seedPR(t, pool, record.PullRequest{Issue: parent, Repo: repo, Number: merge.Number, Branch: "legion/ACME-1",
-		Base: merge.Base, HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt, State: record.PullRequestMerged})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		store := record.NewStore()
-		written, err := store.PutMergeSnapshot(t.Context(), tx, parent, merge)
-		if err != nil || !written {
-			t.Fatalf("save the previously checked merge: wrote=%t err=%v", written, err)
-		}
-		return store.PutProductionCheck(t.Context(), tx, record.ProductionCheck{
-			Issue: parent, Tree: root, Project: "ACME", Repo: repo, Number: 41, MergeSHA: "merge-41",
-			Role: claim.RoleTester, Generation: prior.Generation, OpenedGeneration: prior.Generation,
-			OpenedAt: passedAt.Add(-time.Minute), ClosedAt: &passedAt, BoundAt: childAt.Add(checkBound),
-			Looks: 1, Outcome: record.CheckRecorded,
+			apply("parent-reopened", intake.DispatchIssue{Key: parent, ResolvedRepo: repo, Seq: 3, Type: "issue.updated",
+				Status: "in_progress", Title: "child", Parent: root, Rank: "B", ParentReopened: true, StatusChanged: true})
+			reopened := storedIssue(t, pool, parent)
+			wait, err := storedWaitOf(reopened)
+			if err != nil || !wait.ReopenedParent || reopened.Phase != phase.Done ||
+				reopened.Status != "in_progress" || reopened.DispatchStatus != "in_progress" {
+				t.Fatalf("after Dispatch reopens %s: phase=%s status=%s shown=%s wait=%+v err=%v; want a reopened wait at phase done",
+					parent, reopened.Phase, reopened.Status, reopened.DispatchStatus, wait, err)
+			}
+			answer := answerOf(parent, []dispatch.IssueChild{{Key: child, Status: "backlog", SubtreeTotal: 1}})
+			apply("read-open-descendant", intake.CloseChecksRead{Issue: parent, Generation: reopened.Generation, ReadAt: wait.Entered.Add(time.Second), Answer: &answer})
+
+			mergeBase := func() {
+				apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42",
+					Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
+			}
+			if scenario == "base_merged_during_repair" {
+				mergeBase()
+			}
+			if current := storedIssue(t, pool, parent); current.Status != "in_progress" {
+				t.Fatalf("%s with an open descendant shows %s, want in_progress", parent, current.Status)
+			}
+			if check := productionCheck(t, pool, parent); check != nil {
+				t.Fatalf("a production check opened while %s was reopened: %+v", parent, check)
+			}
+
+			answer = answerOf(parent, []dispatch.IssueChild{{Key: child, Status: record.DoneStatus, SubtreeDone: 1, SubtreeTotal: 1}})
+			apply("read-closed-descendant", intake.CloseChecksRead{Issue: parent, Generation: reopened.Generation,
+				ReadAt: wait.Entered.Add(2 * time.Second), Answer: &answer})
+			closed := storedIssue(t, pool, parent)
+			if closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.Generation != reopened.Generation {
+				t.Fatalf("%s after its last descendant closed: phase=%s status=%s generation=%d wait=%s; want done in generation %d",
+					parent, closed.Phase, closed.Status, closed.Generation, closed.CloseWait, reopened.Generation)
+			}
+			if writes := statusWrites(t, pool, parent); len(writes) != writesBefore+1 || writes[writesBefore].Status != record.DoneStatus {
+				t.Fatalf("%s has status writes %+v after the repair; want exactly one done after the first %d writes", parent, writes, writesBefore)
+			}
+			if scenario == "base_merged_after_repair" {
+				if check := productionCheck(t, pool, parent); check != nil {
+					t.Fatalf("%s closed before its base merged, but a check opened: %+v", parent, check)
+				}
+				mergeBase()
+			}
+			check := productionCheck(t, pool, parent)
+			if stacked && (check == nil || !check.Open() || check.Number != 42 || check.MergeSHA != "merge-42") {
+				t.Fatalf("production check of %s = %+v, want open on #42's merge into main", parent, check)
+			}
+			if !stacked && check != nil {
+				t.Fatalf("%s closed without a merge, but a production check opened: %+v", parent, check)
+			}
 		})
-	})
-
-	apply("parent-reopened", intake.DispatchIssue{Key: parent, ResolvedRepo: repo, Seq: 3, Type: "issue.updated",
-		Status: "in_progress", Title: "child", Parent: root, Rank: "B", ParentReopened: true, StatusChanged: true})
-	reopened := storedIssue(t, pool, parent)
-	wait, err := storedWaitOf(reopened)
-	if err != nil || !wait.ReopenedParent || reopened.Phase != phase.Done ||
-		reopened.Status != "in_progress" || reopened.DispatchStatus != "in_progress" {
-		t.Fatalf("after Dispatch reopens %s: phase=%s status=%s shown=%s wait=%+v err=%v; want a reopened wait at phase done",
-			parent, reopened.Phase, reopened.Status, reopened.DispatchStatus, wait, err)
-	}
-
-	apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
-	if check := productionCheck(t, pool, parent); check == nil || check.Open() || check.Number != 41 {
-		t.Fatalf("production check after the base merged while %s was reopened = %+v, want only the closed #41 check", parent, check)
-	}
-
-	answer := answerOf(parent, nil)
-	apply("last-descendant-closed", intake.CloseChecksRead{Issue: parent, Generation: reopened.Generation, ReadAt: wait.Entered.Add(time.Second), Answer: &answer})
-	closed := storedIssue(t, pool, parent)
-	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.Generation != reopened.Generation {
-		t.Fatalf("%s after its counted close read: phase=%s status=%s generation=%d merge=%+v wait=%s; want done in generation %d",
-			parent, closed.Phase, closed.Status, closed.Generation, closed.Merge, closed.CloseWait, reopened.Generation)
-	}
-	if check := productionCheck(t, pool, parent); check == nil || !check.Open() || check.Number != 42 {
-		t.Fatalf("production check of %s after it closed again = %+v, want open on #42, the merge of %s into main", parent, check, base)
 	}
 }
 

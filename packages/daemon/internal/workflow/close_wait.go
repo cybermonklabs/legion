@@ -66,9 +66,16 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return closeView{}, err
 	}
-	checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return closeView{}, err
+	// A repair restores a close, not a run. A closed issue's production checks run apart from
+	// that close: a stacked wait may be carried later, and a failed check does not reopen it.
+	// Re-closing still needs a fresh read of the Verification checks and descendants.
+	repairingClose := issue.Phase == phase.Done && stored.ReopenedParent
+	var checks []record.ProductionCheck
+	if !repairingClose {
+		checks, err = e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return closeView{}, err
+		}
 	}
 	defects, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
@@ -85,7 +92,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	facts := record.CloseFacts{
 		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
 		Entered: stored.Entered, EnteredGeneration: stored.EnteredGeneration, Beneath: record.OpenBeneath(issue, members), PullRequests: held,
-		Read: read, Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
+		Read: read, Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "" && !repairingClose,
 		Defects: defects, OpenChange: record.OnNextChange(issue),
 		NextChangeFollows: issue.NextChangeFollows, NextChangeFollowsRepo: issue.NextChangeFollowsRepo, Told: stored.UnlistedTold,
 	}

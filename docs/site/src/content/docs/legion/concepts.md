@@ -1012,7 +1012,10 @@ A child held at `admitted` under its root starts at the root's merge, and the ro
 for it.
 Each read of the checks also reads Dispatch's counts for the entire subtree.
 A descendant's status change asks for a new read without waiting for a controller tick.
-If Dispatch reopened a previously closed parent because it had an open descendant, the daemon applies the same tests before writing `done` again, without restarting the parent's tasks.
+If Dispatch reopened a closed parent because a descendant was open, the daemon reads its descendants
+and Verification checks before writing `done` again. It does not restart the parent's tasks or
+require a new production check of the work that already closed. A production check that waits on
+the merge of a parent branch can open once both that merge and the repaired close have happened.
 The controller's periodic report lists idle parents that have waited at least 24 hours for an open descendant.
 A read of the checks that fails is made again 1 s later, then twice as long after each failure, up to an hour.
 A recorded result, a new version or an approval of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
