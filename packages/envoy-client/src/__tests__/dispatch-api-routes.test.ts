@@ -127,16 +127,6 @@ test("config writes are rows in the shared route table", () => {
       "/api/v1/projects/CORE/spec-sources/acme/repo",
       "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
     ],
-    [
-      "PUT",
-      "/api/v1/projects/CORE/delivery-rank-order",
-      "/api/v1/projects/{key}/delivery-rank-order",
-    ],
-    [
-      "DELETE",
-      "/api/v1/projects/CORE/delivery-rank-order",
-      "/api/v1/projects/{key}/delivery-rank-order",
-    ],
     ["PUT", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
     ["DELETE", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
     ["PUT", "/api/v1/settings/delivery", "/api/v1/settings/delivery"],
@@ -147,4 +137,5 @@ test("config writes are rows in the shared route table", () => {
     expect(writeRoute(method, path)).toEqual(row);
   }
   expect(writeRoute("PUT", "/api/v1/projects/CORE/gated-steps")).toBeUndefined();
+  expect(writeRoute("PUT", "/api/v1/projects/CORE/delivery-rank-order")).toBeUndefined();
 });

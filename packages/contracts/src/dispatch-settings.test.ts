@@ -45,6 +45,8 @@ const OMITTED_V2: Record<string, string> = {
     "Computes a delivery order without writing a setting.",
   "POST /api/v2/projects/{key}/related-searches":
     "Searches related issues without writing a setting.",
+  "POST /api/v2/projects/{key}/legion-outages":
+    "The daemon's outage report, an operational publication rather than a setting.",
 };
 
 // Project v2 combines these v1 writes; listing with the default-assignee option is its read twin.
