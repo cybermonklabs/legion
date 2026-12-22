@@ -490,7 +490,7 @@ func TestTwoWritesOfOneIDAtOneTimeKeepBoth(t *testing.T) {
 				}
 				defer tx.Rollback(ctx)
 				<-release
-				if _, err := PutStep(ctx, tx, write, daemon, minute(round)); err != nil {
+				if _, _, err := PutStep(ctx, tx, write, daemon, minute(round)); err != nil {
 					errs[index] = err
 					return
 				}
@@ -543,7 +543,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 		t.Fatalf("begin the first end: %v", err)
 	}
 	defer first.Rollback(ctx)
-	if _, err := PutStep(ctx, first, end(ResultStopped, minute(1)), daemon, minute(1)); err != nil {
+	if _, _, err := PutStep(ctx, first, end(ResultStopped, minute(1)), daemon, minute(1)); err != nil {
 		t.Fatalf("the first end answered %v", err)
 	}
 
@@ -558,7 +558,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 		}
 		defer second.Rollback(ctx)
 		backend <- second.Conn().PgConn().PID()
-		if _, err := PutStep(ctx, second, end(ResultPassed, minute(2)), daemon, minute(2)); err != nil {
+		if _, _, err := PutStep(ctx, second, end(ResultPassed, minute(2)), daemon, minute(2)); err != nil {
 			answered <- err
 			return
 		}
@@ -986,7 +986,10 @@ func committed[T any](pool *store.Pool, write func(ctx context.Context, tx pgx.T
 
 // tryPut runs one step write in a transaction of its own (committed).
 func tryPut(pool *store.Pool, write StepWrite, at time.Time) (Step, error) {
-	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) { return PutStep(ctx, tx, write, daemon, at) })
+	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
+		step, _, err := PutStep(ctx, tx, write, daemon, at)
+		return step, err
+	})
 }
 
 func issueSteps(t *testing.T, pool *store.Pool, issue string) []StepRead {
