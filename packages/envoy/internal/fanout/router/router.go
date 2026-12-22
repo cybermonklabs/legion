@@ -18,15 +18,15 @@
 //
 // A route is a core NATS request on RouteSubject(partition) in the store account, which stores
 // nothing and creates no stream, carrying the source's stream identity and sequence and the
-// router's term (Route); the owner answers on the router connection's inbox, under InboxPrefix
-// (Confirmation). A route with no answer within the router's bound is sent again with the same
-// source, which the owner's copy ids make idempotent. A source concerns: for a data source, the
-// partitions of the contexts it may reach (its session's for direct mail, an agent input or a
-// sender notice; for a topic or a repository's event, each partition with a registered context
-// that follows it, from the router's own index of contexts); a context's head, its session's
-// partition; an authority change or pass record, every partition; and nothing else. The index
-// takes each head through the head-record adapter in source order and starts
-// from its own checkpointed routing view, never partition context keys.
+// router's term (Route); the owner answers on the router connection's inbox, under
+// store.InboxPrefix (Confirmation). A route with no answer within the router's bound is sent again
+// with the same source, which the owner's copy ids make idempotent. A source concerns: for a data
+// source, the partitions of the contexts it may reach (its session's for direct mail, an agent
+// input or a sender notice; for a topic or a repository's event, each partition with a registered
+// context that follows it, from the router's own index of contexts); a context's head, its
+// session's partition; an authority change or pass record, every partition; and nothing else. The
+// index takes each head through the head-record adapter in source order and starts from its own
+// checkpointed routing view, never partition context keys.
 //
 // # A source's two steps
 //
@@ -132,11 +132,6 @@ const RouteFamily = RoutePrefix + ">"
 func RouteSubject(partition uint32) string {
 	return RoutePrefix + "partition." + strconv.FormatUint(uint64(partition), 10)
 }
-
-// InboxPrefix is the inbox prefix of fan-out's storage connections, the router's among them: each
-// answer to one of its requests, JetStream's and an owner's confirmation of a route, comes on
-// _INBOX_envoy_fanout.<id>, the one reply family fan-out's grant lets it take.
-const InboxPrefix = "_INBOX_envoy_fanout"
 
 // DefaultRouteWait is Config.RouteWait's default.
 const DefaultRouteWait = 2 * time.Second

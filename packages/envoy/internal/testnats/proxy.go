@@ -3,10 +3,12 @@
 package testnats
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/url"
@@ -23,8 +25,10 @@ import (
 
 // Proxy relays a client's TCP connections to a NATS server, so a test can take one client off
 // NATS while every other client keeps its own connection: Cut drops it, as a network that ends a
-// connection does, and Freeze silences it, as a network that drops packets does, and Restore ends
-// either. Withhold holds back the publishes a test names while every other operation crosses, as a
+// connection does, RefuseConnects drops it and answers each of its reconnects with the server's
+// refusal of its credential, as a server that refuses the credential does, and Freeze silences it,
+// as a network that drops packets does, and Restore ends each. Withhold holds back the publishes a
+// test names while every other operation crosses, as a
 // network that delays one message does, until the Withheld's Release, and LoseAnswers drops the
 // server's answers to the requests a test names, as a network that loses those replies does.
 // StaleAnswers and NoMessageAnswers put an answer the test chooses in place of the server's answer
@@ -67,11 +71,19 @@ type Proxy struct {
 	conns map[net.Conn]struct{}
 	// cut is set from Cut until Restore: every connection is closed as it is accepted.
 	cut bool
-	// accepted counts the client connections the listener took (accept), and refusedWhileCut
-	// those the proxy closed because it was cut as it took them or their server's end: each is one
-	// dial the network refused. Relayed is the one less the other.
-	accepted        int
-	refusedWhileCut int
+	// refusing is set from RefuseConnects until Restore: every connection accepted meanwhile is
+	// refused at its CONNECT (refuse), and none is relayed.
+	refusing bool
+	// accepted counts the client connections the listener took (accept), refusedWhileCut those
+	// the proxy closed because it was cut as it took them or their server's end, each one dial the
+	// network refused, and acceptedRefusing those it took while refusing. Relayed is the first less
+	// the other two.
+	accepted         int
+	refusedWhileCut  int
+	acceptedRefusing int
+	// refusedConnects counts each CONNECT the proxy answered with the server's refusal of a
+	// credential, by the client name the CONNECT carries (RefusedConnects).
+	refusedConnects map[string]int
 	// gate is nil while the proxy moves bytes, and open from Freeze until Restore: every read
 	// and every write of a relayed connection waits for it to close.
 	gate chan struct{}
@@ -162,15 +174,16 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	proxied.Host = listener.Addr().String()
 	ctx, stop := context.WithCancel(context.Background())
 	p := &Proxy{
-		listener: listener,
-		target:   server.Host,
-		url:      proxied.String(),
-		clock:    clock.Real(),
-		ctx:      ctx,
-		stop:     stop,
-		conns:    map[net.Conn]struct{}{},
-		atGate:   map[string]bool{},
-		changed:  make(chan struct{}),
+		listener:        listener,
+		target:          server.Host,
+		url:             proxied.String(),
+		clock:           clock.Real(),
+		ctx:             ctx,
+		stop:            stop,
+		conns:           map[net.Conn]struct{}{},
+		atGate:          map[string]bool{},
+		changed:         make(chan struct{}),
+		refusedConnects: map[string]int{},
 	}
 	for _, option := range options {
 		option(p)
@@ -249,6 +262,32 @@ func (p *Proxy) Cut() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.cut = true
+	p.closeRelayedLocked()
+}
+
+// RefuseConnects closes every connection the proxy is relaying, as Cut does, and until Restore
+// relays none it accepts: it passes the server's INFO on to the client, answers the client's
+// CONNECT with nats-server's refusal of a credential, -ERR 'Authorization Violation', in place of
+// the server's answer, and closes the connection, as the server closes one whose credential it
+// refuses. A client through it so reads each reconnect as refused at connect, as a writer hold
+// refuses an ordinary writer's credential; RefusedConnects counts each refusal.
+func (p *Proxy) RefuseConnects() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refusing = true
+	p.closeRelayedLocked()
+}
+
+// RefusedConnects is how many CONNECTs the proxy has refused (RefuseConnects), by the client name
+// each carried, "" for one that carried none.
+func (p *Proxy) RefusedConnects() map[string]int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return maps.Clone(p.refusedConnects)
+}
+
+// closeRelayedLocked closes every connection the proxy is relaying. The caller holds p.mu.
+func (p *Proxy) closeRelayedLocked() {
 	for conn := range p.conns {
 		_ = conn.Close()
 	}
@@ -278,12 +317,12 @@ func (p *Proxy) FreezeServerReplies() {
 	}
 }
 
-// Restore ends a Cut, a Freeze and a FreezeServerReplies: the proxy accepts and relays connections
-// again, the bytes a freeze held move on, and server replies resume.
+// Restore ends a Cut, a RefuseConnects, a Freeze and a FreezeServerReplies: the proxy accepts and
+// relays connections again, the bytes a freeze held move on, and server replies resume.
 func (p *Proxy) Restore() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.cut = false
+	p.cut, p.refusing = false, false
 	if p.gate != nil {
 		close(p.gate)
 		p.gate = nil
@@ -914,9 +953,11 @@ func (p *Proxy) serve() {
 }
 
 // join dials the server for client, the proxy's connection number, and relays the two into each
-// other, or closes client at once while the proxy is cut or when the dial fails.
+// other, or refuses client's CONNECT where the proxy took it while refusing connects (refuse), or
+// closes client at once while the proxy is cut or when the dial fails.
 func (p *Proxy) join(client net.Conn, number int) {
-	if !p.accept(client) {
+	refusing, tracked := p.accept(client)
+	if !tracked {
 		return
 	}
 	server, err := net.Dial("tcp", p.target)
@@ -927,6 +968,10 @@ func (p *Proxy) join(client net.Conn, number int) {
 		p.untrack(client)
 		return
 	}
+	if refusing {
+		p.refuse(client, server)
+		return
+	}
 	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}}
 	go p.relay(c, false)
 	p.relay(c, true)
@@ -934,12 +979,57 @@ func (p *Proxy) join(client net.Conn, number int) {
 
 // accept counts client, a connection the listener took, and tracks it, under the one lock that
 // also counts its refusal while the proxy is cut, so Relayed never reads a connection accepted and
-// not yet refused.
-func (p *Proxy) accept(client net.Conn) bool {
+// not yet refused. It reports whether the proxy refuses connects as it takes client, and whether
+// it tracked client.
+func (p *Proxy) accept(client net.Conn) (refusing, tracked bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.accepted++
-	return p.trackLocked(client)
+	if !p.trackLocked(client) {
+		return false, false
+	}
+	if p.refusing {
+		p.acceptedRefusing++
+	}
+	return p.refusing, true
+}
+
+// authorizationViolation is nats-server's answer to a CONNECT whose credential it refuses, after
+// which it closes the connection (authViolation's sendErr, server/client.go in v2.15.4).
+const authorizationViolation = "-ERR 'Authorization Violation'\r\n"
+
+// refuse passes the server's INFO on server, the server's end the proxy dialled for client while
+// it refused connects, on to client, answers the client's CONNECT with authorizationViolation, which
+// it counts by the client name the CONNECT carries, and closes both ends: the server reads nothing
+// of the client. It reads the client's end until the client closes it, so no byte of the client's
+// is left unread when the proxy closes its end, which would reset the connection under the answer.
+func (p *Proxy) refuse(client, server net.Conn) {
+	defer p.untrack(client, server)
+	info, err := bufio.NewReader(server).ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	if _, err := client.Write(info); err != nil {
+		return
+	}
+	connect, err := bufio.NewReader(client).ReadBytes('\n')
+	if err != nil || !mayBeOperation(connect, "CONNECT") {
+		return
+	}
+	if _, err := io.WriteString(client, authorizationViolation); err != nil {
+		return
+	}
+	var named struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(bytes.TrimSpace(connect[len("CONNECT"):]), &named)
+	p.mu.Lock()
+	p.refusedConnects[named.Name]++
+	p.mu.Unlock()
+	if half, ok := client.(*net.TCPConn); ok {
+		_ = half.CloseWrite()
+	}
+	_, _ = io.Copy(io.Discard, client)
 }
 
 // track records conn as relayed and reports true, or closes it and reports false while the proxy
@@ -984,12 +1074,12 @@ func (p *Proxy) refusedDials() int {
 }
 
 // Relayed is how many of its clients' connections the proxy has relayed: every one it accepted,
-// less each it refused while cut. A client's reconnects that a Cut refuses count none, and its
-// reconnect once restored counts one.
+// less each it refused while cut and each it took while refusing connects. A client's reconnects
+// that a Cut or a RefuseConnects refuses count none, and its reconnect once restored counts one.
 func (p *Proxy) Relayed() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.accepted - p.refusedWhileCut
+	return p.accepted - p.refusedWhileCut - p.acceptedRefusing
 }
 
 // proxyReadBuffer is the most one read of a relayed connection takes. With ProxyRate the reader

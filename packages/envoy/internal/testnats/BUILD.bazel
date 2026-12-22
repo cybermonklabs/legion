@@ -225,6 +225,7 @@ go_test(
         "nats_test.go",
         "past_give_up_test.go",
         "proxy_answers_live_test.go",
+        "proxy_refuse_live_test.go",
         "proxy_relayed_test.go",
         "proxy_rewrite_live_test.go",
         "proxy_stream_live_test.go",

@@ -98,12 +98,12 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	switches := make(chan os.Signal, 2)
 	signal.Notify(switches, syscall.SIGUSR1, syscall.SIGUSR2)
 	defer signal.Stop(switches)
-	lookup, err := credentials(v)
+	seed, err := credentials(v)
 	if err != nil {
 		logger.Error("fan-out prototype connection failed", "setting", credentialsFileSetting, "error", err)
 		return 1
 	}
-	conn, err := dial(v, lookup, logger)
+	conn, err := store.DialStorage(name, v.natsURLs, seed, logger)
 	if err != nil {
 		logger.Error("fan-out prototype connection failed", "setting", credentialsFileSetting, "error", err)
 		return 1
@@ -117,7 +117,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	registry, unreadable := unreadableCounter()
 	trace := &decisionTrace{logger: logger}
 	// The pinned connection stays available until the arm has drained, not only until its run ends.
-	pinned := keepPinned(context.WithoutCancel(parent), v, lookup, logger)
+	pinned := store.KeepPinnedClient(context.WithoutCancel(parent), name, v.natsURLs, seed, logger)
 	defer pinned.Close()
 	arm, err := newArm(conn, v, js, pinned, logger, unreadable, trace)
 	if err != nil {
@@ -281,39 +281,16 @@ func unreadableSeries(registry *metrics.Registry) slog.Attr {
 	return slog.Any(unreadableTotal, counts)
 }
 
-// credentials is the environment of v's NATS connections: the user nkey seed v's credentials file
-// holds, and no other variable of the process.
-func credentials(v values) (func(string) (string, bool), error) {
+// credentials is the user nkey seed v's credentials file holds, which signs for each of the
+// program's NATS connections.
+func credentials(v values) (string, error) {
 	contents, err := os.ReadFile(v.credentialsFile)
 	if err != nil {
-		return nil, fmt.Errorf("%s names a file that cannot be read", credentialsFileSetting)
+		return "", fmt.Errorf("%s names a file that cannot be read", credentialsFileSetting)
 	}
 	seed := strings.TrimSpace(string(contents))
 	clear(contents)
-	return func(variable string) (string, bool) {
-		if variable == bus.NkeySeedEnvVar {
-			return seed, true
-		}
-		return "", false
-	}, nil
-}
-
-// dial is a connection to v's NATS servers as the identity lookup's seed signs for, made in the
-// background (bus.Dial), which nats.go reconnects for as long as it stays open, with fan-out's
-// inbox prefix.
-func dial(v values, lookup func(string) (string, bool), logger *slog.Logger) (*nats.Conn, error) {
-	return bus.Dial(name, v.natsURLs, lookup, bus.WithInboxPrefix(router.InboxPrefix),
-		bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(logger))
-}
-
-// keepPinned is the replica's pinned connection to v's NATS servers (store.PinnedClient), kept until
-// ctx ends: each client is dial's identity with fan-out's inbox prefix, made with
-// bus.WithoutReconnect, so a registration's confirmation never goes on over a later connection.
-func keepPinned(ctx context.Context, v values, lookup func(string) (string, bool), logger *slog.Logger) *store.PinnedClient {
-	return store.KeepPinnedClient(ctx, func() (*bus.Client, error) {
-		return bus.Connect(v.natsURLs, bus.WithName(name+"-pinned"), bus.WithEnvironment(lookup), bus.WithInboxPrefix(router.InboxPrefix),
-			bus.WithRemoteNATSAuthorization(true), bus.WithSilentCutDetection(), bus.WithLogger(logger), bus.WithoutStreamSubjects(), bus.WithoutReconnect())
-	}, logger)
+	return seed, nil
 }
 
 // armConfig is the owners' configuration of v, which the router arm's router runs with too: its

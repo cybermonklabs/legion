@@ -5,7 +5,8 @@
 // account layout nativeaccounts renders, whose users are fan-out's storage user, alone in a
 // JetStream-disabled serving account, a role-service stand-in, the test writer and an operator in
 // each store account (StartRig); a connection as fan-out's storage user through a proxy that
-// records every subject it publishes (Rig.ConnectFanout); a writer hold of a store account
+// records every subject it publishes (Rig.ConnectFanout), or one dialled as a deployment dials it
+// through a proxy of its own (Rig.DialStorage); a writer hold of a store account
 // (Rig.HoldWriters); and, under the natslive tag, the three-server cluster of the same layout a
 // fence-proof test runs on (Cluster).
 package fanouttest
@@ -367,17 +368,36 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 	return conn, proxy
 }
 
-// KeepPinned is a replica's pinned connection as fan-out's storage user to urls
-// (store.PinnedClient), once its first client is dialled: the replica dials each client, the first
-// and the replacement of each whose connection ended, with bus.WithoutReconnect. It closes when the
-// test ends.
+// DialStorage is fan-out's storage connection to member as a deployment dials it
+// (store.DialStorage), as fan-out's storage user, through a proxy of its own, once it has
+// connected. Both end with the test.
+func (r *Rig) DialStorage(t testing.TB, member int) (*natsgo.Conn, *testnats.Proxy) {
+	t.Helper()
+	proxy := testnats.StartProxy(t, r.Servers[member].URL())
+	conn, err := store.DialStorage(t.Name(), []string{proxy.URL()}, r.Fanout.Seed, slog.Default())
+	if err != nil {
+		t.Fatalf("dial fan-out's storage connection to member %s: %v", r.Name(member), err)
+	}
+	t.Cleanup(conn.Close)
+	testwait.Until(t, "fan-out's storage connection to connect", func() (natsgo.Status, bool) {
+		status := conn.Status()
+		return status, status == natsgo.CONNECTED
+	})
+	return conn, proxy
+}
+
+// KeepPinned is KeepPinnedLogging to the default logger.
 func (u Users) KeepPinned(t testing.TB, urls ...string) *store.PinnedClient {
 	t.Helper()
-	options := bustest.AnsweredOnTheWallClock(t, bus.WithName(t.Name()+" pinned"), bus.WithEnvironment(testnats.SeedOnly(u.Fanout.Seed)),
-		bus.WithInboxPrefix(u.Fanout.InboxPrefix), bus.WithoutStreamSubjects(), bus.WithoutReconnect())
-	pinned := store.KeepPinnedClient(context.Background(), func() (*bus.Client, error) {
-		return bus.Connect(urls, options...)
-	}, slog.Default())
+	return u.KeepPinnedLogging(t, slog.Default(), urls...)
+}
+
+// KeepPinnedLogging is a replica's pinned connection as fan-out's storage user to urls, kept as a
+// deployment keeps it (store.KeepPinnedClient, which dials each client with store.DialPinned), once
+// its first client is dialled, logging each dial that failed to log. It closes when the test ends.
+func (u Users) KeepPinnedLogging(t testing.TB, log *slog.Logger, urls ...string) *store.PinnedClient {
+	t.Helper()
+	pinned := store.KeepPinnedClient(context.Background(), t.Name(), urls, u.Fanout.Seed, log, bustest.AnsweredOnTheWallClock(t)...)
 	t.Cleanup(pinned.Close)
 	testwait.Until(t, "the replica's first pinned connection", func() (bool, bool) {
 		dialled := pinned.Client() != nil

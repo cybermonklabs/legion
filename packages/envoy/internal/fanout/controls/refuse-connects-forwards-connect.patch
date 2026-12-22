@@ -1,0 +1,23 @@
+Control refuse-connects-forwards-connect of fanout-v-engine, row R11: the proxy refusing connects
+(testnats.Proxy.RefuseConnects) relays each connection it takes as it relays any other, so the
+client's CONNECT reaches the server, which takes the credential, and the client connects through
+what stands for a writer hold's refusal at connect.
+It must fail TestAProxyRefusingConnectsAnswersAuthorizationViolationUntilRestored:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAProxyRefusingConnectsAnswersAuthorizationViolationUntilRestored$' ./internal/testnats/
+
+--- a/packages/envoy/internal/testnats/proxy.go
++++ b/packages/envoy/internal/testnats/proxy.go
+@@ -938,10 +938,9 @@
+ 		p.untrack(client)
+ 		return
+ 	}
+-	if refusing {
+-		p.refuse(client, server)
+-		return
+-	}
++	// Control refuse-connects-forwards-connect: a connection taken while refusing connects is
++	// relayed as any other, its CONNECT with it.
++	_ = refusing
+ 	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}}
+ 	go p.relay(c, false)
+ 	p.relay(c, true)

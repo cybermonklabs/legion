@@ -103,7 +103,7 @@ func TestPastTheSkewBoundTheRouterReplicaStoresNothingUntilAReadingIsBackWithinI
 	if reading, _ := arm.ClockSkew().Reading(); (reading.Skew - past).Abs() > time.Second {
 		t.Fatalf("the replica's skew reads %+v while it holds, want within a second of %s", reading, past)
 	}
-	routes := []string{router.RoutePrefix, router.InboxPrefix}
+	routes := []string{router.RoutePrefix, store.InboxPrefix}
 	fanouttest.AwaitWritesHeld(t, r.proxy, 10*time.Second, routes...)
 
 	direct := w.directMail(t, a)

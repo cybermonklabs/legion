@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  Fan-out's storage dial is `store.DialStorage`, which `cmd/fanoutproto` and the test rig
+  (`fanouttest.Rig.DialStorage`) call: a connection made in the background, which reconnects with
+  no cap on its tries and through every refusal of its credential, as a writer hold refuses it until
+  its release, under fan-out's inbox prefix, now `store.InboxPrefix` in place of
+  `router.InboxPrefix` (`nativeaccounts.FanoutInboxPrefix` names it). Its pinned dial is
+  `store.DialPinned`, which `store.KeepPinnedClient` calls, taking the program's name, the URLs,
+  the seed, the logger and options in place of a dial function, and dialling again after each dial
+  that failed, a refused credential among them. `testnats.Proxy.RefuseConnects` ends every
+  connection through the proxy and answers each CONNECT with the server's
+  `-ERR 'Authorization Violation'` until `Restore`, counting each by the client's name
+  (`RefusedConnects`). A natslive test runs each arm over two partitions through a refusal longer
+  than the liveness bucket's age, as a writer hold refuses its connections: the arm keeps
+  reconnecting and running, every partition is owned again within 15 s of the release, each source
+  is copied once and in order, and a registration committed after the release is confirmed on a
+  pinned connection dialled through the refusals. Controls under `internal/fanout/controls/` break
+  each part.
+time: 2026-12-22T02:48:00Z
+custom:
+    Issue: INFRA-8633

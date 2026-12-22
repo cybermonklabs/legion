@@ -230,7 +230,8 @@ const pinnedRedialWait = time.Second
 // confirmation so never goes on over a later connection, which could reach a store restored since
 // it read the head key: one whose connection ends answers bus.ErrConnectionEnded. The replica dials
 // the replacement only once the client's connection has ended, once for each drop, and dials again
-// each pinnedRedialWait while a dial fails.
+// each pinnedRedialWait while a dial fails, whatever it failed on: a writer hold refuses the
+// credential until its release.
 type PinnedClient struct {
 	stop context.CancelFunc
 	done chan struct{}
@@ -239,13 +240,13 @@ type PinnedClient struct {
 	client *bus.Client
 }
 
-// KeepPinnedClient dials the replica's pinned client with dial, which makes each client with
-// bus.WithoutReconnect, in the background, and the replacement of each whose connection ends,
-// until ctx ends or Close; either closes the client it holds. Each dial that fails is logged to log.
-func KeepPinnedClient(ctx context.Context, dial func() (*bus.Client, error), log *slog.Logger) *PinnedClient {
+// KeepPinnedClient dials the replica's pinned client (DialPinned of name, urls, seed, logger and
+// options) in the background, and the replacement of each whose connection ends, until ctx ends or
+// Close; either closes the client it holds. Each dial that fails is logged to logger.
+func KeepPinnedClient(ctx context.Context, name string, urls []string, seed string, logger *slog.Logger, options ...bus.ConnectOption) *PinnedClient {
 	ctx, stop := context.WithCancel(ctx)
 	p := &PinnedClient{stop: stop, done: make(chan struct{})}
-	go p.keep(ctx, dial, log)
+	go p.keep(ctx, func() (*bus.Client, error) { return DialPinned(name, urls, seed, logger, options...) }, logger)
 	return p
 }
 
