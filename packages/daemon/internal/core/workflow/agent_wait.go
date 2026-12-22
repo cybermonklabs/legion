@@ -309,16 +309,7 @@ func agentWaitReady(s State, index int) bool {
 	return true
 }
 
-// awaitAgent decides a handed start only where the task still runs at its place on the start's
-// role, phase and claim. A valid wait for that task, place and generation already owns the start,
-// so handing it off again changes nothing.
-//
-// A free agent ends the task's wait even when its start is already owed. A busy agent keeps the
-// start on a wait (waitAgent), superseding any owed start at the place and forgetting the task's
-// reservation. If the engine kept a wait (Episode 0), use its Since to keep the queue position.
-//
-// A busy hand-off opens the start obligation it holds and withdraws the superseded step and
-// start obligations. It closes none.
+// awaitAgent decides a handed start. A wait the engine kept (Episode 0) keeps its place in the queue.
 func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	ti, ok := taskIndex(s.Tasks, start.Task)
 	if !ok {
