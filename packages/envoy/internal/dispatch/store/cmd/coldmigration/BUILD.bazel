@@ -2,11 +2,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "coldmigration_lib",
-    srcs = [
-        "cpu_linux.go",
-        "cpu_other.go",
-        "main.go",
-    ],
+    srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration",
     visibility = ["//visibility:private"],
     deps = [
@@ -29,15 +25,12 @@ go_test(
         "cold_migration_time_test.go",
         "main_test.go",
     ],
-    # The server's start, a migration far past the bound and the drop, so a run over the bound
-    # prints its time before the deadline ends it.
+    # The server's start, a migration and the drop.
     deadline = 180,  # keep
     embed = [":coldmigration_lib"],
-    # The store's tests pay a cold migration under -race, so the CPU time that counts is a race
-    # build's. The test measures CPU time (main.go), which other tests running beside it leave
-    # about as it is, so it needs neither the runner to itself nor a fresh reading on each run: its
-    # result is reused until the migrations or the store change.
-    race = "on",  # keep
+    # The test counts the migration's shared-buffer blocks (main.go), which other tests running
+    # beside it leave about as they are, so it needs neither the runner to itself nor a fresh reading
+    # on each run: its result is reused until the migrations or the store change.
     services = ["postgres"],  # keep
     deps = ["//packages/envoy/internal/testpg/testdb"],
 )

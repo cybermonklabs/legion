@@ -1,22 +1,23 @@
 // Command coldmigration measures one cold migration of Dispatch's whole migration set: it makes an
-// empty database on the Postgres server --database-url names, opens a store on it, measures the
-// CPU time Store.Migrate uses from the call to its return, in the server's processes and its own,
-// prints that time against --bound, and drops the database.
+// empty database on the Postgres server --database-url names, opens a store on it, runs
+// Store.Migrate, counts the shared-buffer blocks the database's backends hit or read
+// (pg_stat_database's blks_hit and blks_read), prints that count against --bound, and drops the
+// database.
 //
 // Why it is measured, and how: the store's tests build their templates from one cold migration
-// (storetest's Open, and the store package's own templates) under -race, so each of their runs pays
-// the migration before the tests that need the schema start. The package's test
-// coldmigration_test calls the command's run in its race-built test binary, against a PostgreSQL
-// server of its own. It measures CPU time, not wall time: a loaded machine stretches the wall time
-// of the same work and leaves its CPU time about as it is, so the test runs beside other tests
-// and its result is reused until the migrations or the store change.
+// (storetest's Open, and the store package's own templates), so each of their runs pays the
+// migration before the tests that need the schema start. The package's test coldmigration_test
+// calls the command's run against a PostgreSQL server of its own. It counts work, not time: wall
+// time and CPU time both stretch on a loaded machine (CPU time grew from 18 s to 46 s beside 32
+// busy loops on 16 CPUs), where the block count of the same migrations moves by under 3%. So the
+// test runs beside other tests, and its result is reused until the migrations or the store change.
 //
-// It prints two lines on stdout: the count of migrations, the CPU time and the bound, then
-// "cold migration: ok" or "cold migration: OVER THE BOUND: <seconds> s of CPU time is above
-// <bound>". It exits 0 at or under the bound and 1 above it. It exits 2 when it cannot take the
-// measurement (a flag missing or wrong, a server it cannot reach or whose processes it cannot
-// read, a migration refused or failed) or cannot drop the database it made, with a line on stderr
-// that names the cause. No line names the URL, which carries the server's password.
+// It prints two lines on stdout: the count of migrations, the blocks and the bound, then
+// "cold migration: ok" or "cold migration: OVER THE BOUND: <blocks> blocks is above <bound>". It
+// exits 0 at or under the bound and 1 above it. It exits 2 when it cannot take the measurement (a
+// flag missing or wrong, a server it cannot reach, a migration refused or failed) or cannot drop
+// the database it made, with a line on stderr that names the cause. No line names the URL, which
+// carries the server's password.
 package main
 
 import (
@@ -26,7 +27,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -36,8 +36,8 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// The command's exits: the migration took the bound or less, it took longer, and no measurement
-// was taken or the database it made was not dropped.
+// The command's exits: the migration hit or read the bound or fewer blocks, more, and no
+// measurement was taken or the database it made was not dropped.
 const (
 	exitWithin     = 0
 	exitOver       = 1
@@ -46,6 +46,10 @@ const (
 
 // urlFlag is the flag that names the server, as a refusal of its value names it.
 const urlFlag = "--database-url"
+
+// detachWait is how long blocksOf waits for the migration's backends to leave the database: each
+// adds its counts to pg_stat_database as it exits.
+const detachWait = 10 * time.Second
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -58,7 +62,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	flags := flag.NewFlagSet("coldmigration", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	serverURL := flags.String("database-url", "", "the URL of the Postgres server to make the empty database on (required)")
-	bound := flags.Duration("bound", 0, "the most CPU time the migration may use, a duration above zero such as 20s (required)")
+	bound := flags.Int64("bound", 0, "the most shared-buffer blocks the migration may hit or read, a count above zero such as 900000 (required)")
 	if err := flags.Parse(args); err != nil {
 		return exitUnmeasured
 	}
@@ -71,7 +75,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "cold migration: %s is required: the URL of the Postgres server to make the empty database on\n", urlFlag)
 		return exitUnmeasured
 	case *bound <= 0:
-		_, _ = fmt.Fprintln(stderr, "cold migration: --bound is required: the most CPU time the migration may use, a duration above zero such as 20s")
+		_, _ = fmt.Fprintln(stderr, "cold migration: --bound is required: the most shared-buffer blocks the migration may hit or read, a count above zero such as 900000")
 		return exitUnmeasured
 	}
 	server, err := serverOf(*serverURL)
@@ -96,18 +100,16 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 			code = exitUnmeasured
 		}
 	}()
-	var walBefore string
-	if err := adminRow(ctx, *serverURL, `select pg_current_wal_lsn()::text`, nil, &walBefore); err != nil {
-		_, _ = fmt.Fprintf(stderr, "cold migration: experiment: wal before: %v\n", err)
+	if err := migrate(ctx, testdb.DatabaseURL(server, name)); err != nil {
+		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
+		return exitUnmeasured
 	}
-	took, err := cpuMigrate(ctx, testdb.DatabaseURL(server, name))
+	blocks, err := blocksOf(ctx, *serverURL, name)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	blocks, wal, countErr := workCounts(ctx, *serverURL, name, walBefore)
-	_, _ = fmt.Fprintf(stdout, "cold migration: experiment: %d blocks hit or read, %d WAL bytes, error %v\n", blocks, wal, countErr)
-	within, lines := verdict(migrations, took, *bound)
+	within, lines := verdict(migrations, blocks, *bound)
 	for _, line := range lines {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
@@ -117,18 +119,16 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	return exitWithin
 }
 
-// verdict is the two lines the command prints for a cold migration of migrations files that used
-// took of CPU time, against bound, and whether it passes: a migration that uses exactly the bound
-// passes. The time is printed in seconds to the nanosecond, so a time a hair above the bound never
-// reads as the bound itself.
-func verdict(migrations int, took, bound time.Duration) (bool, [2]string) {
-	seconds := strconv.FormatFloat(took.Seconds(), 'f', -1, 64)
-	measured := fmt.Sprintf("cold migration: %d migrations of Dispatch's set in %s s of CPU time on an empty database; the bound is %s",
-		migrations, seconds, bound)
-	if took <= bound {
+// verdict is the two lines the command prints for a cold migration of migrations files that hit
+// or read blocks blocks, against bound, and whether it passes: a migration of exactly the bound
+// passes.
+func verdict(migrations int, blocks, bound int64) (bool, [2]string) {
+	measured := fmt.Sprintf("cold migration: %d migrations of Dispatch's set hit or read %d blocks on an empty database; the bound is %d",
+		migrations, blocks, bound)
+	if blocks <= bound {
 		return true, [2]string{measured, "cold migration: ok"}
 	}
-	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %s s of CPU time is above %s", seconds, bound)}
+	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d", blocks, bound)}
 }
 
 // serverOf is the server serverURL names, which the database's own URL is built from
@@ -177,72 +177,43 @@ func dropDatabase(ctx context.Context, serverURL, name string) error {
 	return nil
 }
 
-// cpuMigrate opens a store on the database databaseURL names and measures its Migrate alone, from
-// the call to its return: the CPU time the Postgres server's processes and this process used
-// (cpuSpent), which other work on the machine leaves about as it is, where it stretches the wall
-// time. The open before it and the pool's close after it are outside the measurement. The server
-// is the one the store's first connection reaches: its backend's parent is the postmaster.
-func cpuMigrate(ctx context.Context, databaseURL string) (time.Duration, error) {
+// migrate opens a store on the database databaseURL names, runs its Migrate and closes its pool,
+// which ends the store's backends on the database.
+func migrate(ctx context.Context, databaseURL string) error {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
-		return 0, fmt.Errorf("open a store on the database: %w", err)
+		return fmt.Errorf("open a store on the database: %w", err)
 	}
 	defer database.Pool.Close()
-	var backend int
-	if err := database.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
-		return 0, fmt.Errorf("read the server's backend process: %w", err)
-	}
-	postmaster, err := parentOf(backend)
-	if err != nil {
-		return 0, err
-	}
-	before, err := cpuSpent(postmaster)
-	if err != nil {
-		return 0, err
-	}
 	if err := database.Migrate(ctx); err != nil {
-		return 0, fmt.Errorf("migrate the database: %w", err)
+		return fmt.Errorf("migrate the database: %w", err)
 	}
-	after, err := cpuSpent(postmaster)
-	if err != nil {
-		return 0, err
-	}
-	return after - before, nil
+	return nil
 }
 
-// workCounts (experiment) waits until no backend is attached to the database name, so each one's
-// counts reached pg_stat_database when it exited, and answers its blocks hit or read and the WAL
-// written since walBefore.
-func workCounts(ctx context.Context, serverURL, name, walBefore string) (blocks, wal int64, err error) {
-	for range 100 {
+// blocksOf is the shared-buffer blocks the backends of the database name have hit or read
+// (pg_stat_database's blks_hit and blks_read), read once no backend is attached to it: a backend
+// adds its counts there as it exits. The database is new and only the store's open and its
+// migration reached it, so the count is theirs.
+func blocksOf(ctx context.Context, serverURL, name string) (int64, error) {
+	for deadline := time.Now().Add(detachWait); ; {
 		var attached int
 		if err := adminRow(ctx, serverURL, `select count(*) from pg_stat_activity where datname = $1`, []any{name}, &attached); err != nil {
-			return 0, 0, err
+			return 0, fmt.Errorf("read the backends on the database %s: %w", name, err)
 		}
 		if attached == 0 {
 			break
 		}
+		if time.Now().After(deadline) {
+			return 0, fmt.Errorf("%d backends are still on the database %s %s after the store closed its pool", attached, name, detachWait)
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if err := adminRow(ctx, serverURL, `select coalesce(blks_hit + blks_read, 0) from pg_stat_database where datname = $1`, []any{name}, &blocks); err != nil {
-		return 0, 0, err
+	var blocks int64
+	if err := adminRow(ctx, serverURL, `select blks_hit + blks_read from pg_stat_database where datname = $1`, []any{name}, &blocks); err != nil {
+		return 0, fmt.Errorf("read the blocks of the database %s: %w", name, err)
 	}
-	if err := adminRow(ctx, serverURL, `select pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint`, []any{walBefore}, &wal); err != nil {
-		return blocks, 0, err
-	}
-	return blocks, wal, nil
-}
-
-// adminRow scans one row of query over a connection of its own to the server serverURL names.
-func adminRow(ctx context.Context, serverURL, query string, args []any, dest ...any) error {
-	connectCtx, cancel := context.WithTimeout(ctx, testdb.NoDeadlineConnectTimeout)
-	defer cancel()
-	conn, err := pgx.Connect(connectCtx, serverURL)
-	if err != nil {
-		return pgdsn.ConnectError(urlFlag, serverURL, err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	return conn.QueryRow(ctx, query, args...).Scan(dest...)
+	return blocks, nil
 }
 
 // admin runs one statement over a connection of its own to the server serverURL names: create
@@ -260,4 +231,17 @@ func admin(ctx context.Context, serverURL, statement string) error {
 	defer func() { _ = conn.Close(ctx) }()
 	_, err = conn.Exec(ctx, statement)
 	return err
+}
+
+// adminRow scans the one row query answers, over a connection of its own to the server serverURL
+// names, as admin connects.
+func adminRow(ctx context.Context, serverURL, query string, args []any, dest ...any) error {
+	connectCtx, cancel := context.WithTimeout(ctx, testdb.NoDeadlineConnectTimeout)
+	defer cancel()
+	conn, err := pgx.Connect(connectCtx, serverURL)
+	if err != nil {
+		return pgdsn.ConnectError(urlFlag, serverURL, err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	return conn.QueryRow(ctx, query, args...).Scan(dest...)
 }
