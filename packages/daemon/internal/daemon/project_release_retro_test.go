@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -252,8 +253,8 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 				t.Fatalf("the retro's report after the boot = %d %s, want 200", status, body)
 			}
 			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
-				PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
-			if got := r.facts.facts(); len(got) != 1 || got[0] != want {
+				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
+			if got := r.facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.Fact(want)) {
 				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)
 			}
 		})

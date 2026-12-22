@@ -105,13 +105,16 @@ const (
 	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
 	// narrower than KVWrite (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
-	// PrivateProjectsBucket holds one key per private project, its value the repositories
-	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
-	// it and the listeners read it to hold each session to its token's projects. It is deliberately
-	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
-	// grants its calls, so a hub that runs none refuses both its write and its read, which both
-	// sides read as no project being private.
-	PrivateProjectsBucket = "envoy_private_projects"
+	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
+	// present exactly while Dispatch's database holds the project private and deleted once it is
+	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
+	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
+	// alone, to hold each session to the projects its token names. The topology provisioner creates
+	// the bucket and Dispatch alone writes its keys. It is not a copied bucket (CopiedBuckets) and
+	// no static listener grant reaches it (ListenerBuckets). The auth service grants its calls to
+	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
+	// unsynced bucket is absent; thereafter either is a failed read.
+	PrivateProjectsBucket = topology.PrivateProjectsBucket
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
@@ -485,8 +488,7 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // DeliverSubject is the relay subject of session sessionID: the subject the listener that owns the
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
-// from a plain NATS subscription of its own (packages/envoy/docs/architecture.md, "Session
-// consumers" under "Runtime shape").
+// from a plain NATS subscription of its own (packages/envoy/ARCHITECTURE.md, "Principles").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
@@ -745,7 +747,8 @@ var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes
 
 // privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
 // one agent session's private payload, read from the code that publishes it. A session may register
-// no interest reaching one but its own agent subject and its own project's controller notice lane
+// no interest reaching one but its own agent subject, exact task-subagent subjects it owns, and
+// its own project's controller notice lane
 // (ReachesPrivateStreamSubject, which POST /v1/interests/subscribe applies), since a registered
 // interest is any topic a caller names and the stored topics drive both the listener's fan-out and
 // the session's own consumer filter. Every other stream subject is deliberately absent, which
@@ -839,12 +842,23 @@ func NamesControllerNoticeLane(topics []string) bool {
 	})
 }
 
+// IsTaskSubagentAgentTopic includes malformed aliases so they cannot fall back to ordinary agent subjects.
+func IsTaskSubagentAgentTopic(topic string) bool {
+	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if !ok {
+		return false
+	}
+	_, target, _ := strings.Cut(rest, ".")
+	return strings.HasPrefix(rest, contracts.TaskSubagentPrefix) || strings.HasPrefix(target, contracts.TaskSubagentPrefix)
+}
+
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
 // wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane (a session's
 // own included), another project's controller notice lane, and wildcards reaching any of them
-// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. Two literal subjects are a
-// session's own: its agent subject, in either form (contracts.LegacyAgentSubject, and
+// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. It permits an exact
+// task-subagent subject that names this session as parent, with no wildcard in either form. It
+// also permits the session's agent subject, in either form (contracts.LegacyAgentSubject, and
 // contracts.AgentSubject under a project, NoProject or a wildcard over every project, whose old
 // form contracts.LegacyTwin reads back), and the controller notice lane of a project whose
 // controller role roles names (ControllerNoticeRole), which its holder registers because a session
@@ -860,6 +874,10 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 	}
 	if role, lane := ControllerNoticeRole(topic); lane {
 		return !slices.Contains(roles, role)
+	}
+	if IsTaskSubagentAgentTopic(topic) {
+		owner, ok := contracts.TaskSubagentTopicOwner(topic)
+		return !ok || owner != sessionID || strings.ContainsAny(topic, "*>")
 	}
 	own := contracts.LegacyAgentSubject(sessionID)
 	twin, _ := contracts.LegacyTwin(topic)
@@ -1226,10 +1244,11 @@ func subjectsOverlap(a, b string) bool {
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
 // a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. The
-// listener's reduction test reads it to check that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and it stays
-// exported because a test in another package cannot reach the unexported one.
+// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
+// are the listener's reduction test, which checks that each of its rows overlaps as the case says
+// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
+// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
+// the stream's retention keeper against the CI copies' pattern.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }
@@ -1440,6 +1459,18 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
 	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
 	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
+	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
+		if !cfg.AllowMsgTTL {
+			return nil
+		}
+		if current.Config.Retention != nats.LimitsPolicy {
+			return fmt.Errorf("%s=true requires Limits retention on %s, found %s", NotificationsAllowMsgTTLEnvVar, Stream, current.Config.Retention)
+		}
+		if mustBeEnabled && !current.Config.AllowMsgTTL {
+			return fmt.Errorf("%s=true: %s does not report allow_msg_ttl=true", NotificationsAllowMsgTTLEnvVar, Stream)
+		}
+		return nil
+	}
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
@@ -1450,12 +1481,16 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// equal create and answers it with the stream (v2.15.1 server/jetstream_cluster.go
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
 		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse.
-		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
+		var made *nats.StreamInfo
+		made, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
 		if err == nil {
 			if created.Replicas > 1 {
 				err = awaitStreamLeader(ctx, logger, js, afterCreate, Stream)
 			}
 			if err != nil {
+				return nil, err
+			}
+			if err := checkMessageTTL(made, true); err != nil {
 				return nil, err
 			}
 			return created.Subjects, nil
@@ -1475,6 +1510,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	if err != nil {
 		return nil, err
 	}
+	if err := checkMessageTTL(info, false); err != nil {
+		return nil, err
+	}
 	if leaderless(info) && at == atStart {
 		// The stream another start created or raised a moment ago has no leader that takes writes
 		// yet: that start's own wait does not reach this one, and a write sent now draws no answer.
@@ -1483,6 +1521,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 	}
 	if newerBuild(info) {
+		if err := checkMessageTTL(info, true); err != nil {
+			return nil, err
+		}
 		logLeftToNewerBuild(logger, info)
 		return info.Config.Subjects, nil
 	}
@@ -1513,7 +1554,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	// An update sent again is reconciled from the stream as its read found it, and none is sent
 	// onto a stream this client leaves as it is (leavesStreamAsItIs).
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if leavesStreamAsItIs(ctx, current) {
+		if leavesStreamAsItIs(ctx, current) || checkMessageTTL(current, false) != nil {
 			return nats.StreamConfig{}, false
 		}
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
@@ -1530,6 +1571,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	case err != nil:
 		return nil, refusedSettings(err, &update.from.Config, &update.sent)
 	case update.declined:
+		if err := checkMessageTTL(update.from, true); err != nil {
+			return nil, err
+		}
 		// Another writer left the stream one this client leaves as it is: a newer build's
 		// generation, or interest retention at a lower generation before this client confirmed its
 		// retention durable. Its settings stand, as on a first read that finds them, and so does its
@@ -1550,6 +1594,15 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	reconciliation.log(logger)
 	if update.sent.Replicas > info.Config.Replicas {
 		if err := awaitStreamLeader(ctx, logger, js, afterRaise, Stream); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.AllowMsgTTL && !update.from.Config.AllowMsgTTL {
+		applied, err := readStream()
+		if err != nil {
+			return nil, fmt.Errorf("%s=true: read back %s: %w", NotificationsAllowMsgTTLEnvVar, Stream, err)
+		}
+		if err := checkMessageTTL(applied, true); err != nil {
 			return nil, err
 		}
 	}
@@ -1683,6 +1736,8 @@ func keptStream(info *nats.StreamInfo, cfg *nats.StreamConfig, defaultsAnUnsetCa
 // that already exists (refusedSettings).
 func ownedStream(info *nats.StreamInfo, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) nats.StreamConfig {
 	owned := info.Config
+	// JetStream rejects true-to-false updates, including updates from owners with the setting off.
+	owned.AllowMsgTTL = owned.AllowMsgTTL || (cfg.AllowMsgTTL && owned.Retention == nats.LimitsPolicy)
 	owned.Replicas = max(info.Config.Replicas, cfg.Replicas)
 	if cfg.MaxBytes > 0 {
 		owned.MaxBytes = max(info.Config.MaxBytes, cfg.MaxBytes)
@@ -1886,6 +1941,9 @@ func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
 	}
 	if request.MaxBytes > 0 && (deployed == nil || request.MaxBytes != deployed.MaxBytes) {
 		settings = append(settings, fmt.Sprintf("%s=%d", StreamMaxBytesEnvVar, request.MaxBytes))
+	}
+	if request.Name == Stream && request.AllowMsgTTL && (deployed == nil || !deployed.AllowMsgTTL) {
+		settings = append(settings, NotificationsAllowMsgTTLEnvVar+"=true")
 	}
 	if deployed != nil && request.MaxConsumers != deployed.MaxConsumers {
 		named := fmt.Sprintf("max_consumers %d", request.MaxConsumers)
