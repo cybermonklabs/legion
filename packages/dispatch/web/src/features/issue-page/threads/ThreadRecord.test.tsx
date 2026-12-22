@@ -44,6 +44,7 @@ import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
+import { ENTRY_INDENT } from "./RecordEntry";
 import { commentThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
@@ -148,6 +149,77 @@ test("an opened question uses one card without an issue line and keeps its reply
     });
     await user.click(within(replyEntry).getByRole("button", { name: CONTROL_LABELS.reply }));
     expect(replyField(reply.id)).toBeVisible();
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test("an open ask in Threads shows nested replies at their depth inside its one card", async () => {
+  const ask = OPEN_ASK;
+  const [parent, sibling] = ask?.thread.replies ?? [];
+  if (ask === undefined || parent === undefined || sibling === undefined) {
+    throw new Error("The captured open question needs two top-level replies.");
+  }
+  // The child was written after the sibling, but must appear directly after its parent.
+  const child = {
+    ...sibling,
+    answers: parent.id,
+    body: "The daemon also replies in other threads.",
+    created_at: "2026-11-26T11:38:07Z",
+    id: "10252b06-bec8-4f11-b5c6-c24199c8aee9",
+  };
+  const window = stubWindow(1440);
+  answerThreads({
+    asks: () => ({
+      ...asksThreadBody,
+      threads: asksThreadBody.threads.map((row) =>
+        row.id === ask.id
+          ? {
+              ...row,
+              last_activity_at: child.created_at,
+              last_reply: { author: child.author, created_at: child.created_at },
+              thread: { ...row.thread, replies: [parent, sibling, child] },
+            }
+          : row
+      ),
+    }),
+  });
+  const drawn = drawThreads(threadsAt(ask.id));
+  try {
+    const record = await waitFor(() => {
+      const found = opened();
+      expect(found).toHaveAttribute("data-thread-record", ask.id);
+      return found as HTMLElement;
+    });
+    const cards = record.querySelectorAll<HTMLElement>("[data-ask-card]");
+    expect(cards).toHaveLength(1);
+    const card = cards[0] as HTMLElement;
+    expect(card).toHaveAttribute("data-ask-card", ask.id);
+    expect(card).toHaveClass(...dsCardFrame.split(" "));
+    expect(record.querySelectorAll("[data-ask-body]")).toHaveLength(1);
+    expect(record.querySelectorAll("[data-thread-box], [data-ask-answer]")).toHaveLength(1);
+    expect(card.querySelector("[data-ask-body] [data-ask-answer]")).toBeVisible();
+
+    expect(
+      Array.from(record.querySelectorAll("[data-thread-entry]"), (row) => [
+        row.getAttribute("data-thread-entry"),
+        row.getAttribute("data-depth"),
+      ]),
+      "the Ask and its replies must be in parent-first order at their thread depths"
+    ).toEqual([
+      [ask.id, "0"],
+      [parent.id, "1"],
+      [child.id, "2"],
+      [sibling.id, "1"],
+    ]);
+    // The browser test measures actual positions; this DOM test checks the style that sets them.
+    for (const [id, depth] of [[parent.id, "1"], [child.id, "2"], [sibling.id, "1"]] as const) {
+      const row = card.querySelector<HTMLElement>(`[data-thread-entry="${id}"]`);
+      expect(row).toBeVisible();
+      expect(row).toHaveClass(...ENTRY_INDENT.split(" "));
+      expect(row?.style.getPropertyValue("--row-depth")).toBe(depth);
+    }
   } finally {
     drawn.done();
     window.restore();
