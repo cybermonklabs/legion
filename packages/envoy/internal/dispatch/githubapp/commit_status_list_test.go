@@ -58,10 +58,6 @@ func (f *statusListFake) serve(t *testing.T) *Client {
 			status := map[string]any{
 				"id": n, "context": f.contexts(n), "state": "success", "description": "",
 				"created_at": time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC).Add(-time.Duration(n) * time.Minute).Format(time.RFC3339),
-				"creator":    nil,
-			}
-			if n%2 == 0 {
-				status["creator"] = map[string]any{"login": "legion-bot[bot]", "id": 77}
 			}
 			statuses = append(statuses, status)
 		}
@@ -83,8 +79,8 @@ func (f *statusListFake) asked() []int {
 
 // A list read for a held context stops at the page that holds it, and one read for several stops
 // once the last of them is seen; before runs once before each page. The read reached the list's end
-// only where the page it stopped at is the last: an early stop may miss a creator whose newest
-// status is on a later page. Mutant: end taken as every wanted context seen (the stops at pages 1
+// only where the page it stopped at is the last: an early stop may miss a context that only a later
+// page names. Mutant: end taken as every wanted context seen (the stops at pages 1
 // and 2 read as the list's end; fails).
 func TestCommitStatusListStopsOnceEveryWantedContextIsSeen(t *testing.T) {
 	for _, c := range []struct {
@@ -142,9 +138,6 @@ func TestCommitStatusListWithNoWantReadsToTheEndWithinMaxPages(t *testing.T) {
 		}
 		if len(statuses) != 250 {
 			t.Fatalf("statuses %d, want 250", len(statuses))
-		}
-		if statuses[1].GetCreator().GetLogin() != "legion-bot[bot]" || statuses[1].GetCreator().GetID() != 77 || statuses[0].Creator != nil {
-			t.Errorf("creators %v and %v, want none for status 1 and legion-bot[bot] (77) for status 2", statuses[0].Creator, statuses[1].Creator)
 		}
 	})
 	t.Run("twelve pages", func(t *testing.T) {

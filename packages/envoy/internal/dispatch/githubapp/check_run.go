@@ -273,8 +273,8 @@ func (c *Client) SuiteCheckRunsPageJSON(ctx context.Context, token, owner, repo 
 }
 
 // statusContextQuery reads the newest status of one context of one commit: its state, time and
-// creator, with the creator's database id whichever kind of account it is.
-const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt creator{__typename login ... on Bot{databaseId} ... on User{databaseId} ... on Organization{databaseId}}}}}}}}`
+// texts.
+const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
 
 // StatusContextJSON reads the newest status of the context statusContext at commit sha in one
 // GraphQL request, and answers GitHub's whole GraphQL answer. REST lists a commit's statuses with

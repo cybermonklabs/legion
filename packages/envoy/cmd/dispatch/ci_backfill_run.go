@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -356,18 +357,10 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 			continue
 		}
 		seen[held] = true
-		encoded, err := json.Marshal(statuses[i])
+		body, err := statusAnswerBody(statuses[i])
 		if err != nil {
 			return fail("encode the status of "+held, err)
 		}
-		var status map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(encoded))
-		decoder.UseNumber()
-		if err := decoder.Decode(&status); err != nil {
-			return fail("encode the status of "+held, err)
-		}
-		// One status an answer (contracts.StatusListAnswerBody).
-		body := contracts.StatusListAnswerBody([]map[string]any{status})
 		if err := publish(lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: h.repo, HeadSHA: h.sha, Name: held}, body); err != nil {
 			return fail("publish the status of "+held, err)
 		}
@@ -596,4 +589,22 @@ func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
 		}
 	}
 	fmt.Fprintln(r.out)
+}
+
+// statusAnswerBody is the body of the one status answer the backfill publishes for status, a status
+// of the commit's status list (contracts.StatusListAnswerBody), with the creator GitHub lists left
+// out: the record keeps none.
+func statusAnswerBody(status github.RepoStatus) (json.RawMessage, error) {
+	encoded, err := json.Marshal(status)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "creator")
+	return contracts.StatusListAnswerBody([]map[string]any{fields}), nil
 }

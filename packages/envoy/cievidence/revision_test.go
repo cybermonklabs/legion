@@ -210,9 +210,6 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 		{"a sequence of 0", subject, changed(func(m map[string]any) { m["seq"], m["lowest_seq"] = 0, 0 }), "sequence is 0"},
 		{"a lowest sequence above the sequence", subject, changed(func(m map[string]any) { m["lowest_seq"] = m["seq"].(float64) + 1 }), "range"},
 		{"a head GitHub cannot name", subject, changed(func(m map[string]any) { record(m)["head"].(map[string]any)["repo"] = "legion=v2" }), "no GitHub name"},
-		{"a status with no creator", subject, changed(func(m map[string]any) {
-			record(m)["statuses"].([]any)[0].(map[string]any)["creator_login"] = ""
-		}), "creator"},
 		{"no JSON", subject, deflate(t, []byte("ENVOY_CI_REVISIONS")), "not one JSON value"},
 		{"two revisions in one message", subject, append(append([]byte{}, text...), text...), "after the end of its compressed stream"},
 		{"a JSON array", subject, deflate(t, []byte("[1]")), "not a JSON object"},

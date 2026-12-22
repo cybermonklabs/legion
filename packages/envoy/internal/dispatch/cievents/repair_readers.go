@@ -61,9 +61,8 @@ func readWorkflowJob(ctx context.Context, client *githubapp.Client, token string
 
 // readStatusContext reads the newest status of context o.Name at commit o.HeadSHA in one GraphQL
 // request (Commit.status.context(name:)), and answers it as one status answer
-// (contracts.StatusListAnswerBody): the status as the commit's status list would list it, its
-// creator a Bot's login with "[bot]" and its databaseId as its id (null where GitHub names no
-// creator or no databaseId); none where the commit holds no status of the context. A read
+// (contracts.StatusListAnswerBody): the status as the commit's status list would list it, its state,
+// createdAt and texts and no creator; none where the commit holds no status of the context. A read
 // GitHub answers with another status than 200 is the read's failed Answer.
 func readStatusContext(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
 	answers, err := readOne(o, contracts.GithubStatusKind, func(owner, repo string) ([]byte, int, error) {
@@ -94,11 +93,6 @@ func statusContextAsList(body []byte) ([]map[string]any, error) {
 							Description *string `json:"description"`
 							TargetURL   *string `json:"targetUrl"`
 							CreatedAt   string  `json:"createdAt"`
-							Creator     *struct {
-								Typename   string `json:"__typename"`
-								Login      string `json:"login"`
-								DatabaseID *int64 `json:"databaseId"`
-							} `json:"creator"`
 						} `json:"context"`
 					} `json:"status"`
 				} `json:"object"`
@@ -114,14 +108,7 @@ func statusContextAsList(body []byte) ([]map[string]any, error) {
 	}
 	context := answer.Data.Repository.Object.Status.Context
 	status := map[string]any{"context": context.Context, "state": strings.ToLower(context.State), "created_at": context.CreatedAt,
-		"description": context.Description, "target_url": context.TargetURL, "creator": nil}
-	if creator := context.Creator; creator != nil && creator.DatabaseID != nil && creator.Login != "" {
-		login := creator.Login
-		if creator.Typename == "Bot" && !strings.HasSuffix(login, "[bot]") {
-			login += "[bot]"
-		}
-		status["creator"] = map[string]any{"login": login, "id": *creator.DatabaseID}
-	}
+		"description": context.Description, "target_url": context.TargetURL}
 	return []map[string]any{status}, nil
 }
 
