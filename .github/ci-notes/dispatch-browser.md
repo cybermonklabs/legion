@@ -442,9 +442,9 @@ ci.yaml's planner (`.github/scripts/ci-targets/targets.py`) places the group tar
 on at most seven `test-browser` legs (`JOBS`), by their measured times; a pull request leaves the
 group targets out, as their timeout is long. The nightly's shard job runs six legs, one suite each
 (`e2e_full_leg_<n>`). Each group target runs its spec files with one Playwright process, the
-whole group as `--shard=1/1`; the concurrent-edit witness alone runs as two targets, `--split 1/2`
-and `2/2`, which partition its rows. The row readers check each group's selection against what
-its targets ran, and the two witness parts as one selection.
+whole group as `--shard=1/1`; each spec of `BROWSER_SPLIT_SPECS` (`packages/dispatch/browser-groups.bzl`)
+runs instead as its parts' targets, `--split <i>/<parts>`, which partition its rows. The row readers
+check each group's selection against what its targets ran, and a split spec's parts as one selection.
 
 Why six and not four, measured on 2026-11-27 with the row placement at both counts, the two arms
 of one tree differing only in the leg count (then written in the shard matrix, the `--shard`
