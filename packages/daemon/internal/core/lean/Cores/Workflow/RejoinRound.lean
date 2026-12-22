@@ -209,7 +209,7 @@ attestation at a step whose work stands, its join ready (`WaitsSettled`), whose 
 rejoin kept and no reviewer's own approval (`WorkUnreported`), and whose line has an attesting step to go back to, is
 joined again by the settle (`Rejoined`), whatever a person decided. -/
 def UnreportedRejoins (settle : Stepping → Stepping) : Prop :=
-  ∀ (Z : Stepping) (j : Nat), (Z.s.tasks.map (·.id)).Nodup → Z.s.attests = true → Z.s.lingers = false →
+  ∀ (Z : Stepping) (j : Nat), (Z.s.tasks.map (·.id)).Nodup → Z.s.attests = true →
     j < Z.s.tasks.length →
     implements (Z.s.tasks.getD j default) = false → WaitsSettled Z.s (Z.s.tasks.getD j default) →
     WorkUnreported Z.s (Z.s.tasks.getD j default) →
@@ -218,8 +218,8 @@ def UnreportedRejoins (settle : Stepping → Stepping) : Prop :=
     (settle Z).s.tasks.getD j default = Rejoined (Z.s.tasks.getD j default)
 
 theorem unreported_rejoins : UnreportedRejoins settlePass := by
-  intro Z j hN ha hl hj hi hw hu hok hv
-  obtain ⟨m, -, hr⟩ := settle_rule Z hN ha hl
+  intro Z j hN ha hj hi hw hu hok hv
+  obtain ⟨m, -, hr⟩ := settle_rule Z hN ha
   have h := hr j hj
   unfold AttestRule at h
   dsimp only at h
@@ -260,7 +260,7 @@ def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepp
     let R := rowAt (rejoin st ti).s.rows T.id place step.role
     (∀ («at» : Core.Time) (d : ReviewDecision) (pr : Option PullRequest) (own : Bool), d.person = true →
       (pullRound «at» { R with decision := d } d pr own).outcome ≠ .roundApproved) ∧
-    (∀ (Z : Stepping) (j : Nat), (Z.s.tasks.map (·.id)).Nodup → Z.s.attests = true → Z.s.lingers = false →
+    (∀ (Z : Stepping) (j : Nat), (Z.s.tasks.map (·.id)).Nodup → Z.s.attests = true →
       j < Z.s.tasks.length →
       (Z.s.tasks.getD j default).id = T.id → (Z.s.tasks.getD j default).line = T.line →
       (Z.s.tasks.getD j default).«at» = place → step.role = Reviewer → WaitsSettled Z.s (Z.s.tasks.getD j default) →
@@ -278,7 +278,7 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass :=
   dsimp only at hcl ⊢
   obtain ⟨hc, hr, -, -, -, -⟩ := hcl
   refine ⟨fun «at» d pr own hp => pullRound_unreported_person «at» _ d pr own hc hr hp, ?_⟩
-  intro Z j hN ha hl hj hid hline hat hrole hw hzc hzr hzp hvZ
+  intro Z j hN ha hj hid hline hat hrole hw hzc hzr hzp hvZ
   have hrow : stepRow Z.s (Z.s.tasks.getD j default) =
       rowAt Z.s.rows (st.s.tasks.getD ti default).id (firstAttesting (st.s.tasks.getD ti default))
         (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role := by
@@ -304,7 +304,7 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass :=
   have hokZ : (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = true := by
     rw [stepAt_line hline, firstAttesting_line hline]
     exact hok
-  exact unreported_rejoins Z j hN ha hl hj hiZ hw hu hokZ hvZ
+  exact unreported_rejoins Z j hN ha hj hiZ hw hu hokZ hvZ
 
 /-- info: 'Workflow.RejoinRound.rowOf_map' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rowOf_map

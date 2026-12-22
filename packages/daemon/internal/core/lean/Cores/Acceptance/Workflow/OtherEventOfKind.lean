@@ -57,28 +57,25 @@ theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
 
 /-- The plant meets `SettlePassesAt` as it stood, read at `NewSettle t`: there it is the copy. -/
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-    ∃ R A B C D : Stepping,
+    ∃ R A B D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
-      AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+      AttestationsRepeated R A ∧ RunsEnded none A B ∧
+        JoinedAgain B D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
   exact settle_passes_step.at_newSettle s t hN
 
-/-- `SettlePassesAt` refuses the plant at `junk`: on `startState`, which does not attest and holds no task at its retro,
+/-- `SettlePassesAt` refuses the plant at `junk`: on `startState`, which does not attest and has no signed-off task,
 the passes leave the tester's owed task owed, and the plant owes nothing. -/
 theorem refutes : ¬ SettlePassesAt plant := by
   intro h
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
+  obtain ⟨R, A, B, D, hR0, hA, hB, hD, hS⟩ := h startState junk rfl (by decide)
   rw [show R = releaseVerifying { s := startState, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
-  have hK := hA.kept
-  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
+  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle ⟨rfl, by decide +kernel⟩
   subst hA0
-  have hfin : ∀ k, k < startState.tasks.length → ¬ HeldAtRetro (startState.tasks.getD k default) := by
-    decide +kernel
-  obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
-  have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
+  obtain ⟨-, hDo⟩ := later_effects hB hD
+  have hDa : D.s.attests = false := (later_attests hB hD).trans rfl
   rw [returnLacking_not_attests hDa, plant_at] at hS
   have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
   rw [hDo] at ho

@@ -129,7 +129,7 @@ theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (s
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit, count_ite_emit_id, count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, count_mk, hn,
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, hmo, hma, count_mk, hn,
       owe, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     told_kinds
     repeat' split
@@ -150,7 +150,7 @@ theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c :
         count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n reason).2) ∨
       ((holdsStart st t mb c n reason).1 = false ∧
         count (isTold n t.id) (holdsStart st t mb c n reason).2 = count (isTold n t.id) st) := by
-  unfold holdsStart holdRetro awaitChildren
+  unfold holdsStart awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   repeat' split
   all_goals
@@ -177,7 +177,7 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
   obtain ⟨holds, st2⟩ := p
   dsimp only at hs ⊢
   rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩
-  · simp only [↓reduceIte, count_rememberHeld]; exact hc
+  · simp only [↓reduceIte]; exact hc
   · simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
     all_goals

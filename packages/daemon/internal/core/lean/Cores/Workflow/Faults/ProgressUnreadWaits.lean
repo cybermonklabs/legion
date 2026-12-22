@@ -35,13 +35,13 @@ open Workflow Workflow.Progress
 /-- The case of the pass before the decisions of 2026-12-17 (`UnreadRules.lean:166-168`): the task's own head's read
 stands and lacks an input. -/
 def lackingCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMain t &&
+  s.attests && readLacksInput s t && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
 
 /-- The settle's last pass before LEGION's decision of 2026-12-17 06:33Z (`UnreadRules.lean:178-187`): the returns of
 `lackingCase`, and no rejoin. -/
 def lackingPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st
@@ -54,7 +54,7 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
 /-- `settle` (`Step.lean:2642-2645`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
+  let st := pass (joinCarried (endOverRuns (settleAttestations (releaseVerifying st)) none))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:2729-2744`) over `settlePass pass`. -/

@@ -304,17 +304,13 @@ fixpoint. Every other write of a pass comes with an effect it emits, and a hold,
 and waits for its attestation, raises that count. -/
 theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (hq : PassQuiet x) :
     settlePass x = x := by
-  by_cases hg : x.s.attests = false ∨ x.s.lingers = true
+  by_cases hg : x.s.attests = false
   · exact pass_idle x hg
   have ha : x.s.attests = true := by
     cases h : x.s.attests
-    · exact absurd (Or.inl h) hg
+    · exact absurd h hg
     · rfl
-  have hl : x.s.lingers = false := by
-    cases h : x.s.lingers
-    · rfl
-    · exact absurd (Or.inr h) hg
-  have hL := settle_loop x hN ha hl
+  have hL := settle_loop x hN ha
   generalize hn : (finishAttested x).s.tasks.length = n at hL
   have hX : settlePass x = settleAt x n := hL.2.2.2.2.1
   have hsteps : ∀ k, k < n → SettleStep x k (settleAt x k) (settleAt x (k + 1)) := hL.2.2.2.2.2.1
@@ -588,8 +584,7 @@ theorem int64_succ_ne (a : Int64) : a + 1 ≠ a := by
 /-- **A pass that moves a task on lowers the count of tasks that run and wait for their attestation.** No pass raises
 it (`SettleWaits.waits_pass`); the moved task stands past its place, or at the next one, waiting for nothing or for
 its agent. -/
-theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
-    (hl : x.s.lingers = false) :
+theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true) :
     waitCount (settlePass x).s.tasks ≤ waitCount x.s.tasks ∧
       ((∃ k, k < x.s.tasks.length ∧ SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
           (¬ GateRead (x.s.tasks.getD k default) ∨ GateOpensAt (settleAt x k) k)) →
@@ -605,7 +600,7 @@ theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
   refine ⟨h1, fun ⟨k, hk, hmv, hg⟩ => h2 ⟨k, ?_, ?_⟩⟩
   · simp only [waiting, Bool.and_eq_true, beq_iff_eq]
     exact ⟨hmv.1.1, hmv.1.2.1⟩
-  · have hL := settle_loop x hN ha hl
+  · have hL := settle_loop x hN ha
     have hlf : k < (finishAttested x).s.tasks.length := by
       rw [length_of_ids (whole_finishAttested x).1.2.2.1]; exact hk
     have hgood := hL.2.2.2.1 k hlf
@@ -651,10 +646,8 @@ theorem passes_ids : ∀ (k : Nat) (st : Stepping), (st.s.tasks.map (·.id)).Nod
     obtain ⟨h1, h2⟩ := passes_ids k (settlePass st) h'
     exact ⟨h1, h2.trans (length_of_ids hids)⟩
 
-/-- A pass keeps whether the plan attests and whether the tree lingers. -/
-theorem pass_attests (x : Stepping) :
-    (settlePass x).s.attests = x.s.attests ∧ (settlePass x).s.lingers = x.s.lingers := by
-  refine ⟨?_, (SettleKeeps.Kept.settlePass (SettleKeeps.Kept.refl x)).2.2.2.1⟩
+/-- A pass keeps whether the plan attests. -/
+theorem pass_attests (x : Stepping) : (settlePass x).s.attests = x.s.attests := by
   rw [settlePass_eq]
   split
   · rfl
@@ -666,13 +659,9 @@ theorem pass_attests (x : Stepping) :
     rw [settleStep_attests]
     exact hy
 
-theorem passes_attests : ∀ (k : Nat) (st : Stepping),
-    (passes k st).s.attests = st.s.attests ∧ (passes k st).s.lingers = st.s.lingers
-  | 0, _ => ⟨rfl, rfl⟩
-  | k + 1, st => by
-    obtain ⟨h1, h2⟩ := passes_attests k (settlePass st)
-    obtain ⟨h3, h4⟩ := pass_attests st
-    exact ⟨h1.trans h3, h2.trans h4⟩
+theorem passes_attests : ∀ (k : Nat) (st : Stepping), (passes k st).s.attests = st.s.attests
+  | 0, _ => rfl
+  | k + 1, st => (passes_attests k (settlePass st)).trans (pass_attests st)
 
 /-- From a fixpoint, every later pass stays there. -/
 theorem passes_fixed {st : Stepping} {k : Nat} (h : settlePass (passes k st) = passes k st) :
@@ -690,26 +679,21 @@ tasks move a task on (each lowers the count of tasks waiting for their attestati
 after the last of them leaves a state the next pass keeps. -/
 theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     settlePass (passes (st.s.tasks.length + 1) st) = passes (st.s.tasks.length + 1) st := by
-  by_cases hg : st.s.attests = false ∨ st.s.lingers = true
+  by_cases hg : st.s.attests = false
   · have h0 : settlePass (passes 0 st) = passes 0 st := pass_idle st hg
     rw [passes_fixed h0 _ (Nat.zero_le _)]
     exact h0
   have ha : st.s.attests = true := by
     cases h : st.s.attests
-    · exact absurd (Or.inl h) hg
+    · exact absurd h hg
     · rfl
-  have hl : st.s.lingers = false := by
-    cases h : st.s.lingers
-    · rfl
-    · exact absurd (Or.inr h) hg
   have hNi : ∀ i, ((passes i st).s.tasks.map (·.id)).Nodup := fun i => (passes_ids i st hN).1
-  have hai : ∀ i, (passes i st).s.attests = true := fun i => (passes_attests i st).1.trans ha
-  have hli : ∀ i, (passes i st).s.lingers = false := fun i => (passes_attests i st).2.trans hl
+  have hai : ∀ i, (passes i st).s.attests = true := fun i => (passes_attests i st).trans ha
   by_cases hex : ∃ i, i ≤ st.s.tasks.length ∧ NoMove (passes i st)
   · obtain ⟨i, hi, hnm⟩ := hex
     have hfix : settlePass (passes (i + 1) st) = passes (i + 1) st := by
       rw [passes_succ']
-      exact pass_after_still _ (hNi i) (hai i) (hli i) hnm
+      exact pass_after_still _ (hNi i) (hai i) hnm
     rw [passes_fixed hfix _ (by omega)]
     exact hfix
   · have hdec : ∀ i, i ≤ st.s.tasks.length →
@@ -724,7 +708,7 @@ theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
         refine ⟨Classical.byContradiction fun hr => hno ⟨k, hk, hm, Or.inl hr⟩,
           fun ho => hno ⟨k, hk, hm, Or.inr ho⟩⟩
       rw [passes_succ']
-      exact (moves_lower_waits _ (hNi i) (hai i) (hli i)).2 hmv
+      exact (moves_lower_waits _ (hNi i) (hai i)).2 hmv
     have hsum : ∀ i, i ≤ st.s.tasks.length + 1 → waitCount (passes i st).s.tasks + i ≤ waitCount st.s.tasks := by
       intro i hi
       induction i with
@@ -868,29 +852,28 @@ nothing (`SignOffVisit.SignIdle` of the stepping's state). -/
 abbrev SignIdle (x : Stepping) : Prop := SignOffVisit.SignIdle x.s
 
 theorem signIdle_id {x : Stepping} (h : SignIdle x) : settleSignOffs x = x := by
-  have h' : (x.s.lingers || signOffHeld x.s) = true ∨ SignOffVisit.NoSigned x.s := h
+  have h' : signOffHeld x.s = true ∨ SignOffVisit.NoSigned x.s := h
   rcases h' with h' | h'
   · exact SignOffRest.settleSignOffs_idle x h'
   · exact SignOffRest.settleSignOffs_none x h'
 
-/-- After a sign-off pass no task stands signed off, unless a hold or the linger held the pass. -/
+/-- After a sign-off pass no task stands signed off, unless an acceptance hold held the pass. -/
 theorem signIdle_signOffs (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) : SignIdle (settleSignOffs x) := by
-  show ((settleSignOffs x).s.lingers || signOffHeld (settleSignOffs x).s) = true ∨
+  show signOffHeld (settleSignOffs x).s = true ∨
     SignOffVisit.NoSigned (settleSignOffs x).s
-  cases hb : (x.s.lingers || signOffHeld x.s)
+  cases hb : signOffHeld x.s
   · exact Or.inr (SignOffVisit.settleSignOffs_noSigned x hN hb)
   · rw [SignOffRest.settleSignOffs_idle x hb]
     exact Or.inl hb
 
-/-- The pass keeps `SignIdle`: it keeps the linger and the holds, and the entry into an acceptance clears the sign-off
+/-- The pass keeps `SignIdle`: it keeps the holds, and entry into an acceptance clears the sign-off
 of an earlier visit (`clearSignOff`, the visit guard), so no pass makes a task stand signed off. -/
 theorem signIdle_pass (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h : SignIdle x) :
     SignIdle (settlePass x) := by
-  have h' : (x.s.lingers || signOffHeld x.s) = true ∨ SignOffVisit.NoSigned x.s := h
-  show ((settlePass x).s.lingers || signOffHeld (settlePass x).s) = true ∨ SignOffVisit.NoSigned (settlePass x).s
+  have h' : signOffHeld x.s = true ∨ SignOffVisit.NoSigned x.s := h
+  show signOffHeld (settlePass x).s = true ∨ SignOffVisit.NoSigned (settlePass x).s
   rcases h' with h' | h'
-  · obtain ⟨hl, hh⟩ := SignOffVisit.settlePass_holds x
-    rw [hl, hh]
+  · rw [SignOffVisit.settlePass_holds x]
     exact Or.inl h'
   · exact Or.inr (SignOffVisit.settlePass_noSigned x hN h')
 

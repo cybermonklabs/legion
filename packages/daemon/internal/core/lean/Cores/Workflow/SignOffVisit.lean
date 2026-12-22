@@ -16,8 +16,7 @@ each move writes of the rows and of the task it moves:
   done, or entered, `entry_not_signed`); a rejoin leaves it waiting for its join, or changes nothing.
 - `settlePass_noSigned` (E4), `settleSignOffs_noSigned` (E5): no pass makes a task stand signed off, and after a
   sign-off pass that no hold held no task stands signed off (`NoSigned`, in `Proofs.lean`).
-- `settlePass_holds` (E6): the pass of the attestation settle writes neither Lingers nor what a hold on the acceptance
-  reads (`signOffHeld`: Beneath, Resting, OpenChildren), through `Progress.Close.Fields`.
+- `settlePass_holds` (E6): the attestation pass keeps the fields that an acceptance hold reads.
 - `settle_off`: on a plan that does not attest the settle is the sign-off pass alone.
 - The report that would complete an acceptance's row, its task's or another's, is refused by the acceptance report
   guard (ACCEPTANCE_IS_SIGN_OFF); its counter-cases without the guard are `Faults/AcceptanceReport.lean`'s plants.
@@ -233,7 +232,7 @@ loop reads each task once, in order, and a task it moves is not signed off after
 the rows of that task alone and leaves every other task as it was or made done (E1), so no task the loop passed
 stands signed off again. -/
 theorem settleSignOffs_noSigned (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
-    (hb : (x.s.lingers || signOffHeld x.s) = false) : NoSigned (settleSignOffs x).s := by
+    (hb : signOffHeld x.s = false) : NoSigned (settleSignOffs x).s := by
   unfold settleSignOffs
   dsimp only [Id.run, pure, bind]
   simp only [hb, Bool.false_eq_true, ↓reduceIte]
@@ -279,14 +278,13 @@ theorem settleSignOffs_noSigned (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nod
 
 /-! ## The holds the pass leaves -/
 
-/-- (E6) The pass of the attestation settle writes neither Lingers nor what a hold on the acceptance reads. -/
+/-- The attestation pass keeps the fields that an acceptance hold reads. -/
 theorem settlePass_holds (x : Stepping) :
-    (settlePass x).s.lingers = x.s.lingers ∧ signOffHeld (settlePass x).s = signOffHeld x.s := by
-  obtain ⟨-, hl, -, hb, hr, hc, -, hp, -, -, -, he⟩ :=
+    signOffHeld (settlePass x).s = signOffHeld x.s := by
+  obtain ⟨-, -, hb, hc, -, hp, -, -, -, he⟩ :=
     Progress.Close.Fields.settlePass (Progress.Close.Fields.refl x)
-  refine ⟨hl, ?_⟩
   unfold signOffHeld acceptanceHoldOf childrenAreTaskInputs
-  rw [hb, hr, hc, hp, he]
+  rw [hb, hc, hp, he]
 
 /-- info: 'Workflow.SignOffVisit.moveOn_rows_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moveOn_rows_other
@@ -323,13 +321,13 @@ theorem settle_off {st : Stepping} (h : st.s.attests = false) (hN : (st.s.tasks.
         rw [acceptedMove_s, SettleAttest.moveOn_attests]
         exact hy) st h
   have hS : settleSignOffs (settleSignOffs st) = settleSignOffs st := by
-    cases hb : (st.s.lingers || signOffHeld st.s)
+    cases hb : signOffHeld st.s
     · exact SignOffRest.settleSignOffs_none _ (SignOffVisit.settleSignOffs_noSigned st hN hb)
     · rw [SignOffRest.settleSignOffs_idle st hb]
       exact SignOffRest.settleSignOffs_idle st hb
-  have h1 : attestRound st = settleSignOffs st := by rw [SettleRepeat.attestRound_eq, pass_idle _ (Or.inl hA)]
+  have h1 : attestRound st = settleSignOffs st := by rw [SettleRepeat.attestRound_eq, pass_idle _ hA]
   have h2 : attestRound (settleSignOffs st) = settleSignOffs st := by
-    rw [SettleRepeat.attestRound_eq, hS, pass_idle _ (Or.inl hA)]
+    rw [SettleRepeat.attestRound_eq, hS, pass_idle _ hA]
   have h3 : ∀ f, settleRounds f (settleSignOffs st) = settleSignOffs st := fun f =>
     SettleRepeat.settleRounds_inv (fun x => x = settleSignOffs st) (fun x hx => by rw [hx, h2]) f _ rfl
   unfold settleAttestations settleRounds

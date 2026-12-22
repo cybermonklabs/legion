@@ -80,13 +80,6 @@ theorem count_remember (p : Effect → Bool) (st : Stepping) (t : Task) (step : 
   unfold rememberRunningAgent
   split <;> rfl
 
-theorem count_rememberHeld (p : Effect → Bool) (st : Stepping) (task : String) :
-    count p (rememberHeldRetroAgent st task) = count p st := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first | rfl | exact count_remember _ _ _ _ _
-
 theorem count_tellEnded (p : Effect → Bool) (st : Stepping) (n : Notice) :
     count p (tellEnded st n) =
       count p st + (if n.kind != "" ∧
@@ -156,7 +149,7 @@ theorem starts_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : 
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
-    count_tellEnded, count_forget, count_remember, count_rememberHeld, starts_mootOwed, starts_mootAgentTask,
+    count_tellEnded, count_forget, count_remember, starts_mootOwed, starts_mootAgentTask,
     starts_owe, count_mk, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   kinds
   repeat' split
@@ -175,12 +168,7 @@ theorem holdsStart_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
     have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
     have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
     simp [hr', hm']
-  have hretro : (retroHoldOf st.s t).2 = false := by
-    unfold retroHoldOf
-    simp [hheld]
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
-    Bool.false_and]
+  simp only [holdsStart, terminalHold, hheld, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   split
   · exact Or.inl ⟨rfl, starts_awaitChildren _ _ _ _ _ _⟩
   · exact Or.inr ⟨rfl, rfl⟩
@@ -192,47 +180,29 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts t.id st < starts t.id (enter st t mb c reason ended) := by
-  have hf := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
-    (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
-  rw [clearSignOff_tasks, forgetRunningAgent_tasks] at hf
   have hs := holdsStart_starts (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason) hr hm
   rw [show starts t.id (clearSignOff (forgetRunningAgent st t.id) t) = starts t.id st from count_enterFirst _ _ _] at hs
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at hf hs ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at hs ⊢
   obtain ⟨holds, st2⟩ := p
-  dsimp only at hf hs ⊢
-  -- the task `enter` finds again is `t`'s id, place and line
-  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := hf.taskIndex t.id
-  have hkey : key (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = key t := by
-    rw [hi, hf.key_eq, hk]
-  have hid : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).id = t.id := congrArg Prod.fst hkey
-  have hstep : stepAt (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default)
-      (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).«at» = stepAt t t.«at» := by
-    have hat := congrArg (fun k => k.2.1) hkey
-    have hline := congrArg (fun k => k.2.2.2) hkey
-    simp only [key] at hat hline
-    unfold stepAt
-    rw [hat, hline]
-  generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid hstep ⊢
+  dsimp only at hs ⊢
   rcases hs with ⟨hh, hc⟩ | ⟨hh, hc⟩
   · subst hh
-    simp only [↓reduceIte, count_rememberHeld]
+    simp only [↓reduceIte]
     simp only [starts] at hc ⊢
     omega
   · subst hh
-    have ha' : ((stepAt u u.«at»).1.phase == Accepting) = false := by rw [hstep]; simpa using ha
+    have ha' : ((stepAt t t.«at»).1.phase == Accepting) = false := by simpa using ha
     simp only [Bool.false_eq_true, ↓reduceIte, ha']
-    rw [← hid] at hc ⊢
     split
-    · have hw := fun x => starts_waitAgent x u (stepAt u u.«at»).1
-      have hmo := fun x => starts_mootOwed u.id x
+    · have hw := fun x => starts_waitAgent x t (stepAt t t.«at»).1
+      have hmo := fun x => starts_mootOwed t.id x
       simp only [starts] at hw hmo hc ⊢
       simp only [count_ite, count_ite', count_tellEnded, hw, hmo, count_mk]
       kinds
       first | omega | (split <;> omega)
-    · have := starts_enterReady st2 u (stepAt u u.«at»).1 (claimOf st2.s u u.«at») mb c reason ended false default
-        (by rw [hstep]; exact hm)
+    · have := starts_enterReady st2 t (stepAt t t.«at»).1 (claimOf st2.s t t.«at») mb c reason ended false default hm
       simp only [starts] at this hc ⊢
       omega
 
@@ -256,28 +226,16 @@ theorem starts_awaitChildren_ge (id : String) (st : Stepping) (ti : Nat) (t : Ta
   repeat' split
   all_goals omega
 
-theorem starts_holdRetro_ge (id : String) (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) :
-    starts id st ≤ starts id (holdRetro st ti t hold ended) := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
-    count_tellEnded]
-  kinds
-  repeat' split
-  all_goals omega
-
 theorem starts_holdsStart_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
     {reason : String} : starts id st ≤ starts id (holdsStart st t mb c ended reason).2 := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t ended.phase
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      split <;> exact Nat.le_refl _
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      exact starts_awaitChildren_ge _ _ _ _ _ _ _
-  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
-    split
-    · exact starts_holdRetro_ge _ _ _ _ _ _
-    · exact Nat.le_trans (by simp only [starts, count_tellEnded]; kinds <;> exact Nat.le_refl _)
-        (starts_awaitChildren_ge _ _ _ _ _ _ _)
+  unfold holdsStart
+  dsimp only
+  split
+  · exact Nat.le_trans (by simp only [starts, count_tellEnded]; kinds <;> exact Nat.le_refl _)
+      (starts_awaitChildren_ge _ _ _ _ _ _ _)
+  · split
+    · exact starts_awaitChildren_ge _ _ _ _ _ _ _
+    · exact Nat.le_refl _
 
 theorem starts_takeMerge_ge (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (ended : Notice) : starts id st ≤ starts id (takeMerge st t step claim ended) := by
@@ -296,7 +254,7 @@ theorem starts_enterReady_ge (id : String) (st : Stepping) (t : Task) (step : Li
   simp only [starts] at htm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
-    count_tellEnded, count_forget, count_remember, count_rememberHeld, starts_mootOwed, starts_mootAgentTask,
+    count_tellEnded, count_forget, count_remember, starts_mootOwed, starts_mootAgentTask,
     starts_owe, count_mk]
   kinds
   repeat' split
@@ -329,7 +287,7 @@ theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c 
   have hr := fun a b c d e f g h i j => starts_enterReady_ge id a b c d e f g h i j
   have hmo := fun x m b => starts_mootOwed id x m b
   simp only [starts] at h1 hw hr hmo ⊢
-  simp only [count_ite, count_ite', count_emit, count_tellEnded, count_rememberHeld, count_mk, hmo, hw]
+  simp only [count_ite, count_ite', count_emit, count_tellEnded, count_mk, hmo, hw]
   repeat' split
   all_goals
     first
@@ -383,7 +341,7 @@ theorem opens_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
       count (fun e => e.kind == EffectOpen) x := fun x => opens_takeMerge x t step claim ended
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
-    count_tellEnded, count_forget, count_remember, count_rememberHeld, opens_mootOwed, opens_mootAgentTask,
+    count_tellEnded, count_forget, count_remember, opens_mootOwed, opens_mootAgentTask,
     opens_owe, count_mk, htm]
   openKinds
   repeat' split
@@ -421,7 +379,7 @@ theorem owes_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : St
     simp [h, EffectMoot, EffectOweTask]
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
-    count_tellEnded, count_forget, count_remember, count_rememberHeld, count_mootOwed _ hmo,
+    count_tellEnded, count_forget, count_remember, count_mootOwed _ hmo,
     count_mootAgentTask _ hmo, count_mk, owes_owe, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   simp (config := { decide := true }) only [EffectOweTask, EffectNotice, EffectOpen, EffectTellCloseHolds,
     count_mk, String.reduceBEq, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
@@ -440,7 +398,7 @@ theorem opens_enterReady_eq (st : Stepping) (t : Task) (step : LineStep) (claim 
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
-    count_tellEnded, count_forget, count_remember, count_rememberHeld, opens_mootOwed, opens_mootAgentTask,
+    count_tellEnded, count_forget, count_remember, opens_mootOwed, opens_mootAgentTask,
     opens_owe, count_mk, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   openKinds
   repeat' split
@@ -471,7 +429,7 @@ theorem awaits_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : 
     simp
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
-    count_tellEnded, count_forget, count_remember, count_rememberHeld, count_mootOwed _ hm,
+    count_tellEnded, count_forget, count_remember, count_mootOwed _ hm,
     count_mootAgentTask _ hm, count_mk, htm, awaits_owe]
   simp (config := { decide := true }) only [EffectAwaitAgent, EffectNotice, EffectOpen, EffectOweTask,
     EffectTellCloseHolds, count_mk, String.reduceBEq, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
