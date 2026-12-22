@@ -5692,6 +5692,7 @@ theorem waits_tellGateWorkStalled (i : Nat) (st : Stepping) (T : Task) : WaitsAt
 
 /-- One attestation pass preserves the wait shape of a kept task unless it emits. It does not need an input verifier
 for an existing `WaitVerifying` wait; `pass_soFar` carries that witness when supplied. -/
+set_option backward.split false in
 theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
     SoFarWait i st (settlePass st) := by
   have h00 : SoFarWait i st st := ⟨[], by simp, Or.inr hK⟩
@@ -5803,6 +5804,7 @@ theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b
   exact ⟨m, hm⟩
 
 /-- One pass only appends effects, including the read or stall notice it may emit instead of a gate rejoin. -/
+set_option backward.split false in
 theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
   unfold settlePass
   dsimp only [Id.run, pure, bind]
@@ -5826,6 +5828,7 @@ theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
 
 /-- One attestation pass preserves a kept task if it emits nothing. Each action preserves the claim at the index it
 actually writes, so the proof does not need to identify that index with the loop's position. -/
+set_option backward.split false in
 theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default) st.s) :
     SoFar i st (settlePass st) := by
   have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩

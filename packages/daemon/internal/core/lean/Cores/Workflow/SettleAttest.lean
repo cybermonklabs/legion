@@ -1381,6 +1381,13 @@ theorem readStands_finishAttested (st : Stepping) (t : Task) :
   unfold readStands
   rw [readInputs_of_view (finishAttested_rows_view st).2 (keeps4_evidence (roundsFrame_finishAttested st).1) t]
 
+/-- The settle's loop reads whether a task's pass went stale (`passMoved`) on the state the rounds leave as on its
+input: `passMoved` reads of the state only `readStands` (`readStands_finishAttested`). -/
+theorem passMoved_finishAttested (st : Stepping) (t : Task) :
+    passMoved (finishAttested st).s t = passMoved st.s t := by
+  unfold passMoved
+  rw [readStands_finishAttested]
+
 /-- The pass recorded keeps the time. -/
 theorem passedFrom_at (X : Stepping) (k : Nat) : (passedFrom X k).«at» = X.«at» := by
   unfold passedFrom
@@ -2316,26 +2323,38 @@ theorem waiting_not_queues {s : State} {T : Task} (h : RejoinsWaiting s T) (hq :
   · rw [hq.2.2.2.2.2.2.2.2] at h1
     exact Bool.noConfusion h1
 
-/-- A task that rejoins waiting is not one whose blocked work is told. -/
+/-- A task that rejoins waiting is not one whose blocked work is told: its join is not blocked, or its pass moved. -/
 theorem waiting_not_tells {s : State} {T : Task} (h : RejoinsWaiting s T) (hw : TellsWorkStalled s T) : False := by
-  rcases h.2.2 with h1 | h1 | ⟨-, h1 | ⟨h1, -⟩⟩
+  rcases h.2.2 with h1 | h1 | ⟨-, h1 | ⟨h1 | h1, -⟩⟩
   · exact hw.2.2.1 h1
   · exact hw.2.2.2.1 h1
   · rw [hw.2.2.2.2.2.1] at h1
     exact Bool.noConfusion h1
-  · rw [hw.2.2.2.2.2.2.2] at h1
+  · rw [hw.2.2.2.2.2.2.2.1] at h1
+    exact Bool.noConfusion h1
+  · rw [hw.2.2.2.2.2.2.2.2] at h1
     exact Bool.noConfusion h1
 
-/-- A task that rejoins waiting is not one whose unread stall is told. -/
+/-- A pass that went stale (`passMoved`) has a read of its head standing. -/
+theorem readStands_of_passMoved {s : State} {t : Task} (h : passMoved s t = true) : readStands s t = true := by
+  unfold passMoved at h
+  simp only [Bool.and_eq_true] at h
+  exact h.1.2
+
+/-- A task that rejoins waiting is not one whose unread stall is told: its join is not blocked, or its pass moved, and
+a moved pass has a read of its head standing. -/
 theorem waiting_not_unread {s : State} {T : Task} (h : RejoinsWaiting s T) (hu : TellsUnreadStalled s T) :
     False := by
-  rcases h.2.2 with h1 | h1 | ⟨-, h1 | ⟨h1, -⟩⟩
+  rcases h.2.2 with h1 | h1 | ⟨-, h1 | ⟨h1 | h1, -⟩⟩
   · exact hu.2.2.1 h1
   · exact hu.2.2.2.1 h1
   · rw [hu.2.2.2.2.2.1] at h1
     exact Bool.noConfusion h1
   · rw [hu.2.2.2.2.2.2.2.2] at h1
     exact Bool.noConfusion h1
+  · have h2 := readStands_of_passMoved h1
+    rw [hu.2.2.2.2.2.2.1] at h2
+    exact Bool.noConfusion h2
 
 /-- A task whose read is queued is not one whose blocked work is told: a read of its head stands in the one case and
 not in the other. -/
@@ -2504,35 +2523,44 @@ theorem waiting_of_unread {s : State} {T : Task} (hw : WaitsSettled s T)
     RejoinsWaiting s T := by
   obtain ⟨h1, h2, -⟩ := queue_parts hq
   obtain ⟨hi, hj⟩ := stale_of_r2 h h1 h2
-  exact ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨Bool.eq_false_iff.mpr hb, Or.inr hn⟩⟩)⟩
+  exact ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨Or.inl (Bool.eq_false_iff.mpr hb), Or.inr hn⟩⟩)⟩
 
 /-- Where the copy's guard sends the waiting task back (`r2`), its same-snapshot guard holds, a read of its head
-stands and its join is blocked, its blocked work is told (`Step.lean:553-555`). -/
+stands, its join is blocked and its pass did not move (`passMoved`), its blocked work is told (`settlePass` in
+Step.lean). -/
 theorem tells_of_r2 {s : State} {T : Task} (hw : WaitsSettled s T)
     (h : (!implements T && ((stepRow s T).verdict == VerdictFail ||
       (stepRow s T).decision.state == DecisionChangesRequested || unreported (stepRow s T) ||
       !joinedCurrent s.tasks T)) = true)
     (hq : (!((stepRow s T).verdict == VerdictFail || (stepRow s T).decision.state == DecisionChangesRequested) &&
       !unreported (stepRow s T) && gateSnapshotSame s T) = true)
-    (ha : ¬ (!readStands s T) = true) (hb : T.joinBlocked = true) :
+    (ha : ¬ (!readStands s T) = true) (hb : (T.joinBlocked && !passMoved s T) = true) :
     TellsWorkStalled s T := by
   obtain ⟨h1, h2, h3⟩ := queue_parts hq
   obtain ⟨hi, hj⟩ := stale_of_r2 h h1 h2
-  exact ⟨hi, hw, h1, h2, hj, h3, bool_not_false ha, hb⟩
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hb
+  exact ⟨hi, hw, h1, h2, hj, h3, bool_not_false ha, hb.1, hb.2⟩
 
 /-- Where the copy's guard sends the waiting task back (`r2`), its same-snapshot guard holds, a read of its head
-stands and its join is not blocked, it rejoins waiting (`Step.lean:556`). -/
+stands, and its join is not blocked or its pass moved (`passMoved`), it rejoins waiting (`settlePass` in Step.lean). -/
 theorem waiting_of_standing {s : State} {T : Task} (hw : WaitsSettled s T)
     (h : (!implements T && ((stepRow s T).verdict == VerdictFail ||
       (stepRow s T).decision.state == DecisionChangesRequested || unreported (stepRow s T) ||
       !joinedCurrent s.tasks T)) = true)
     (hq : (!((stepRow s T).verdict == VerdictFail || (stepRow s T).decision.state == DecisionChangesRequested) &&
       !unreported (stepRow s T) && gateSnapshotSame s T) = true)
-    (ha : ¬ (!readStands s T) = true) (hb : ¬ T.joinBlocked = true) :
+    (ha : ¬ (!readStands s T) = true) (hb : ¬ (T.joinBlocked && !passMoved s T) = true) :
     RejoinsWaiting s T := by
   obtain ⟨h1, h2, -⟩ := queue_parts hq
   obtain ⟨hi, hj⟩ := stale_of_r2 h h1 h2
-  exact ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨Bool.eq_false_iff.mpr hb, Or.inl (bool_not_false ha)⟩⟩)⟩
+  have hbm : T.joinBlocked = false ∨ passMoved s T = true := by
+    cases hjb : T.joinBlocked
+    · exact Or.inl rfl
+    · cases hm : passMoved s T
+      · rw [hjb, hm] at hb
+        exact (hb rfl).elim
+      · exact Or.inr rfl
+  exact ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨hbm, Or.inl (bool_not_false ha)⟩⟩)⟩
 
 theorem moves_of_r2 {s : State} {T : Task} (hw : WaitsSettled s T) (hl : ReviewLets s T)
     (h : (!implements T && ((stepRow s T).verdict == VerdictFail ||
@@ -2841,7 +2869,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   rw [hti] at hy
   dsimp only at hy
   rw [joinInputs_view hView, joinedCurrent_view hView, gateSnapshotSame_finishAttested st,
-    readStands_finishAttested st, finishAttested_runs] at hy
+    readStands_finishAttested st, passMoved_finishAttested st, finishAttested_runs] at hy
   have hTU : DoneOrSame (st.s.tasks.getD n default) ((finishAttested st).s.tasks.getD n default) := hW.2 n
   have hUx : DoneOrSame ((finishAttested st).s.tasks.getD n default) (x.s.tasks.getD n default) :=
     hQ.1.2 n (Nat.le_refl n)
@@ -3163,7 +3191,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                   cases hb : T.joinBlocked
                   · exact waiting_of_unread hws hr2 hg hmissing (Bool.eq_false_iff.mp hb)
                   · exact (u (unread_of_r2 hws hr2 hg hs hmissing hb)).elim
-                · cases hb : T.joinBlocked
+                · cases hb : (T.joinBlocked && !passMoved st.s T)
                   · exact waiting_of_standing hws hr2 hg hs (Bool.eq_false_iff.mp hb)
                   · exact (w (tells_of_r2 hws hr2 hg hs hb)).elim
               · exact waiting_of_r2 hws hr2 hg
@@ -3283,8 +3311,9 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
               · rename_i ha
                 split at hy
                 · rename_i hb
-                  -- `Step.lean:553-555`: the snapshot the same, a read of the head standing and the join blocked: the
-                  -- architect is told the work the head lacks, once, and no task moves.
+                  -- `settlePass` in Step.lean: the snapshot the same, a read of the head standing, the join blocked and
+                  -- the pass not moved (`passMoved`): the architect is told the work the head lacks, once, and no task
+                  -- moves.
                   injection hy with hy
                   subst hy
                   have hTW : TellsWorkStalled st.s T := tells_of_r2 hws hr2 hq ha hb
@@ -3314,7 +3343,8 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                     obtain ⟨f, hf, hk, hnt⟩ := hne hc
                     refine ⟨f, List.mem_append_right _ hf, hk, ?_⟩
                     rw [hnt, ← hXat]
-                · rename_i hb
+                · -- A read of the head standing, the join not blocked or the pass moved: the task rejoins.
+                  rename_i hb
                   injection hy with hy
                   subst hy
                   exact rejoinGoal (Or.inr (waiting_of_standing hws hr2 hq ha hb)) hyAt
@@ -3556,13 +3586,13 @@ tenth replace a rejoin where the snapshot the task's last join carried is the on
 (`settlePass` in Step.lean), the task implementing nothing, waiting at a step whose work stands, neither rejected nor
 unreported, its join no longer current. Where its read can be queued (`QueuesRead`: no read of its head standing, its
 needs done on the tasks the rounds leave, a run of it at its place), it is left as it is and the ancestry read of its
-head is asked. Where a read stands and its join is blocked (`TellsWorkStalled`), it is left as it is, and where the
-stepping at its step does not hold the told record of its stall (`stallTold`), the architect's notice naming the work
-its head does not contain is emitted. Where no read stands, none can be queued and its join is blocked
-(`TellsUnreadStalled`), it is left as it is, and, where that record is not held, the architect's notice of the stall
-(`gateStalledNotice`) is emitted. Where a told record is held, nothing is told again: the clauses claim no progress
-beyond the one notice. Where its join is not blocked and no read is queued, it rejoins (`RejoinsWaiting`, the second
-clause).
+head is asked. Where a read stands, its join is blocked and its pass did not move (`TellsWorkStalled`, `passMoved`), it
+is left as it is, and where the stepping at its step does not hold the told record of its stall (`stallTold`), the
+architect's notice naming the work its head does not contain is emitted. Where no read stands, none can be queued and
+its join is blocked (`TellsUnreadStalled`), it is left as it is, and, where that record is not held, the architect's
+notice of the stall (`gateStalledNotice`) is emitted. Where a told record is held, nothing is told again: the clauses
+claim no progress beyond the one notice. Where no read is queued and its join is not blocked, or a read stands and its
+pass moved, it rejoins (`RejoinsWaiting`, the second clause).
 
 "A step's work stands" is doc.go:653's rule (`WorkStandsDoc`), which the copy follows since LEGION's `81211bb4`;
 `Witnesses/WorkStandsGap.lean` records the old guard. -/

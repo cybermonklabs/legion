@@ -212,7 +212,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
             return .yield next
         if t.joinBlocked then
           return .yield (tellGateStalled st t)
-      else if t.joinBlocked then
+      else if t.joinBlocked && !passMoved settled t then
         return .yield (tellGateWorkStalled st t)
     return .yield (rejoinAttester st ti false)
   if step.phase == Reviewing && !onMain t &&
@@ -292,22 +292,26 @@ def WaitsSettled (s : State) (t : Task) : Prop :=
 /-- doc.go lines 725-729: such a task that implements nothing, its work failed or requested changes, or its row holding
 only the completion a rejoin kept (`WorkUnreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z, whatever a person
 decided), or its join no longer current where the snapshot its last join carried is not the one its gate reads now
-(`gateSnapshotSame`), or is and its join is not blocked while its read cannot be queued: a read of its head stands, a
-need is not done on the tasks the rounds leave (`finishedTasks`), or no run stands at its place
-(`settlePass` in Step.lean: a join can still merge what is missing), whether or not its own work is on main: main's engine
-rejoins such a task whose own pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none
-of its merged work back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the
-skip of 2026-12-17 22:52Z here too; `MergedNeverBack.lean`). Before the snapshot guard the third case was the join no
-longer current alone; with the snapshot the same, a queueable read is queued (`QueuesRead`), and with the join blocked
-the architect is told (`TellsUnreadStalled`, `TellsWorkStalled`). A rejected or unreported row
-still selects the rejoin regardless of the snapshot. An active verifier at the task's turn takes precedence
-over all three alternatives (`SettleAttest.GateOutcome`). -/
+(`gateSnapshotSame`), or is while its read cannot be queued (a read of its head stands, a need is not done on the tasks
+the rounds leave, `finishedTasks`, or no run stands at its place) and its join is not blocked or its pass moved
+(`passMoved`: it waits at its merge's gate, a read of its head stands, and a commit that is no merge of main moved its
+own pull request off that head; doc.go: "A moved pass rejoins instead of telling a work stall") (`settlePass` in
+Step.lean: a join can still merge what is missing), whether or not its own work is on main: main's engine rejoins
+such a task whose own pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none of
+its merged work back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the
+skip of 2026-12-17 22:52Z here too; `MergedNeverBack.lean`). A moved pass has a standing read (`passMoved` reads
+`readStands`), so where no read stands the join unblocked alone rejoins, as the copy's unread branch reads it. Before
+the snapshot guard the third case was the join no longer current alone; with the snapshot the same, a queueable read
+is queued (`QueuesRead`), and with the join blocked the architect is told (`TellsUnreadStalled`, and
+`TellsWorkStalled` where the pass did not move). A rejected or unreported row still selects the rejoin regardless of
+the snapshot. An active verifier at the task's turn takes precedence over all three alternatives
+(`SettleAttest.GateOutcome`). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧
     (WorkRejected s t ∨ WorkUnreported s t ∨
       joinedCurrent s.tasks t = false ∧
         (gateSnapshotSame s t = false ∨
-          t.joinBlocked = false ∧
+          (t.joinBlocked = false ∨ passMoved s t = true) ∧
             (readStands s t = true ∨ inputsDone (finishedTasks s) t = false ∨
               (latestRunAt s.runs t.id t.«at»).2 = false)))
 
@@ -337,13 +341,16 @@ def TellsUnreadStalled (s : State) (t : Task) : Prop :=
 
 /-- The settle's notice of work a blocked join lacks (`Step.lean:553-555`): such a task that implements
 nothing, its work neither failed nor requested changes nor unreported, its join no longer current, the snapshot its last
-join carried the one its gate reads now, a read of its own head standing, and its last join blocked (it conflicted or
-could not merge). A rejoin would ask that same blocked join again, so the settle tells the architect once, per issue,
-generation, task and join attempt (`stallTold`), which inputs the head does not contain (`tellGateWorkStalled`): no task
-moves, and the effects grow by that notice at most. -/
+join carried the one its gate reads now, a read of its own head standing, its last join blocked (it conflicted or
+could not merge), and its pass not moved (`passMoved` false: it does not wait at its merge's gate, or no commit that is
+no merge of main moved its own pull request off that head; a moved pass rejoins instead, `RejoinsWaiting`). A rejoin
+would ask that same blocked join again, so the settle tells the architect once, per issue, generation, task and join
+attempt (`stallTold`), which inputs the head does not contain (`tellGateWorkStalled`): no task moves, and the effects
+grow by that notice at most. -/
 def TellsWorkStalled (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧ ¬ WorkRejected s t ∧ ¬ WorkUnreported s t ∧
-    joinedCurrent s.tasks t = false ∧ gateSnapshotSame s t = true ∧ readStands s t = true ∧ t.joinBlocked = true
+    joinedCurrent s.tasks t = false ∧ gateSnapshotSame s t = true ∧ readStands s t = true ∧ t.joinBlocked = true ∧
+    passMoved s t = false
 
 /-- The told record of a stall at the merge's gate of `t` in `s` (`tellGateStalled`, `tellGateWorkStalled`): one per
 issue, generation, task and join attempt. -/
