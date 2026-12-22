@@ -107,10 +107,9 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 		edgeDeps.DeviceLogin = edge.DeviceLogin(login.LoginDevice)
 	}
 	edgeDeps.TokenHooks = edgeTokenHooks(deps.TokenHooks, edge.WorkspaceDomains)
-	// The edge's GET /healthz is public, so it answers from the database ping through a
-	// one-second cache (cachedPing): a caller on the internet costs the database at most one
-	// ping a second per pod however often it asks, and a failing database writes one line a ping,
-	// which is why the edge's server sets pingLogsItself.
+	// GET /healthz is public, so cache its Postgres readiness result for one second. A caller
+	// can never make the edge query more often, and a database error logs once per check
+	// (pingLogsItself).
 	now := time.Now
 	if edge.Now != nil {
 		now = edge.Now

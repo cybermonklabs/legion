@@ -198,8 +198,8 @@ type Deps struct {
 	// every caller 403 not_operator, as a broker whose BROKER_NATS_SERVICES lists no operator
 	// does.
 	NATSHold NATSHold
-	// DatabasePing is the Postgres ping GET /healthz answers from; nil means Enroll.Store.Pool.Ping.
-	// RegisterEdge sets the edge's to a one-second cache over it (cachedPing).
+	// DatabasePing is the Postgres readiness check. In production it reads the policy identity;
+	// nil means Enroll.Store.Pool.Ping. The edge caches the result for one second.
 	DatabasePing func(context.Context) error
 	// EdgeListeners is each edge listener's entry of BROKER_NATS_SERVICES
 	// (config.NATSCallout.EdgeListeners): GET /v1/project-repositories answers the account an entry
@@ -224,7 +224,7 @@ type Deps struct {
 	beforeLiveGrants func(context.Context, string)
 }
 
-// pingDatabase pings Postgres: DatabasePing when set, and the store's pool otherwise.
+// pingDatabase runs the readiness check, or pings the store's pool if none was supplied.
 func (d Deps) pingDatabase(ctx context.Context) error {
 	if d.DatabasePing != nil {
 		return d.DatabasePing(ctx)
@@ -1161,6 +1161,10 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.deps.pingDatabase(r.Context()); err != nil {
+		if errors.Is(err, policy.ErrPolicyStale) {
+			writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", "this broker's profile file or configuration cannot reach the committed policy revision")
+			return
+		}
 		if s.pingLogsItself {
 			answerUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres")
 			return
@@ -1181,13 +1185,13 @@ const healthCacheFor = time.Second
 // caller that runs the ping waits no longer than that after its own request ends.
 const healthPingTimeout = 2 * time.Second
 
-// cachedPing is a Postgres ping whose result is kept for healthCacheFor: the edge's
-// Deps.DatabasePing (RegisterEdge). At most one ping runs at a time, on a context of its own
+// cachedPing keeps the edge's Postgres readiness result for healthCacheFor. At most one check
+// runs at a time, on a context of its own
 // (context.WithoutCancel of the caller's, with timeout), so a caller that leaves mid-ping neither
 // cancels it, which in pgx closes the pool's connection, nor keeps its result from the next
-// caller. Its result is kept and, when it failed, logged with one ERROR line naming port
-// (answer.PortEdge), whoever waited for it: a failing or hung database writes one line a ping, at
-// most one per healthCacheFor plus timeout per pod, whatever the number of callers. A caller that
+// caller. A database error logs one ERROR line naming port (answer.PortEdge), but an incompatible
+// head is not a database failure. A failed or hung database writes at most one line per
+// healthCacheFor plus timeout per pod, whatever the number of callers. A caller that
 // asks while a ping runs waits for it, and leaves as soon as its own request ends.
 type cachedPing struct {
 	ping func(context.Context) error
@@ -1257,7 +1261,7 @@ func (c *cachedPing) run(ctx context.Context, done chan struct{}) error {
 	c.mu.Lock()
 	c.at, c.err = c.now(), err
 	c.mu.Unlock()
-	if err != nil {
+	if err != nil && !errors.Is(err, policy.ErrPolicyStale) {
 		logUnavailable("ping Postgres", err, "port", c.port)
 	}
 	return err

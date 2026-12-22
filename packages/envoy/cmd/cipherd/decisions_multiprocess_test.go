@@ -553,6 +553,9 @@ const (
 // both refuse POLICY_STALE, the grant has no grant.revoked row and is live, and the current
 // process releases it.
 //
+// Before any of those requests reaches it, the retiring process fails readiness when a probe
+// sees the new head. The process at the head remains ready.
+//
 // Controls: let the fence pass a head of a higher generation (no profile-generation fence), and
 // the old process approves under the wide profile; take the release preflight's transaction out
 // of the fence, so checkRelease's policy checks run before the first fence, and the old process
@@ -565,6 +568,7 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 		{name: "FENCE_LONG", owner: ada, tier: policy.TierHuman, value: "fence-long-value"},
 	}, airlockEnv(t)...)
 	old := f.start(t, "BROKER_PROFILES_FILE="+profilesFile(t, fenceProfilesWide))
+	requireHealthy(t, old.Addr)
 	login := f.login(t, old, ada)
 
 	// What the old process decides before the activation: a grant of FENCE_AUTO, and two requests
@@ -577,6 +581,7 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	denyRecord := toDeny.pending(t, "a second ask of FENCE_PAGE before the activation")
 	browser := f.browser(t, old)
 	browser.SignIn(t, approveRecord, ciphertest.Person(ada))
+	fresh := login.session(t, old, "fence-fresh")
 
 	current := f.start(t, "BROKER_PROFILES_FILE="+profilesFile(t, fenceProfilesNarrow))
 	head := f.head(t)
@@ -588,7 +593,12 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	if served := gauge(t, old, "broker_policy_revision"); served != float64(mustRevision(t, was[0])) {
 		t.Fatalf("the old process serves revision %v; want the %s it adopted at its start", served, was[0].Revision)
 	}
+	requireHealthy(t, current.Addr)
+	if status, body := healthz(t, old.Addr); status != http.StatusServiceUnavailable || errorCode(t, body) != "POLICY_STALE" {
+		t.Errorf("GET /healthz on the retiring broker = %d %s; want 503 POLICY_STALE", status, body)
+	}
 	before := f.rows(t)
+	auditBefore := f.count(t, `select count(*) from audit`)
 
 	// Every policy-sensitive operation of the old process refuses, and writes nothing.
 	if answer := browser.decide(t, approveRecord, true); !answer.stale() {
@@ -597,7 +607,7 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	if answer := browser.decide(t, denyRecord, false); !answer.stale() {
 		t.Errorf("ada's denial of %s on the old process answered %d %q %s; want 503 POLICY_STALE", denyRecord, answer.status, answer.location, answer.text)
 	}
-	if answer := old.ask(t, login.session(t, old, "fence-fresh"), "FENCE_AUTO", nil); !policyStale(answer.Status, answer.Code) {
+	if answer := old.ask(t, fresh, "FENCE_AUTO", nil); !policyStale(answer.Status, answer.Code) {
 		t.Errorf("a fresh session's ask of FENCE_AUTO at the old process = %d %s; want 503 POLICY_STALE, never the wide profile's grant", answer.Status, answer.Body)
 	}
 	if answer := old.ask(t, holder, "FENCE_AUTO", nil); !policyStale(answer.Status, answer.Code) {
@@ -613,6 +623,9 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	}
 	if after := f.rows(t); after != before {
 		t.Fatalf("the old process's refused operations wrote %+v over %+v; want no request, record event, grant, grant.used or grant.revoked row", after, before)
+	}
+	if auditAfter := f.count(t, `select count(*) from audit`); auditAfter != auditBefore {
+		t.Fatalf("the old process's refused operations changed the audit row count from %d to %d", auditBefore, auditAfter)
 	}
 
 	// A grant the current generation approves: nine hours of FENCE_LONG, which the old process's

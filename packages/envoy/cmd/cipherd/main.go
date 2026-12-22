@@ -813,6 +813,7 @@ func main() {
 		Approval:           page,
 		Hold:               holdGate,
 		Draining:           draining.Load,
+		DatabasePing:       current.CheckHeadCompatibility,
 		NotifyReread: func(ctx context.Context, name string, moved []string) {
 			// This pod reread the name itself and merged what it read (the reread route's
 			// notifyPeers), so the value behind the name may be a new version: what the reread

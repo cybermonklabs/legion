@@ -268,6 +268,10 @@ A process that finds the head moved runs the operation again: with no load where
 neither an approval nor a release and the process already serves the head's revision, and otherwise
 after it loads once; one still behind after that load, or whose generation or configuration cannot
 reach the head, answers `503 POLICY_STALE` and commits nothing.
+`GET /healthz` checks the committed identity without loading policy. It fails with `503 POLICY_STALE`
+when this process's profile file or configuration cannot reach the head, so it stops receiving new
+traffic once the readiness failure has propagated. Requests that still reach the process follow
+the same fence.
 The sweep's denial takes no load: a process behind the head, or one that cannot reach it, denies
 nothing in that sweep and logs `broker sweeper: denied no pending request, since this pod is behind
 the committed policy head; they are left to the pods at the head` at INFO.

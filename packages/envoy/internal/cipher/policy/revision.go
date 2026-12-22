@@ -157,6 +157,23 @@ func (c *Current) reaches(head policyrev.Head) bool {
 	return head.Revision == 0 || head.Admits(c.loader.Profiles.Generation(), c.loader.Profiles.FileDigest(), c.configurationDigest)
 }
 
+// CheckHeadCompatibility reads only the committed policy identity, without reloading policy or
+// taking a share lock. A replica that can catch up with its configured policy stays eligible
+// for traffic; the transaction fence still decides whether any particular request can proceed.
+func (c *Current) CheckHeadCompatibility(ctx context.Context) error {
+	if c.loader.Revisions == nil {
+		return errors.New("no committed policy store")
+	}
+	head, err := c.loader.Revisions.PolicyIdentity(ctx)
+	if err != nil {
+		return err
+	}
+	if !c.reaches(head) {
+		return ErrPolicyStale
+	}
+	return nil
+}
+
 // older reports whether head is older than the revision this process has published, which no
 // publish path takes: a full or catch-up load whose commit answers it (reloadFrom) and a partial
 // reread or a notified peer's that would adopt it (reread) both drop it, so the published set,

@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  Cipher fails readiness when its profiles file and configuration cannot reach the committed policy. Kubernetes removes the stale replica from Service endpoints. Requests that still reach it cannot make a grant decision or release a secret under the old policy; they receive the same retryable refusal.
+time: 2026-12-22T03:23:52Z

@@ -2701,8 +2701,7 @@ nothing else does. It serves three routes; every other path answers `404`, and a
 
 - `POST /v1/oauth/device_authorization`, the start of a machine login;
 - `POST /v1/oauth/token`, the machine's poll, its refreshes and the trade of its access token;
-- `GET /healthz`, the load balancer's health check, which answers as the API's does and fails
-  from the signal that stops the broker, through the drain.
+- `GET /healthz`, the load balancer's readiness check ([Health and logs](#health-and-logs)).
 
 Each is served by the handler the API's port serves it with. The person decides the login where
 every machine login is decided, on the routes Dispatch relays to on `BROKER_PUBLIC_URL`, and the
@@ -2776,15 +2775,11 @@ What the edge does that the API's port does not:
     it. It is a constant of the release, with no setting. Per-address rules at the load balancer
     (Cloud Armor), once the deployment's edge security policy applies them, refuse one address's
     flood before it reaches a pod; the deployment must apply them, since the broker cannot.
-- **Its health check pings Postgres at most once a second.** `GET /healthz` at the edge answers
-  from one ping for a second, so a caller on the internet who asks at any rate costs the database
-  at most one ping a second per pod. The ping runs on a context of its own for at most two
-  seconds, so a caller who leaves neither cancels it, which would close the pool's connection,
-  nor keeps its result from the next check. A check that asks while a ping runs waits for it and
-  leaves when its own request ends. Each failing ping, one that hangs past its two seconds
-  included, writes one `broker: ping Postgres failed` line at ERROR, naming `port=edge`, and no
-  caller writes one, so the edge logs a failing database at most once a second per pod. A
-  draining pod still fails it at once.
+- **Its readiness check reads Postgres at most once a second.** The edge caches the result for
+  one second per pod, even if callers ask more often. The query has its own two-second deadline;
+  callers can stop waiting without cancelling it. If the database query fails, the broker logs
+  `broker: ping Postgres failed` once for that query, with `port=edge`. A draining pod fails
+  readiness immediately, without consulting the cache.
 - **A person of the Workspace cannot be named there.** A device authorization whose `login_hint`
   is an address on `BROKER_SIGNIN_DOMAIN` or a `BROKER_SIGNIN_WORKSPACE_DOMAINS` domain, or on a
   subdomain of one, in any case, with a trailing dot or written in characters IDNA maps onto one,
@@ -3154,13 +3149,12 @@ committed a new one, they take the one catch-up load, which validates it where t
 hold its List, and refuse only if the head is still unvalidated or moved again after that load. A
 request's creation, a reuse and a denial take no part in that bound and keep every other check.
 
-A pod of an older profile generation stays healthy on `GET /healthz` but answers `POLICY_STALE`
-to every operation the fence covers, so a rollout that leaves such pods running answers 503s until
-they are gone. Roll the fence out in two steps: first the build that carries it, with the profiles
-file unchanged at generation 0, on every pod; only once no older image runs, a profiles file at
-generation 1. A new pod checks its generation and its first complete load against the head before
-it serves, and an equal generation with other bytes fails its start; recover by deploying the
-corrected content, or the earlier content, at a greater generation. No pod ever lowers the head.
+A pod whose profile generation, file or configuration cannot reach the committed head fails
+`GET /healthz`. Kubernetes removes it from the Service endpoints after the readiness probe detects
+the failure. Any policy-sensitive request that still reaches it during that interval fails closed.
+Deploy the build with this readiness check to all replicas before rolling a profiles change that
+relies on it. A new pod still checks its first complete policy load against the head before it
+serves. To restore earlier policy content, deploy it at a greater generation; no pod lowers the head.
 
 When a broker answers `503 POLICY_STALE` to a grant request or release, `agent-secrets` and
 Dispatch retry that operation. Dispatch's Go GitHub client also retries a replayable HTTPS
@@ -3271,16 +3265,18 @@ in that form, with no leading dot.
 
 ## Health and logs
 
-`GET /healthz` answers `200 {"status":"ok"}` while the broker can reach Postgres, and
-`503 DATABASE_UNAVAILABLE` when it cannot. A broker that runs Cipher's proxy answers
-`503 NO_INTERMEDIATE` while its proxy holds no certificate it may sign with: before the first
-answer of the pool `BROKER_PROXY_CA_POOL` names, or once its intermediate has ended with no new
-one ([the proxy's chain](/legion/broker/concepts/#the-proxys-chain)), so a rolling update keeps
-the old pods until a new pod has its intermediate. That reach is the whole broker: the process
-goes on serving every other route, but Kubernetes takes a pod that fails its readiness probe out
-of every Service that selects it, and the edge's `GET /healthz` answers from the same check. So a
-pool outage longer than the 2 days a pod renews ahead, a lost `privateca` IAM grant, or a policy
-whose every answer the pods refuse takes down the whole broker once each pod's intermediate ends,
+`GET /healthz` answers `200 {"status":"ok"}` when the broker is ready. It answers
+`503 DATABASE_UNAVAILABLE` when it cannot read the committed policy identity from Postgres, or
+`503 POLICY_STALE` when no load with its profile file and configuration can reach the committed
+head. The probe neither reloads policy nor checks the age of its last validation.
+
+A broker that runs Cipher's proxy answers `503 NO_INTERMEDIATE` while its proxy holds no
+certificate it may sign with: before the first answer of the pool `BROKER_PROXY_CA_POOL` names,
+or once its intermediate has ended with no new one ([the proxy's chain](/legion/broker/concepts/#the-proxys-chain)).
+Kubernetes removes a pod that fails readiness from every Service that selects it, and the edge
+answers from the same check. A pool outage longer than the two days a pod renews ahead, a lost
+`privateca` IAM grant, or a policy whose every answer the pods refuse takes down the whole broker
+once each pod's intermediate ends,
 releases of names no kind binds included. Alert on the `proxy intermediate request failed`
 log line, which a pod writes for each failed request from the first one, well before its
 intermediate ends. From the signal that stops it, it answers `503 SHUTTING_DOWN` instead, for the
@@ -3428,7 +3424,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: policy revision identity=<RFC 8785 object>` | At INFO, when a pod first adopts a committed policy revision and each time its revision changes, never for a later validation of the same revision. `identity` is the head identity of [The committed policy head](#the-committed-policy-head) as one string, its validation pair the one in force at the adoption; copy it whole into the file `envoy-broker policy-head --against` reads. `broker_policy_revision` holds the same revision ([Metrics](#metrics)). |
 | `broker: policy head moved during load error=…` | At INFO, from the five-minute reload: the committed head moved after this load began listing, so this load committed nothing and the pod adopts the head at its catch-up or next load. It is no store failure, and the reload writes no `agent secret policy load failed; previous policy kept` line for it. |
 | `broker: reread secret deferred until the policy catches up name=… error=…` | At WARN, after `POST /v1/secrets/{name}/reread` answered `202`: the reread found this pod behind the committed head and could not adopt the head in this call, because its profile generation or configuration cannot reach the head or the head moved again during its catch-up load, so it changed nothing. The pod adopts the head at its next load that can reach it. |
-| `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, with each `503 POLICY_STALE` the API answers ([The revision fence](#the-revision-fence)): the pod was still behind the head after its one catch-up load. The judge writes its own lines for an approval or a refusal it did not apply for this reason, and the request then waits for its person. |
+| `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, when an API operation answers `503 POLICY_STALE` ([The revision fence](#the-revision-fence)). This line does not count readiness probes. The judge writes its own lines for an approval or a refusal it did not apply for this reason, and the request then waits for its person. |
 | `broker: a second signal arrived while the broker was still starting up, so it is stopping without a drain: it had not begun serving when that signal was read` | At ERROR: two signals reached a process that had not finished booting, so it exited non-zero without draining. The line says what was true when the second signal was read, which is what the process can observe; a boot that bound its socket in the two statements after that read logs it too. The lines above it say how far the boot got. Expected only when someone or something stopped a pod twice during startup. |
 | `broker: signalled while starting up, before it had bound anything stage=…` | One signal reached the process before it bound its socket, so it finished the stage it was in and stopped cleanly, serving nothing and running no drain. `stage` is `the first policy load` or `the catch-up policy load`. |
 
