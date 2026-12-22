@@ -100,10 +100,8 @@ type Function struct {
 // context; sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core,
 // runs each attempt (writeIssueAttempt) in a transaction the attempt begins and commits or rolls
 // back, so what one attempt or one call takes does not order the next attempt or its caller's
-// later calls; the pass of the parent status fix under its lease (parentStatusFixPass.run) holds no
-// transaction and no ledger across its steps: its planning transaction rolls back before the first
-// step, each step commits its own in writeIssue, and its record is a statement of its own, so the
-// pass holds nothing when it returns and a later try of the lease is not ordered after it. Each
+// later calls; the parent status repair reads its candidates without a transaction and reopens
+// each through writeIssue, so it holds nothing between reopens. Each
 // wording restoration commits or rolls back one ask before it starts the next
 // (docs.Service.restoreDecidedWording); the issue ask repair likewise owns one transaction per
 // issue (api.server.repairIssueAsksOf). Each attempt at a one-shot repair (main.tryBootRepair)
@@ -118,8 +116,8 @@ var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
-	{"internal/dispatch/api/issue_patch.go", "server.writeIssue"},
-	{"internal/dispatch/api/parent_status_fix.go", "parentStatusFixPass.run"},
+	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssue"},
+	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWording"},
 	{"internal/dispatch/api/issue_ask_repair.go", "server.repairIssueAsksOf"},

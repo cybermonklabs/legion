@@ -259,6 +259,27 @@ type GitHubStand struct {
 	// graphQLSpent answers every GraphQL request from SpendGraphQL on as GitHub answers one whose
 	// installation spent its GraphQL budget: 200, no data, a RATE_LIMITED error.
 	graphQLSpent bool
+	// used counts, by installation and rate resource (githubRateResource), the API calls each
+	// installation's tokens made, which every answer to one names as GitHub's rate headers do.
+	used map[githubRateKey]int64
+}
+
+// githubRateLimit is the hourly limit the stand's rate headers count down from.
+const githubRateLimit = 5000
+
+// githubRateKey is one installation's count of one rate resource.
+type githubRateKey struct {
+	installation int64
+	resource     string
+}
+
+// githubRateResource is the rate resource GitHub counts a call under: graphql for POST /graphql,
+// core for every other API call.
+func githubRateResource(seen Request) string {
+	if seen.Method == http.MethodPost && seen.Path == "/graphql" {
+		return "graphql"
+	}
+	return "core"
 }
 
 // NewGitHubStand makes a stand-in for the given App and installations.
@@ -361,6 +382,23 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Reques
 		if call.Minted {
 			call.Installation = g.options.Installations[scope.owner]
 		}
+	}
+	// An API call under an installation's token is counted against that installation, and its
+	// answer names the count as GitHub's do: X-RateLimit-Resource, -Remaining and -Used.
+	if call.Minted && githubCredential(seen) != "" {
+		resource := githubRateResource(seen)
+		g.mu.Lock()
+		if g.used == nil {
+			g.used = map[githubRateKey]int64{}
+		}
+		key := githubRateKey{call.Installation, resource}
+		g.used[key]++
+		used := g.used[key]
+		g.mu.Unlock()
+		w.Header().Set("X-RateLimit-Resource", resource)
+		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(githubRateLimit))
+		w.Header().Set("X-RateLimit-Used", strconv.FormatInt(used, 10))
+		w.Header().Set("X-RateLimit-Remaining", strconv.FormatInt(githubRateLimit-used, 10))
 	}
 	status := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	// Recorded however the answer ends: a write whose answer the stand cuts (DropNextWrite) ends

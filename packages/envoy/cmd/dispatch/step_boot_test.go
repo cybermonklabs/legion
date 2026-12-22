@@ -121,6 +121,31 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	}
 }
 
+// A step-on server runs the parent status repair once its readiness gate has opened, beside the
+// boot repairs: until the last process of the earlier list stops, it can close a newly listed
+// issue over an open one after migrate's repair, and the next start repairs it. Over a database
+// where REL-1 was closed over the open REL-2 after migrate recorded its receipt, the server is
+// ready on that receipt, then reopens REL-1 as Dispatch's system actor, and the repair's line
+// follows the gate's in the log.
+func TestAStepOnProcessRepairsTheParentStatusesOnceReady(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	listRepairProject(t, db, env)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, repairPlant)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	const repaired = `msg="dispatch: parent status repair finished" reopened=1 failed=0`
+	p.WaitForOutput(t, repaired)
+	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
+	requireRepairBootComments(t, db, "REL-1")
+	out := p.Output.String()
+	if gate, at := strings.Index(out, gateOpenedLine), strings.Index(out, repaired); gate < 0 || at < gate {
+		t.Errorf("the parent status repair finished at byte %d of the log and the readiness gate opened at byte %d; want the repair after the gate", at, gate)
+	}
+}
+
 // A step-on server starts the task that makes the meaning vector partitions and builds their HNSW
 // indexes, which is DDL, once, and only after its readiness gate has opened. Over a database whose
 // meaning vector fill is done and one of whose projects has no partition, the task's start line and
@@ -218,7 +243,7 @@ func timeDDLCommands(t *testing.T, db *store.Store) bool {
 
 var releaseWriteTables = []string{
 	"schema_migrations", "release_pass_receipts", "document_search_backfill", "session_titles_backfill",
-	"issue_sessions_fill", "parent_status_fix", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
+	"issue_sessions_fill", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
 }
 
 // installDDLWitness counts attempted DDL, even if the statement or transaction rolls back:
@@ -337,7 +362,7 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	// nothing; load could slow its readiness polls so fewer of them fall inside the window.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
+	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
 	missing := removeMiddleMigration(t, db)
 	assertNoDDL := installDDLWitness(t, db)
@@ -361,7 +386,7 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	// idle statistics flush, which load could delay past the read.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
+	listRepairProject(t, db, env)
 	// The display tree fill starts once the process is ready, and its retention drops the partitions
 	// of versions it no longer keeps (here the empty legacy partition): DDL after readiness, which is
 	// no release work. TestAStepOnProcessStartsTheDisplayTreeFillOnceReady holds it to after the gate.

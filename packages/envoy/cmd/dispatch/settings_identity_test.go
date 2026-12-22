@@ -295,8 +295,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// the database, refuses only a setting planted to stop it there.
 		google := googleSignInEnvironment(domains)
 		requireConfigCheck(t, google, 0, "config check: OK")
-		google["DISPATCH_PARENT_STATUS_RULE"] = "invalid-secret"
-		if out := releaseResult(t, google, 1, "DISPATCH_PARENT_STATUS_RULE: invalid", "migrate"); strings.Contains(out, "DISPATCH_SIGNIN_WORKSPACE_DOMAINS") {
+		google["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
+		if out := releaseResult(t, google, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate"); strings.Contains(out, "DISPATCH_SIGNIN_WORKSPACE_DOMAINS") {
 			t.Errorf("migrate refused DISPATCH_SIGNIN_WORKSPACE_DOMAINS:\n%s", out)
 		}
 	},

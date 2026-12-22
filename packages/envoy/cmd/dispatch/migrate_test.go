@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,8 +28,19 @@ func migrateEnv(t *testing.T, dsn string) map[string]string {
 	t.Helper()
 	return map[string]string{
 		"DATABASE_URL": dsn, "DISPATCH_WEB_DIST": migrateDashboard(t),
-		"DISPATCH_PARENT_STATUS_RULE": "on", "DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com",
+		"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com",
 	}
+}
+
+// listRepairProject lists the project REL in DISPATCH_PARENT_STATUS_RULE_PROJECTS, made with
+// migrateProject where db has none, so that migrate runs the parent status repair and readiness
+// asks for its receipt.
+func listRepairProject(t *testing.T, db *store.Store, env map[string]string) {
+	t.Helper()
+	if !migrateRead[bool](t, db, `select exists (select 1 from projects where key = 'REL')`) {
+		migrateSQL(t, db, migrateProject)
+	}
+	env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "REL"
 }
 
 func migrateDashboard(t *testing.T) string {
@@ -106,7 +118,7 @@ func TestMigrateHelpExitsZeroAndOpensNoDatabase(t *testing.T) {
 	// Not parallel: this process test uses the shared database connection budget.
 	dsn := storetest.Empty(t)
 	db := openReleaseDB(t, dsn)
-	env := map[string]string{"DATABASE_URL": dsn, "DISPATCH_PARENT_STATUS_RULE": "invalid-secret"}
+	env := map[string]string{"DATABASE_URL": dsn, "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "invalid-secret"}
 	for _, flag := range []string{"--help", "-h"} {
 		releaseResult(t, env, 0, "Usage:", "migrate", flag)
 	}
@@ -120,8 +132,8 @@ func TestMigrateHelpExitsZeroAndOpensNoDatabase(t *testing.T) {
 func TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase(t *testing.T) {
 	// Not parallel: this process test uses the shared database connection budget.
 	dsn := storetest.Empty(t)
-	env := map[string]string{"DATABASE_URL": dsn, "DISPATCH_PARENT_STATUS_RULE": "invalid-secret"}
-	releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE: invalid", "migrate")
+	env := map[string]string{"DATABASE_URL": dsn, "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "invalid-secret"}
+	releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
 	requireNoReleaseDDL(t, openReleaseDB(t, dsn))
 }
 
@@ -225,14 +237,15 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 }
 
 // These are the durable conditions readiness reads, with a write each pass must make to restore it.
-// Two passes record receipts in one table, so each refuses only its own row (when).
+// Three passes record receipts in one table, so each refuses only its own row (when). The parent
+// status repair's row asks for a listed project (listRepairProject).
 var undoneReleasePass = map[string]struct{ change, table, verb, when, missing string }{
 	readiness.PassDocumentSearchFill: {`update document_search_backfill set done = false`, "document_search_backfill", "update", "", "pass document-search-fill"},
 	readiness.PassSessionTitlesFill:  {`insert into session_titles_backfill default values`, "session_titles_backfill", "delete", "", "pass session-titles-fill"},
 	readiness.PassVersionCountsFill:  {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
 	readiness.PassIssueSessionsFill:  {`insert into issue_sessions_fill default values`, "issue_sessions_fill", "delete", "", "pass issue-sessions-fill"},
 	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
-	readiness.PassParentStatusFix:    {`delete from parent_status_fix`, "parent_status_fix", "insert", "", "pass parent-status-fix"},
+	readiness.PassParentStatusRepair: {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	readiness.PassDashboardAssets:    {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
 }
@@ -259,6 +272,7 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 			db := storetest.Open(t)
 			migrateSQL(t, db, migrateProject)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
+			listRepairProject(t, db, env)
 			releaseResult(t, env, 0, "", "migrate")
 			migrateSQL(t, db, row.change)
 			migrateRefuseWrite(t, db, row.table, row.verb, row.when)
@@ -437,6 +451,9 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				db = openReleaseDB(t, dsn)
 			}
 			env := migrateEnv(t, dsn)
+			if seeded {
+				listRepairProject(t, db, env)
+			}
 			unlock := holdReleaseAssetLock(t, db)
 			first := startReleaseCommand(t, env, "migrate")
 			second := startReleaseCommand(t, env, "migrate")
@@ -447,14 +464,14 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			migrateEmbeddedVersions(t, db)
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
-				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`: true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:   true,
-				`select count(*) = 1 from parent_status_fix`:                                        true,
-				`select count(*) = 2 from document_search`:                                          seeded,
-				`select count(*) = 2 from session_titles`:                                           seeded,
-				`select count(*) = 2 from issue_sessions`:                                           seeded,
-				`select not exists(select 1 from issue_sessions_fill)`:                              true,
-				`select not exists(select 1 from projects where owner is null)`:                     true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:  true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:    true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`: seeded,
+				`select count(*) = 2 from document_search`:                                           seeded,
+				`select count(*) = 2 from session_titles`:                                            seeded,
+				`select count(*) = 2 from issue_sessions`:                                            seeded,
+				`select not exists(select 1 from issue_sessions_fill)`:                               true,
+				`select not exists(select 1 from projects where owner is null)`:                      true,
 			} {
 				if got := migrateRead[bool](t, db, sql); got != want {
 					t.Errorf("%s = %t, want %t", sql, got, want)
@@ -549,6 +566,73 @@ func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *test
 	}
 }
 
+// repairPlant is what a process of an older build leaves where the rule holds in REL, over
+// migrateProject: REL-1 closed over REL-2, which is open, and the ask its close withdrew.
+const repairPlant = `
+	insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
+	values ('REL-2', 'REL', 2, 'An open child', 'todo', 'REL-1', '{"kind":"session","id":"old"}', 'V');
+	update issues set status = 'done', closed_at = now() where key = 'REL-1';
+	insert into asks (issue_key, author, question, state, resolution)
+	values ('REL-1', '{"kind":"session","id":"old"}', 'Still needed?', 'resolved', jsonb_build_object(
+		'kind', 'withdrawn', 'reason', 'Withdrawn by the close of REL-1.',
+		'actor', jsonb_build_object('kind', 'user', 'id', 'operator@example.com'), 'at', now()));`
+
+// TestMigrateRepairsTheParentStatusesOnEveryRun: migrate reopens a listed issue that an older
+// build closed over an open one, through a person's reopen as Dispatch's system actor, which
+// comments and restores the ask the close withdrew, and records this build's receipt. A second run
+// finds that receipt and repairs again: a process of an older build can close another such issue
+// after the first run, and a roll forward to this build must still repair it.
+func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	listRepairProject(t, db, env)
+	migrateSQL(t, db, repairPlant)
+	releaseResult(t, env, 0, "reopened=1 failed=0", "migrate")
+	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
+	requireRepairBootComments(t, db, "REL-1")
+	if got := migrateRead[string](t, db, `select state from asks where issue_key = 'REL-1'`); got != "open" {
+		t.Errorf("the ask that REL-1's close withdrew is %s after migrate, want it open again", got)
+	}
+	receipt := `select count(*) from release_pass_receipts where pass = 'parent-status-repair'`
+	if got := migrateRead[int](t, db, receipt); got != 1 {
+		t.Fatalf("parent status repair receipts = %d after migrate, want 1", got)
+	}
+	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+
+	migrateSQL(t, db, `
+		insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
+		values ('REL-3', 'REL', 3, 'A later open child', 'todo', 'REL-2', '{"kind":"session","id":"old"}', 'W');
+		update issues set status = 'done', closed_at = now() where key = 'REL-2';`)
+	releaseResult(t, env, 0, "reopened=1 failed=0", "migrate")
+	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "in_progress REL-1", "REL-3": "todo REL-2"})
+	requireRepairBootComments(t, db, "REL-1", "REL-2")
+	if got := migrateRead[int](t, db, receipt); got != 1 {
+		t.Errorf("parent status repair receipts = %d after the second migrate, want 1", got)
+	}
+
+	// A reopen that fails fails the run and records no receipt.
+	migrateSQL(t, db, `delete from release_pass_receipts where pass = 'parent-status-repair';
+		insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
+		values ('REL-4', 'REL', 4, 'A third open child', 'todo', 'REL-3', '{"kind":"session","id":"old"}', 'X');
+		update issues set status = 'done', closed_at = now() where key = 'REL-3';`)
+	migrateRefuseWrite(t, db, "issues", "update", "new.key = 'REL-3'")
+	releaseResult(t, env, 1, "parent-status-repair", "migrate")
+	if got := migrateRead[int](t, db, receipt); got != 0 {
+		t.Errorf("parent status repair receipts = %d after a migrate whose reopen failed, want none", got)
+	}
+}
+
+// requireReleaseIssues fails t unless db holds each issue as "<status> <parent>", with "-" for no
+// parent, as want gives it.
+func requireReleaseIssues(t *testing.T, db *store.Store, want map[string]string) {
+	t.Helper()
+	got := migrateRead[map[string]string](t, db, `select jsonb_object_agg(key, status || ' ' || coalesce(parent_key, '-')) from issues`)
+	if !maps.Equal(got, want) {
+		t.Errorf("the issues are %v, want %v", got, want)
+	}
+}
+
 func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	// Not parallel: two processes use one database and the shared connection budget.
 	dsn := storetest.Empty(t)
@@ -606,6 +690,7 @@ func TestMigrateWaitTimesOutNamingEveryMissingPrerequisite(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
+			listRepairProject(t, db, env)
 			releaseResult(t, env, 0, "", "migrate")
 			for j, row := range rows {
 				if all || i == j {

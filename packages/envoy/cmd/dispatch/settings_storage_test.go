@@ -119,8 +119,8 @@ func requireUnreadRenderedSetting(t *testing.T, name string, secret bool, first 
 			env["DISPATCH_TEST_HOOKS"] = hook
 		}
 		out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
-		env["DISPATCH_PARENT_STATUS_RULE"] = "invalid-secret"
-		migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE: invalid", "migrate")
+		env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
+		migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
 		if strings.Contains(migrated, name) {
 			t.Errorf("migrate refused %s:\n%s", name, migrated)
 		}

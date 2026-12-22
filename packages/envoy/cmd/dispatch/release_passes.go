@@ -10,10 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -31,13 +31,13 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 }
 
 type releasePassEnv struct {
-	Database             *store.Store
-	Build                string
-	HoldDecisionsStep    bool
-	DecisionStep         *docs.DecisionStep
-	ParentStatusRule     bool
+	Database          *store.Store
+	Build             string
+	HoldDecisionsStep bool
+	DecisionStep      *docs.DecisionStep
+	// ParentStatusDeps is the API dependencies the parent status repair writes through, with the
+	// rule (api.NewParentStatusRule) it repairs for; the zero value lists no project.
 	ParentStatusDeps     api.Deps
-	ParentStatusLeases   duty.Leases
 	ProjectOwnerFallback string
 	WebDistDir           string
 	DashboardTimeout     time.Duration
@@ -73,7 +73,7 @@ var releasePasses = [...]releasePass{
 	documentSearchReleasePass: {
 		Name: readiness.PassDocumentSearchFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := env.Database.FillDocumentSearch(ctx)
+			filled, err := env.Database.FillDocumentSearch(ctx, dispatchversions.HeadForm)
 			if err == nil && filled > 0 {
 				slog.Info("dispatch: filled document_search for the documents stored before this release", "rows", filled)
 			}
@@ -158,21 +158,32 @@ var releasePasses = [...]releasePass{
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDecisionsPhase1, env.Build)
 		},
 	},
-	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on: one process unlinks each open issue
-	// from its done parent and moves each not-started ancestor of an issue in work to in_progress,
-	// under the lease parent-status-fix, and records that it ran. It runs before any write a server
-	// of this release takes. The row in parent_status_fix marks completion; with the setting off
-	// the pass reads and writes nothing, and readiness does not check for the row.
+	// The parent status repair (api.RunParentStatusRepairAtBoot), with projects in
+	// DISPATCH_PARENT_STATUS_RULE_PROJECTS: each closed issue of a listed project with an open
+	// issue below it is reopened through the PATCH's write core, as a person's reopen is, before
+	// any process of this release serves. It runs on every run, also where this build's receipt is
+	// recorded already: what it finds was left by a process of an older build, or of a build a
+	// rollback restored, and a roll forward to a build whose receipt stands must still repair it.
+	// Two runs at once are safe, since each reopen checks the issue again under its owner lock. It
+	// then records its end for this release build (release_pass_receipts), which readiness reads
+	// while a project is listed. With no project listed it reads, writes and records nothing.
 	parentStatusReleasePass: {
-		Name: readiness.PassParentStatusFix,
+		Name: readiness.PassParentStatusRepair,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			return api.RunParentStatusFix(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps, env.ParentStatusLeases, env.ParentStatusRule)
+			if !env.ParentStatusDeps.ParentStatusRule.On() {
+				return nil
+			}
+			if err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), env.ParentStatusDeps); err != nil {
+				return err
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)
 		},
 	},
 	// Every project has an owner: a project the access migration left with none is given to
 	// DISPATCH_PROJECT_OWNER_FALLBACK's full member, recorded as an operator's grant is
 	// (giveOwnerlessProject), and while one still has none the pass fails, naming each project and
-	// both repairs. The grant appends events, so it runs after the parent status fix.
+	// both repairs. The grant appends events, so it runs after the parent status repair, which can
+	// take the copy lock.
 	projectOwnersReleasePass: {
 		Name: readiness.PassProjectOwners,
 		Run: func(ctx context.Context, env releasePassEnv) error {

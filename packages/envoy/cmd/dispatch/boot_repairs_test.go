@@ -14,6 +14,7 @@ import (
 func TestEveryBootRepairRunsAsALeasedJob(t *testing.T) {
 	t.Parallel()
 	want := []string{
+		"parent-status-repair-once-ready",
 		"retire-plain-refresh-tokens",
 		"restore-decided-wordings",
 		"fill-review-content-hashes",

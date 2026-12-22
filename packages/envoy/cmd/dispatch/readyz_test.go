@@ -174,7 +174,7 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
+	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
 	missing := []string{removeMiddleMigration(t, db)}
 	for _, pass := range releasePasses {
@@ -671,14 +671,14 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	// could delay a flush past its read or break that bound.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	env["DISPATCH_PARENT_STATUS_RULE"] = "on"
+	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
 	var blocked atomic.Bool
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 
-	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets", "parent_status_fix"}
+	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
 		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
 	}

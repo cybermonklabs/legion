@@ -480,8 +480,8 @@ order:
   `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
   this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
   its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
-  build's receipt is missing), `pass parent-status-fix`
-  (with `DISPATCH_PARENT_STATUS_RULE=on`, until the fix's record exists) and
+  build's receipt is missing), `pass parent-status-repair` (with a project in
+  `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
 - `database` when Postgres cannot be read.
@@ -979,7 +979,7 @@ The [lease pool](/legion/dispatch/reference/limits/) also reserves connections f
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
-for the work it runs once across the servers (the one-shot boot repairs use the connection of the one-time parent status fix), the intakes' holds and the keyword fill's hold,
+for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
 for the background fill of documents' display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
@@ -1211,9 +1211,8 @@ files and configuration that its servers will use:
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
    `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
-   parent status fix (with
-   `DISPATCH_PARENT_STATUS_RULE=on`), the project owners pass, and the dashboard assets'
-   publication and pruning. It logs how many asks are
+   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
+   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
@@ -1225,7 +1224,9 @@ files and configuration that its servers will use:
    `text_trees` partition ensure at boot: where `migrate`'s ensure failed, the first store at its
    version makes a missing partition whenever that store comes, which for a row-writing background
    loop can be before the server is ready, and the display tree fill, which it starts once it is
-   ready, repairs a pending one.
+   ready, repairs a pending one. Once its readiness gate opens it runs the parent status repair
+   again, beside the boot repairs, so it reopens a listed issue that a server of the earlier list
+   closed over an open one during the roll.
    It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
    dist has no `index.html`, before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run
@@ -1259,12 +1260,14 @@ What the release passes leave, and how each one fails:
   whether the earlier version has written more asks since; the serving server's decisions loop
   takes those asks once its gate opens. An image rollback leaves the receipts in place, and the
   table's down migration refuses to drop it once it holds a receipt.
-- The parent status fix runs once per database, only with `DISPATCH_PARENT_STATUS_RULE=on`. One
-  runner takes the lease `parent-status-fix` and runs it; another runner that finds the lease
-  held reads the fix's record every second until it is there. A change that fails ends the run
-  with exit 1 and no record, and the next run plans the fix again from what stands. A run that
-  finds the record runs nothing, also after the setting was off for a time. With the setting off
-  the pass reads and writes nothing, and readiness does not ask for the record.
+- The parent status repair runs on every run with a project in
+  `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, also where this build's receipt is recorded already: it
+  reopens each closed issue of a listed project with an open issue below it
+  ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)). Two runs
+  at once take no lease; each reopen checks the issue again under its owner lock. A reopen that
+  fails ends the run with exit 1 and no receipt, and the next run repairs again from what stands.
+  Once it finishes it records a receipt in `release_pass_receipts` for this build. With no project
+  listed the pass reads and writes nothing, and readiness does not ask for the receipt.
 - The project owners pass fails while any project has no owner, naming each project and both
   repairs: set `DISPATCH_PROJECT_OWNER_FALLBACK`
   ([Configuration](/legion/dispatch/reference/configuration/)) or give each project an owner,
@@ -1316,11 +1319,13 @@ timeout. A migration that exceeds its timeout fails that run.
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.
 
-Every server starts four background repairs, and none of them holds up serving. With the step on, the
+Every server starts four background repairs, and a step-on server a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
 server is registered. Three run in order on one lease-pool connection, each under a lease of its
 own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
+On a step-on server, the parent status repair runs first on the same connection, under the lease
+`parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. What a repair committed
@@ -1350,6 +1355,9 @@ server that takes over after another dies starts from what is left.
 - The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
+- A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
+  the earlier list closed over an open one after `migrate` repaired them, as the release pass does
+  ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)).
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
