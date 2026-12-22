@@ -87,9 +87,10 @@ Each item below names a status and code, then its meaning.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
-  Before replaying a successful reversal, Dispatch checks that the person still owns the run and can see the issue and changed parent or blocker links for each row in the saved receipt.
-  If a row cannot be verified against the recorded reversal or any of those targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
-  Both checks leave the key and the original write unchanged.
+  The first reversal receipt includes only rows whose issue and changed parent or blocker links the signed-in owner can see. Omitting a row from the receipt does not change how reversal runs.
+  Before replaying a successful reversal, Dispatch checks that the person still owns the run and can see those targets for each row in the saved receipt. If all rows still pass, Dispatch replays the receipt unchanged, including an empty receipt.
+  If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
+  The replay checks leave the key and the original write unchanged.
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
 
 - The first status with `ANSWER_NOT_KEPT`

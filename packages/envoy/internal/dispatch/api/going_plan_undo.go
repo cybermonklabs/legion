@@ -84,42 +84,12 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 	receipts := make([]goingplan.UndoLine, 0, len(landings))
 	keys := make([]string, 0, len(landings))
 	for _, l := range landings {
-		effect, receipt := l.Effect, l.Reversal
-		if effect == nil || effect.Item == "" || receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row ||
-			len(effect.Fields) == 0 || len(receipt.Fields) != len(effect.Fields) {
+		var ok bool
+		keys, ok = appendGoingReversalTargets(keys, l, l.Reversal)
+		if !ok {
 			return false, nil
 		}
-		switch effect.Kind {
-		case "create", "claim", "field": // These are the issue effects the write routes record.
-		default:
-			return false, nil
-		}
-		keys = append(keys, effect.Item)
-		for i, field := range effect.Fields {
-			if receipt.Fields[i].Field != field {
-				return false, nil
-			}
-			switch field {
-			case "parent":
-				for _, value := range []json.RawMessage{effect.Before[field], effect.After[field]} {
-					var parent string
-					if json.Unmarshal(value, &parent) != nil {
-						return false, nil
-					}
-					if parent != "" {
-						keys = append(keys, parent)
-					}
-				}
-			case "blocked_by":
-				var before, after []string
-				if json.Unmarshal(effect.Before[field], &before) != nil || json.Unmarshal(effect.After[field], &after) != nil {
-					return false, nil
-				}
-				keys = append(keys, goingSetDifference(before, after)...)
-				keys = append(keys, goingSetDifference(after, before)...)
-			}
-		}
-		receipts = append(receipts, *receipt)
+		receipts = append(receipts, *l.Reversal)
 	}
 	if !goingplan.SameValue(held, goingValue(receipts)) {
 		return false, nil
@@ -128,12 +98,57 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 	if err != nil {
 		return false, err
 	}
-	for _, key := range keys {
-		if !visible[key] {
-			return false, nil
+	return goingReversalTargetsVisible(visible, keys), nil
+}
+
+// appendGoingReversalTargets uses the landed fields, not the proposed plan or
+// the current issue links. A receipt can report a field even if Undo kept it.
+func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goingplan.UndoLine) ([]string, bool) {
+	effect := l.Effect
+	if effect == nil || effect.Item == "" || receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row ||
+		len(effect.Fields) == 0 || len(receipt.Fields) != len(effect.Fields) {
+		return nil, false
+	}
+	switch effect.Kind {
+	case "create", "claim", "field": // These are the issue effects the write routes record.
+	default:
+		return nil, false
+	}
+	keys = append(keys, effect.Item)
+	for i, field := range effect.Fields {
+		if receipt.Fields[i].Field != field {
+			return nil, false
+		}
+		switch field {
+		case "parent":
+			for _, value := range [...]json.RawMessage{effect.Before[field], effect.After[field]} {
+				var parent string
+				if json.Unmarshal(value, &parent) != nil {
+					return nil, false
+				}
+				if parent != "" {
+					keys = append(keys, parent)
+				}
+			}
+		case "blocked_by":
+			var before, after []string
+			if json.Unmarshal(effect.Before[field], &before) != nil || json.Unmarshal(effect.After[field], &after) != nil {
+				return nil, false
+			}
+			keys = append(keys, goingSetDifference(before, after)...)
+			keys = append(keys, goingSetDifference(after, before)...)
 		}
 	}
-	return true, nil
+	return keys, true
+}
+
+func goingReversalTargetsVisible(visible map[string]bool, keys []string) bool {
+	for _, key := range keys {
+		if !visible[key] {
+			return false
+		}
+	}
+	return true
 }
 
 func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
@@ -178,7 +193,8 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 	if err != nil {
 		return out, err
 	}
-	var items []string
+	var keys []string
+	var ends []int
 	for i := len(landings) - 1; i >= 0; i-- {
 		l := landings[i]
 		if l.Effect == nil {
@@ -189,28 +205,35 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 			return out, err
 		}
 		if visible {
-			out.Lines = append(out.Lines, line)
-			items = append(items, l.Effect.Item)
+			next, ok := appendGoingReversalTargets(keys, l, &line)
+			if ok {
+				keys = next
+				ends = append(ends, len(keys))
+				out.Lines = append(out.Lines, line)
+			}
 		}
 	}
 	if err := s.confirmGoingSignIn(ctx, signIn); err != nil {
 		return out, err
 	}
-	if len(items) != 0 {
-		// A later row may have blocked while access to an earlier row changed.
+	if len(keys) != 0 {
+		// A later row may have blocked while access to an earlier issue or link changed.
 		reader, err := s.goingPlanReader(ctx, pool, person)
 		if err != nil {
 			return out, err
 		}
-		visible, err := reader.visibleIssues(ctx, items)
+		visible, err := reader.visibleIssues(ctx, keys)
 		if err != nil {
 			return out, err
 		}
 		lines := out.Lines[:0]
+		start := 0
 		for i, line := range out.Lines {
-			if visible[items[i]] {
+			end := ends[i]
+			if goingReversalTargetsVisible(visible, keys[start:end]) {
 				lines = append(lines, line)
 			}
+			start = end
 		}
 		out.Lines = lines
 	}

@@ -214,6 +214,8 @@ type keyedRoute struct {
 	// reread is the route's row of keyedRereads, which keyedWrites sets; nil for a route that
 	// rereads no post.
 	reread keyedReread
+	// authorizeStoredSuccess may refuse release of a kept 2xx before any replay
+	// headers are sent. It checks the saved body without running the write.
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 }
 

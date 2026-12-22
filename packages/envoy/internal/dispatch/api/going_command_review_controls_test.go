@@ -367,11 +367,12 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		revoke bool
+		name          string
+		revoke, mixed bool
 	}{
 		{name: "hidden_source_parent", revoke: true},
 		{name: "visible_source_parent"},
+		{name: "hidden_source_parent_with_visible_row", revoke: true, mixed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const project = "VAULT"
@@ -385,16 +386,26 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 				commandWitnessBob, project)
 			seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", project)
 
-			path, client := w.propose(t, "Clear the public child's parent", agentwire.PlanChange{
+			changes := []agentwire.PlanChange{{
 				Tool:      "dispatch_issue_update",
 				Arguments: commandJSON(t, map[string]any{"issue": child, "parent": nil}),
-			})
+			}}
+			ticks := []commandTick{{Row: 0, Tick: true}}
+			rows := []int{0}
+			var sibling string
+			if tc.mixed {
+				sibling = createTestIssue(t, w.alice, commandWitnessProject, "Public sibling")
+				changes = append(changes, e4Rename(t, sibling, "Renamed sibling"))
+				ticks = append(ticks, commandTick{Row: 1, Tick: true})
+				rows = append(rows, 1)
+			}
+			path, client := w.propose(t, "Update the public child", changes...)
 			plan := w.readPlan(t, path)
-			if len(plan.Rows) != 1 || !bytes.Contains(plan.Rows[0].Observation.Before, []byte(parent)) {
+			if len(plan.Rows) != len(changes) || !bytes.Contains(plan.Rows[0].Observation.Before, []byte(parent)) {
 				t.Fatalf("the approved row must start with the visible parent: %+v", plan.Rows)
 			}
-			requireCommandStatus(t, "approve the parent clear", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
-			applyCommandRows(t, client, plan.Run, []int{0})
+			requireCommandStatus(t, "approve the edits", w.review(t, path, plan, ticks...), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, rows)
 			var original, applied *string
 			if err := w.db.Pool.QueryRow(t.Context(), `select effect->'before'->>'parent', effect->'after'->>'parent'
 				from going_plan_landings where run_id=$1::uuid and plan=$2 and row=0`, plan.Run, plan.Number).
@@ -402,7 +413,7 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 				t.Fatalf("the landed row did not record clearing parent %s: before=%v, after=%v (%v)", parent, original, applied, err)
 			}
 			before := w.issues(t)
-			if len(before) != 1 || before[0].key != child || before[0].parent != "" {
+			if len(before) != len(changes) || before[0].key != child || before[0].parent != "" {
 				t.Fatalf("the landed edit did not clear the child's parent: %+v", before)
 			}
 			if tc.revoke {
@@ -414,7 +425,7 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 				res := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
 				requireCommandStatus(t, "the live plan still shows the public issue", res, http.StatusOK)
 				shown := decodeBody[goingplan.Plan](t, res)
-				if len(shown.Rows) != 1 || shown.Rows[0].Observation.Issue != child ||
+				if len(shown.Rows) != len(changes) || shown.Rows[0].Observation.Issue != child ||
 					!bytes.Contains(shown.Rows[0].Observation.Before, []byte(`"parent":null`)) ||
 					bytes.Contains(res.Body.Bytes(), []byte(parent)) {
 					t.Fatalf("the live plan did not redact the source-only parent: %s", res.Body)
@@ -443,7 +454,16 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 			if undo.Run != plan.Run {
 				t.Fatalf("Undo returned a receipt for the wrong run: %s", first.Body)
 			}
-			if tc.revoke {
+			if tc.mixed {
+				if len(undo.Lines) != 1 || undo.Lines[0].Plan != plan.Number || undo.Lines[0].Row != 1 ||
+					len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "title" || !undo.Lines[0].Fields[0].OK {
+					t.Fatalf("Undo did not keep only the visible title reversal: %s", first.Body)
+				}
+				if len(afterFirst) != 2 || afterFirst[0].key != child || afterFirst[0].parent != "" {
+					t.Fatalf("Undo did not restore the title without the hidden parent: %+v", afterFirst)
+				}
+				e4IssueTitle(t, w.alice, sibling, "", "Public sibling")
+			} else if tc.revoke {
 				if len(undo.Lines) != 0 {
 					t.Fatalf("Undo returned a row whose source-only parent is hidden: %s", first.Body)
 				}
