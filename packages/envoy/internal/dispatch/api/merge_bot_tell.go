@@ -113,11 +113,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	evidence := left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
-		body += "Run: none (no commit was built)\n"
-		if left.Detail != "" {
-			body += fmt.Sprintf("A person's order put %s first; this pull request conflicts with it and rejoins once it merges main.\n", left.Detail)
-		}
-		body += "Files:\n"
+		body += "Run: none (no commit was built)\nFiles:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {

@@ -143,8 +143,14 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r.suspend(c)
 }
 
+// layoutCaptureSpan is the span of the capture's context and of its waits for a launch on kind:
+// the driver's -test.timeout of 90 minutes (scripts/e2e/claude-plugin-layout-kind.sh), which
+// TestClaudePluginLayoutOnAnOlderWorkerLive requires, so a launch the cluster makes slow is
+// still waited for within the run.
+const layoutCaptureSpan = testwait.Span(90 * time.Minute)
+
 func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
-	r := &layoutCaptureRun{t: t, ctx: testwait.Context(t), dir: roleProfileEnv(t, "LEGION_E2E_CAPTURE_DIR"), work: t.TempDir(),
+	r := &layoutCaptureRun{t: t, ctx: testwait.Context(t, layoutCaptureSpan), dir: roleProfileEnv(t, "LEGION_E2E_CAPTURE_DIR"), work: t.TempDir(),
 		headImage: roleProfileEnv(t, "LEGION_E2E_IMAGE"), kubectl: roleProfileEnv(t, "LEGION_E2E_KUBECTL_BIN"),
 		kubeconfig: roleProfileEnv(t, "LEGION_E2E_KUBECONFIG"), kubeContext: roleProfileEnv(t, "LEGION_E2E_KUBE_CONTEXT")}
 	if roleProfileEnv(t, "LEGION_E2E_OLD_IMAGE") != layoutOlderImage || !strings.HasPrefix(r.kubeContext, "kind-") {
@@ -376,6 +382,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.t.Fatal(err)
 	}
 	var resumed time.Time
+	// The pod starts on kind and the claim registers within the run (layoutCaptureSpan).
 	held := testwait.Until(r.t, name+": registration 200, ready 204 and an idle claim", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
@@ -385,7 +392,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		}
 		newGeneration := previous == nil || c.Generation > previous.Generation
 		return c, newGeneration && c.State == string(supervise.StateIdle) && r.answers.ready(token, c.Generation)
-	})
+	}, layoutCaptureSpan)
 	capture.Role = held.Role
 	capture.Generation, capture.Session = held.Generation, held.Session
 	uid := ""
@@ -403,6 +410,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	r.awaitStartupDrained(name, held)
 	capture.DeliveredAt = time.Now().UTC()
 	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with one line saying you wait on the capture driver."})
+	// A turn of the real Claude Code in its gVisor pod, within the driver's 90-minute deadline.
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
@@ -412,7 +420,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		completed := c.State == string(supervise.StateIdle) && c.Pending == nil && c.LastTurnStart != nil && c.LastTurnEnd != nil &&
 			!c.LastTurnStart.Before(capture.DeliveredAt) && !c.LastTurnEnd.Before(*c.LastTurnStart)
 		return c, completed && r.model.requestsHolding(capture.TaskMarker) > 0
-	})
+	}, testwait.Span(10*time.Minute))
 	capture.LastTurnStart, capture.LastTurnEnd, capture.ClaimState = held.LastTurnStart, held.LastTurnEnd, held.State
 	capture.MarkerRequests = r.model.requestsHolding(capture.TaskMarker)
 	capture.Pod = r.requirePod(held, image, capture.Pod.UID)
@@ -468,6 +476,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 	r.t.Helper()
 	records := record.NewStore()
 	eventID := terminalEventID(supervise.Claim{Token: ready.Token, Generation: ready.Generation}, supervise.StateReady)
+	// Startup work can be a phase task, a turn of the real Claude Code in its gVisor pod.
 	testwait.Until(r.t, name+": committed Ready and no queued or pending startup work", func() (api.OperatorClaim, bool) {
 		var committed bool
 		var run record.RoleRun
@@ -513,7 +522,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 		}
 		return held, len(run.Queued) == 0 && run.Claim.State == supervise.StateIdle && run.Claim.Pending == nil &&
 			held.State == string(supervise.StateIdle) && held.Pending == nil
-	})
+	}, testwait.Span(10*time.Minute))
 }
 
 func (r *layoutCaptureRun) requirePod(held api.OperatorClaim, image, uid string) layoutPodCapture {
