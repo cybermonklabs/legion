@@ -30,7 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
@@ -372,13 +372,13 @@ func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 }
 
 // documentSocket is a document socket as a page's provider holds it: authenticated with the
-// page's token, reading every frame the room sends until the connection ends. answered closes once
-// the room has sent its first sync step 2, its answer to a sync step 1 (awaitRoomAnswer).
+// the page's token, reading every frame the room sends until the connection ends. answered
+// receives true for the first sync step 2 (awaitRoomAnswer), or closes when the socket ends.
 type documentSocket struct {
 	artifactID string
 	scope      string
 	connection *gws.Conn
-	answered   chan struct{}
+	answered   chan bool
 	ended      chan struct{}
 	endErr     error
 }
@@ -398,7 +398,7 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		}
 		t.Fatalf("open the document socket %s: status %d %s: %v", address, status, body, err)
 	}
-	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan struct{}), ended: make(chan struct{})}
+	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan bool, 1), ended: make(chan struct{})}
 	t.Cleanup(func() {
 		_ = connection.Close()
 		<-socket.ended
@@ -409,23 +409,18 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		encoder.WriteVarUint(hocuspocusAuthToken)
 		encoder.WriteVarString(page.token)
 	})
-	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
-		t.Fatalf("authenticate the document socket: %v", err)
-	}
 	scopes := make(chan string, 1)
-	// read counts the messages the socket has read, which the wait for the answer names when it
-	// gives up: none, or messages of other kinds than the answer.
-	var read atomic.Int64
 	go func() {
 		roomAnswered := false
 		defer close(socket.ended)
+		defer close(socket.answered)
+		defer close(scopes)
 		for {
 			_, message, err := connection.ReadMessage()
 			if err != nil {
 				socket.endErr = err
 				return
 			}
-			read.Add(1)
 			decoder := encoding.NewDecoder(message)
 			if _, err := decoder.ReadVarString(); err != nil {
 				continue
@@ -437,7 +432,7 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 			if kind == hocuspocusSync {
 				if step, _, err := ygsync.ReadSyncMessage(decoder.RemainingBytes()); err == nil && step == ygsync.MsgSyncStep2 && !roomAnswered {
 					roomAnswered = true
-					close(socket.answered)
+					socket.answered <- true
 				}
 				continue
 			}
@@ -463,16 +458,13 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 			}
 		}
 	}()
-	answer := testwait.Until(t, "the server to answer the document socket's authentication for "+artifactID, func() (string, bool) {
-		select {
-		case answer := <-scopes:
-			return answer, true
-		case <-socket.ended:
-			t.Fatalf("the document socket for %s closed before the server answered its authentication: %v", artifactID, socket.endErr)
-		default:
-		}
-		return fmt.Sprintf("no answer to the authentication among the %d messages the socket has read, and the socket is open", read.Load()), false
-	})
+	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
+		t.Fatalf("authenticate the document socket: %v", err)
+	}
+	answer := testwait.Receive(t, "the server to answer the document socket's authentication for "+artifactID, scopes)
+	if answer == "" {
+		t.Fatalf("the document socket for %s closed before the server answered its authentication: %v", artifactID, socket.endErr)
+	}
 	socket.scope = strings.TrimPrefix(answer, "scope ")
 	return socket
 }
@@ -492,17 +484,9 @@ func (s *documentSocket) awaitRoomAnswer(t *testing.T) {
 	if err := s.connection.WriteMessage(gws.BinaryMessage, ask); err != nil {
 		t.Fatalf("send the room of document %s a sync step 1: %v", s.artifactID, err)
 	}
-	testwait.Until(t, "the room of document "+s.artifactID+" to answer the socket's sync step 1", func() (string, bool) {
-		select {
-		case <-s.answered:
-			return "answered", true
-		default:
-		}
-		if s.closed() {
-			t.Fatalf("the socket for document %s closed before its room answered its sync step 1: %v", s.artifactID, s.endErr)
-		}
-		return "no sync step 2 from the room yet, and the socket is open", false
-	})
+	if !testwait.Receive(t, "the room of document "+s.artifactID+" to answer the socket's sync step 1", s.answered) {
+		t.Fatalf("the socket for document %s closed before its room answered its sync step 1: %v", s.artifactID, s.endErr)
+	}
 }
 
 func (s *documentSocket) closed() bool {
@@ -559,14 +543,30 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
+	var directions, projects [2]string
+	// The corpora write separate projects on the same running pair. Run them together without
+	// t.Parallel: the parent already holds two process slots and must keep both servers running.
+	var corpora sync.WaitGroup
 	for index, writer := range sides {
 		reader := sides[1-index]
-		t.Run(writer.name+" writes, "+reader.name+" reads", func(t *testing.T) {
-			project := uniqueProjectKey(t, "DOC")
-			writer.process.createProject(t, project, "Two builds")
-			t.Run("corpus", func(t *testing.T) {
-				requireCorpusCrossesBuilds(t, builds, writer, reader, project)
+		directions[index] = writer.name + " writes, " + reader.name + " reads"
+		projects[index] = uniqueProjectKey(t, "DOC")
+		writer.process.createProject(t, projects[index], "Two builds")
+	}
+	for index, writer := range sides {
+		reader := sides[1-index]
+		corpora.Go(func() {
+			t.Run(directions[index]+" corpus", func(t *testing.T) {
+				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
 			})
+		})
+	}
+	corpora.Wait()
+	// Reference checks may stop the servers, so neither corpus can still be using them here.
+	for index, writer := range sides {
+		reader := sides[1-index]
+		t.Run(directions[index], func(t *testing.T) {
+			project := projects[index]
 			t.Run("approval carry", func(t *testing.T) {
 				requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
 			})
