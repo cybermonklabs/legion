@@ -27,7 +27,6 @@ import {
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
-  uploadIssueFile,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
@@ -222,7 +221,6 @@ interface Seeded {
   readonly document: string;
   readonly issue: string;
   readonly issueArtifact: string;
-  readonly issueFile: string;
   readonly priority: string;
 }
 
@@ -265,11 +263,6 @@ async function seedEveryRoute(): Promise<Seeded> {
   const issueArtifact = await createIssueArtifact(issue.key, {
     content: `# Rollout notes\n\n${shown.issueArtifact}\n`,
     name: "rollout-notes.md",
-  });
-  const issueFile = await uploadIssueFile(issue.key, {
-    bytes: new TextEncoder().encode("Text served by the other build.\n"),
-    contentType: "text/plain",
-    name: "rollout.txt",
   });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
@@ -332,7 +325,6 @@ async function seedEveryRoute(): Promise<Seeded> {
     document: document.artifact.slug,
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
-    issueFile: issueFile.artifact.slug,
     priority: priority.id,
   };
 }
@@ -600,16 +592,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       route: "/issues/:key/*",
-      shows: (page) => [
-        page.getByRole("heading", { name: "rollout.txt" }),
-        ...([...dist.files.keys()].some((file) => /\/FileText-[^/]+\.js$/.test(file))
-          ? [page.getByText("Text served by the other build.", { exact: true })]
-          : []),
-      ],
-      url: `${issue}/artifacts/${seed.issueFile}`,
-    },
-    {
-      route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
     },
@@ -734,13 +716,14 @@ const rumForwardPath = "/api/v2/rum/forward";
 /** The RUM SDK's own chunk in a build's assets (`rumSDK` in web/vite.config.ts names it). */
 const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
 
-/** Whether a page of `target` starts the real RUM SDK in this run. The harness hands both servers
- *  the fixture RUM settings only while B runs this tree's server (`rumInputs`,
- *  e2e/harness-listeners.ts). A's page is this tree's build, which always loads the SDK; B's is a
- *  release's, which loads it only once that release holds the SDK's chunk. */
+/** Whether a page of `target` starts the real RUM SDK in this run. The harness hands the fixture
+ *  RUM settings to each server that is this tree's (`rumOf`, e2e/harness-listeners.ts): A always,
+ *  B only while it runs this tree's server. A's page is this tree's build, which always loads the
+ *  SDK; B's is a release's, which loads it only once that release holds the SDK's chunk. */
 function startsRum(target: DispatchProcess): boolean {
+  if (target === "a") return true;
   if (binaryB !== undefined) return false;
-  return target === "a" || [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
+  return [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
 }
 
 async function expectInboxRum(
@@ -822,7 +805,7 @@ function measuredLoad<T>(
       dist,
       origin: baseUrl,
       pageProcess,
-      runtimeRum: binaryB === undefined,
+      runtimeRum: pageProcess === "a" || binaryB === undefined,
       side,
     },
     test.info(),

@@ -16,7 +16,7 @@
  */
 import { mkdirSync } from "node:fs";
 
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   createAsk,
   createComment,

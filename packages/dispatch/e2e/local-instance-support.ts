@@ -755,6 +755,7 @@ export interface SeededInboxOptions {
 }
 
 export interface SeededInboxMatch {
+  readonly reads: number;
   /** `inbox rows: 5 of 5 declared rows matched in 1 read`. */
   readonly line: string;
 }
@@ -854,5 +855,6 @@ export async function awaitSeededInbox(
   });
   return {
     line: `inbox rows: ${declared.length} of ${declared.length} declared rows matched in ${plural(reads, "read")}`,
+    reads,
   };
 }

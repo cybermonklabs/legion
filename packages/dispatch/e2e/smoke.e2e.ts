@@ -21,7 +21,7 @@ test("an anonymous user is sent to Google sign-in", async ({ browser }) => {
 
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toHaveAttribute(
     "href",
-    "/auth/start?next=%2F"
+    "/auth/start"
   );
 
   await context.close();

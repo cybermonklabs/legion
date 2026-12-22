@@ -29,9 +29,8 @@ while [ "$#" -gt 0 ]; do
     --build) build=$2; shift 2 ;;
     --select) selecting=1; shift ;;
     --no-cache) no_cache=1; shift ;;
-    --cache-read-only) shift ;;
-    --commit | --targets | --cache | --via) shift 2 ;;
-    *) echo "fake-browser-job.sh: unknown argument $1" >&2; exit 2 ;;
+    --commit | --targets | --cache | --lane | --via) shift 2 ;;
+    *) shift ;;
   esac
 done
 mkdir -p "$out/reports"

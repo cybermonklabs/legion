@@ -105,9 +105,9 @@
  * 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
- * In CI the lane is //packages/dispatch:bun_test_harness. The three network-drop rows run in
- * :bun_test_harness_blackhole with a 300 s Bazel timeout, which can fire before a row's own guard.
- * In :bun_test_harness_cached, the edge check's host-name row, which
+ * In CI the lane is //packages/dispatch:bun_test_harness, whose targets :bun_test_harness_cached
+ * and :bun_test_harness_blackhole run in ci.yaml's test-arm64 legs, each under Bazel's `long`
+ * timeout of 900 s. The edge check's host-name row, which
  * runs the check twice, states 1 110 000 ms; a hung run of it fails at its own 540 s bound, and
  * the row's limit fires only when the row itself stalls outside its children. Each row that runs
  * the edge check once states 570 000 ms, and the two rows that start seven `short` children one
@@ -1044,16 +1044,9 @@ async function drain(
  *  and never into the text this answers with: rows of this directory read a child's stderr as
  *  exactly empty.
  *
- *  This never throws for an exit status. Ten files of this directory run children that are
- *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
- *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
- *  `outside-agent-acceptance.test.ts` (through `outside-agent-tailnet-stand-ins.ts`),
- *  `outside-edge-refusals.test.ts` (through `outside-edge-refusals-fixtures.ts`),
- *  `real-broker-selection.test.ts`,
- *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and
- *  `visual-run.test.ts` - so a helper that always threw
- *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit
- *  builds its message from `named`.
+ *  This never throws for an exit status: callers that run children meant to exit non-zero read
+ *  the code, so a helper that always threw would fail every row of theirs that reads a refusal.
+ *  A caller that does refuse a non-zero exit builds its message from `named`.
  *
  *  The bound covers the whole wait: the child's exit and the end of both pipes, so a process the
  *  child left holding a pipe is stuck as the child itself would be. It holds at any depth, since

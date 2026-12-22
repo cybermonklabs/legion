@@ -2,19 +2,6 @@
 
 In this file, "this package" is `packages/dispatch`, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
 
-## Checking planted faults
-
-Run `bazel test --config=ci //packages/dispatch:e2e_planted_faults_apply` from
-the repository root. Every patch under `e2e/planted-faults/` gets its own test
-and cache result. The test applies the patch without fuzz, type-checks the app
-with `tsc -p`, and reverses the patch. It starts from the compiler's incremental
-record of the already-checked clean app, not another fault's tree.
-
-To check one patch, use its path under `e2e/planted-faults/` with the extension
-removed and `/` replaced by `_`. For example, `task_form/text-paste-pastes-nothing.patch`
-has the target `//packages/dispatch:e2e_planted_fault_task_form_text-paste-pastes-nothing`.
-This check does not run the browser row that the patch is meant to fail.
-
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
@@ -271,8 +258,6 @@ it.
 `//packages/dispatch:population_test` fails a spec file that no target runs and no reason covers,
 a target that runs no spec, and a target whose projects are not the ones its own runner selects;
 the projects come from `_LANE_PROJECTS` and `_STEP_PROJECTS` in `e2e/population.bzl`.
-Run `bazel test //packages/dispatch:population_test` to run these checks. `bun run test` does not
-run them because only the Bazel target supplies the index.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -349,7 +334,6 @@ The spec measures room before Rewrite and does not use displacement.
 It includes the state/copy group and its reserved float.
 When the failed badge is hidden, every box returns to its position before Rewrite.
 When the badge is shown again, every box returns to its failed-state position.
-The badge rows hold the stand-in model's reply until they finish reading the pending badge, then release it and check the result.
 `e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
 Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
 `e2e:ask-card:run` does not name them; the full lane runs them.
@@ -463,6 +447,21 @@ going through before the stall and waiting during it, and `<dir>`'s library in
 its memory map. A server short of any of them fails the row, naming what it
 lacks.
 
+`DISPATCH_E2E_PG_DIAG`, a directory, makes the binaries provider start each
+stack's Postgres with what a run needs to say why a statement was slow: each
+statement of 100 ms or more, each lock wait past 50 ms (`log_lock_waits` at
+`deadlock_timeout=50ms`), every autovacuum and autoanalyze with its I/O time,
+and every checkpoint, stamped in UTC. Each stack's server writes that log into
+the directory as `postgres-<i>.log` rather than under the run's own directory,
+and a psql named `dispatch-e2e-pg-activity` samples `pg_stat_activity` there
+every 20 ms into `pg-activity-<i>.tsv` (its script is `pg-activity.sql`): each
+backend that is not idle and each server process that is not resting, with its
+wait event and, for a lock, the backends that block it, beside the sampler's
+own row, whose gaps are time the sampler got no CPU. The directory outlives the
+run, red or green. A run that sets it without `DISPATCH_E2E_PG_BIN` is refused.
+`e2e/acceptance/inbox-open-press.sh` sets it to `$OUT/postgres` with
+`PG_DIAG=1`.
+
 A run of more than one worker is one stack per worker, each with a Postgres, a
 file-store bucket, ports and, in a bus run, a bus of its own, so six variables
 that name one of those are refused before anything starts:
@@ -556,7 +555,9 @@ A SIGKILLed process runs no deregister, so its registry row would stay for the p
 The full lane's multiprocess job runs it with the other `*.multiprocess.e2e.ts` specs, and the before-merge proof of check df2038f1 also runs it by name over an already-built dashboard: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
 It writes and attaches the same timeline and final page screenshot, and observes the same 150-second answer bound and post-answer send window, as the one-process rows.
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.
-The proxy sends every `/_test/` request to both processes and answers with A's, so a row that reads one process's room or holds one process's appends calls that process's test hook at its own port with the dashboard's `Host` (`e2e/process-hooks.ts`: `yjsStateOn`, `holdPersistenceOn`, `injectOutsideSchemaOn`, `processRequest`).
+The proxy sends four test hooks that act on a whole server, `/api/v1/live/_test/disconnect`, `/api/v1/live/_test/rotate`, `/api/v1/artifacts/_test/quiesce` and an agent stream's `/_test/publish`, to A alone, or to B where only B runs; one of them with `as=interrupt` needs the current server on A, so with A not running the proxy refuses it with 503 `TEST_HOOK_UNAVAILABLE`.
+It sends every other `/_test/` request to both running processes and answers with B's where only B's failed, else with A's.
+So a row that reads one process's room or holds one process's appends calls that process's test hook at its own port with the dashboard's `Host` (`e2e/process-hooks.ts`: `yjsStateOn`, `holdPersistenceOn`, `injectOutsideSchemaOn`, `processRequest`).
 `e2e/ordinary-edits-checked.multiprocess.e2e.ts` checks two concurrent body-row deletions both through test hooks and through document sockets. Its socket row restarts both processes, then on each reads the yjs-state store (which holds the merge though it is outside the schema) and the API text, so it reads the merge that stays applied without a separate build of main.
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
@@ -577,7 +578,7 @@ For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch
 `COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
 When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
 
-To run one build's page against another build's server, give B the whole build, as e2e/cross-build-run.sh does for //packages/dispatch:e2e_cross_build_previous in ci.yaml's test-x86_64 legs:
+To run one build's page against another build's server, give B the whole build, as e2e/cross-build-run.sh does for //packages/dispatch:e2e_cross_build_previous and :e2e_cross_build_first_rollout in ci.yaml's test-x86_64 legs:
 
 ```bash
 DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
@@ -607,10 +608,10 @@ Its last line is that build's directory, or empty where none is needed, and its 
 `DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
 
 The walk rows also check browser RUM where the run serves it.
-While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
+Under dev sign-in the harness gives each server that is this tree's fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog: A always, and B while it runs this tree's server (no `DISPATCH_E2E_BINARY_B`).
 On each walk whose page build loads the RUM SDK (A's always, B's once its release holds the SDK's chunk), the walk waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that its own Dispatch returned the receiver's acknowledgement for that view.
 The receiver refuses a direct browser POST.
-The harness does not enable RUM for the OIDC sign-in test or when B runs a release's server binary.
+The harness does not enable RUM for the OIDC sign-in test, or for B when it runs a release's server binary, which may refuse the intake override.
 
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
@@ -694,7 +695,7 @@ The relay connects upstream to the TCP host or unix socket directory and port th
 It is refused outside the OIDC two-process run, without that binary or the `fixturebuckets` beside it, and for any value but `1`; the harness builds no listener.
 
 ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
-The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
+The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
 A pair started on the stack's database shares its signing key too, so one row can hold a link made under the OIDC issuer and read it under IAP's.
 An isolated pair changes only the URL's database name (including any query `dbname` override), leaving encoded credentials, socket or TCP routing and other options intact; only its own database is created and dropped, never the stack's.
 
@@ -741,7 +742,7 @@ The schema is `dispatch-browser-consumption/v1`:
 | `document.runtime_insertion` | `null`, or the exact RUM insertion's `format`, byte `offset` and `bytes_base64`, as described below. The entry's insertion is always `null`. |
 | `valid`, `problems` | Whether every required measurement passed, and each refusal. A failed or absent response remains visible in an invalid record; a missing response object is `null`. |
 
-The environment object keeps `DISPATCH_PREVIOUS_BUILD`, `DISPATCH_E2E_BINARY_B`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_WEB_DIST`, `DISPATCH_E2E_WEB_DIST_B` and `DISPATCH_E2E_RETENTION_BUILD`.
+The environment object keeps `DISPATCH_PREVIOUS_BUILD`, `DISPATCH_FIRST_ROLLOUT_BUILD`, `FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_BINARY_B`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_WEB_DIST`, `DISPATCH_E2E_WEB_DIST_B` and `DISPATCH_E2E_RETENTION_BUILD`.
 It also keeps the available Bazel test target/run/attempt/shard/output identifiers and GitHub run/attempt/job/SHA.
 It never copies the stack manifest, which contains database credentials.
 Directory and component paths are join keys for the native expectation, not permission for a downstream reader to open them.
@@ -759,7 +760,7 @@ Without an insertion, `component_sha256` equals the raw response hash.
 The entry chunk always uses its raw response hash.
 
 The recording points cover the following browser sides.
-Every existing compatibility, migration, roll and rollback assertion still runs.
+Every existing compatibility, migration, first-rollout, roll and rollback assertion still runs.
 
 | Row | First served-body measurement |
 | --- | --- |
@@ -802,7 +803,13 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
-env -u DISPATCH_E2E_BINARY_B \
+DISPATCH_E2E_BINARY_B="$DISPATCH_FIRST_ROLLOUT_BUILD/envoy-dispatch" \
+DISPATCH_E2E_WEB_DIST_B="$DISPATCH_FIRST_ROLLOUT_BUILD/web" \
+DISPATCH_E2E_FIRST_ROLLOUT_COMMIT="$FIRST_ROLLOUT_COMMIT" \
+  bun run e2e:multiprocess:run -- --workers=1 \
+  --output e2e/test-results/consumption-first-rollout cross-build.multiprocess
+
+env -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_FIRST_ROLLOUT_COMMIT \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess
@@ -991,7 +998,7 @@ The witness targets run their servers with a one-second registry heartbeat (`DIS
 A process of a build before the count answers the hook 404, which fails the row: a two-build run's Dispatch B, and the source of a run that lays this harness over another commit (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT`), must be a build that counts its passes.
 A settle (`e2e/witness/settle.ts`) waits until, for 1.5 s, no sync frame, close or navigation moved on a writer's wire and no sync frame or close on a room observer, and the store, each process's live text, each room and each writer's admission read the same twice in a row.
 Every Markdown read the witness judges goes through one headless reader process for each Playwright worker (`e2e/witness/markdown-tree.ts`), and a step's producer is qualified once for each worker, seed and process (`prepareSteps`, `e2e/witness/gestures.ts`); a case's controls and orders run on one worker so its later rows take that qualification.
-Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
+Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends a process-local `/_test/` request to both processes and answers with one of them.
 The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
 The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
 
@@ -1413,9 +1420,6 @@ where the command names it (above, after the harness inputs).
 
 The tools under `e2e/tools/` that measure the browser suite for INFRA-8839 run from this package, and the header of each file holds the rest of its contract.
 `bash e2e/tools/browser-job.sh --commit <sha> --targets <labels> --out <dir>` runs `bazel test --config=ci` of the targets at a pushed commit in a build Job, in the image that ci.yaml's `&browser-image` names at that commit, and copies the records of each target back to `<dir>`.
-The launcher accepts a commit that contains `.github/scripts/dispatch-browser-runtime-inputs.sh`, and the Job runs that script.
-Without the script, the commit must define `func browser()` in `tools/bazelci/cmd/runtime-inputs/main.go`, which provides lane-free `runtime-inputs browser` (on main, `688f1614` or later).
-The Job runs the launcher's copy in that case; the launcher refuses any other commit before it starts a Job.
 `bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` prints what one browser run cost: row-seconds by target, spec, project and stack, counted as docs/testing/what-a-spec-costs-the-browser-lane.md counts them.
 Its `--requests` figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
 `bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json` reports, for each recorded change, what CI's selection and Bazel's test cache would run of the browser lane.
@@ -1475,8 +1479,8 @@ With `--test_output=errors` in `.bazelrc`, a passing target's output is absent f
 A failed target's complete log appears there.
 
 For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `test-x86_64` legs' artifacts by label, not by leg number.
-The cross-build label `//packages/dispatch:e2e_cross_build_previous` also runs in `test-x86_64`.
-Its complete log is retained in the same layout.
+The cross-build labels `//packages/dispatch:e2e_cross_build_first_rollout` and `//packages/dispatch:e2e_cross_build_previous` also run in `test-x86_64`.
+Their complete logs are retained in the same layout.
 
 The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
 Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
@@ -1590,6 +1594,22 @@ The Bazel target runs in a copy of its declared files, which holds no git histor
 ```bash
 bazel test --test_env=DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$(git rev-parse HEAD)" //packages/dispatch:e2e_multiprocess_witness
 ```
+
+`askViewMovesSpecs`, `forcedOpenSpecs`, `openPressSpecs`, `oldClientSpecs`, `paintProbeRows` and `paintCalibrationRows`:
+The two-process files and rows that one command alone runs, each only in a run that names it.
+The ask view moves (`e2e/inbox-ask-view-moves.multiprocess.e2e.ts`) run under `INBOX_ASK_MOVES`, the forced opens (`e2e/inbox-open-forced.multiprocess.e2e.ts`) under `INBOX_OPEN_FORCED=on`, and the open press (`e2e/inbox-open-press.multiprocess.e2e.ts`) under `INBOX_OPEN_PRESS_OUT`, which `e2e/acceptance/inbox-open-press.sh` sets.
+The old client against the frozen base (`e2e/inbox-thread-old-client.multiprocess.e2e.ts`) runs under `DISPATCH_E2E_BINARY_B`; its paint probes need `DISPATCH_E2E_THREAD_PAINT_PROBE=1` as well, and its calibrations `DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1`.
+Its file waits on B's binary, not on `DISPATCH_E2E_WEB_DIST_B` as the two-builds spec does, because its rows read the `COMMIT` file beside that binary.
+Each of these rows skips in its own body without its variable, after the database reset that the `test` of `e2e/test.ts` makes before every row, so a run that did not name it would start the row only to skip it.
+`multiprocessProjects` leaves the files out by `testIgnore` and the probes and calibrations by `grepInvert`, as `namesBuildB` leaves out the two-builds spec, so the multiprocess job's two-process run (`e2e/multiprocess-run.sh`) starts none of them.
+`e2e/__tests__/gated-rows.test.ts` states each gate's variables and rows apart from `e2e/playwright.config.ts`, and holds each default run to what it lists with every gate open, less the gated rows alone.
+
+`parityReopenRow`:
+The parity spec's sampled-reopen row (`R4:` in `e2e/inbox-thread-parity.e2e.ts`), which `chromium` inverts unless the run is one of the parity procedure's (`namesParityRun`; `e2e/acceptance/inbox-open-press.md` has the procedure).
+The base's run, under `DISPATCH_E2E_THREAD_PARITY_BUILD=base`, writes the record of the reopen it samples; a candidate's run holds its own reopen to that record, which `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` and `DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE` name.
+Without them the candidate's row cannot decide, and the full lane sets neither.
+Either one names the run, so a candidate run that sets one of them alone runs the row, which then fails and names the one missing.
+The spec's other rows decide without either, so the row is inverted by its title, and the file stays in the full lane and in its spec group.
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:
@@ -1727,8 +1747,9 @@ Move it only on a measurement of the same shape.
 Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec and the
 verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every other one without it, the
 two-builds spec among them only where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`),
-and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
-of `twoProcessWitnessSpecs`).
+the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
+of `twoProcessWitnessSpecs`), and the files and rows that one command alone runs only where that
+command's variable names them (the paragraph of `askViewMovesSpecs`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.
 This project's argument is that nothing publishes its flaky rows.
 The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
@@ -1757,11 +1778,12 @@ spec in this directory, so the ignore is what keeps this file to its own two pro
 Every project that runs as wide as the run's own workers.
 
 `chromium`:
-The desktop half of the pair: every row of the suite except the three kinds this project is
+The desktop half of the pair: every row of the suite except the four kinds this project is
 not the one for. A `@phone-only` row has no desktop case to make, the one row of
-`delivery-live.e2e.ts` that `webkit-iphone` owns has none either, and a row whose claim is a
+`delivery-live.e2e.ts` that `webkit-iphone` owns has none either, a row whose claim is a
 delivery the outbox makes over a bus is in a file of its own that this project's
-`testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs.
+`testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs, and the
+parity spec's sampled reopen runs only in a run of its procedure (the paragraph of `parityReopenRow`).
 
 `webkit`:
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
@@ -2522,14 +2544,7 @@ Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright'
 reporter, which writes playwright-report.json into the target's undeclared outputs, where
 tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run given a
 `--reporter` of its own writes no such report, and a target that runs Playwright more than
-once in one action keeps the last run's report. Where XML_OUTPUT_FILE is set, as Bazel sets it
-for a test action, the list also holds Playwright's `junit` reporter, writing the target's
-test.xml with each case's project in its name and each failed try before the last
-(`includeProjectInTestName`, `includeRetries`): the daily flaky-test reading
-(tools/bazelci/results) reads a browser target's cases from it. CI's browser targets run
-Playwright with a `--reporter` list of their own (.github/scripts/dispatch-browser-shard-suite.sh
-and dispatch-browser-alone-suite.sh), so each names `junit` there too, with the same file and
-options through Playwright's `PLAYWRIGHT_JUNIT_*` environment variables.
+once in one action keeps the last run's report.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it
@@ -2573,6 +2588,7 @@ let the worker's stop end, and timed that wait by heartbeats of a worker that ha
 exited, so a slow disk printed "worker-<n> process did not exit within 300000ms after stop"
 for a worker that had exited. patches/playwright@1.64.1.patch removes them in the background
 instead, and e2e/__tests__/playwright-worker-exit.test.ts holds that.
+The document-place, completion and forced Inbox specs set `trace: "off"` (`test.use`): the Inbox open's controls fail their rows on purpose, and a run of record keeps no credential, while a failed row's trace records the session cookie its requests carry.
 
 `screenshot`:
 The one picture of the page when a row fails: the trace records neither screencast

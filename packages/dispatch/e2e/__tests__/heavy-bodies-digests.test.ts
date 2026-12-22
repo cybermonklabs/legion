@@ -26,18 +26,19 @@ interface SharedRow {
   readonly sha256: string;
 }
 
-/** One body only one side spells. */
+/** One body only one side spells, and why the other does not. */
 interface OneSideRow {
   readonly id: string;
   readonly side: "go" | "typescript";
+  readonly why: string;
 }
 
 /** `shared-bodies.json` whole: its own contract, and the two lists. */
 interface DigestTable {
   readonly schema: string;
-  // `test.each` takes a mutable table, so `shared` is not `readonly`.
+  // `test.each` takes a mutable table, so these are not `readonly`.
   readonly shared: SharedRow[];
-  readonly oneSideOnly: readonly OneSideRow[];
+  readonly oneSideOnly: OneSideRow[];
 }
 
 const TABLE_PATH = fileURLToPath(
@@ -168,5 +169,10 @@ describe(`what ${TABLE_PATH} says this side spells`, () => {
       exportedAndUnrecorded: [],
       recordedAndUnexported: [],
     });
+  });
+
+  test.each(table.oneSideOnly)("$id is $side's alone, and the table says why", (row) => {
+    expect(["go", "typescript"]).toContain(row.side);
+    expect(row.why).not.toBe("");
   });
 });

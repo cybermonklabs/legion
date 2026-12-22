@@ -261,18 +261,6 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
-/** A call the server answered with an error status: the status, the `code` of a JSON answer that
- *  carries one (empty otherwise), and a message that names the call and quotes the answer. */
-export class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    message: string
-  ) {
-    super(message);
-  }
-}
-
 async function request<T>(
   path: string,
   method: string,
@@ -306,26 +294,7 @@ async function request<T>(
   });
 
   if (!response.ok) {
-    const text = await response.text();
-    let code = "";
-    try {
-      const answer: unknown = JSON.parse(text);
-      if (
-        typeof answer === "object" &&
-        answer !== null &&
-        "code" in answer &&
-        typeof answer.code === "string"
-      ) {
-        code = answer.code;
-      }
-    } catch {
-      // An answer that is no JSON carries no code.
-    }
-    throw new ApiError(
-      response.status,
-      code,
-      `${method} ${path} failed: ${response.status} ${text}`
-    );
+    throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
   }
 
   return (response.status === 204 ? undefined : await response.json()) as T;
@@ -730,24 +699,12 @@ export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
   );
 }
 
-/** What a read of a session's answers that names no `after` answers: the document's success less
- *  its arm for a read after a cursor (`SessionAnswersChanges`, which carries `changed`), since only
- *  a read that names `after` is answered that. */
-export type SessionAnswersRead = Exclude<
-  Result<"/api/v1/agents/{session_id}/answers", "get">,
-  { changed: unknown }
->;
-
 /** What people wrote that Dispatch delivered to one session (`GET
  *  /api/v1/agents/{session_id}/answers`): read from the events whose published_destinations hold
  *  the session's own topic, so an item is there once the outbox has recorded the batch that
- *  published it there. It names no `after`, so it is answered the whole list (SessionAnswersRead). */
+ *  published it there. */
 export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
-  return getAnswering<SessionAnswersRead, "/api/v1/agents/{session_id}/answers">(
-    "/api/v1/agents/{session_id}/answers",
-    { params: { session_id: sessionID } },
-    options
-  );
+  return get("/api/v1/agents/{session_id}/answers", { params: { session_id: sessionID } }, options);
 }
 
 export function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
@@ -1689,7 +1646,7 @@ export function publishAgentStreamHistory(
 function publishAgentStream(
   sessionID: string,
   body: Record<string, unknown>,
-  query: { as?: "drop" | "history" | "replay" | "responder"; before?: string },
+  query: { as?: "drop" | "history" | "interrupt" | "replay" | "responder"; before?: string },
   options: ApiOptions
 ) {
   return post(

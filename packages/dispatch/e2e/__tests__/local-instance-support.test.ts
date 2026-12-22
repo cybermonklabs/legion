@@ -745,6 +745,7 @@ describe("awaitSeededInbox", () => {
     // Reads at 0, 20 and 40 ms.
     await settledAfter(40, waiting);
     const match = await waiting;
+    expect(match.reads).toBe(3);
     expect(match.line).toBe("inbox rows: 5 of 5 declared rows matched in 3 reads");
   });
 
@@ -826,6 +827,7 @@ describe("awaitSeededInbox", () => {
     await settledAfter(0, waiting);
     const match = await waiting;
     expect(inbox.calls).toBe(1);
+    expect(match.reads).toBe(1);
     expect(match.line).toBe("inbox rows: 5 of 5 declared rows matched in 1 read");
   });
 
@@ -856,6 +858,7 @@ describe("awaitSeededInbox", () => {
     await settledAfter(60, waiting);
     const match = await waiting;
     expect(inbox.calls).toBe(4);
+    expect(match.reads).toBe(inbox.calls);
     expect(match.line).toBe(`inbox rows: 5 of 5 declared rows matched in ${inbox.calls} reads`);
   });
 

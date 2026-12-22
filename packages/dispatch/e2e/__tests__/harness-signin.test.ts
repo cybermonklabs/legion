@@ -6,6 +6,8 @@ import type { HarnessListener } from "../harness-listeners";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const module = (name: string) => fileURLToPath(new URL(`../${name}`, import.meta.url));
+const runServer = module("run-server.sh");
+const runSignInIssuer = module("run-signin-issuer.sh");
 
 function run(argv: string[], env: Record<string, string>) {
   return runBounded({
@@ -20,7 +22,7 @@ function run(argv: string[], env: Record<string, string>) {
 
 // A process of its own per import: the refusal is the module's evaluation, which runs once.
 const importPorts = (env: Record<string, string>) =>
-  run([process.execPath, "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
+  run(["bun", "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
 
 /** The listener table as an importer in `env` builds it: the table is built at evaluation, from
  *  the environment, so each environment needs a process of its own. */
@@ -28,7 +30,7 @@ async function listenersIn(env: Record<string, string>): Promise<HarnessListener
   const script =
     `const { harnessListeners } = await import(${JSON.stringify(module("harness-listeners.ts"))});` +
     "console.log(JSON.stringify(harnessListeners));";
-  const { code, stderr, stdout } = await run([process.execPath, "-e", script], env);
+  const { code, stderr, stdout } = await run(["bun", "-e", script], env);
   expect(stderr).toBe("");
   expect(code).toBe(0);
   return JSON.parse(stdout) as HarnessListener[];
@@ -85,6 +87,56 @@ describe("DISPATCH_E2E_SIGNIN", () => {
   );
 
   test(
+    "run-server.sh refuses an unknown value, and oidc without its inputs",
+    async () => {
+      const base = {
+        ...twoProcesses,
+        DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened",
+        DISPATCH_E2E_PORT: "9031",
+        FAKE_BROKER_PORT: "9032",
+        FAKE_ENVOY_PORT: "9033",
+        FAKE_GITHUB_PORT: "9034",
+      };
+      const unknown = await run(["bash", runServer], { ...base, DISPATCH_E2E_SIGNIN: "dev" });
+      expect(unknown.code).toBe(1);
+      expect(unknown.stderr).toContain("DISPATCH_E2E_SIGNIN must be oidc or unset, not 'dev'");
+      // Under oidc the dev sign-in key is not asked for; the issuer is.
+      const issuerless = await run(["bash", runServer], { ...base, DISPATCH_E2E_SIGNIN: "oidc" });
+      expect(issuerless.code).not.toBe(0);
+      expect(issuerless.stderr).not.toContain("DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY");
+      expect(issuerless.stderr).toContain(
+        "DISPATCH_E2E_SIGNIN_ISSUER_PORT must name the dev OIDC issuer"
+      );
+    },
+    rowLimit("short", "short")
+  );
+
+  test(
+    "run-signin-issuer.sh refuses a port it cannot bind, and a missing input",
+    async () => {
+      const inputs = {
+        DISPATCH_E2E_SIGNIN_AS: "alice@example.com",
+        DISPATCH_E2E_SIGNIN_CLIENT_ID: "dispatch-e2e",
+        DISPATCH_E2E_SIGNIN_CLIENT_SECRET: "secret",
+        DISPATCH_E2E_SIGNIN_GROUP: "people",
+      };
+      const ported = await run(["bash", runSignInIssuer], {
+        ...inputs,
+        DISPATCH_E2E_SIGNIN_ISSUER_PORT: "9035",
+      });
+      expect(ported.code).toBe(2);
+      expect(ported.stderr).toContain("unset DISPATCH_E2E_SIGNIN_ISSUER_PORT");
+      const { DISPATCH_E2E_SIGNIN_CLIENT_SECRET: _, ...secretless } = inputs;
+      const missing = await run(["bash", runSignInIssuer], secretless);
+      expect(missing.code).not.toBe(0);
+      expect(missing.stderr).toContain(
+        "DISPATCH_E2E_SIGNIN_CLIENT_SECRET must give the secret of that client"
+      );
+    },
+    rowLimit("short", "short")
+  );
+
+  test(
     "oidc starts the issuer before both servers and hands all three one client secret",
     async () => {
       const listeners = await listenersIn(oidc);
@@ -136,10 +188,26 @@ describe("DISPATCH_E2E_SIGNIN", () => {
   );
 
   test(
+    "a release's B goes without the RUM fixture while A, this tree's, and the proxy keep it",
+    async () => {
+      const listeners = await listenersIn({
+        ...twoProcesses,
+        DISPATCH_E2E_BINARY_B: "release/envoy-dispatch",
+      });
+      const rum = (id: string) =>
+        listeners.find((listener) => listener.id === id)?.env?.DISPATCH_E2E_RUM_FIXTURE;
+      expect(rum("round-robin-proxy")).toBe("1");
+      expect(rum("dispatch-a")).toBe("1");
+      expect(rum("dispatch-b")).toBe("0");
+    },
+    rowLimit("short")
+  );
+
+  test(
     "the issuer's port joins the collision check under oidc only",
     async () => {
       const resolve = [
-        process.execPath,
+        "bun",
         "-e",
         `(await import(${JSON.stringify(module("harness-ports.ts"))})).harnessPorts()`,
       ];

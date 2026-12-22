@@ -184,7 +184,7 @@ export async function stallServer(dir: string): Promise<string[]> {
 }
 
 /** The disk stops answering: from here every fsync and fdatasync of the server waits. */
-function stallDisk(dir: string): void {
+export function stallDisk(dir: string): void {
   writeFileSync(stallEnvironment(dir).PG_STALL_FILE, "");
 }
 
