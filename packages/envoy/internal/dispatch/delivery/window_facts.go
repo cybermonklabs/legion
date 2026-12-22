@@ -927,18 +927,21 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // read holds: one that completed after the read, one whose App changed its conclusion, as GitHub
 // lets the App that made a run do, or one the read holds completed while the listener's CI record
 // still holds it running. A settlement asks no read of a changed conclusion of run once the read
-// holds run completed, nor of any run id asked for before (askWindowApprovalCheckRead), so the
-// next pass that reads the repository whole reads it. The listener's CI record keys runs by name
-// and names a run's App only where the observation carried one (cistore.CheckRunRef.AppID), so
-// this reads no App from it, and a run of that name by another App is unanswered too until one
-// read answers its id: that read returns the trusted App's newest run alone, and raises the ids
+// holds run completed, nor of any run whose id is not greater than the last id asked for
+// (askWindowApprovalCheckRead); the next pass that reads the repository whole reads it where the
+// head's check runs name run with a conclusion the read does not hold (readRetained). The
+// listener's CI record keys runs by name and names a run's App only where the observation carried
+// one (cistore.CheckRunRef.AppID), so this reads no App from it, and a run of that name by another
+// App is unanswered too until one read answers its id: that read returns the trusted App's newest
+// run alone, and raises the ids
 // answered past the other App's (WindowReconcile.writePull). The settlement's check_runs, which
 // these rules read, keep only the newest run id of each name (the record's ChecksByApp, which
 // keeps each other App's newest run of a name, these rules do not read), so where another App's
-// run of the name is newer than run, the checks name run no longer: no settlement asks a read
-// of a later change of run, so the window
-// takes the stored read until a read of the pull request reads run from GitHub, at the latest the
-// next pass that reads the repository whole, which reaches readRetained. A complete pass starts
+// run of the name is newer than run, the checks name run no longer and no settlement asks a read
+// of a later change of run. Until a read answers that other App's run, the window takes the
+// approval check as unread and the next complete pass reads the pull request (readRetained);
+// once a read has answered it, the window takes the stored read, and a later change of run reaches
+// the window only by a read of the pull request that another cause makes. A complete pass starts
 // every WindowReconcileInterval (5 minutes) and takes at most windowPassMost, its repository
 // reads, the choosing of its file reads and their least time, and a pass that a rate limit, its
 // deadline or a failed read stops does not

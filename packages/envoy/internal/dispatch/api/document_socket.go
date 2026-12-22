@@ -6,8 +6,9 @@ package api
 // is handed (docs.SocketCaller, docs.WithSocketCaller) and reads no credential of its own, since
 // the DPoP proof of a broker-issued token is spent once it has been read. It admits a person's
 // connection writable where its own conditions let it, and a token's connection never: a program
-// writes a document through the edits API (POST /api/v1/artifacts/{id}/edits and its /api/v2
-// successor, both applyEdits), the one write path.
+// writes a document through the API instead, by the edits API (POST /api/v1/artifacts/{id}/edits
+// and its /api/v2 successor, both applyEdits) or by an upload that replaces the document's text
+// (storeArtifact, docs.WriteDocumentText).
 
 import (
 	"context"
