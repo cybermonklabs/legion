@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -18,41 +17,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// phaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
-// held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
-// tree, the phase it was held from, the role and the reason. The other three moves into held write
-// lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), a parent's hold
-// before its retro `workflow: a parent is held before its retro` (holdBeforeRetro), and the move of
-// a task that leaves the issue held for another task's hold `workflow: phase changed` (arrive),
-// which names the phase the issue stands in beside the task's (issuePhase).
+// phaseHeldLine records an architect's escalation of an existing hold (retryOrEscalate).
 const phaseHeldLine = "workflow: a phase is held"
 
-// claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and
-// tells the architect of the hold and of the worker-died that comes with it. The controller is told
-// neither: the hold is the architect's to retry or escalate, and only the escalation reaches the
-// controller (retryOrEscalate). The hold is of the task whose step the failed claim runs
-// (scopeOfRole, holdTask: for a plan of several tasks the task whose step the claim's agent runs,
-// so the failure of one task's agent holds that task), and the issue stands where its tasks put it
-// (putScope): an issue whose plan holds several tasks is held only where no other task runs, and
-// the held notice names the task and its step (heldSummary); an issue of one task is held with its
-// task, and its notice names
-// none. The tree's architect failing holds nothing, since a phase is its
-// worker's; it is told as a worker-died of the architect, lingering or not, and while the root is
-// not done the controller hears it from a row of its own, because every notice of the tree that no
-// child's own architect takes reaches that architect and nobody inside the tree is left to act on
-// its own. A root that is done is parked, lingers or is closed, and the controller does nothing for
-// it, so that copy is not written (#4065). That is why the architect's branch comes before the
-// lingering tree's guard. The row sent to the architect's own role finishes undelivered once its
-// claim has failed (the daemon's notice executor).
+// claimFailed tries one fresh session for an eligible phase worker before giving a final
+// failure to the workflow core. A final failure does not put a hold on the task or the issue.
+// The tree architect's branch comes before the lingering tree's guard: a failed architect
+// holds nothing itself, and its own worker-died is told while its root lingers as well.
 //
-// The hold and the worker-died beside it name the failure the fact carries: the one word for
-// what failed the claim, the sentence written beside it and the four counts the failure left,
-// each against the limit it ran out at (noticeFailure). The worker-died of a role that does not
-// work the issue's phase names it too, since that role's architect decides whether to start it
-// again on the same evidence. The tree architect's own worker-died names it as well, in the
-// controller's copy, which is sent while its root is not done: nobody inside the tree is left to
-// read it, and the controller deciding what to do about that architect is told what killed it,
-// the plain sentence of its last death's cause included (supervise's deathCause,
+// A worker-died names the failure the fact carries (noticeFailure). A role that does not
+// work the issue's phase keeps its own notice. The tree architect's controller copy tells
+// the controller what killed it, including the plain sentence of its last death's cause
+// (supervise's deathCause,
 // dispatch://INFRA-1117 R9), as the operator who relaunches it reads the claim's own record
 // (api.ClaimFailureView). That copy carries the failure record, whose `detail` is the
 // supervisor's sentence and whose `death` is the runtime's account, opening with the plain
@@ -188,13 +164,32 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			})
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
+	if issue.Phase == phase.Done {
+		return intake.Result{}, nil
+	}
+	token, err := claimOf(*issue, fact.Role, fact.Claim)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	key := workerFailureKey(fact, token)
+	if fact.Launch != 0 {
+		if done, err := e.store.Processed(ctx, tx, "worker-failure", key); err != nil || done {
+			return intake.Result{}, err
+		}
+	}
+	// A legacy linger can still suppress a non-worker's notice. It cannot stop an active
+	// child from recovering or from recording the exact outcome of its failed worker.
+	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	if err != nil {
 		return intake.Result{}, err
 	}
 	// On an issue working its next change, a failure naming a look it does not charge
 	// (chargedCheck) holds no phase the claim took since. An ordinary rerun keeps the phase path
 	// below for an earlier run's look.
 	if named && record.OnNextChange(*issue) {
+		if lingers {
+			return intake.Result{}, nil
+		}
 		look := fact.PendingLook
 		reason := fmt.Sprintf("the %s's claim failed while it held look %d of the production check opened at %s, which is not a current look this claim works on %s; the failure ends no look and holds no phase",
 			fact.Role, look.Look, look.OpenedAt.UTC().Format(time.RFC3339Nano), issue.Key)
@@ -216,6 +211,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	if !works {
+		if lingers {
+			return intake.Result{}, nil
+		}
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, and only for the claim that failed.
@@ -227,71 +225,205 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
 			Reason: reason + owed})
 	}
-	// Two claims of one issue can hold one role: only the failure of the claim of the worker on the
-	// role's step of the failure's task (claimWorksOn: the claim of that step's open run, the role's
-	// own claim where it is not open) holds that task (intake.ClaimFailed.Claim, the role's own claim
-	// where it names none).
+	// Of two claims of one role, only the claim of the step's run can fail that step.
 	if works, err := e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim); err != nil || !works {
 		if err != nil {
 			return intake.Result{}, err
 		}
-		failed, err := claimOf(*issue, fact.Role, fact.Claim)
-		if err != nil {
-			return intake.Result{}, err
+		if lingers {
+			return intake.Result{}, nil
 		}
-		reason := fmt.Sprintf("%s, a claim of the %s, does not work %s's phase %s, and nothing is held", failed, fact.Role, issue.Key, working)
+		reason := fmt.Sprintf("%s, a claim of the %s, does not work %s's phase %s, and nothing is held", token, fact.Role, issue.Key, working)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
 			Reason: reason})
 	}
-	if s.at() == phase.Held {
+	if s.at() == phase.Held || s.walk.State == record.TaskStopped {
 		return intake.Result{}, nil
 	}
-	from := s.at()
-	// The hold keeps the task's place (moveTask): the task does not move, and held overlays the
-	// phase its place derives, which the hold is from. The task is held for the failed claim
-	// (holdTask), whatever the plan's count of tasks, and the issue is written where its tasks put
-	// it (putScope): held, for a plan of one task, and for a plan of several only where no other
-	// task runs. left is where the issue stood before, as the one writer last wrote it.
-	left := issue.Phase
-	if err := e.holdTask(ctx, tx, &s, ""); err != nil {
-		return intake.Result{}, err
-	}
-	written, err := e.putScope(ctx, tx, &s)
+	run, found, err := e.failedWorkerRun(ctx, tx, s, fact, token)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// A claim that failed takes its issue into held, which is a phase change and so a movement
-	// (the rule in dispatchIssue). The early return above is what keeps it honest: an issue
-	// already held writes nothing here, so a second report of the same dead claim moves the
-	// tree nowhere. It matters for the measure rather than for the record: a tree stops at the
-	// moment its worker dies, and marking the movement here is what makes the quiet time run
-	// from that moment instead of from whatever last touched the issue before it. The hold of
-	// one task of several is a movement of the same kind: that task held where it stood.
-	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
-		return intake.Result{}, err
-	}
-	// A hold that puts the issue in held records the moment it began (record.Hold.Since), as at
-	// each of the four moves into held (holdBegan): this failed claim's hold, the stop of a task, a
-	// parent's hold before its retro and the move of a task that leaves the issue held for another
-	// task's hold, unless the issue stood held already (left). A hold left on one task while
-	// another runs holds no issue and dates none.
-	if heldAsWritten(written) {
-		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
+	// Identity from a live claim can never be reassigned to a newer run or launch.
+	if fact.Launch != 0 {
+		if !found {
+			return intake.Result{}, nil
+		}
+		live, err := e.failedLaunchHere(ctx, tx, token, fact)
+		if err != nil || !live {
 			return intake.Result{}, err
 		}
 	}
-	// The hold's beginning is a line of its own once the fact commits, so the daemon's log says
-	// when the phase stopped and why: the cause the failed claim names, or
-	// unrecorded for a fact that names none (noticeFailure), which a phase changed line does not
-	// carry.
-	e.logOnCommit(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
-		"role", fact.Role, "reason", cmp.Or(string(fact.Cause), string(supervise.CauseUnrecorded)))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
-		Failure: failure, Summary: heldSummary(s)}); err != nil {
+	hold, err := e.workerRecoveryHold(ctx, tx, *issue)
+	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
-		Failure: failure, Reason: deathReason(fact, failure != nil)})
+	if fact.Launch != 0 && eligibleWorkerRecovery(fact) {
+		mark, found, err := e.store.RecoveryMark(ctx, tx, token, record.RecoveryFailedWorker)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		switch record.FailedWorkerDue(mark, found, fact.Launch) {
+		case record.DueNothing:
+			return intake.Result{}, nil
+		case record.DueStep:
+			if !hold.Held() {
+				return intake.Result{}, record.EnqueueRecovery(ctx, tx, e.store, *issue, token, fact.Role,
+					record.RecoveryFailedWorker, 1, fact.Launch, e.now())
+			}
+		}
+	}
+	if found {
+		return intake.Result{}, e.finishWorkerFailure(ctx, tx, *issue, run, token, fact, hold.Held(), "")
+	}
+	// An old failure fact without a counted run can still name the worker's cause, but
+	// it cannot identify a run for the core to end.
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, workerFailureNotice(fact, s.at(), ""))
+}
+
+func eligibleWorkerRecovery(fact intake.ClaimFailed) bool {
+	return fact.Cause == supervise.CauseProviderError || fact.Cause == supervise.CausePromptRetiresExhausted
+}
+
+func workerFailureKey(fact intake.ClaimFailed, token claim.Token) string {
+	if fact.Launch == 0 {
+		return fmt.Sprintf("worker-failed:%s:entry:%d:%d", token, fact.Run, fact.Entry)
+	}
+	return fmt.Sprintf("worker-failed:%s:%d", token, fact.Launch)
+}
+
+func (e *Engine) workerRecoveryHold(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.RecoveryHold, error) {
+	members, err := e.store.TreeIssues(ctx, tx, issue.Tree)
+	if err != nil {
+		return record.RecoveryHold{}, err
+	}
+	hold := record.RecoveryHeld(issue, members)
+	if hold.MissingRoot != "" && e.cfg.RecoveryRootMissing != nil {
+		e.cfg.RecoveryRootMissing(issue.Key, hold.MissingRoot)
+	}
+	return hold, nil
+}
+
+func (e *Engine) failedWorkerRun(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.ClaimFailed, token claim.Token) (record.Run, bool, error) {
+	if fact.Run != 0 && fact.Run != s.issue.Generation {
+		return record.Run{}, false, nil
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
+		return record.Run{}, false, err
+	}
+	place, placed := s.walk.runPlace(fact.Role)
+	for _, run := range runs {
+		if run.Ref.Generation() != s.issue.Generation || run.Ref.Task() != s.taskID || run.Claim != token || run.Role != fact.Role {
+			continue
+		}
+		if placed && run.Ref.Place() != place {
+			continue
+		}
+		if fact.Entry != 0 && run.Entry.Entry != fact.Entry {
+			continue
+		}
+		return run, true, nil
+	}
+	return record.Run{}, false, nil
+}
+
+func (e *Engine) failedLaunchHere(ctx context.Context, tx pgx.Tx, token claim.Token, fact intake.ClaimFailed) (bool, error) {
+	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{token})
+	if err != nil {
+		return false, err
+	}
+	held := claims[token]
+	return held != nil && held.RunsNothing() && held.Launch == fact.Launch &&
+		(fact.Entry == 0 || held.GivenEntryOf(fact.Role) == fact.Entry), nil
+}
+
+// recoveryRefused runs only after a real effect refuses. A stale launch or entry fails the
+// executor's transaction; finishing that row without a failure decision would lose the outcome.
+func (e *Engine) recoveryRefused(ctx context.Context, tx pgx.Tx, fact intake.RecoveryRefused) error {
+	failed := fact.Failed
+	stale := fmt.Errorf("cannot apply recovery refusal for %s's %s at launch %d, run %d, entry %d: no exact live failed worker",
+		failed.Issue, failed.Role, failed.Launch, failed.Run, failed.Entry)
+	if fact.Refusal == "" || failed.Launch == 0 || failed.Run == 0 || failed.Entry == 0 || !eligibleWorkerRecovery(failed) {
+		return stale
+	}
+	issue, err := e.store.Issue(ctx, tx, failed.Issue)
+	if err != nil {
+		return err
+	}
+	if issue == nil {
+		return stale
+	}
+	token, err := claimOf(*issue, failed.Role, failed.Claim)
+	if err != nil {
+		return err
+	}
+	s, err := e.scopeOfRole(ctx, tx, *issue, failed.Role, failed.Claim)
+	if err != nil {
+		return err
+	}
+	run, found, err := e.failedWorkerRun(ctx, tx, s, failed, token)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return stale
+	}
+	live, err := e.failedLaunchHere(ctx, tx, token, failed)
+	if err != nil {
+		return err
+	}
+	if !live {
+		return stale
+	}
+	hold, err := e.workerRecoveryHold(ctx, tx, *issue)
+	if err != nil {
+		return err
+	}
+	return e.finishWorkerFailure(ctx, tx, *issue, run, token, failed, hold.Held(), fact.Refusal)
+}
+
+func (e *Engine) finishWorkerFailure(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, token claim.Token,
+	failed intake.ClaimFailed, stopped bool, refusal string) error {
+	if failed.Launch == 0 {
+		failed.Run, failed.Entry = run.Ref.Generation(), run.Entry.Entry
+	}
+	key := workerFailureKey(failed, token)
+	notice := workerFailureNotice(failed, issue.Phase, refusal)
+	if at, ok := run.Phase(); ok {
+		notice.Phase = at
+	}
+	reason := deathReason(failed, false)
+	if refusal != "" {
+		reason = strings.TrimPrefix(reason+"; fresh session refused: "+deathSentence(refusal), "; ")
+	}
+	decided, err := e.coreEvents.WorkerFailed(ctx, tx, issue, key, run, stopped, reason)
+	if err != nil || !decided {
+		if err == nil && refusal != "" {
+			err = fmt.Errorf("workflow core did not apply recovery refusal %s", key)
+		}
+		return err
+	}
+	if stopped {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return err
+		}
+		runs.workerStops = append(runs.workerStops, issue.Key)
+	}
+	if _, err := e.store.MarkProcessed(ctx, tx, "worker-failure", key); err != nil {
+		return err
+	}
+	return e.notice(ctx, tx, issue.Key, notice)
+}
+
+func workerFailureNotice(failed intake.ClaimFailed, at phase.Phase, refusal string) record.Notice {
+	failure := noticeFailure(failed)
+	reason := deathReason(failed, failure != nil)
+	if refusal != "" {
+		reason = strings.TrimPrefix(reason+"; fresh session refused: "+deathSentence(refusal), "; ")
+	}
+	return record.Notice{Kind: "worker-died", Role: failed.Role, Phase: at, Failure: failure, Reason: reason}
 }
 
 // chargedCheck is the open production check whose look the failure of fact's claim charges

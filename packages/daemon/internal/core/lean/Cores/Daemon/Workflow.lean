@@ -122,4 +122,22 @@ def stepWorkflow (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
     else st
   (st.s, st.effects)
 
+/-- The runner routes a supervisor's failure through the same obligation table. -/
+def stepWorkflowWorkerFailure (l : Limits) (s : WorkflowState) (issue : String) (at_ : Time)
+    (f : Workflow.WorkerFailure) : WorkflowState × List WorkflowEffect :=
+  let (i, found) := issueIndex s.issues issue
+  if !found then (s, [])
+  else
+    let r := Workflow.stepWorkerFailure (s.issues.getD i default) at_ f
+    let st : WorkflowRouting := { s := { s with issues := s.issues.set i r.1 }, effects := [] }
+    let st := r.2.foldl (coreEffect l issue at_) st
+    (st.s, st.effects)
+
+/-- The runner's composed entry point, including the separate supervision input. -/
+def stepWorkflowWithSupervision (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
+    WorkflowState × List WorkflowEffect :=
+  if e.part == partWorkflow && e.workflow.kind == Workflow.EventWorkerFailed then
+    stepWorkflowWorkerFailure l s e.issue e.workflow.«at» e.workflow.failure
+  else stepWorkflow l s e
+
 end Daemon

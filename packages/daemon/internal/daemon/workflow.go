@@ -48,12 +48,14 @@ type workflowRuntime struct {
 	// lanes and callbacks open comes from it, and each of them marks a context of its own so a
 	// second connection asked for under a held one is refused at that call rather than waited for
 	// (poolguard.ErrNestedAcquire).
-	pool      *store.Pool
-	records   record.Store
-	engine    *workflow.Engine
-	admission *admit.Admission
-	handlers  []intake.Handler
-	dispatch  dispatch.Client
+	pool             *store.Pool
+	records          record.Store
+	engine           *workflow.Engine
+	admission        *admit.Admission
+	handlers         []intake.Handler
+	dispatch         dispatch.Client
+	recoveryRootOnce sync.Once
+	missingRoots     *intake.RecentKeys[string]
 	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
 	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
@@ -704,6 +706,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.RecoveryRootMissing = w.recoveryRootMissing
 	engineCfg.BootRelaunches = w.bootRelaunches
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	// The engine stamps its deadlines on the daemon's one clock, which the machines and this
@@ -721,6 +724,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// pass reports only with the state events on, which the boot turns on after this.
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
+	w.admission.UseRecoveryRootMissing(w.recoveryRootMissing)
 	// Every fact that owes an admission pass, every catch-up release and every committed pass tell
 	// the daemon's one timer for the owed pass, which applies it once the rest after the last pass
 	// has passed (wakeForOwedPasses, which run starts). It is registered before any fact applies,

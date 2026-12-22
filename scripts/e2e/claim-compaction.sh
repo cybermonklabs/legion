@@ -21,10 +21,10 @@
 # compaction, and a root architect that owes nothing is sent nothing; a compaction whose endpoint
 # holds the handoff past `worker_rpc_timeout_seconds` and past 30 s still returns its real answer,
 # and a `fresh_session` asked for while it runs is refused; a refused handoff and an already
-# compacted session are reported to the caller with the owed task sent again all the same; six
-# turns in a row in a provider error tell the project's controller, and a compaction that ran puts
-# that count back to zero so six more tell it a second time; a stopped, a failed and a Claude
-# Code worker, a worker in a turn and role `controller` are each refused in their own
+# compacted session are reported to the caller with the owed task sent again. The controller's
+# compaction at five refusals resets the count. Six more refusals make the daemon compact, and
+# the next refusal makes it start a fresh session; neither sends a provider-errors notice.
+# A stopped, a failed and a Claude Code worker, a worker in a turn and role `controller` are refused in their own
 # words through both doors; a fresh session starts the phase worker on its issue's current
 # phase task and the root architect on its catch-up; and a fresh session asked for a claim whose
 # pane's process group was killed out from under a daemon that took no report of that death
@@ -38,18 +38,10 @@
 # step does). Each check prints `== <name>`, what it observed and `ok <name>`; the
 # first that fails ends the run non-zero, naming it.
 #
-# The whole run took 176 s measured in a Legion worker pod (omp/18.16.0) with a warm Go build
-# cache, the driver 152 s of it; a cold cache adds the driver's own build. Four panes start Oh My
-# Pi once each and the five fresh sessions of steps 7 and 8 start one more each, and each of the
-# three phase workers answers the task its phase's start left
-# pending on its claim — which is what keeps admission's repair of a slotted worker off these
-# claims, as the driver's seed says —
-# and the one wait is the held handoff: Oh My Pi writes the handoff document in one request and
-# the stand-in holds it for 35 s, so that compaction answers after about 35 s. Nothing else
-# waits on a clock bar step 8, which releases each of its two holds just after a pass of the
-# runtime's own two-second observation sweep: the ladder's own gaps are provider-error-retry.sh's
-# subject and this proof never waits one out, since a newer task takes the place of the one a
-# wait stands for.
+# The proof starts four panes, and the recovery and fresh-session steps start additional panes.
+# Each phase worker first answers the task its phase left pending. The timeout check holds
+# a handoff summary for 35 s. The failed-turn sequence replaces the task on each retry rung
+# rather than waiting it out.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), awk, bash, tar, bun and python3, as

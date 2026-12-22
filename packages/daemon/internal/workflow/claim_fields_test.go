@@ -75,24 +75,23 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	}
 }
 
-// Only the failure of the claim that works the role's step holds the issue (intake.ClaimFailed.
-// Claim): here the agent of key a, `…-implementer`, works the tester's step. The failure of the
-// tester's own claim, a fact that names no claim and so stands for the tester's own token
-// (record.ClaimOrOwn), holds nothing; the failure naming key a's claim holds the issue.
-func TestOnlyTheFailureOfTheStepsWorkerHoldsTheIssue(t *testing.T) {
+// Only the claim that works the tester's step can end that run. The tester's own
+// claim does not work it; the keyed implementer claim serving as tester does.
+func TestOnlyTheFailureOfTheStepsWorkerEndsTheRun(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 	for _, tc := range []struct {
 		name  string
 		named claim.Token
-		held  bool
+		works bool
 	}{
 		{name: "the failure of the tester's own claim", named: ""},
-		{name: "the failure of the step's worker", named: keyed, held: true},
+		{name: "the failure of the step's worker", named: keyed, works: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
 			issue := claimFieldsIssue()
 			seedIssue(t, pool, issue)
 			seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer:a", "tester:a")
@@ -102,12 +101,30 @@ func TestOnlyTheFailureOfTheStepsWorkerHoldsTheIssue(t *testing.T) {
 				keyed, record.RunEntry{Entry: 1}, stepClock, true)
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:failed:"+string(tc.named),
 				intake.ClaimFailed{Issue: issue.Key, Role: claim.RoleTester, Claim: tc.named, Reason: "the launch budget ran out"},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the failure: %v", err)
 			}
-			if got := storedIssue(t, pool, issue.Key); (got.Phase == phase.Held) != tc.held {
-				t.Fatalf("%s after the failure = %s, want held %t", issue.Key, got.Phase, tc.held)
+			notice := assertWorkerDeathNotice(t, pool, issue.Key, claim.RoleTester, phase.Testing, "")
+			if !tc.works {
+				if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Testing || got.Hold != nil {
+					t.Fatalf("%s after the tester's own claim failed = %+v, want testing with no hold", issue.Key, got)
+				}
+				assertRuns(t, tasksOf(t, pool, engine, issue.Key), "a", stepPlace(2))
+				if got := entryOf(t, pool, issue.Key, claim.RoleTester); got.Claim != keyed || got.Entry.Entry != 1 || got.Mark != record.RunOpen {
+					t.Fatalf("the tester's own failure changed the keyed worker's run: %+v", got)
+				}
+				return
 			}
+			if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Implementing || got.Hold != nil {
+				t.Fatalf("%s after the keyed claim failed = %+v, want implementing with no hold", issue.Key, got)
+			}
+			assertRuns(t, tasksOf(t, pool, engine, issue.Key), "a", stepPlace(1))
+			if notice.Reason != `"the launch budget ran out"` {
+				t.Fatalf("worker-died for the actual worker = %q, want the failure's reason", notice.Reason)
+			}
+			assertLegacyWorkerRetry(t, pool, issue.Key,
+				workerEnd{Task: "a", Claim: keyed, Role: claim.RoleTester, Place: 2, Generation: 1, Entry: 1, Result: "failed", ReturnedTo: 1},
+				workerRetry{Task: "a", Claim: keyed, Role: claim.RoleImplementer, Place: 1, Entry: 1, MovedBack: true})
 		})
 	}
 }

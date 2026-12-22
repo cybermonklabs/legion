@@ -597,7 +597,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// so no claim write of this boot is left out.
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
-		plan.providerErrorRunReached = workflow.providerErrorRunReached
+		plan.providerErrorTurnEnded = workflow.providerErrorTurnEnded
 		// The project's pause runs its stops on this runtime's outbox, so it is built with the
 		// workflow, before supervision: the machines are handed its flag and its stop transaction
 		// (openSupervision), the Kubernetes runtime's repository cache sweep reads its flag through

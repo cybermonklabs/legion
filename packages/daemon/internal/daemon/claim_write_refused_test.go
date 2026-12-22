@@ -91,7 +91,7 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 }
 
 // A refused claim write is told once for each claim, generation, SQLSTATE and constraint, to the
-// roles a run of provider errors tells (providerErrorRunReached): a phase worker's claim reaches
+// roles a provider error notice reaches (providerRecoveryNotice): a phase worker's claim reaches
 // the issue's architect and the controller, the tree root's architect's own claim the controller
 // alone, and a child's own architect's claim the architect above that child and the controller. The
 // hook is called once for each refusal (supervise's refusedWrite), so the same refusal made again —

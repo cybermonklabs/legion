@@ -160,6 +160,8 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		UpdateToldAt:       &answeredAt,
 		UpdateLeftRound:    "pod:older",
 		ProviderErrorRun:   6,
+		ProviderErrorAt:    at.Add(-3 * time.Second),
+		CleanTurnAt:        at.Add(-time.Minute),
 		LastTurnStart:      at.Add(-2 * time.Minute),
 		LastTurnEnd:        at.Add(-30 * time.Second),
 		LastReady:          at.Add(-3 * time.Minute),

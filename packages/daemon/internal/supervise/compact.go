@@ -394,6 +394,9 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 		}
 		return fmt.Errorf("the claim's session is not held to it, so nothing is asked of that session: %w", err)
 	}
+	if err := m.beforeRecoveryAct(ctx); err != nil {
+		return err
+	}
 	if m.claim.Pending != nil && (m.send != nil || m.resultPending()) {
 		m.log.Info("supervise: the compaction leaves the task's prompt to its turn; a handoff aborts no turn",
 			"delivery", m.claim.Pending.ID)

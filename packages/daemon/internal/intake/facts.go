@@ -2262,6 +2262,8 @@ type RestartPhase struct {
 	Role         claim.Role
 	FreshSession bool
 	Claim        claim.Token
+	// Asker distinguishes a daemon recovery from the operator or controller's retry.
+	Asker supervise.Asker
 }
 
 func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
@@ -2734,7 +2736,11 @@ type ClaimFailed struct {
 	// holds the issue, and only the failure of a look's claim ends that look (workflow's
 	// claimFailed). A fact that names none stands for Role's own token (record.ClaimOrOwn), as a
 	// fact from a daemon before the claim was carried does.
-	Claim        claim.Token
+	Claim claim.Token
+	// Launch is the claim's generation; Run and Entry name the phase work it was given.
+	Launch       uint64
+	Run          uint64
+	Entry        int64
 	Reason       string
 	Death        string
 	StartFailure string
@@ -2765,6 +2771,15 @@ type ClaimFailed struct {
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 
+// RecoveryRefused is a refusal from a real failed-worker recovery effect. A skipped effect
+// does not make this fact. The failed launch and entry are those read before the effect.
+type RecoveryRefused struct {
+	Failed  ClaimFailed
+	Refusal string
+}
+
+func (f RecoveryRefused) namedIssue() (string, bool) { return f.Failed.Issue, true }
+
 // ClaimFailedOf is the failure fact of c as the claim persists its end, with the deployment's
 // limits beside its budgets: the sentence the supervisor wrote when it gave up (Claim.Failure),
 // what the runtime last said of the death and of the start that never produced an agent
@@ -2778,15 +2793,22 @@ func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	var openedAt time.Time
 	var pendingLook *supervise.CheckLook
+	run, entry := c.ServingRun(), c.GivenEntryOf(c.Role)
+	if c.Handshake.Entry == entry && c.Handshake.Generation != 0 {
+		run = c.Handshake.Generation
+	}
 	if pending := c.Pending; pending != nil {
 		look := pending.CheckLook
 		pendingLook, openedAt = &look, look.OpenedAt
+		if pending.Generation != 0 && pending.Entry != 0 && (pending.Role == "" || pending.Role == c.Role) {
+			run, entry = pending.Generation, pending.Entry
+		}
 	}
 	if openedAt.IsZero() {
 		openedAt = c.ServingCheck().OpenedAt
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
-		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
+		Launch: c.Generation, Run: run, Entry: entry, Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
 		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook}
 }
 

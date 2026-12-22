@@ -910,35 +910,24 @@ for such a turn: it carried no task. The code comes from Oh My Pi's own classifi
 build without it, pi-legion warns and reports the refusal with no code, and the daemon judges that
 refusal by its status alone, so an uncoded 400 fails the claim as above.
 
-**After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
-daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
-model where the prompt's result named one, and the cause
-(`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
+**After six consecutive provider errors on one claim**, the daemon tries to compact its session.
+It starts the claim in a fresh session if compaction cannot reach a running Oh My Pi session, or if the next turn also ends in a provider error.
+If a clean turn intervenes, the daemon waits for a new run of six errors before it starts a fresh session.
+The daemon takes each recovery step at most once per claim and sends no notice for a recovery that succeeds.
 For a Claude Code claim, a prompt's provider error counts in no run if the daemon already holds
 another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
 like any other, until a clean turn ends the run. Either way, its task is still sent again on the
 ladder when the error can clear.
-A run of a phase worker's claim is told to the architect that owns the issue and to the project's
-controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
-child's own architect's claim to the architect above that child and the controller. Nothing is held
-and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
-ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
-nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
-a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
-turn of that claim that ends with no provider error (for a Claude Code claim, the bridge numbers
-each turn's report by when the provider answered its last own step: such a turn's clean report
-ends the run only if no report of a later turn reached the daemon before it, and a prompt's clean
-result ends it unless the newest report the daemon holds is another turn's provider error numbered
-after it), at a compaction of
-its session that ran (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused
-or skipped resets nothing, since the session is as it was), and when the claim's recorded session
-is left behind, by `legion claims retry --fresh-session` or the controller's `fresh_session`.
-Only after one of those can another notice go. The architect's notice is the claim's own, so two
-claims of one issue each tell their architect. The controller is told once for each outage: a run
-that reaches six while another claim of the project stands at six or more is the same outage, so
-it tells the architect alone, and in a provider outage the controller gets one notice, not one per
-agent. Once no claim of the project stands at six, the next run that reaches six is a new outage,
-and the controller is told again.
+If the fresh session is refused, or six more provider errors follow it, the daemon queues `provider-errors on <KEY>`.
+It tells the owning architect and the project's controller, except that the root architect's own claim tells only the controller.
+The child's own architect's notice reaches the architect above it.
+The controller gets one notice for the outage while another claim with six or more consecutive errors has already queued one.
+A recovery skipped because its issue stopped does not count as a controller notice.
+
+A clean turn, a successful compaction, or leaving the recorded session behind resets the error count.
+A refused compaction does not reset it.
+The daemon still keeps and retries an owed task after a provider error that can clear.
+An error in a turn with no daemon prompt has no task to retry.
 
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the

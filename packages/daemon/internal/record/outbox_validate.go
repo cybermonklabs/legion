@@ -281,6 +281,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
+		if value.RecoveryRestart && (value.Op != "start" || !value.FreshSession) {
+			return fmt.Errorf("a recovery restart must start a fresh session")
+		}
 		recoveryOp := value.Op == "compact" || value.Op == "fresh_session"
 		if recoveryOp != (value.Recovery != nil) {
 			return fmt.Errorf("a supervise recovery reference is required for compact and fresh_session and forbidden for other operations")

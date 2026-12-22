@@ -4,14 +4,13 @@
 # start` calls, over a real PostgreSQL and a real nats-server, and three real `omp --mode rpc`
 # panes run under it — the real `legion worker-shim`, this checkout's `legion`, and this checkout's
 # @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's own — against three
-# HTTP model stand-ins of the driver's own. A 529 keeps the task on the claim and the daemon sends
-# it to the same session again after 30 s, 60 s and 120 s; the sixth turn in a row tells the
-# project's controller, once, and holds nothing; an OpenAI `finish_reason: content_filter` with no
-# fallback model left carries no HTTP status at all, so the task goes again after 30 s, holding the
-# issue for nobody; an HTTP 400, a client error that is none of 401, 403, 408 and 429, fails the claim and
-# holds its issue for its architect; and `legion claims stop`,
-# `legion claims retry --fresh-session` and `legion claims list` — the built binary against that
-# daemon — drive and read the claims the first and the fourth leave
+# HTTP model stand-ins of the driver's own. An HTTP 529 keeps the task on the claim and the daemon
+# resends it after 30 s, 60 s and 120 s. On the sixth 529 it tries a handoff, which the stand-in
+# refuses, and on the seventh it starts one fresh session. Neither operation sends a notice.
+# The sixth 529 in the new session tells the controller once. A content filter carries no HTTP
+# status and the task goes again after 30 s. The first HTTP 400 starts one fresh session and
+# the second leaves a recorded failure and one worker-died notice, without a hold. Finally the
+# operator stops and retries the planner, lists the claims, and retries the failed tester
 # (packages/daemon/internal/daemon/provider_error_retry_live_test.go, which this script builds with
 # `-tags e2e`, and packages/daemon/internal/daemon/localruntime_live_test.go, the runtime that
 # starts a pane with no tmux). Each check prints `== <name>`, what it observed and `ok <name>`; the
@@ -22,13 +21,9 @@
 # scripts/e2e/claim-compaction.sh's, a proof of the same shape with four panes of its own: the
 # two runs would otherwise share a wall clock.
 #
-# The whole run took 317 s measured in a Legion worker pod (omp/18.16.0), the driver 300 s of it:
-# the ladder's first three gaps are waited out where they are real (30 s, 60 s and 120 s of wall
-# clock between the daemon's sends), its fourth and fifth are driven on the daemon's own clock, and
-# three panes each start Oh My Pi once. The ladder is measured from the daemon's own first send of
-# the task the planner's claim holds from the moment it boots, which is what that phase's start
-# left pending on it; the other two panes answer a warm-up task of their own before the step that
-# drives them (the driver's seed says why each claim holds one).
+# The first three retry waits are measured on the wall clock. The last two, and the waits in
+# the recovery step, run in two seconds each. The daemon sends the planner's first task at boot;
+# the other two panes answer a warm-up task before their providers are armed.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), awk, bash, tar, bun and python3, as

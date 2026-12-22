@@ -54,6 +54,30 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return heldApply(result, fmt.Sprintf("apply the pull request event of %s#%d to %s", pr.Repo, pr.Number, issue))
 }
 
+func (e Events) WorkerFailed(ctx context.Context, tx pgx.Tx, issue record.Issue, key string, run record.Run, stopped bool, reason string) (bool, error) {
+	failed, err := e.core.openRunOf(ctx, tx, issue, run, newOpenRunReads())
+	if err != nil {
+		return false, err
+	}
+	event := workflow.NewWorkerFailed(TimeOf(e.core.flow.Now()), workflow.WorkerFailure{Run: failed, Stopped: stopped, Reason: reason})
+	result, err := e.runner.ApplyIn(ctx, tx, issue.Key, key, Event(issue.Key, event))
+	if err != nil {
+		return false, fmt.Errorf("apply worker failure %s: %w", key, err)
+	}
+	if err := heldApply(result, "apply worker failure "+key); err != nil {
+		return false, err
+	}
+	if result.Repeat {
+		return false, nil
+	}
+	for _, effect := range result.Effects {
+		if effect.Part == composed.PartWorkflow && effect.Workflow.Kind == workflow.EffectEndStep {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // heldApply is the error of an apply the core refused for the hold of its issue's plan's unrecorded
 // needs (corerun.Result.Held, Core.Load), and nil for an apply it took: what did that
 // apply names it, and its caller answers it or reads it with errors.Is against

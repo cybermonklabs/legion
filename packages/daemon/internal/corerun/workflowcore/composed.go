@@ -39,7 +39,14 @@ type composedCore struct {
 // the default limits. The daemon's own runner (RunnerUnder) steps the same composed.StepWorkflow
 // under the limits it is given, the default ones in production.
 func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
-	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
+	return stepWorkflowWithLimits(composed.DefaultLimits(), s, e)
+}
+
+func stepWorkflowWithLimits(limits composed.Limits, s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
+	if e.Part == composed.PartWorkflow && e.Workflow.Kind == workflow.EventWorkerFailed {
+		return composed.StepWorkflowWorkerFailure(limits, s, e.Issue, e.Workflow.At, e.Workflow.Failure)
+	}
+	return composed.StepWorkflow(limits, s, e)
 }
 
 var _ corerun.Core[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] = composedCore{}
@@ -158,6 +165,13 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 			}
 		}
 		keepReport(ctx, event.Issue, event.Workflow.At, event.Workflow.Report, site, sited)
+	}
+	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventWorkerFailed {
+		// A return after a supervisor's failure carries no worker report. Keep the
+		// failed place separately so the start doesn't read a previous completion.
+		if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+			q.failed = event.Workflow.Failure.Run
+		}
 	}
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {

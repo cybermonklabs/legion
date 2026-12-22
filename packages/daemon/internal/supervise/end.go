@@ -348,6 +348,26 @@ func (m *Machine) endOverADeadProcess(ctx context.Context) error {
 	return m.ended(ctx, deadEnd, stopSent)
 }
 
+type recoveryBeforeActKey struct{}
+
+// WithRecoveryBeforeAct supplies the check for a recovery's machine decisions. The function
+// receives a snapshot under the machine lock and must not try to take that lock itself.
+func WithRecoveryBeforeAct(ctx context.Context, before func(context.Context, Claim) error) context.Context {
+	return context.WithValue(ctx, recoveryBeforeActKey{}, before)
+}
+
+func recoveryBeforeAct(ctx context.Context) func(context.Context, Claim) error {
+	before, _ := ctx.Value(recoveryBeforeActKey{}).(func(context.Context, Claim) error)
+	return before
+}
+
+func (m *Machine) beforeRecoveryAct(ctx context.Context) error {
+	if before := recoveryBeforeAct(ctx); before != nil {
+		return before(ctx, copyClaim(m.claim))
+	}
+	return nil
+}
+
 // freshSessionOf is an asker's fresh session of an agent (RequestFreshSession), one decision
 // under the lock: the claim's process, or the launch under way, is let go, the recorded session
 // left behind with the record of where it went (Claim.Abandoned, forgottenBy), and a new agent is
@@ -377,6 +397,12 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.State == StateWorking && !m.deadTurn() {
 		return &RefusedError{State: m.claim.State, Request: "fresh session",
 			Reason: "the agent is in a turn, which a fresh session does not cut off; ask again once the turn has ended"}
+	}
+	if m.claim.State != StateQueued && recoveryBeforeAct(ctx) != nil {
+		if err := m.beforeRecoveryAct(ctx); err != nil {
+			return err
+		}
+		ctx = WithRecoveryBeforeAct(ctx, nil)
 	}
 	m.log.Info("supervise: a fresh session of the agent: its session is left behind and a new agent launched",
 		"by", string(request.By), "session", m.claim.Session, "state", string(m.claim.State))

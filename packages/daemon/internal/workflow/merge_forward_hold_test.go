@@ -280,11 +280,9 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 // worker that a move starts is: the architect's retry of a held phase and the operator's restart of
 // a phase's worker each start the worker of the phase again (retryPhase), and the hold the ask
 // sent earlier may never have reached it - a hold to a claim that failed ends undelivered - or may
-// be in a session the restart does not keep. On the default steps, a daemon before this one asked
-// the implementer in testing and held the tester (legacyRoundAsk); the tester's claim fails, which
-// holds the issue; the retry, or the restart, starts the tester again, and it is held again: the
-// issue goes back to the phase its hold is from, which is no move into the round, so nothing
-// withdraws the ask.
+// be in a session the restart does not keep. Seed the legacy phase hold beside the old merge
+// request. The retry or restart puts the tester back in testing and asks it to keep waiting for
+// the merge; nothing withdrew the ask.
 func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -299,9 +297,9 @@ func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
 			confirmsConflict(t, pool, requiresCurrent)
 			legacyRoundAsk(t, pool, conflictConfirmWait, why)
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester})
+			seedLegacyWorkerHold(t, pool, "LEGION-208", "", nil)
 			if got := issuePhase(t, pool); got != phase.Held {
-				t.Fatalf("after the tester's claim failed the issue is in %s, want held", got)
+				t.Fatalf("the legacy fixture stands in %s, want held", got)
 			}
 			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), tc.start)
 			if got := issuePhase(t, pool); got != phase.Testing {

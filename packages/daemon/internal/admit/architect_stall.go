@@ -17,34 +17,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// This file is the architect-stalled wake (dispatch://INFRA-2614, R7): the three arms the
-// admission pass reads over the own architect of every root it weighs, the wake that tells the
-// project's controller of each arm once per run, and the reading the state route serves of the
-// same arms. The arms are stated here once: the pass, the entry sweep's gate (OwesEntryWork) and
-// the state (ArchitectStallArms) all ask architectStalls.
+// The entry pass and its read-only gate share the same architect stall arms
+// and recovery decisions. The state route reads only the arms.
 
-// architectStall is one arm the stall reading raises over one root on a pass: the root,
-// the arm, what the record says, which the wake's reason carries after the arm's own words, and
-// the moment the pass read it.
+// architectStall is a positive arm and the claim and time it was read against.
 type architectStall struct {
-	root record.Issue
-	arm  record.ArchitectStallArm
-	why  string
-	at   time.Time
+	root        record.Issue
+	token       claim.Token
+	held        *record.RoleClaim
+	arm         record.ArchitectStallArm
+	why         string
+	at          time.Time
+	unreachable bool
 }
 
 // mark is the stall as the mark that keeps its arm to one wake keys it (record.ArchitectStall).
-func (s architectStall) mark() record.ArchitectStall {
+func (s *architectStall) mark() record.ArchitectStall {
 	return record.ArchitectStall{Issue: s.root.Key, Tree: s.root.Tree, Generation: s.root.TreeRun(), Arm: s.arm, At: s.at}
-}
-
-// stallMarks is the mark of each of stalls, in their order.
-func stallMarks(stalls []architectStall) []record.ArchitectStall {
-	marks := make([]record.ArchitectStall, len(stalls))
-	for i, stall := range stalls {
-		marks[i] = stall.mark()
-	}
-	return marks
 }
 
 // architectStalls reads the three arms over the architect of every root of read, in the order
@@ -88,16 +77,18 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 		if err != nil {
 			return nil, err
 		}
+		unreachable := architectClaimUnreachable(root, row, run, sent[root.Key], floor, now)
 		for _, arm := range []struct {
 			arm record.ArchitectStallArm
 			why string
 		}{
 			{record.ArchitectTookNothing, took},
-			{record.ArchitectClaimUnreachable, architectClaimUnreachable(root, row, run, sent[root.Key], floor, now)},
+			{record.ArchitectClaimUnreachable, unreachable},
 			{record.ArchitectSlowBeforeGate, architectSlowBeforeGate(root, facts.Gates[root.Tree], held.admittedAt, row, run, floor, now)},
 		} {
 			if arm.why != "" {
-				stalls = append(stalls, architectStall{root: root, arm: arm.arm, why: arm.why, at: now})
+				stalls = append(stalls, architectStall{root: root, token: held.token, held: run.Claim,
+					arm: arm.arm, why: arm.why, at: now, unreachable: unreachable != ""})
 			}
 		}
 	}
@@ -249,48 +240,201 @@ func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root str
 	return a.architectStalls(ctx, tx, read, facts, floor, nil)
 }
 
-// wakeStalledArchitects wakes the project's controller once for each of stalls no mark has told
-// yet, once per run of its root's tree (record.Store.TellArchitectsStalled). The pass calls it
-// after it has sent every role the work its phase entry names, so each arm reads a root the
-// daemon has already done what it can for.
-//
-// It marks nothing and queues nothing while no controller is registered
-// (record.Store.ControllerSession, one read for the whole pass), which is the daemon's rule
-// for every wake that keeps a mark (wakeController, tellStalledTrees): a controller that
-// registers later reads the project's state at its start (`legion state` and Dispatch), so a
-// wake queued before it would wait in the outbox and repeat what it reads, and the mark written
-// beside it would keep that arm from being told again in the run. So a stall read while no
-// controller is registered is told at the first pass after one registers.
-//
-// Every stall of the pass is marked in one statement, and a stall marked already answers false,
-// so a root that stays stalled costs no statement of its own on the facts after its telling. The
-// wakes are queued for the stalls that statement told, in the order the pass read them, and per
-// issue rather than through wakeController, which keeps one unpublished notice per project and
-// kind: every root of a project whose architects are stuck owes a wake of its own, and the
-// project-wide rule would let the first root's wake hide every other root's. What keeps one
-// root's arm to one wake is the mark instead, which is keyed by the arm as well, so a root two
-// arms read wakes the controller twice and neither case hides the other.
-//
-// The reason each wake carries begins with the arm's own words (record.ArchitectStallArm.Words)
-// and then says what the record says, so a controller reads which of the three raised the wake
-// it holds without opening anything.
+type architectStallDecision struct {
+	recovery record.RecoveryCase
+	due      record.RecoveryDue
+	step     int
+	refusal  string
+}
+
+func (a *Admission) architectStallDue(ctx context.Context, tx pgx.Tx, stall *architectStall) (architectStallDecision, error) {
+	today := architectStallDecision{due: record.DueAsToday}
+	if stall.held == nil {
+		return today, nil
+	}
+	var recovery record.RecoveryCase
+	switch stall.arm {
+	case record.ArchitectTookNothing:
+		switch {
+		case stall.held.State == supervise.StateWorking:
+			// The state can report the untaken task, but a live turn needs no recovery or notice.
+			return architectStallDecision{}, nil
+		case stall.held.State == supervise.StateFailed, stall.unreachable:
+			// One fresh session under claim-unreachable, not a second ladder.
+			return architectStallDecision{}, nil
+		}
+		recovery = record.RecoveryTookNothing
+	case record.ArchitectClaimUnreachable:
+		recovery = record.RecoveryClaimUnreachable
+	default:
+		return today, nil
+	}
+	if stall.root.AwaitingPerson() {
+		return today, nil
+	}
+	members, err := a.store.TreeIssues(ctx, tx, stall.root.Tree)
+	if err != nil {
+		return architectStallDecision{}, err
+	}
+	hold := record.RecoveryHeld(stall.root, members)
+	if hold.MissingRoot != "" && a.recoveryRootMissing != nil {
+		a.recoveryRootMissing(stall.root.Key, hold.MissingRoot)
+	}
+	if hold.Held() {
+		return architectStallDecision{}, nil
+	}
+	mark, found, err := a.store.RecoveryMark(ctx, tx, stall.token, recovery)
+	if err != nil {
+		return architectStallDecision{}, err
+	}
+	due, step := record.StallDue(recovery, mark, found, stall.at, workflow.NoTurnBound)
+	decision := architectStallDecision{recovery: recovery, due: due, step: step}
+	if mark.Outcome == record.RecoveryRefused {
+		decision.refusal = mark.Refusal
+	}
+	return decision, nil
+}
+
+// owesArchitectStallWork reads the same decisions without writing a mark or
+// asking for a sweep when a notice cannot be sent.
+func (a *Admission) owesArchitectStallWork(ctx context.Context, tx pgx.Tx, stalls []architectStall) (bool, error) {
+	var legacy []record.ArchitectStall
+	var ladderNotice bool
+	for i := range stalls {
+		stall := &stalls[i]
+		decision, err := a.architectStallDue(ctx, tx, stall)
+		if err != nil {
+			return false, err
+		}
+		switch decision.due {
+		case record.DueStep:
+			return true, nil
+		case record.DueNotice:
+			ladderNotice = true
+		case record.DueAsToday:
+			legacy = append(legacy, stall.mark())
+		}
+	}
+	if !ladderNotice && len(legacy) == 0 {
+		return false, nil
+	}
+	session, err := a.store.ControllerSession(ctx, tx, a.project)
+	if err != nil || session == "" {
+		return false, err
+	}
+	if ladderNotice {
+		return true, nil
+	}
+	return a.store.ArchitectStallsUntold(ctx, tx, legacy)
+}
+
+type architectStallNotice struct {
+	stall    *architectStall
+	recovery record.RecoveryCase
+	refusal  string
+}
+
+// wakeStalledArchitects queues due steps even without a registered controller.
+// A notice and its marks wait for a controller.
 func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls []architectStall) error {
-	if len(stalls) == 0 {
+	var notices []architectStallNotice
+	for i := range stalls {
+		stall := &stalls[i]
+		decision, err := a.architectStallDue(ctx, tx, stall)
+		if err != nil {
+			return err
+		}
+		switch decision.due {
+		case record.DueStep:
+			var failedLaunch uint64
+			if decision.recovery == record.RecoveryClaimUnreachable {
+				failedLaunch = stall.held.Launch
+			}
+			if err := record.EnqueueRecovery(ctx, tx, a.store, stall.root, stall.token, claim.RoleArchitect,
+				decision.recovery, decision.step, failedLaunch, stall.at); err != nil {
+				return err
+			}
+		case record.DueNotice:
+			notices = append(notices, architectStallNotice{stall: stall, recovery: decision.recovery, refusal: decision.refusal})
+		case record.DueAsToday:
+			notices = append(notices, architectStallNotice{stall: stall})
+		}
+	}
+	return a.writeArchitectStallNotices(ctx, tx, notices)
+}
+
+// TellRefusedArchitectRecovery records the notice for a refused final stall
+// step in the transaction that finished the step. It is not for a guard refusal.
+func (a *Admission) TellRefusedArchitectRecovery(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token,
+	recovery record.RecoveryRef, refusal string, at time.Time,
+) error {
+	var arm record.ArchitectStallArm
+	switch recovery.Case {
+	case record.RecoveryTookNothing:
+		arm = record.ArchitectTookNothing
+	case record.RecoveryClaimUnreachable:
+		arm = record.ArchitectClaimUnreachable
+	default:
+		return fmt.Errorf("%s recovery is not an architect stall", recovery.Case)
+	}
+	if recovery.Step != len(record.RecoveryLadder(recovery.Case)) {
+		return fmt.Errorf("cannot tell the controller of non-final %s recovery step %d", recovery.Case, recovery.Step)
+	}
+	if issue.AwaitingPerson() {
+		return nil
+	}
+	stall := architectStall{root: issue, token: token, arm: arm,
+		why: fmt.Sprintf("the architect of %s remains stalled.", issue.Key), at: at}
+	return a.writeArchitectStallNotices(ctx, tx, []architectStallNotice{{stall: &stall, recovery: recovery.Case, refusal: refusal}})
+}
+
+// The recovery mark gates a ladder notice. The arm mark only gates a legacy
+// notice, but both kinds leave it behind so a later pass stays quiet.
+func (a *Admission) writeArchitectStallNotices(ctx context.Context, tx pgx.Tx, notices []architectStallNotice) error {
+	if len(notices) == 0 {
 		return nil
 	}
 	session, err := a.store.ControllerSession(ctx, tx, a.project)
 	if err != nil || session == "" {
 		return err
 	}
-	told, err := a.store.TellArchitectsStalled(ctx, tx, stallMarks(stalls))
+	marks := make([]record.ArchitectStall, 0, len(notices))
+	writable := notices[:0]
+	for _, notice := range notices {
+		stall := notice.stall
+		if notice.recovery != "" {
+			won, err := a.store.SpendRecovery(ctx, tx, stall.token, notice.recovery, stall.at)
+			if err != nil {
+				return err
+			}
+			if !won {
+				continue
+			}
+		}
+		marks = append(marks, stall.mark())
+		writable = append(writable, notice)
+	}
+	told, err := a.store.TellArchitectsStalled(ctx, tx, marks)
 	if err != nil {
 		return err
 	}
-	for i, stall := range stalls {
-		if !told[i] {
+	for i, notice := range writable {
+		if notice.recovery == "" && !told[i] {
 			continue
 		}
+		stall := notice.stall
 		reason := stall.arm.Words() + ": " + stall.why
+		switch notice.recovery {
+		case record.RecoveryTookNothing:
+			reason += " The daemon's recovery steps were compaction and a fresh session."
+		case record.RecoveryClaimUnreachable:
+			reason += " The daemon's recovery step was a fresh session."
+		}
+		if notice.refusal != "" {
+			reason += " The fresh session was refused: " + notice.refusal + "."
+		}
+		// Each arm of each issue gets its own row; the project-wide pending
+		// check in wakeController would hide other arms and other issues.
 		if err := a.enqueue(ctx, tx, stall.root.Key, record.ControllerNotice{Kind: record.ArchitectStalledNotice,
 			Role: claim.RoleArchitect, Reason: reason}, stall.at); err != nil {
 			return err
@@ -491,12 +635,9 @@ func firstQueued(held record.RoleClaim) time.Time {
 // no send cures the claim, so the controller is told the tree has no architect that can run while
 // it waits.
 //
-// That wake spends the arm's one mark for the root's run (record.Store.TellArchitectsStalled keys
-// it by issue, tree, generation and arm), and the answer starts no new run: the resume raises the
-// architect's entry and not the root's generation. So when the start the answer queues runs
-// against the claim and leaves it failed or queued (workflow.RelaunchFailing), the arm holds
-// again and wakes nobody, as R7's once per root and generation says. The state still lists it
-// (ArchitectStallArms reads no mark).
+// The waiting notice uses the arm's once-per-run mark. An answer does not change
+// the run. If the start the answer queues also fails, the daemon can run the
+// recovery ladder and tell the controller its outcome regardless of that mark.
 //
 // The reason of a claim says which case holds: the start of its run has run against it and left
 // it failed or queued, or no start of its run queued inside the bound waits to relaunch a failed

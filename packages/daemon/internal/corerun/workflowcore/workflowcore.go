@@ -111,6 +111,8 @@ type Engine interface {
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
+	// RecoveryRestartsRun identifies the exact open run a daemon restart kept in this fact.
+	RecoveryRestartsRun(ctx context.Context, ref record.StepRef) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
 	// on its open children, with the task that start would have given, telling no notice.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
@@ -203,7 +205,7 @@ func Runner(pool corerun.Pool, c Core) *corerun.Runner[composed.WorkflowState, c
 // overrides.coreLimits).
 func RunnerUnder(pool corerun.Pool, c Core, limits composed.Limits) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	step := func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
-		return composed.StepWorkflow(limits, s, e)
+		return stepWorkflowWithLimits(limits, s, e)
 	}
 	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: step})
 }

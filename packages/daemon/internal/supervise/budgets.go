@@ -487,8 +487,23 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 		return false, nil
 	}
 	held := m.relaunch
-	m.relaunch = nil
-	m.disarm(TimerRelaunch)
+	drop := func() {
+		m.relaunch = nil
+		m.disarm(TimerRelaunch)
+	}
+	if before := recoveryBeforeAct(ctx); before != nil {
+		// Leave the hold in place until the retry has passed its refusal checks and
+		// the recovery mark has been written.
+		ctx = WithRecoveryBeforeAct(ctx, func(ctx context.Context, c Claim) error {
+			if err := before(ctx, c); err != nil {
+				return err
+			}
+			drop()
+			return nil
+		})
+	} else {
+		drop()
+	}
 	err := again(m, ctx, ev)
 	if _, full := m.launchFailuresFull(); full && m.refusal == nil && m.relaunch == nil && m.wake == nil &&
 		m.claim.Locator == nil && m.claim.State == StateLaunching {
@@ -654,32 +669,57 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
 			Reason: "the claim runs a process now, so its session is not left behind before a retry"}
 	}
-	changed := false
-	if len(m.claim.LaunchFailureTimes) > 0 {
+	reset, leave := len(m.claim.LaunchFailureTimes) > 0, fresh && m.claim.Session != ""
+	if !reset && !leave {
+		return "", nil
+	}
+	var why string
+	if leave {
+		why, err = forgottenBy(by)
+		if err != nil {
+			return "", err
+		}
+		if recoveryBeforeAct(ctx) != nil {
+			if err := m.mayForget(ctx, "retry in a new session"); err != nil {
+				return "", err
+			}
+		}
+	}
+	if err := m.beforeRecoveryAct(ctx); err != nil {
+		return "", err
+	}
+	if reset {
 		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
 			"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
 		m.clearLaunchFailures()
 		m.endLaunchFailureHold()
-		changed = true
 	}
-	if fresh && m.claim.Session != "" {
-		why, err := forgottenBy(by)
-		if err != nil {
-			return "", err
-		}
+	if leave {
 		forgot = m.claim.Session
 		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
 			"by", string(by), "session", forgot, "state", m.claim.State)
 		m.forgetSession(why)
-		changed = true
-	}
-	if !changed {
-		return "", nil
 	}
 	if err := m.persist(ctx); err != nil {
 		return "", err
 	}
 	return forgot, nil
+}
+
+// BeforeRecoveryRestart checks that a failed claim whose preparation wrote nothing still runs
+// nothing on the same launch. The workflow will fence its restart fact against the claim.
+func (m *Machine) BeforeRecoveryRestart(ctx context.Context, generation uint64) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "BeforeRecoveryRestart"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.Generation != generation || !RunsNothingState(m.claim.State) || m.claim.Locator != nil {
+		return &RefusedError{State: m.claim.State, Request: "retry in a new session",
+			Reason: "the claim changed before its phase could be restarted"}
+	}
+	return m.beforeRecoveryAct(ctx)
 }
 
 func (m *Machine) launchBudgetSpent() bool {

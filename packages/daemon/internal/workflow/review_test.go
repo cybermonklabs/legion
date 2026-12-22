@@ -1086,14 +1086,14 @@ func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
 			seedReview(t, pool, "green")
 			anEarlierReviewRead(t, pool)
 			engine := testEngine(config.DesignGateRootIssues, nil)
+			seedLegacyWorkerHold(t, pool, "LEGION-208", "", nil)
 			for i, fact := range []intake.Fact{
-				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
 					SubmittedAt: reviewTestedAt},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 			} {
-				if i == 1 {
+				if i == 0 {
 					if got := issuePhase(t, pool); got != phase.Held {
 						t.Fatalf("before the review the issue is in %s, want held", got)
 					}
@@ -1160,11 +1160,19 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			for i, fact := range []intake.Fact{
 				intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-				intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
+			} {
+				id := fmt.Sprintf("early-%d", i)
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
+				if err != nil || result.Refusal != nil {
+					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
+				}
+			}
+			seedLegacyWorkerHold(t, pool, "LEGION-208", "", nil)
+			for i, fact := range []intake.Fact{
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: tc.state, CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 			} {
-				id := fmt.Sprintf("early-%d", i)
+				id := fmt.Sprintf("after-hold-%d", i)
 				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
@@ -1197,14 +1205,12 @@ func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	for i, fact := range []intake.Fact{
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
-		intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
-	} {
-		if result := apply(fmt.Sprintf("stuck-%d", i), fact); result.Refusal != nil {
-			t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
-		}
+	if result := apply("completed", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}); result.Refusal != nil {
+		t.Fatalf("completion = %+v", result.Refusal)
+	}
+	seedLegacyWorkerHold(t, pool, "LEGION-208", "", nil)
+	if result := apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}); result.Refusal != nil {
+		t.Fatalf("retry = %+v", result.Refusal)
 	}
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("the issue is in %s, want reviewing", got)
@@ -1250,8 +1256,8 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 			}
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			seedLegacyWorkerHold(t, pool, "LEGION-208", "", nil)
 			for i, fact := range []intake.Fact{
-				intake.ClaimFailed{Issue: "LEGION-208", Role: role},
 				intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "lint", ID: 1}},
 					Generation: 1, Snapshot: "red-head", Failing: []string{"lint"}},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},

@@ -143,7 +143,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// boot is the server goroutine below.
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
-	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
+	options := api.Options{
 		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:          consumerLag,
 		Intake:               giveUps,
@@ -211,7 +211,15 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		P0BoundConfigured:       cfg.AdmissionP0Bound,
 		PodReleases:             st,
 		IssuePods:               issuePods,
-	})
+	}
+	server := api.NewServer(cfg.Bind, cfg.Port, options)
+	if workflow != nil && workflow.outbox != nil {
+		recoveries, err := api.NewRecoveries(options)
+		if err != nil {
+			return fmt.Errorf("build the daemon's recovery effects: %w", err)
+		}
+		workflow.outbox.recoveries.Store(recoveries)
+	}
 
 	group, serving := errgroup.WithContext(ctx)
 	serverStarted := make(chan struct{})

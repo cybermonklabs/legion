@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // releaseHeldRoot takes a todo written on a held root whose tree does not linger: the one status
@@ -366,24 +367,57 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !InWorkflow(*issue) || !works {
+	ownRecovery := fact.Asker == supervise.AskedByDaemon
+	if !works || !ownRecovery && !InWorkflow(*issue) {
 		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s does not work %s's phase %s, so nothing restarted it",
 			fact.Role, issue.Key, working)), nil
 	}
 	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
+	reason := operatorRetryReason
+	if ownRecovery {
+		hold, err := e.workerRecoveryHold(ctx, tx, *issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if hold.Held() {
+			return refused("PHASE_NOT_RESTARTED", hold.Reason), nil
+		}
+		if s.at() == phase.Held || s.walk.State == record.TaskStopped {
+			return refused("PHASE_NOT_RESTARTED", "the worker's step is held or stopped"), nil
+		}
+		reason = "the daemon replaced the failed worker's session"
+	} else {
+		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if lingers {
+			return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
+		}
 	}
 	if refusal, err := e.stepMovedRefusal(ctx, tx, s, fact.Role, fact.Claim); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	_, err = e.retryPhase(ctx, tx, s, operatorRetryReason, fact.FreshSession, fact.Role)
+	if ownRecovery {
+		if !fact.FreshSession {
+			return refused("PHASE_NOT_RESTARTED", "a daemon recovery must start a fresh session"), nil
+		}
+		token, err := claimOf(*issue, fact.Role, fact.Claim)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		run, found, err := e.failedWorkerRun(ctx, tx, s, intake.ClaimFailed{Role: fact.Role}, token)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !found {
+			return refused("PHASE_NOT_RESTARTED", "the failed worker no longer has an open run at this step"), nil
+		}
+		ctx = context.WithValue(ctx, recoveryRestartKey{}, recoveryRestart{ref: run.Ref, entry: run.Entry.Entry, role: run.Role})
+	}
+	_, err = e.retryPhase(ctx, tx, s, reason, fact.FreshSession, fact.Role)
 	return intake.Result{}, err
 }
 

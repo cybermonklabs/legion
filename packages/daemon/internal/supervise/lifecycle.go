@@ -156,6 +156,9 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 			return err
 		}
 	}
+	if err := m.beforeRecoveryAct(ctx); err != nil {
+		return err
+	}
 	if until, waits := m.writesWait(); waits {
 		m.reviveAfterWindow(until, request, exempt, start, newSession, admitted)
 		return nil

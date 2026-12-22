@@ -771,6 +771,7 @@ type Store interface {
 	EndRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, queuedStep, endedStep int, op SuperviseOp, outcome RecoveryOutcome, refusal string, endedAt time.Time) error
 	SpendRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, at time.Time) (bool, error)
 	ProviderOutageTold(ctx context.Context, tx pgx.Tx, project string, except claim.Token) (bool, error)
+	MarkRecoveryControllerNotice(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error
 	// ArchitectStallsUntold says whether any of stalls holds no mark yet, which is whether the
 	// pass TellArchitectsStalled is called from would tell the controller anything. It writes
 	// nothing, so the entry sweep's gate asks it in its read-only transaction (admit's

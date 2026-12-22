@@ -48,36 +48,36 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 	return pool, engine, first, second
 }
 
-// A failure or a retry that names a claim is of the task whose step that claim runs, and is held to
-// the worker of that task's step. Tasks a and b of LEGION-208 each stand at a reviewer step, a's on
-// the reviewer's own claim and b's on reviewer-2's, and a's run stands at the higher entry
-// (twoReviewerClaims). The failure of reviewer-2 holds b and leaves a running (Engine.claimFailed:
-// scopeOfRole goes from the claim to the step of its run, and claimWorksOn holds the claim to the
-// worker of b's step, the claim of b's open run, taskWorker). The owner's retry of held b naming
-// reviewer-2 is taken, and one naming the reviewer's own claim for b is refused
-// PHASE_NOT_RESTARTED, since the worker of b's step is reviewer-2 (stepMovedRefusal over the claim
-// of b's run).
+// The failure of reviewer-2 ends b's review and returns b to implementation, leaving a
+// reviewing. a's reviewer has a higher entry, which must not take the failure or its retry.
+// The retry cases separately seed a legacy hold of b: naming reviewer-2 works, while naming
+// a's reviewer for b is refused because that claim does not work b's step.
 //
-// The faults it catches are a failure read on the role's first running step (its control:
-// scopeOfRole without its read of the claim's step, under which the failure is read on a, whose
-// worker is not reviewer-2, and nothing is held), a failure held to the role's entry now across the
-// issue (its control: claimWorksOn reading the claim of record.RoleEntryRun, the reviewer's own
-// claim off a's run, under which nothing is held), and a retry held to the same (its control:
-// stepMovedRefusal reading that claim, under which the retry of reviewer-2 is refused and the retry
-// naming the reviewer's own claim is taken).
+// Reading the role's first run instead of the failed claim's run either ends a or leaves
+// b's run open. Reading that same role-wide run during an explicit retry reverses the
+// decisions about which claim may retry b.
 func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the failure of the second claim", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, _, second := twoReviewerClaims(t, record.TaskRunning)
+		pool, engine, first, second := twoReviewerClaims(t, record.TaskRunning)
 		failed := failedClaim("LEGION-208", claim.RoleReviewer)
 		failed.Claim = second
 		if result := applyFacts(t, pool, engine)("reviewer-2-failed", failed); result.Refusal != nil || result.Unspent {
 			t.Fatalf("the failure of %s = %+v (refusal %+v), want it spent with no refusal", second, result, result.Refusal)
 		}
 		tasks := tasksOf(t, pool, engine, "LEGION-208")
-		assertTask(t, tasks, "b", record.TaskHeld, stepPlace(2))
-		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
+		assertRuns(t, tasks, "b", stepPlace(1))
+		assertRuns(t, tasks, "a", stepPlace(2))
+		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+		const issue = "LEGION-208"
+		assertFailureOfRunningWorker(t, pool, issue, claim.RoleReviewer, phase.Reviewing, failed.Cause)
+		if run := entryOf(t, pool, issue, claim.RoleReviewer); run.Claim != first || run.Entry.Entry != 5 || run.Mark != record.RunOpen {
+			t.Fatalf("reporting reviewer-2's failure changed reviewer-1's run: %+v", run)
+		}
+		assertLegacyWorkerRetry(t, pool, issue,
+			workerEnd{Task: "b", Claim: second, Role: claim.RoleReviewer, Place: 2, Generation: 1, Entry: 3, Result: "failed", ReturnedTo: 1},
+			workerRetry{Task: "b", Claim: agentClaim(t, issue, "implementer-2"), Role: claim.RoleImplementer, Place: 1, Entry: 1, MovedBack: true})
 	})
 	retry := func(t *testing.T, asked func(first, second claim.Token) claim.Token) (claim.Token, intake.Result, map[string]record.PlanTask) {
 		t.Helper()

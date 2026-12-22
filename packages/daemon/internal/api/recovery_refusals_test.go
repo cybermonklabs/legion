@@ -1278,7 +1278,7 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 		h := compactHarness(t, nil)
 		token := workingUnderAParkedRelaunch(t, h, runtime.Observation{Kind: runtime.Gone})
 		m, _ := h.supervisor.Machine(token)
-		result := routeServer(h).startFreshEffect(h.ctx, m, token, m.Claim(), supervise.AskedByOperator)
+		result := routeServer(h).startFreshEffect(h.ctx, m, token, m.Claim(), supervise.AskedByOperator, nil)
 		_, _, refusal := result.answer(token, m)
 		assertRecoveryRefusal(t, refusal, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, wantFreshSessionReaches))
 		if now := m.View(); now.State != supervise.StateWorking || !relaunchWaits(now) {
@@ -1333,7 +1333,7 @@ func TestAFreshSessionRefusedAsWorkingIsAnsweredByASecondRead(t *testing.T) {
 			h.runtime.ScriptProbe(row.probe)
 			reads := processReads(h)
 			before := h.stored(token)
-			result := routeServer(h).startFreshEffect(h.ctx, m, token, ready, supervise.AskedByOperator)
+			result := routeServer(h).startFreshEffect(h.ctx, m, token, ready, supervise.AskedByOperator, nil)
 			_, _, refusal := result.answer(token, m)
 			assertRecoveryRefusal(t, refusal, http.StatusConflict, row.code, row.message(token))
 			if got := processReads(h) - reads; got != 1 {

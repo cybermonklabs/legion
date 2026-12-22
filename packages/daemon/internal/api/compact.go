@@ -51,7 +51,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer target.release()
-	answer, refusal := s.compactEffect(target.request.Context(), target.machine, target.token, target.by)
+	answer, refusal := s.compactEffect(target.request.Context(), target.machine, target.token, target.by, RecoveryOptions{})
 	if refusal != nil {
 		s.writeRecoveryRefusal(w, r, refusal)
 		return
@@ -70,7 +70,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	answer, refusal := s.compactEffect(r.Context(), m, token, supervise.AskedByOperator)
+	answer, refusal := s.compactEffect(r.Context(), m, token, supervise.AskedByOperator, RecoveryOptions{})
 	if refusal != nil {
 		s.writeRecoveryRefusal(w, r, refusal)
 		return

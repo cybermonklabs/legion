@@ -322,6 +322,10 @@ const (
 	EventAwaitAgent EventKind = "await_agent"
 )
 
+// EventWorkerFailed belongs to the supervision input to the workflow core. It is not an
+// agent report: there is no handoff or evidence about the task's work to record.
+const EventWorkerFailed EventKind = "worker_failed"
+
 type Event struct {
 	Kind   EventKind
 	At     core.Time
@@ -335,6 +339,19 @@ type Event struct {
 	AgentStart      Owe
 
 	Starting StartPlace
+
+	Failure WorkerFailure
+}
+
+// WorkerFailure names an exact open run. Stopped means an actual stop forbids a next start.
+type WorkerFailure struct {
+	Run     OpenRun
+	Stopped bool
+	Reason  string
+}
+
+func NewWorkerFailed(at core.Time, failed WorkerFailure) Event {
+	return Event{Kind: EventWorkerFailed, At: at, Failure: failed}
 }
 
 // StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
@@ -510,10 +527,10 @@ const (
 // StepRecord is a write to the Dispatch step record of one run, named by its Task, Place, Role,
 // Claim and Entry. end_step carries the Result of the move that ended the run, the place the work
 // returns to (ReturnedTo, 0 for none), the handoff Record the run's completion wrote and the Commit
-// the run ends at ("" where the runner reads the head of the run's pull request); the end of a run
-// the settle finds over carries Result stopped and the run's Generation, which is 0 on every other
-// write, each of a run of the issue's own generation; report_step carries the Record of a report of
-// a run a move already ended; rate_retro carries the retro's Rating of the plan and its Reason.
+// the run ends at ("" where the runner reads the head of the run's pull request). An end from
+// settle or supervision names the exact run by Generation as well; a supervision failure carries
+// its reason. report_step carries the Record of a report of a run a move already ended; rate_retro
+// carries the retro's Rating of the plan and its Reason.
 type StepRecord struct {
 	Task       string
 	Place      int64

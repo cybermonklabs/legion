@@ -128,14 +128,13 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.StepRunClaim),
-			// and only the failure of the claim that runs the step holds it (Engine.claimFailed's
-			// checkWorker), so the failure names that claim.
+			// Only the claim running b's reviewer step can end it; the retry goes
+			// to b's own implementer, not to a's running tester.
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
 				failed := failedClaim("LEGION-208", claim.RoleReviewer)
 				failed.Claim = agentClaim(t, "LEGION-208", "reviewer-2")
 				return failed
-			}, state: record.TaskHeld, place: stepPlace(2)},
+			}, state: record.TaskRunning, place: stepPlace(1)},
 		{name: "the operator's restart of a claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
@@ -234,6 +233,16 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			role := roleAtPlace(row.a)
 			before := keptOf(t, pool, engine, "a")
 			fact := row.fact(t, pool, engine)
+			failed, isFailure := fact.(intake.ClaimFailed)
+			var failedEntry, priorImplementation int64
+			if isFailure {
+				r := entryOf(t, pool, root.Key, claim.RoleReviewer)
+				if r.Claim != failed.Claim || r.Ref.Task() != "b" || r.Mark != record.RunOpen {
+					t.Fatalf("the failure fixture has reviewer run %+v, want b's open run of %s", r, failed.Claim)
+				}
+				failedEntry = r.Entry.Entry
+				priorImplementation = entryOf(t, pool, root.Key, claim.RoleImplementer).Entry.Entry
+			}
 			apply := applyFacts
 			_, isJoin := fact.(intake.TaskJoined)
 			if isJoin {
@@ -248,6 +257,15 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			}
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertTask(t, tasks, "b", row.state, row.place)
+			if isFailure {
+				assertFailureOfRunningWorker(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing, failed.Cause)
+				assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+				assertLegacyWorkerRetry(t, pool, root.Key,
+					workerEnd{Task: "b", Claim: failed.Claim, Role: claim.RoleReviewer, Place: 2, Generation: int64(root.Generation),
+						Entry: failedEntry, Result: "failed", ReturnedTo: 1},
+					workerRetry{Task: "b", Claim: agentClaim(t, root.Key, "implementer-2"), Role: claim.RoleImplementer,
+						Place: 1, Entry: priorImplementation + 1, MovedBack: true})
+			}
 			if isJoin {
 				assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
 				starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)

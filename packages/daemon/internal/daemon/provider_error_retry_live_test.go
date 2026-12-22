@@ -21,9 +21,9 @@
 // compaction proof — the stand-in, the answers it writes, the overlay writers, liveAgentProof's
 // own reads and the recording log (live_agent_proof_test.go):
 //
-//   - overloaded: every request 529, with `retry-after: 3600`. The header is over the Oh My Pi
-//     client's `maxRetryDelayMs` cap (60 s), which declines the retry and surfaces the original
-//     status untouched (@oh-my-pi/pi-ai src/providers/anthropic-client.ts), so one send is one
+//   - overloaded: turn requests get 529 with `retry-after: 3600`; the handoff summary gets 400.
+//     The retry header exceeds the Oh My Pi client's `maxRetryDelayMs` cap (60 s), which
+//     makes it surface the original status instead of retrying, so one send is one
 //     request. Without it, the pane retries the same request eleven times over about fifty
 //     seconds whatever `retry.enabled` and `retry.maxRetries` say, which would hide the ladder's
 //     own gaps inside the host's.
@@ -32,9 +32,9 @@
 //     content_filter` with no HTTP status at all. The role's chain names one model, so no
 //     fallback is left, and an error that carries no status is one the daemon sends the task
 //     again for.
-//   - malformed: every request 400 with an `invalid_request_error` body, which Oh My Pi reports
-//     with status 400 — a client error that is none of 401, 403, 408 and 429 — so the claim fails and the
-//     workflow holds the issue for its architect.
+//   - malformed: each armed turn gets 400 with an `invalid_request_error` body, which Oh My Pi reports
+//     with status 400 — a client error that is none of 401, 403, 408 and 429. The daemon tries
+//     one fresh session, then leaves a repeated failure to the workflow.
 //
 // Each pane's Oh My Pi overlay sets `retry.enabled: false` (PI_CONFIG_FILES, the key an operator's
 // `runtime.tmux.pi_config_files` carries), so the host walks no fallback chain of its own and
@@ -81,6 +81,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,6 +94,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -105,9 +107,8 @@ const (
 	malformedProvider  = "malformed"
 )
 
-// ladderSends is how many times the daemon sends the ladder's task: the first send and five
-// re-sends, so the sixth turn's error is the one that reaches providerErrorRunTold and tells the
-// issue's architect and the project's controller.
+// ladderSends is the first send and five re-sends. The sixth provider error queues the daemon's
+// compaction, and the sixth in the fresh session is the one that earns the notice.
 const ladderSends = 6
 
 // ladderWaitedOut is how many of the ladder's rungs the proof waits out where they are real: its
@@ -142,7 +143,9 @@ type providerErrorLive struct {
 	// ladder, refused and failing are the three issues, each in the phase its one worker works.
 	ladder, refused, failing string
 	// stands is each stand-in by its provider name.
-	stands map[string]*providerStandin
+	stands       map[string]*providerStandin
+	ladderStart  api.OperatorClaim
+	afterCompact *hostedTurnGate
 	// seeded is the three issues as the seed wrote them, built once in newProviderErrorLive so
 	// the task each claim holds pending at boot and the marker that task asks for are the same
 	// in the seed and in the step that reads them back (seededIssue).
@@ -153,18 +156,17 @@ type providerErrorLive struct {
 	ladderTask string
 }
 
-// TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive drives the five steps in the
-// order each one's state follows from the last: the ladder a 529 walks, the controller's notice at
-// the sixth turn, a content filter's refusal that carries no status, an error that cannot clear,
-// and the operator's commands over the claims the first and the fourth leave.
+// TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive drives the retry ladder,
+// the daemon's recovery, a refusal without HTTP status, two 400 failures, and the operator's
+// stop and fresh-session commands against the claims those steps leave.
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newProviderErrorLive(t)
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)
-	r.step("step2-the-sixth-turn-in-a-row-tells-the-controller", r.controllerIsTold)
+	r.step("step2-the-daemon-compacts-starts-fresh-and-then-tells-the-controller", r.controllerIsTold)
 	r.step("step3-a-content-filter-carries-no-status-and-the-task-goes-again", r.refusalGoesAgain)
-	r.step("step4-an-error-that-cannot-clear-fails-the-claim-and-holds-the-issue", r.cannotClearFails)
+	r.step("step4-the-daemon-retries-a-400-once-and-the-workflow-records-the-next-failure", r.cannotClearFails)
 	r.step("step5-the-operator-stops-retries-and-reads-the-claims", r.operatorDrivesTheClaims)
 }
 
@@ -213,6 +215,7 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	for _, name := range []string{overloadedProvider, filteredProvider, malformedProvider} {
 		r.stands[name] = newProviderStandin(t, name)
 	}
+	r.afterCompact = r.stands[overloadedProvider].holdTurnAfter(t, ladderSends)
 	r.writeOmpProfile(home, profile)
 	overlays := r.writeOverlays(work)
 
@@ -221,6 +224,7 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	r.rt.overlays = func(token claim.Token) []string { return overlays[token] }
 
 	r.seed()
+	recordOutboxWrites(t, r.st.Pool())
 	r.daemon = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
 	r.registerController()
@@ -384,6 +388,7 @@ func (r *providerErrorLive) ladderWalks() {
 	t := r.t
 	token := r.token(r.ladder, claim.RolePlanner)
 	r.awaitReady(token)
+	r.ladderStart = r.claim(token)
 	marker, task := r.seededFor(r.ladder).marker, r.ladderTask
 	sent := []time.Time{r.awaitFirstSend(token, task)}
 	r.note("the daemon held the task %q for %s from the moment it booted and sent it at %s",
@@ -397,10 +402,12 @@ func (r *providerErrorLive) ladderWalks() {
 		}
 		resent := r.awaitLog("the ladder's send "+strconv.Itoa(attempt+1), within+time.Minute, func(record loggedRecord) bool {
 			return record.Message == "supervise: the wait after a provider error is over; the task goes again" &&
+				record.Attrs["claim"] == string(token) &&
 				record.at.After(sent[attempt-1])
 		})
 		armed := r.lastLog(func(record loggedRecord) bool {
 			return record.Message == "supervise: this provider error can clear; the task goes to the same session again after a wait" &&
+				record.Attrs["claim"] == string(token) &&
 				record.Attrs["attempt"] == float64(attempt)
 		})
 		if armed == nil {
@@ -426,7 +433,7 @@ func (r *providerErrorLive) ladderWalks() {
 
 	errors := r.logs(func(record loggedRecord) bool {
 		return record.Message == providerErroredMessage &&
-			record.Attrs["httpStatus"] == float64(529)
+			record.Attrs["claim"] == string(token) && record.Attrs["httpStatus"] == float64(529)
 	})
 	if len(errors) < ladderSends-1 {
 		t.Fatalf("the daemon read %d turns ending in a 529, want at least %d", len(errors), ladderSends-1)
@@ -455,39 +462,84 @@ func (r *providerErrorLive) ladderWalks() {
 		r.stands[overloadedProvider].count(), r.stands[overloadedProvider].requestsHolding(marker))
 }
 
-// controllerIsTold reads the controller's copy of the notice a run of provider errors earns, one
-// of two, since the issue's architect and the project's controller are each told: at the sixth
-// turn in a row the controller is told, once, and nothing is held.
+// controllerIsTold reads the refused handoff and the fresh-session launch before allowing more
+// errors. The outbox audit reads both recovery operations and notices together, even after a
+// lane deletes its completed rows. The last notice must also reach the controller's topic.
 func (r *providerErrorLive) controllerIsTold() {
 	t := r.t
+	token := r.token(r.ladder, claim.RolePlanner)
+	before := r.ladderStart
+	launches := len(r.rt.LaunchesOf(token))
+	sixth := r.awaitHostedProviderError(token, 529, ladderSends, 0)
+	r.note("%s reported its sixth consecutive 529 in session %s", token, before.Session)
+	r.awaitHostedCompactRow(r.ladder)
+	r.awaitHostedCompaction(token, sixth.at, false, ladderSends)
+	compact := r.awaitHostedRecovery(token, "provider-errors", "compact", 1, "refused")
+	if got := r.stands[overloadedProvider].summaryRefusals.Load(); got != 1 {
+		t.Fatalf("the overloaded provider refused %d handoff requests, want one real handoff refusal", got)
+	}
+	if after := r.claim(token); before.Session == "" || after.Session != before.Session ||
+		after.Generation != before.Generation || len(r.rt.LaunchesOf(token)) != launches {
+		t.Fatalf("the refused compaction changed %s's session or launch: before %+v, after %+v", token, before, after)
+	}
+	readOwnRecoveryEffects(t, t.Context(), r.st.Pool(), r.ladder).
+		wantStep(t, "after the sixth 529", "compact", "provider-errors", 1)
+	r.note("the daemon's handoff was refused, with no fresh launch and no provider-errors notice")
+
+	// The handoff resends the owed task before its mark can finish. Do not let that turn
+	// report its error until the mark is committed, or it can see the compaction still acting.
+	r.afterCompact.await(&r.liveAgentProof, "the first request after the refused handoff")
+	firstFresh := r.stands[overloadedProvider].holdTurnAfter(t, 0)
+	r.clock.fastRecovery.Store(true)
+	defer r.clock.fastRecovery.Store(false)
+	r.afterCompact.release()
+	next := r.awaitHostedProviderError(token, 529, ladderSends+1, 0)
+	if !next.at.After(compact.ended) {
+		t.Fatalf("the seventh 529 was reported before the compaction finished: %s <= %s", next.at, compact.ended)
+	}
+	fresh := r.awaitHostedFreshSession(before, launches, "provider-errors", 2)
+	effects := readOwnRecoveryEffects(t, t.Context(), r.st.Pool(), r.ladder)
+	effects.want(t, "after the seventh 529", []string{"compact", "fresh_session"}, nil)
+	effects.steps[1].wantRef(t, "after the seventh 529", "provider-errors", 2)
+	r.note("the seventh 529 started exactly one fresh session with no provider-errors notice")
+
+	from := r.daemon.count()
+	firstFresh.release()
+	for run := 1; run <= ladderSends; run++ {
+		r.awaitHostedProviderError(token, 529, run, from)
+	}
 	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
 	var told []listenerPublish
-	r.await("the controller's notice of a run of provider errors", 3*time.Minute, func() bool {
+	r.await("the controller's notice after six 529s in the fresh session", paneReady, func() bool {
 		told = nil
 		for _, published := range r.notices.acceptedOn(topic) {
-			var payload struct {
-				Kind   string `json:"kind"`
-				Reason string `json:"reason"`
-			}
-			if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-				t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
-			}
-			if payload.Kind == string(record.ProviderErrorsNotice) {
-				published.Payload = payload.Reason
+			if kind, _ := decodeNotice(t, published.Payload); kind == string(record.ProviderErrorsNotice) {
 				told = append(told, published)
 			}
 		}
-		return len(told) == 1
+		return len(told) > 0
 	})
-	r.note("the controller was told once on %s: %q", topic, told[0].Payload)
-	if !strings.Contains(told[0].Payload, strconv.Itoa(ladderSends)+" turns in a row") {
-		t.Fatalf("the controller's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
+	if want := noticeSummary(record.ProviderErrorsNotice, r.ladder); len(told) != 1 || told[0].Message != want {
+		t.Fatalf("the controller's provider-errors notices = %+v, want only %q", told, want)
 	}
-	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
-		t.Fatalf("%s was held by the run of provider errors: %+v", r.ladder, issue)
+	_, reason := decodeNotice(t, told[0].Payload)
+	wantRecoveryReason(t, reason, "6 turns in a row", "compact", "fresh session")
+	effects = readOwnRecoveryEffects(t, t.Context(), r.st.Pool(), r.ladder)
+	effects.want(t, "after six 529s in the fresh session", []string{"compact", "fresh_session"},
+		[]string{"notice/provider-errors", "controller_notice/provider-errors"})
+	for _, notice := range effects.notices {
+		if notice.id <= effects.steps[1].id {
+			t.Fatalf("the provider-errors notice was written before the fresh session: %+v", notice)
+		}
 	}
-	r.note("%s is still %s: the notice holds nothing, and no attempt limit holds the issue",
-		r.ladder, r.issue(r.ladder).Phase)
+	if after := r.claim(token); after.Session != fresh.Session || len(r.rt.LaunchesOf(token)) != launches+1 {
+		t.Fatalf("the notice left %s in session %q after %d launches, want %q after %d",
+			token, after.Session, len(r.rt.LaunchesOf(token)), fresh.Session, launches+1)
+	}
+	if issue := r.issue(r.ladder); issue.Phase != phase.Planning {
+		t.Fatalf("%s was moved by the run of provider errors: %+v", r.ladder, issue)
+	}
+	r.note("six refused turns in the fresh session told the controller once on %s: %q", topic, reason)
 }
 
 // refusalGoesAgain drives the second half of R2: a turn a content filter ended carries no HTTP
@@ -577,16 +629,16 @@ func (r *providerErrorLive) refusalGoesAgain() {
 		gap.Round(time.Second), token, r.refused, issue.Phase)
 }
 
-// cannotClearFails drives the last of R2: an HTTP 400, a client error that is none of 401, 403,
-// 408 and 429, fails the claim, and the workflow holds the issue for its architect.
-//
-// As in step 3, the claim answers the warm-up task its seed left pending before the stand-in is
-// armed, so the malformed request this step reads is the one its own task ran into.
+// cannotClearFails observes the daemon's one fresh session for a permanent error. The same
+// error on the replacement must reach the workflow as a live worker's failure, not a hold.
 func (r *providerErrorLive) cannotClearFails() {
 	t := r.t
 	token := r.token(r.failing, claim.RoleTester)
 	r.awaitReady(token)
 	r.awaitWarmedUp(r.failing)
+	before := r.claim(token)
+	launches := len(r.rt.LaunchesOf(token))
+	second := r.stands[malformedProvider].holdTurnAfter(t, 1)
 	r.stands[malformedProvider].arm()
 	marker := "MALFORMED-" + randomSuffix(t)
 	task := "Say the word " + marker + " and nothing else."
@@ -596,27 +648,211 @@ func (r *providerErrorLive) cannotClearFails() {
 	if status != http.StatusOK {
 		t.Fatalf("deliver the malformed task = %d %s, want 200", status, body)
 	}
-	errored := r.awaitLogFrom("the turn a malformed request ended", from, 4*time.Minute, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage &&
-			record.Attrs["claim"] == string(token)
+	r.awaitHostedProviderError(token, 400, 1, from)
+	fresh := r.awaitHostedFreshSession(before, launches, "failed-worker", 1)
+	r.assertTesterFailureEffects(nil)
+	r.note("the first HTTP 400 started session %s in place of %s and wrote no hold or worker-died notice",
+		fresh.Session, before.Session)
+
+	from = r.daemon.count()
+	second.release()
+	r.awaitHostedProviderError(token, 400, 1, from)
+	var failed supervise.Claim
+	r.await("the replacement tester's recorded failure", paneReady, func() bool {
+		failed = r.hostedStoredClaim(token)
+		return failed.State == supervise.StateFailed
 	})
-	if errored.Attrs["retryable"] != false || errored.Attrs["httpStatus"] != float64(400) {
-		t.Fatalf("the malformed turn was reported retryable=%v httpStatus=%v, want retryable=false and 400",
-			errored.Attrs["retryable"], errored.Attrs["httpStatus"])
+	if failed.Session != fresh.Session || failed.Generation != fresh.Generation || failed.FailureCause != supervise.CauseProviderError ||
+		failed.FailedAt.IsZero() || failed.Failure == "" || len(r.rt.LaunchesOf(token)) != launches+1 {
+		t.Fatalf("the repeated 400 left %+v, want the replacement launch's provider failure and no third launch", failed)
 	}
-	var failed api.OperatorClaim
-	r.await("the claim to fail", 4*time.Minute, func() bool {
-		failed = r.claim(token)
-		return claimHeldIn(failed, supervise.StateFailed, nil)
+	r.assertTesterFailureEffects(&failed)
+	r.note("the replacement launch recorded %s and the owning testing step wrote one worker-died notice, without holding its task",
+		failed.FailureCause)
+
+	// Step 5 still retries this failed claim through the command line. Keep the first response
+	// of that retry open until the driver reads the task the operator's fresh session was sent.
+	r.stands[malformedProvider].holdTurnAfter(t, 0)
+}
+
+func (r *providerErrorLive) assertTesterFailureEffects(failed *supervise.Claim) {
+	t := r.t
+	t.Helper()
+	ctx, pool := t.Context(), r.st.Pool()
+	if failed != nil {
+		r.await("the owning testing step's worker-died decision", paneReady, func() bool {
+			return len(writtenNotices(t, pool, r.failing, "worker-died")) > 0
+		})
+	}
+	var fresh, held, released int
+	if err := pool.QueryRow(ctx, `select
+		count(*) filter (where kind = 'supervise' and payload->>'op' = 'fresh_session'),
+		count(*) filter (where kind in ('notice', 'controller_notice') and payload->>'kind' = 'held'),
+		count(*) filter (where kind in ('issue_suspend', 'issue_release', 'issue_bundle')
+			or (kind = 'supervise' and payload->>'op' in ('suspend', 'idle_release')))
+		from outbox_written where issue = $1`, r.failing).Scan(&fresh, &held, &released); err != nil {
+		t.Fatalf("read the tester's recovery and hold effects: %v", err)
+	}
+	if fresh != 1 || held != 0 || released != 0 {
+		t.Fatalf("tester recovery wrote %d fresh-session, %d held and %d suspension/release effects, want 1/0/0",
+			fresh, held, released)
+	}
+	issue := readIssue(t, pool, r.failing)
+	if issue == nil || issue.Phase != phase.Testing || issue.Hold != nil {
+		t.Fatalf("the tester's issue = %+v, want testing without a hold", issue)
+	}
+	plan, err := store.ReadOnly(ctx, pool, "read the tester's plan", func(ctx context.Context, tx pgx.Tx) (*record.StoredPlan, error) {
+		return r.records.Plan(ctx, tx, r.failing, issue.Generation)
 	})
-	r.note("the turn ended in HTTP 400 and %s is %s", token, failed.State)
-	var issue api.Issue
-	r.await(r.failing+" to be held for its architect", 2*time.Minute, func() bool {
-		issue = r.issue(r.failing)
-		return issue.Phase == phase.Held
+	if err != nil || plan == nil || len(plan.Tasks) == 0 {
+		t.Fatalf("read %s's tasks: plan %+v, error %v", r.failing, plan, err)
+	}
+	for _, task := range plan.Tasks {
+		if task.State == record.TaskHeld || task.HoldReason != "" {
+			t.Fatalf("the tester's task %s is held: %+v", task.Task, task)
+		}
+	}
+	notices := writtenNotices(t, pool, r.failing, "worker-died")
+	if failed == nil {
+		if len(notices) != 0 {
+			t.Fatalf("the recovered tester wrote worker-died notices: %+v", notices)
+		}
+		return
+	}
+	if len(notices) != 1 || notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing ||
+		notices[0].Failure == nil || notices[0].Failure.Cause != string(failed.FailureCause) ||
+		notices[0].Failure.Detail != failed.Failure || strings.Contains(notices[0].Reason, "does not work") {
+		t.Fatalf("worker-died = %+v, want one decision of the owning testing step for the replacement launch's failure %q",
+			notices, failed.Failure)
+	}
+	r.waitArchitectNotices(r.failing, "worker-died", 1)
+}
+
+// These reads are shared by the two hosted recovery proofs. They correlate the daemon's
+// operation, the persisted recovery mark and the pane's actual launch.
+func (r *liveAgentProof) awaitHostedProviderError(token claim.Token, status, run, from int) *loggedRecord {
+	r.t.Helper()
+	errored := r.awaitLogFrom(fmt.Sprintf("%s's provider-error turn %d (HTTP %d)", token, run, status),
+		from, paneReady, func(line loggedRecord) bool {
+			return line.Message == providerErroredMessage && line.Attrs["claim"] == string(token) &&
+				line.Attrs["httpStatus"] == float64(status) && line.Attrs["providerErrorRun"] == float64(run)
+		})
+	if status == 400 && errored.Attrs["retryable"] != false {
+		r.t.Fatalf("%s's HTTP 400 was reported retryable=%v, want false", token, errored.Attrs["retryable"])
+	}
+	return errored
+}
+
+// Read the competing outcomes first. A daemon that still tells at six gives a direct failure
+// with the unexpected notice, not a timeout waiting for a compaction it will never attempt.
+func (r *liveAgentProof) awaitHostedCompactRow(issue string) {
+	t := r.t
+	t.Helper()
+	var effects ownRecoveryEffects
+	r.await("the sixth provider error's outbox decision for "+issue, paneReady, func() bool {
+		effects = readOwnRecoveryEffects(t, t.Context(), r.st.Pool(), issue)
+		return len(effects.steps) != 0 || len(effects.notices) != 0
 	})
-	notices := r.waitArchitectNotices(r.failing, "held", 1)
-	r.note("%s is %s and its architect was told once: %q", r.failing, issue.Phase, notices[0].Message)
+	effects.wantStep(t, "the sixth provider error", "compact", "provider-errors", 1)
+}
+
+func (r *liveAgentProof) awaitHostedCompaction(token claim.Token, after time.Time, compacted bool, run int) {
+	r.t.Helper()
+	ended := r.awaitLogFrom("the daemon's compaction of "+string(token)+" to end", 0, runtime.CompactTimeout, func(line loggedRecord) bool {
+		return line.Message == "supervise: the compaction of the claim's session is over" &&
+			line.Attrs["claim"] == string(token) && line.at.After(after)
+	})
+	if ended.Attrs["compacted"] != compacted || ended.Attrs["providerErrorRun"] != float64(run) {
+		r.t.Fatalf("%s's compaction ended compacted=%v providerErrorRun=%v, want %t and %d",
+			token, ended.Attrs["compacted"], ended.Attrs["providerErrorRun"], compacted, run)
+	}
+}
+
+func (r *liveAgentProof) awaitHostedRecovery(token claim.Token, caseName, op string, step int, outcome string) ownRecoveryMark {
+	t := r.t
+	t.Helper()
+	ctx, pool := t.Context(), r.st.Pool()
+	r.await(fmt.Sprintf("%s's %s recovery step %d to end %s", token, caseName, step, outcome), paneReady, func() bool {
+		var ended bool
+		if err := pool.QueryRow(ctx, `select exists(select 1 from recoveries
+			where claim = $1 and recovery = $2 and op = $3 and step = $4 and outcome = $5 and ended_at is not null)`,
+			string(token), caseName, op, step, outcome).Scan(&ended); err != nil {
+			t.Fatalf("read %s's %s recovery outcome: %v", token, caseName, err)
+		}
+		return ended
+	})
+	return recoveryMarkRow(t, ctx, pool, token, caseName)
+}
+
+func (r *liveAgentProof) hostedStoredClaim(token claim.Token) supervise.Claim {
+	r.t.Helper()
+	c, found, err := r.st.ReadClaim(r.t.Context(), token)
+	if err != nil || !found {
+		r.t.Fatalf("read %s's stored claim: found=%t, error=%v", token, found, err)
+	}
+	return c
+}
+
+func (r *liveAgentProof) awaitHostedFreshSession(before api.OperatorClaim, launches int, caseName string, step int) supervise.Claim {
+	t := r.t
+	t.Helper()
+	token := before.Token
+	r.awaitHostedRecovery(token, caseName, "fresh_session", step, "ran")
+	var fresh supervise.Claim
+	r.await(string(token)+"'s replacement pane to register and report ready", paneReady, func() bool {
+		fresh = r.hostedStoredClaim(token)
+		return fresh.Session != "" && fresh.Session != before.Session && supervise.SaidReady(fresh.State)
+	})
+	started := r.rt.LaunchesOf(token)
+	if before.Session == "" || fresh.Generation <= before.Generation || len(started) != launches+1 ||
+		started[launches].Generation != fresh.Generation || started[launches].ResumeSessionFile != "" ||
+		fresh.Abandoned.Session != before.Session ||
+		fresh.Abandoned.Why != "the daemon's own recovery of this agent started it in a new session" {
+		t.Fatalf("%s's fresh session was %q (launch %d, abandoned %+v, %d launches), want one new launch without a resume of %q",
+			token, fresh.Session, fresh.Generation, fresh.Abandoned, len(started), before.Session)
+	}
+	r.note("%s now runs in session %s (launch %d), replacing %s", token, fresh.Session, fresh.Generation, before.Session)
+	return fresh
+}
+
+// hostedTurnGate holds exactly one model turn, after the requested number of intervening turns.
+// Summary and side requests do not call it. Cancellation lets a stopped pane drop its request.
+type hostedTurnGate struct {
+	remaining atomic.Int32
+	reached   chan struct{}
+	resume    chan struct{}
+	release   func()
+}
+
+func newHostedTurnGate(t *testing.T, turns int) *hostedTurnGate {
+	gate := &hostedTurnGate{reached: make(chan struct{}), resume: make(chan struct{})}
+	gate.remaining.Store(int32(turns))
+	gate.release = sync.OnceFunc(func() { close(gate.resume) })
+	t.Cleanup(gate.release)
+	return gate
+}
+
+func (g *hostedTurnGate) wait(ctx context.Context) {
+	if g == nil || g.remaining.Add(-1) != -1 {
+		return
+	}
+	close(g.reached)
+	select {
+	case <-g.resume:
+	case <-ctx.Done():
+	}
+}
+
+func (g *hostedTurnGate) await(r *liveAgentProof, what string) {
+	r.t.Helper()
+	r.await(what, paneReady, func() bool {
+		select {
+		case <-g.reached:
+			return true
+		default:
+			return false
+		}
+	})
 }
 
 // operatorDrivesTheClaims drives R3 with the `legion` binary this checkout built: the stop of a
@@ -628,7 +864,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	before := r.claim(planner)
 	r.note("`legion claims stop` on %s, which is %s in session %s", planner, before.State, before.Session)
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
-	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
+	r.await(string(planner)+" to be queued after the operator's stop", 2*time.Minute, func() bool {
 		return claimHeldIn(r.claim(planner), supervise.StateQueued, nil)
 	})
 	r.note("`legion claims list` now reads:\n%s", indentOutput(r.legionClaims("list")))
@@ -651,7 +887,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	if issue := r.issue(r.failing); issue.Phase != phase.Testing {
 		t.Fatalf("%s is %s after its worker's retry, want it back in testing", r.failing, issue.Phase)
 	}
-	r.note("%s left its hold and is %s again", r.failing, r.issue(r.failing).Phase)
+	r.note("%s is still %s after the operator's retry", r.failing, r.issue(r.failing).Phase)
 	r.note("`legion claims list` at the end reads:\n%s", indentOutput(r.legionClaims("list")))
 }
 
@@ -770,7 +1006,8 @@ func (r *providerErrorLive) writeOverlays(work string) map[claim.Token][]string 
 		t.Fatal(err)
 	}
 	operator := filepath.Join(dir, "operator.yml")
-	writeProofFile(t, operator, "# The operator's pane overlay (runtime.tmux.pi_config_files).\nretry:\n  enabled: false\n")
+	writeProofFile(t, operator, fmt.Sprintf("# The operator's pane overlay (runtime.tmux.pi_config_files).\n"+
+		"retry:\n  enabled: false\ncompaction:\n  keepRecentTokens: %d\n", compactKeepRecentTokens))
 	overlays := map[claim.Token][]string{}
 	for _, seeded := range r.issues() {
 		path := filepath.Join(dir, string(seeded.role)+".yml")
@@ -793,8 +1030,10 @@ func (r *providerErrorLive) writeOverlays(work string) map[claim.Token][]string 
 type providerStandin struct {
 	*modelStandin
 
-	mu    sync.Mutex
-	armed bool
+	mu              sync.Mutex
+	armed           bool
+	gate            *hostedTurnGate
+	summaryRefusals atomic.Uint32
 }
 
 func newProviderStandin(t *testing.T, name string) *providerStandin {
@@ -812,20 +1051,47 @@ func (s *providerStandin) arm() {
 	s.armed = true
 }
 
-func (s *providerStandin) refusing() bool {
+func (s *providerStandin) holdTurnAfter(t *testing.T, turns int) *hostedTurnGate {
+	gate := newHostedTurnGate(t, turns)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.armed
+	s.gate = gate
+	return gate
 }
 
 func (s *providerStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if _, ok := s.take(w, req); !ok {
+	body, ok := s.take(w, req)
+	if !ok {
 		return
 	}
-	if !s.refusing() {
+	s.mu.Lock()
+	armed, gate := s.armed, s.gate
+	s.mu.Unlock()
+	if s.name != filteredProvider {
+		switch {
+		case !strings.HasSuffix(req.URL.Path, "/v1/messages"):
+			s.warmAnswer(w, req)
+			return
+		case isSideQuestion(body):
+			streamAnthropicText(w, s.name, "PROCEEDING")
+			return
+		}
+	}
+	if s.name == overloadedProvider {
+		handoff := strings.Contains(body, compactHandoffMarker)
+		if handoff || strings.Contains(body, compactSummaryMarker) {
+			if handoff {
+				s.summaryRefusals.Add(1)
+			}
+			writeInvalidRequest(w, anthropicRefusal("the summarizer refuses this request"))
+			return
+		}
+	}
+	if !armed {
 		s.warmAnswer(w, req)
 		return
 	}
+	gate.wait(req.Context())
 	switch s.name {
 	case overloadedProvider:
 		writeOverloaded(w)
@@ -870,19 +1136,18 @@ func (s *providerStandin) streamCompletion(w http.ResponseWriter, finish string)
 
 // ---- the daemon's clock --------------------------------------------------------------------------
 
-// ladderClock is the wall clock with the ladder's driven rungs shortened: a timer armed for one
-// of them (ladderDriven, read off ladderDelays) fires after ladderDrivenSpan instead, because
-// waiting the fourth and fifth rungs out would add twelve minutes and prove the same doubling the
-// first three do. Every other duration the daemon arms — its probe interval, its registration
-// deadline, and the ladder's own waited-out rungs — passes through untouched, so what the proof
-// measures is measured where it is real.
+// ladderClock shortens the last two rungs throughout the run and the rest only during the
+// recovery step. Those later retries prove the notice boundary, not the time between sends.
 type ladderClock struct {
 	supervise.RealClock
+	fastRecovery atomic.Bool
 }
 
 func (c *ladderClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
 	if driven, ok := ladderDriven(d); ok {
 		d = driven
+	} else if c.fastRecovery.Load() && (slices.Contains(ladderDelays[:ladderWaitedOut], d) || d == 10*time.Minute) {
+		d = ladderDrivenSpan
 	}
 	return c.RealClock.AfterFunc(d, f)
 }

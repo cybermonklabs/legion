@@ -1111,13 +1111,11 @@ func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 	}
 }
 
-// A boot under a deployment that no longer defines the role of a step stops a task that a failed
-// claim holds at that step (record.TaskHeld), as it stops a running one: a held task still has
-// its step to run (Walk.lostStep). LEGION-208 stands at step 2 of `implementer checker`, and the
-// checker's claim fails under a deployment that defines it, which holds task a at step 2. After
-// the boot under a deployment that does not define the checker, task a is stopped naming step 2
-// and the checker, with no hold reason left, the issue is held from step for the stopped task, and
-// the owner is told once. A person's todo then starts no checker, and the task stays stopped.
+// A boot under a deployment that no longer defines a step's role stops that step's task
+// even if the task was already held (Walk.lostStep). LEGION-208 stands in a legacy hold
+// on step 2 of `implementer checker`. The boot stops task a at step 2, names the checker,
+// clears the old hold reason, and tells the owner once. The issue is held from step
+// for the stopped task. A person's todo starts no checker, and the task stays stopped.
 //
 // The fault it catches is a boot that passes over a held task at a lost step, so the todo's retry
 // starts the lost role (its control: lostStep answering false for a held task, under which task a
@@ -1127,7 +1125,7 @@ func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseRoleTheDeploymentLost(t *te
 	pool := migratedPool(t)
 	engine := lostChecker()
 	root := checkerAtStep2(t, pool)
-	mustTake(t, "the failure of the checker's claim", applyFacts(t, pool, deploymentEngine())("checker-failed", failedClaim(root.Key, deploymentChecker)))
+	seedLegacyWorkerHold(t, pool, root.Key, "a", nil)
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
 
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
@@ -1481,7 +1479,7 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 }
 
 // A retry or a restart of a step of a role the deployment defines starts that role: the
-// architect's retry of an issue held from step for its checker's failed claim restarts the checker
+// architect's retry of a legacy hold from step restarts the checker
 // and puts the issue back at step; the operator's restart of the checker on an issue at step
 // restarts it, and a restart of a role that works no step of it is refused; and a person's todo on
 // a root whose stopped task's first step is the critic's starts the critic again at step 1.
@@ -1491,7 +1489,7 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 		pool := migratedPool(t)
 		engine := deploymentEngine()
 		root := checkerAtStep2(t, pool)
-		applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: root.Key, Role: "checker", Reason: "the pane died"})
+		seedLegacyWorkerHold(t, pool, root.Key, "a", nil)
 
 		applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try again"})
 
@@ -1536,10 +1534,9 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 	})
 }
 
-// Each notice of a step of a role the deployment defines names that role: the failed claim of the
-// checker that runs the issue's step holds the issue from step, and the held notice names the
-// checker; the held notice of an issue held from step (HeldNotice) names its running role; and the
-// checker's pass writes one phase-finished notice, which names the checker.
+// Notices about a deployment's step name its role. A failed checker run sends worker-died
+// without writing a hold. A held notice for a pre-existing hold names the checker, as
+// does the phase-finished notice on its pass.
 func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the checker's failed claim", func(t *testing.T) {
@@ -1547,15 +1544,22 @@ func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 		engine := deploymentEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
+		worker := wakeTokenOf(t, root.Key, deploymentChecker)
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+			worker, record.RunEntry{Entry: 4}, stepClock, true)
 
 		applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: root.Key, Role: "checker", Reason: "the pane died"})
 
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Step {
-			t.Fatalf("%s stands in %s with hold %+v, want held from step", root.Key, issue.Phase, issue.Hold)
+		assertFailureOfRunningWorker(t, pool, root.Key, deploymentChecker, phase.Step, "")
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+			t.Fatalf("%s stands in %s with hold %+v, want implementing with no new hold", root.Key, issue.Phase, issue.Hold)
 		}
-		if roles := rolesOf(noticesOf(t, pool, root.Key, "held")); len(roles) != 1 || roles[0] != "checker" {
-			t.Fatalf("the held notices name %v, want the checker once", roles)
-		}
+		assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
+		assertLegacyWorkerRetry(t, pool, root.Key,
+			workerEnd{Task: "a", Claim: worker, Role: deploymentChecker, Place: 2, Generation: int64(root.Generation),
+				Entry: 4, Result: "failed", ReturnedTo: 1},
+			workerRetry{Task: "a", Claim: wakeTokenOf(t, root.Key, claim.RoleImplementer), Role: claim.RoleImplementer,
+				Place: 1, Entry: 1, MovedBack: true})
 	})
 
 	t.Run("HeldNotice", func(t *testing.T) {

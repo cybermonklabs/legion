@@ -448,10 +448,9 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 	}
 }
 
-// A failed claim's notices name both of the causes the claim recorded — why its process last died
-// and why its last start failed — since the architect reading them has no other way to learn
-// either (dispatch://INFRA-714 R6).
-func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
+// The worker-died notice names both causes the claim recorded: why its process last
+// died and why its last start failed (dispatch://INFRA-714 R6).
+func TestAWorkerDiedNoticeNamesTheDeathAndTheFailedStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -469,36 +468,19 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 		t.Fatalf("apply the failure: %v", err)
 	}
 
-	failures := noticeKindFailures(t, pool, "LEGION-208")
-	for _, kind := range []string{"held", "worker-died"} {
-		failure, told := failures[kind]
-		if !told || failure == nil {
-			t.Fatalf("the %s notice carries no failure record; notices: %+v", kind, failures)
-		}
-		if failure.Death != "gone: pod legion-legion-208 (uid 8a1f) ended: OOMKilled" {
-			t.Errorf("the %s notice's death reads %q, want the runtime's own account of it", kind, failure.Death)
-		}
-		if failure.StartFailure != "launch legion-LEGION-208-tester: its init container cloned no workspace" {
-			t.Errorf("the %s notice's start failure reads %q, want the launcher's own", kind, failure.StartFailure)
-		}
-		if failure.Detail != "deaths with work outstanding ran out" {
-			t.Errorf("the %s notice's detail reads %q, want the sentence the failure wrote", kind, failure.Detail)
-		}
+	if issue := storedIssue(t, pool, "LEGION-208"); issue.Phase == phase.Held || issue.Hold != nil {
+		t.Fatalf("the failed tester left %s with hold %+v, want no new hold", issue.Phase, issue.Hold)
 	}
-}
-
-// noticeKindFailures is the failure record of each kind of notice written for issue, by kind.
-func noticeKindFailures(t *testing.T, pool *pgxpool.Pool, issue string) map[string]*record.NoticeFailure {
-	t.Helper()
-	failures := map[string]*record.NoticeFailure{}
-	for _, payload := range noticeRows(t, pool) {
-		notice, isNotice := payload.(record.Notice)
-		if !isNotice {
-			continue
-		}
-		failures[string(notice.Kind)] = notice.Failure
+	failure := assertFailureOfRunningWorker(t, pool, "LEGION-208", claim.RoleTester, phase.Testing, supervise.CauseDied).Failure
+	if failure.Death != "gone: pod legion-legion-208 (uid 8a1f) ended: OOMKilled" {
+		t.Errorf("worker-died death = %q, want the runtime's own account", failure.Death)
 	}
-	return failures
+	if failure.StartFailure != "launch legion-LEGION-208-tester: its init container cloned no workspace" {
+		t.Errorf("worker-died start failure = %q, want the launcher's own", failure.StartFailure)
+	}
+	if failure.Detail != "deaths with work outstanding ran out" {
+		t.Errorf("worker-died detail = %q, want the sentence the failure wrote", failure.Detail)
+	}
 }
 
 // noticeKindReasons is the reason of each kind of notice the outbox holds for issue.

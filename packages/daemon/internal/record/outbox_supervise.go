@@ -210,6 +210,9 @@ type SuperviseRequest struct {
 	// to the claim's retry, which forgets the session inside that one decision (supervise's
 	// RequestRetry), so a start that never ran leaves the session where it was.
 	FreshSession bool `json:"freshSession,omitempty"`
+	// RecoveryRestart identifies the exact phase resend that a daemon fresh session requested.
+	// The executor rechecks the issue's stop state rather than treating legacy linger as a stop.
+	RecoveryRestart bool `json:"recoveryRestart,omitempty"`
 	// Readmission names the person's re-admission that produced the start, a move of an issue back
 	// to todo (Readmission, Issue.Readmitted): admission's start of the promoted root's architect
 	// (workflow.Engine.StartPromotedArchitect), every start its return of the tree's mid-phase

@@ -266,13 +266,10 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	}
 }
 
-// A lingering tree holds its members where they stood (TestNoFactMovesAMemberOfALingeringTree), so a
-// phase worker's failed claim there holds nothing and tells neither the architect nor the
-// controller. The tree architect's own failed claim holds no phase either, and is still told to the
-// issue's topic, lingering or not. It is not told to the controller: a lingering root is done, and
-// the controller's skill does nothing for a failed architect whose root is done, since the tree is
-// parked or closed already (#4065).
-func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
+// A lingering tree stays quiet for a failed claim that does not work the child's phase.
+// The tree architect's own failed claim is still told to the issue's topic. It is not sent
+// to the controller: a lingering root is done and the controller has no act on it (#4065).
+func TestALingeringTreeIsQuietForAFinishedWorkerButTellsItsArchitect(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -280,8 +277,8 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Testing)
 
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the tester's failed claim: %v", err)
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-implementer-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleImplementer}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("ApplyFact the finished implementer's failed claim: %v", err)
 	}
 	var gotPhase phase.Phase
 	var held bool
@@ -513,15 +510,9 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 				t.Fatalf("the log of the release = %q, want the released line naming the daemon's own reason", line)
 			}
 
-			// The same issue held again and written to todo again: the second release runs as the
-			// first did. The second todo is the daemon's own write whichever way the first
-			// arrived, because the in_progress the first release queued has not echoed back from
-			// Dispatch — the record still shows Dispatch at todo — and a route's own write is a
-			// status move whatever the record last saw Dispatch show.
-			apply("worker-failed-again", intake.ClaimFailed{Issue: root, Role: claim.RoleImplementer})
-			if held := storedIssue(t, pool, root); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Implementing {
-				t.Fatalf("the root after its worker failed again = %#v, want it held from implementing", held)
-			}
+			// Restore a legacy hold of the same task. The second todo is the daemon's own
+			// write: the in_progress queued by the first release has not echoed back.
+			seedLegacyWorkerHold(t, pool, root, "", nil)
 
 			apply("todo-again", todo(6, true))
 
@@ -550,8 +541,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
-		// The reviewer completed, its claim then failed, and its approval landed while the issue
-		// was held: the release finds both halves of the round in and ends it in accepting.
+		// The reviewer completed and its approval landed under a legacy hold. The
+		// release finds both halves of the round in and ends it in accepting.
 		seedReview(t, pool, "green")
 		// GitHub reports the head one it would merge, which is what the settle asks of it: the
 		// release below decides the round rather than the merge state.
@@ -559,7 +550,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 		complete(t, pool, engine, "reviewer-completed", intake.HandoffComplete{Generation: 1, Issue: root, Role: claim.RoleReviewer, Claim: reviewClaim,
 			Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-		apply("reviewer-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleReviewer})
+		seedLegacyWorkerHold(t, pool, root, "", nil)
 		apply("approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)})
 		if held := storedIssue(t, pool, root); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Reviewing {
 			t.Fatalf("the root after the review = %#v, want it still held from reviewing: a held round decides nothing", held)
@@ -698,11 +689,9 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		Author: testReviewApp, Body: "Name the rollback path.", Submitted: reviewerSubmitted(headOne)}
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: "root", Rank: "U", HandedOver: true}
-	// The claim's failure dates the hold at testEngine's fixed clock. A review recorded while
-	// held must not replace that timestamp.
+	// A review recorded while held must not replace the hold's timestamp.
 	wantHold := &record.Hold{From: phase.Reviewing, Since: new(time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))}
-	// heldFromReviewing is the root in reviewing with the rounds before behind it, held from
-	// reviewing by its reviewer's failed claim, with its counts and its one slot read.
+	// heldFromReviewing seeds the legacy hold with the earlier counts and the slot.
 	heldFromReviewing := func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result, record.Issue) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -711,10 +700,10 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 		seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Claim: "implement-claim"})
 		seedReturnCounts(t, pool, root, before)
-		apply("reviewer-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleReviewer})
+		seedLegacyWorkerHold(t, pool, root, "", wantHold.Since)
 		held := storedIssue(t, pool, root)
 		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, wantHold) {
-			t.Fatalf("the root after its reviewer failed stands in %s with hold %+v, want held with %+v", held.Phase, held.Hold, wantHold)
+			t.Fatalf("the seeded root stands in %s with hold %+v, want held with %+v", held.Phase, held.Hold, wantHold)
 		}
 		if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, before) {
 			t.Fatalf("the counts before the todo = %+v, want the %+v seeded", got, before)

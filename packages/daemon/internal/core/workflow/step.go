@@ -36,6 +36,37 @@ func Step(s State, e Event) (State, []Effect) {
 	return s, nil
 }
 
+// StepWorkerFailure applies a supervisor's final failure to the run the worker was given.
+// It carries no fabricated report. A stopped issue keeps its place and starts nothing.
+// A worker's failure is not evidence against the work it was testing or reviewing, so it
+// does not invalidate an input's attestation.
+func StepWorkerFailure(s State, at core.Time, f WorkerFailure) (State, []Effect) {
+	r := f.Run
+	if r.Generation != s.Generation || r.Claim == "" || !slices.Contains(s.OpenRuns, r) {
+		return s, nil
+	}
+	st := &stepping{s: s, at: at}
+	worked := StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim,
+		Entry: r.Entry, Generation: r.Generation, Result: ResultFailed, Reason: f.Reason}
+	st.mootOwed(func(o Owed) bool {
+		return o.Task == r.Task && o.Place == r.Place && o.Role == r.Role && o.Entry == r.Entry
+	}, core.NoLongerWanted)
+	if ti, found := taskIndex(s.Tasks, r.Task); found && !f.Stopped {
+		t := s.Tasks[ti]
+		if t.State == TaskRunning && t.At == r.Place && isStepPlace(t, r.Place) && !onMain(t) {
+			t.Wait = ""
+			t.At = returnPlace(t, 0)
+			t.Pass++
+			worked.ReturnedTo = t.At
+			st.s.MovedAt = at
+			st.s.Tasks = putTask(st.s.Tasks, ti, t)
+			st.enter(t, true, Handoff{}, f.Reason, Notice{})
+		}
+	}
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	return st.s, st.effects
+}
+
 // stepping is one step under way: the state it writes, the effects it has emitted, each with the id
 // it minted from the state, and the time of its event.
 type stepping struct {

@@ -35,8 +35,7 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 	middleDone := withStatus(middle, "done")
 	middleDone.Phase = phase.Done
 
-	// An imported linger marker can survive on a root whose status and phase are still open.
-	// Its own recovery reads the marker; the recovery of an open child does not inherit it.
+	// An imported linger marker on otherwise open work is not a stop.
 	lingerDeadline := time.Unix(0, 0)
 	rootLingering := root
 	rootLingering.LingerUntil = &lingerDeadline
@@ -68,25 +67,25 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 			name: "open child directly under its root", issue: child, members: []Issue{child, root},
 		},
 		{
-			name: "the subject is out of workflow by status", issue: withStatus(child, "icebox"),
+			name: "the subject is done by status", issue: withStatus(child, "done"),
 			members: []Issue{root}, wantHeld: true,
 		},
 		{
-			name: "the subject is out of workflow by phase", issue: childDone,
+			name: "the subject is done by phase", issue: childDone,
 			members: []Issue{root, childDone}, wantHeld: true,
 		},
 		{
-			name: "the subject is a lingering root", issue: rootLingering, members: []Issue{rootLingering}, wantHeld: true,
+			name: "legacy linger on an open root does not stop its own work", issue: rootLingering, members: []Issue{rootLingering},
 		},
 		{
-			name: "the subject lingers", issue: childLingering, members: []Issue{childLingering, root}, wantHeld: true,
+			name: "legacy linger does not stop open work", issue: childLingering, members: []Issue{childLingering, root},
 		},
 		{
-			name: "the root is out of workflow by status", issue: child,
+			name: "the root is in backlog", issue: child,
 			members: []Issue{child, withStatus(root, "backlog")}, wantHeld: true,
 		},
 		{
-			name: "the root is out of workflow by phase", issue: child, members: []Issue{child, rootDone}, wantHeld: true,
+			name: "the root being done does not stop open child work", issue: child, members: []Issue{child, rootDone},
 		},
 		{
 			name: "an open child is not held by its open root's legacy linger", issue: child,
@@ -115,15 +114,15 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 			name: "a gap alone holds nothing", issue: gappedChild, members: []Issue{gappedChild, root},
 		},
 		{
-			name: "a gap does not hide the root", issue: gappedChild,
-			members: []Issue{gappedChild, rootDone}, wantHeld: true,
+			name: "a gap does not hide a backlogged root", issue: gappedChild,
+			members: []Issue{gappedChild, withStatus(root, "backlog")}, wantHeld: true,
 		},
 		{
 			name: "a loop alone holds nothing", issue: grandchild, members: []Issue{grandchild, loopingMiddle, root},
 		},
 		{
-			name: "a loop does not hide the root", issue: grandchild,
-			members: []Issue{grandchild, loopingMiddle, rootDone}, wantHeld: true,
+			name: "a loop does not hide a backlogged root", issue: grandchild,
+			members: []Issue{grandchild, loopingMiddle, withStatus(root, "backlog")}, wantHeld: true,
 		},
 		{
 			name: "missing root: recovery not held", issue: child, members: []Issue{child}, wantMissingRoot: rootKey,

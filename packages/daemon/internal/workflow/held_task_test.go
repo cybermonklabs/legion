@@ -51,107 +51,113 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 	}
 }
 
-// A failed claim holds the task of its agent's step and no other: task a implements and task b is
-// at its review, each step its own agent's, and c, which needs both, waits; b took a branch
-// of its own, whose pull request is #45, and a the issue's own, whose pull request is
-// #42. The claim of b's reviewer, reviewer-2, fails: b is held at its review for the failed claim,
-// a runs on, the issue stands in implementing with no hold, and the owner's held notice names the
-// task and the step, `task b, step 2`. a's implementation then moves a to its review, whose entry
-// makes the reviewer's phases row run a's step. The operator's retry of reviewer-2's claim releases
-// b at its review and starts reviewer-2 again, told b's own pull request #45. A second failure of
-// reviewer-2 holds b again, the owner's escalation, which names no claim, holds b for that reason,
-// and a retry that names no claim while b alone is held releases it. With a's reviewer and b's both
-// failed, a and b are both held and the issue stands held from the review; a retry naming each held
-// task in turn releases it and starts its agent, told its own pull request.
-//
-// The fault it catches is a failed claim judged by the claim the reviewer's phases row names, which
-// runs whichever task's review entered last and names the reviewer's own claim while no completion
-// wrote one (its control: claimFailed's fence on the role's row, stepWorker with no plan, under
-// which a failure of reviewer-2 holds nothing).
-func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
+// A failed review ends the exact task run, and a retry or escalation of a legacy hold acts on
+// the task whose claim the hold names, not the latest reviewer entry of the issue.
+func TestAReviewerFailureAndLegacyRetriesBelongToTheirTasks(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Implementing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		for _, task := range []string{"b", "a"} {
-			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, task)); err != nil {
-				return err
+	seed := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			for _, task := range []string{"b", "a"} {
+				if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, task)); err != nil {
+					return err
+				}
 			}
+			return nil
+		})
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
+			Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
+		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+		return pool, engine, root
+	}
+
+	t.Run("the failure of b's reviewer returns only b", func(t *testing.T) {
+		pool, engine, root := seed(t)
+		beforeA := keptOf(t, pool, engine, "a")
+		fact := failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2")
+		run := entryOf(t, pool, root.Key, claim.RoleReviewer)
+		entry := entryOf(t, pool, root.Key, claim.RoleImplementer).Entry.Entry
+		mustTake(t, "the failure of b's reviewer", applyFacts(t, pool, engine)("reviewer-2-failed", fact))
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertRuns(t, tasks, "b", stepPlace(1))
+		assertRuns(t, tasks, "a", stepPlace(1))
+		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+		if got := keptOf(t, pool, engine, "a"); !reflect.DeepEqual(got, beforeA) {
+			t.Fatalf("b's failure changed a: before %+v, after %+v", beforeA, got)
 		}
-		return nil
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+			t.Fatalf("%s stands in %s (hold %+v), want implementing with no hold", root.Key, issue.Phase, issue.Hold)
+		}
+		assertFailureOfRunningWorker(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing, fact.Cause)
+		assertLegacyWorkerRetry(t, pool, root.Key,
+			workerEnd{Task: "b", Claim: fact.Claim, Role: claim.RoleReviewer, Place: 2, Generation: int64(root.Generation),
+				Entry: run.Entry.Entry, Result: "failed", ReturnedTo: 1},
+			workerRetry{Task: "b", Claim: agentClaim(t, root.Key, "implementer-2"), Role: claim.RoleImplementer,
+				Place: 1, Entry: entry + 1, MovedBack: true})
 	})
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
-		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
-	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
-	apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "the failure of b's reviewer", apply("reviewer-2-failed", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2")))
+	t.Run("explicit retry and escalation of legacy holds", func(t *testing.T) {
+		pool, engine, root := seed(t)
+		apply := applyFacts(t, pool, engine)
+		seedLegacyWorkerHold(t, pool, root.Key, "b", nil)
+		assertHeld(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), "")
 
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "b", stepPlace(2), "")
-	assertRuns(t, tasks, "a", stepPlace(1))
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
-		t.Fatalf("%s after b's reviewer failed stands in %s (hold %+v), want implementing with no hold: a runs on", root.Key, issue.Phase, issue.Hold)
-	}
-	held := noticesOfKind(t, pool, root.Key, "held")
-	if len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Phase != phase.Reviewing || held[0].Summary != "task b, step 2" || held[0].Reason != "" {
-		t.Fatalf("the held notices of %s = %+v, want one of the reviewer's hold from reviewing naming task b, step 2, with no reason", root.Key, held)
-	}
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+		assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
 
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
+		mustTake(t, "the operator's retry of b's reviewer", apply("retry-reviewer-2",
+			intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "reviewer-2"), Reason: "try b again"}))
+		assertRuns(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2))
+		if retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing); !retriedBy(t, retries, root.Key, "reviewer-2", "45") {
+			t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry of reviewer-2 naming b's own pull request #45", root.Key, retries)
+		}
 
-	mustTake(t, "the operator's retry of b's reviewer", apply("retry-reviewer-2",
-		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "reviewer-2"), Reason: "try b again"}))
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2))
-	if retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing); !retriedBy(t, retries, root.Key, "reviewer-2", "45") {
-		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry's of b's agent reviewer-2, naming b's own pull request #45", root.Key, retries)
-	}
+		seedLegacyWorkerHold(t, pool, root.Key, "b", nil)
+		mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "b keeps failing"}))
+		assertHeld(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.HoldEscalated)
+		notices := noticesOfKind(t, pool, root.Key, "held")
+		if len(notices) != 1 || notices[0].Reason != string(record.HoldEscalated) || notices[0].Escalation != "b keeps failing" || notices[0].Summary != "task b, step 2" {
+			t.Fatalf("the held notices of %s = %+v, want the escalation of task b, step 2", root.Key, notices)
+		}
+		mustTake(t, "the retry of the one held task", apply("retry-the-held", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertRuns(t, tasks, "b", stepPlace(2))
+		assertRuns(t, tasks, "a", stepPlace(2))
 
-	mustTake(t, "the second failure of b's reviewer", apply("reviewer-2-failed-again", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2")))
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), "")
-	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "b keeps failing"}))
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.HoldEscalated)
-	held = noticesOfKind(t, pool, root.Key, "held")
-	if last := held[len(held)-1]; last.Reason != string(record.HoldEscalated) || last.Escalation != "b keeps failing" || last.Summary != "task b, step 2" {
-		t.Fatalf("the newest held notice of %s = %+v, want the escalation of task b, step 2, for %q", root.Key, last, "b keeps failing")
-	}
-	mustTake(t, "the retry of the one held task", apply("retry-the-held", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "b", stepPlace(2))
-	assertRuns(t, tasks, "a", stepPlace(2))
+		seedLegacyWorkerHold(t, pool, root.Key, "a", nil)
+		seedLegacyWorkerHold(t, pool, root.Key, "b", nil)
+		tasks = tasksOf(t, pool, engine, root.Key)
+		assertHeld(t, tasks, "a", stepPlace(2), "")
+		assertHeld(t, tasks, "b", stepPlace(2), "")
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Reviewing || issue.Hold.Reason != "" {
+			t.Fatalf("%s with a and b held stands in %s (hold %+v), want held from reviewing: no task runs", root.Key, issue.Phase, issue.Hold)
+		}
 
-	mustTake(t, "the failure of a's reviewer", apply("reviewer-failed", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer")))
-	mustTake(t, "the third failure of b's reviewer", apply("reviewer-2-failed-third", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2")))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "a", stepPlace(2), "")
-	assertHeld(t, tasks, "b", stepPlace(2), "")
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Reviewing || issue.Hold.Reason != "" {
-		t.Fatalf("%s with a and b held stands in %s (hold %+v), want held from reviewing: no task runs", root.Key, issue.Phase, issue.Hold)
-	}
-
-	// The last retry's reason is carried by its own starts alone, so the start an earlier retry
-	// left, which a retry that starts no agent again would leave in place, answers none of it.
-	const lastRetry = "try both again"
-	mustTake(t, "the retry of held task a", apply("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "a", Reason: lastRetry}))
-	mustTake(t, "the retry of held task b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "b", Reason: lastRetry}))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", stepPlace(2))
-	assertRuns(t, tasks, "b", stepPlace(2))
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
-		t.Fatalf("%s after the retry of each held task stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
-	}
-	retries := slices.DeleteFunc(startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing), func(start record.SuperviseRequest) bool {
-		return !strings.Contains(start.Task, lastRetry)
+		// An earlier retry's start cannot satisfy the final retries' assertions.
+		const lastRetry = "try both again"
+		mustTake(t, "the retry of held task a", apply("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "a", Reason: lastRetry}))
+		mustTake(t, "the retry of held task b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "b", Reason: lastRetry}))
+		tasks = tasksOf(t, pool, engine, root.Key)
+		assertRuns(t, tasks, "a", stepPlace(2))
+		assertRuns(t, tasks, "b", stepPlace(2))
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+			t.Fatalf("%s after both retries stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
+		}
+		retries := slices.DeleteFunc(startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing), func(start record.SuperviseRequest) bool {
+			return !strings.Contains(start.Task, lastRetry)
+		})
+		if !retriedBy(t, retries, root.Key, "reviewer", "42") || !retriedBy(t, retries, root.Key, "reviewer-2", "45") {
+			t.Fatalf("reviewing starts that carry the last retry's reason = %+v, want a's reviewer told #42 and b's reviewer-2 told #45", retries)
+		}
 	})
-	if !retriedBy(t, retries, root.Key, "reviewer", "42") || !retriedBy(t, retries, root.Key, "reviewer-2", "45") {
-		t.Fatalf("the reviewer's starts of %s in reviewing that carry the last retry's reason = %+v, want the retry of a's agent reviewer told #42 and of b's agent reviewer-2 told #45", root.Key, retries)
-	}
 }
 
 // An issue held at the upgrade goes on from its hold: an issue of one task, `implementer tester
@@ -208,62 +214,66 @@ func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
 	})
 }
 
-// A failed claim of the one task of a plan of one holds that task, as it holds one task of
-// several, and its issue with it, since no other task runs: task a, `implementer reviewer`, at its
-// review. The claim of its reviewer fails: a is held at its review for the failed claim, and the
-// issue stands held from reviewing. The owner's held notice names the task and its step, as for a
-// plan of several tasks, since no reader branches on the plan's count of tasks (heldSummary): its
-// summary reads `task a, step 2`. The operator's retry of the reviewer's claim releases a at its
-// review and starts its reviewer's agent again, told the issue's pull request #42; after a second
-// failure an escalation holds it for that reason, and its held notice names the task too; and a
-// retry that names no claim releases the one held task.
-//
-// The fault it catches is a held notice of a plan of one task that names no task (its control:
-// heldSummary answering "" for a plan of one task, so each summary is empty).
-func TestAFailedClaimOfThePlansOneTaskHoldsItsTaskAndNamesIt(t *testing.T) {
+// The single-task cases check the failure decision and the old held-task consumers separately.
+func TestAOneTaskPlansReviewerFailureAndLegacyHold(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Reviewing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
-	apply := applyFacts(t, pool, engine)
+	seed := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Reviewing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
+		return pool, engine, root
+	}
+	t.Run("the failed reviewer returns the task without a hold", func(t *testing.T) {
+		pool, engine, root := seed(t)
+		reviewer := agentClaim(t, root.Key, "reviewer")
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+			reviewer, record.RunEntry{Entry: 9}, stepClock, true)
+		fact := failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer")
+		mustTake(t, "the failure of a's reviewer", applyFacts(t, pool, engine)("reviewer-failed", fact))
+		assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+			t.Fatalf("%s after a's reviewer failed stands in %s (hold %+v), want implementing with no hold", root.Key, issue.Phase, issue.Hold)
+		}
+		assertFailureOfRunningWorker(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing, fact.Cause)
+		assertLegacyWorkerRetry(t, pool, root.Key,
+			workerEnd{Task: "a", Claim: reviewer, Role: claim.RoleReviewer, Place: 2, Generation: int64(root.Generation),
+				Entry: 9, Result: "failed", ReturnedTo: 1},
+			workerRetry{Task: "a", Claim: agentClaim(t, root.Key, "implementer"), Role: claim.RoleImplementer,
+				Place: 1, Entry: 1, MovedBack: true})
+	})
+	t.Run("an escalation of a legacy hold still names the task and step", func(t *testing.T) {
+		pool, engine, root := seed(t)
+		bootBefore(t, pool, engine)
+		apply := applyFacts(t, pool, engine)
+		seedLegacyWorkerHold(t, pool, root.Key, "a", nil)
 
-	mustTake(t, "the failure of a's reviewer", apply("reviewer-failed", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer")))
+		mustTake(t, "the operator's retry of a's reviewer", apply("retry-reviewer",
+			intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "reviewer"), Reason: "try a again"}))
+		assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+			t.Fatalf("%s after the retry stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
+		}
+		if retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing); !retriedBy(t, retries, root.Key, "reviewer", "42") {
+			t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry of a's reviewer naming pull request #42", root.Key, retries)
+		}
 
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Reviewing || issue.Hold.Reason != "" {
-		t.Fatalf("%s after a's reviewer failed stands in %s (hold %+v), want held from reviewing: no task runs", root.Key, issue.Phase, issue.Hold)
-	}
-	held := noticesOfKind(t, pool, root.Key, "held")
-	if len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Phase != phase.Reviewing || held[0].Summary != "task a, step 2" || held[0].Reason != "" {
-		t.Fatalf("the held notices of %s = %+v, want one of the reviewer's hold from reviewing with the summary %q and no reason", root.Key, held, "task a, step 2")
-	}
-
-	mustTake(t, "the operator's retry of a's reviewer", apply("retry-reviewer",
-		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "reviewer"), Reason: "try a again"}))
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
-		t.Fatalf("%s after the retry of a stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
-	}
-	if retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing); !retriedBy(t, retries, root.Key, "reviewer", "42") {
-		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry's of a's agent reviewer, naming the pull request #42", root.Key, retries)
-	}
-
-	mustTake(t, "the second failure of a's reviewer", apply("reviewer-failed-again", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer")))
-	mustTake(t, "the escalation of a", apply("escalate-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a keeps failing"}))
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), record.HoldEscalated)
-	held = noticesOfKind(t, pool, root.Key, "held")
-	if last := held[len(held)-1]; len(held) != 3 || last.Phase != phase.Reviewing || last.Reason != string(record.HoldEscalated) || last.Escalation != "a keeps failing" ||
-		last.Summary != "task a, step 2" || held[1].Summary != "task a, step 2" {
-		t.Fatalf("the held notices of %s = %+v, want three, the last the escalation from reviewing for %q, each naming %q", root.Key, held, "a keeps failing", "task a, step 2")
-	}
-
-	mustTake(t, "the retry of the one held task", apply("retry-the-held", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
-		t.Fatalf("%s after the retry of the one held task stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
-	}
+		seedLegacyWorkerHold(t, pool, root.Key, "a", nil)
+		mustTake(t, "the escalation of a", apply("escalate-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a keeps failing"}))
+		assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), record.HoldEscalated)
+		notices := noticesOfKind(t, pool, root.Key, "held")
+		if len(notices) != 1 || notices[0].Phase != phase.Reviewing || notices[0].Reason != string(record.HoldEscalated) ||
+			notices[0].Escalation != "a keeps failing" || notices[0].Summary != "task a, step 2" {
+			t.Fatalf("the held notices of %s = %+v, want the escalation from reviewing naming task a, step 2", root.Key, notices)
+		}
+		mustTake(t, "the retry of the one held task", apply("retry-the-held", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
+		assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+			t.Fatalf("%s after the retry of the one held task stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
+		}
+	})
 }
 
 // A later version of the plan of an issue held at the release by a failed claim counts its
@@ -360,28 +370,10 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 	})
 }
 
-// A task held by a failed claim holds its issue only where no other task runs, and the write that
-// puts the issue in held dates that hold at the engine's clock (record.Hold.Since, holdBegan), as
-// every move into held does. The plan seedRolesAToE writes, where the first step starts a and b and
-// b's pass leaves b done and starts c at its reviewer's step, is read three ways. In the
-// first, a failed claim of c's reviewer while a runs holds c alone: the issue stands where a runs,
-// with no hold and no time. An hour later a's implementation passes, a is done with no task
-// running, and the move leaves the issue held for c's failed claim, which its write dates at the
-// move. In the second, the owner's stop of a leaves c running; the failed claim of c's reviewer an
-// hour later puts the issue in held for a's stop and c's failed claim, which its write dates at the
-// failure, not at the stop, which held no issue. In the third, a's implementer fails too, which
-// holds the issue for both failed claims at that moment. d, which needs a and c, waits at no act,
-// and stands at admitted, not held (TaskScope.standing), as a task that waits while another task
-// has started does. The owner's stop of d an hour later leaves the issue held, so its hold keeps
-// the moment it began.
-//
-// The fault it catches is a hold of the issue that begins at no moment, or at a write that found
-// the issue held already (its controls: arrive dating only a hold it was given, which leaves the
-// first hold with no time; claimFailed dating nothing, which leaves the second with no time; and
-// stopTask reading where the stopped task stood for the phase the issue stood in,
-// `left := s.at()` for `left := stood.Phase`, under which d's stop reads admitted and dates the
-// third hold again at the stop).
-func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testing.T) {
+// The issue's hold is dated when its last running task stops running. A seeded legacy hold
+// beside a running task dates nothing. The owner's stop of a waiting task on an already
+// held issue must not replace the original time.
+func TestTheIssueHoldIsDatedByTheWriteThatHoldsTheIssue(t *testing.T) {
 	t.Parallel()
 	later := stepClock.Add(time.Hour)
 	// held fails unless key stands held with its hold begun at want, why being the step the test
@@ -420,14 +412,14 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		return pool, engine, root
 	}
 
-	t.Run("a's move to done leaves the issue held for c's failed claim", func(t *testing.T) {
+	t.Run("a's move to done leaves the issue held for c's legacy hold", func(t *testing.T) {
 		pool, engine, root := cRuns(t)
-		mustTake(t, "the failure of c's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+		seedLegacyWorkerHold(t, pool, root.Key, "c", nil)
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertRuns(t, tasks, "a", stepPlace(1))
 		assertHeld(t, tasks, "c", stepPlace(1), "")
 		if issue := storedIssue(t, pool, root.Key); issue.Phase == phase.Held || issue.Hold != nil || dated(t, pool, root.Key) != 0 {
-			t.Fatalf("%s after c's failed claim stands in %s with hold %+v and %d hold times, want it running where a runs, with no hold and no time",
+			t.Fatalf("%s after c's legacy hold stands in %s with hold %+v and %d hold times, want it running where a runs, with no hold and no time",
 				root.Key, issue.Phase, issue.Hold, dated(t, pool, root.Key))
 		}
 
@@ -439,11 +431,11 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		assertHeld(t, tasks, "c", stepPlace(1), "")
 		issue := held(t, pool, root.Key, "after a's implementation passed", later)
 		if issue.Hold.From != phase.Reviewing || issue.Hold.Reason != "" {
-			t.Fatalf("%s after a's implementation passed is held %+v, want held from reviewing for c's failed claim", root.Key, issue.Hold)
+			t.Fatalf("%s after a's implementation passed has hold %+v, want held from reviewing for c's legacy hold", root.Key, issue.Hold)
 		}
 	})
 
-	t.Run("c's failed claim leaves the issue held for a's stop", func(t *testing.T) {
+	t.Run("the owner's stop of the last running task dates the hold", func(t *testing.T) {
 		pool, engine, root := cRuns(t)
 		mustTake(t, "the owner's stop of a", applyFacts(t, pool, engine)("stop-a", ownersStop(t, root, "a")))
 		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskStopped, stepPlace(1))
@@ -453,25 +445,25 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		}
 
 		clockReads(engine, later)
-		mustTake(t, "the failure of c's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+		mustTake(t, "the owner's stop of c", applyFacts(t, pool, engine)("stop-c", ownersStop(t, root, "c")))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
-		assertHeld(t, tasks, "c", stepPlace(1), "")
-		held(t, pool, root.Key, "after c's failed claim", later)
+		assertTask(t, tasks, "c", record.TaskStopped, stepPlace(1))
+		held(t, pool, root.Key, "after the owner's stop of the last running task", later)
 	})
 
-	t.Run("d's stop keeps the moment the failed claims' hold of the issue began", func(t *testing.T) {
+	t.Run("d's stop keeps the moment the issue first stood held", func(t *testing.T) {
 		pool, engine, root := cRuns(t)
 		apply := applyFacts(t, pool, engine)
-		mustTake(t, "the failure of c's reviewer", apply("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+		seedLegacyWorkerHold(t, pool, root.Key, "c", nil)
 		clockReads(engine, later)
-		mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaim(root.Key, claim.RoleImplementer)))
+		mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, root, "a")))
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertHeld(t, tasks, "a", stepPlace(1), "")
+		assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
 		assertHeld(t, tasks, "c", stepPlace(1), "")
 		assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
-		held(t, pool, root.Key, "after a's failed claim, with c's held", later)
+		held(t, pool, root.Key, "after the owner's stop of a, with c held", later)
 		var dAt phase.Phase
 		var dHold *record.Hold
 		onTask(t, pool, engine, root.Key, "d", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
@@ -486,7 +478,7 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		mustTake(t, "the owner's stop of d", apply("stop-d", ownersStop(t, root, "d")))
 
 		tasks = tasksOf(t, pool, engine, root.Key)
-		assertHeld(t, tasks, "a", stepPlace(1), "")
+		assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
 		assertHeld(t, tasks, "c", stepPlace(1), "")
 		assertTask(t, tasks, "d", record.TaskStopped, record.TaskPlace{})
 		held(t, pool, root.Key, "after the owner's stop of d", later)

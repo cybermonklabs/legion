@@ -13,10 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -24,7 +27,7 @@ import (
 // A run of provider errors of a phase worker's claim tells the issue's architect and the controller
 // through two outbox rows, a notice and a controller notice, and each row's lane is woken only once
 // both rows have committed. The notices are written on a goroutine of their own, outside any fact
-// (providerErrorRunReached), so their transaction has to open the commit scope itself. Without that
+// (providerErrorTurnEnded), so their transaction has to open the commit scope itself. Without that
 // scope the records' wake runs at the write, inside the transaction (projectRecords.wakeOnCommit):
 // the lane looks before the row is there, finds nothing, and the notice waits for the outbox's
 // sweep, which runs every outboxLease.
@@ -78,8 +81,15 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.providerErrorRunReached(supervise.Claim{Token: implementer, Project: token, Tree: "CAPTURE-7", Issue: "CAPTURE-7",
-		Role: claim.RoleImplementer, Generation: 1}, "three provider errors in a row")
+	if err := store.TransactScoped(ctx, pool, "seed the provider notice issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-7", Tree: "CAPTURE-7", Project: "CAPTURE",
+			Phase: phase.Implementing, Status: "in_progress", Generation: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	report := seedSpentProviderRecovery(t, pool, st, supervise.Claim{Token: implementer, Project: token, Tree: "CAPTURE-7", Issue: "CAPTURE-7",
+		Role: claim.RoleImplementer, Generation: 1, ProviderErrorRun: record.ProviderErrorThreshold}, false)
+	w.providerErrorTurnEnded(report, "six provider errors in a row")
 
 	testwait.Eventually(t, "the two provider-errors notices to commit and wake their lanes", func() bool {
 		mu.Lock()
@@ -145,8 +155,9 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
 				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
 
-			w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1",
-				Issue: tc.issue, Role: tc.role, Generation: 1}, reason)
+			report := seedSpentProviderRecovery(t, pool, st, supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1",
+				Issue: tc.issue, Role: tc.role, Generation: 1, ProviderErrorRun: record.ProviderErrorThreshold}, false)
+			w.providerErrorTurnEnded(report, reason)
 			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the provider-errors notices to commit", func() bool {
 				var rows int
@@ -202,12 +213,8 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 }
 
 // A shared outage is one controller notice, not one per agent (design row 32 of
-// dispatch://INFRA-3570): while another claim of the project stands in a run of provider-error
-// turns that reached the count at which the daemon tells of it (supervise.Claim.ProviderErrorsTold),
-// the controller has been told of this outage, so a second claim's run reaching that count tells
-// the issue's architect, who narrows that issue's work, and queues no second controller notice.
-// Once no other claim stands at the count — its run went back to zero with a clean turn, or never
-// reached it — a claim's run is a new outage, and the controller is told.
+// dispatch://INFRA-3570): a second claim tells only its architect while another
+// claim reports an active outage with a controller notice already queued.
 func TestASharedOutageIsOneControllerNotice(t *testing.T) {
 	t.Parallel()
 	const reason = "6 turns in a row on claude-opus-4-8 ended in a provider error"
@@ -225,7 +232,7 @@ func TestASharedOutageIsOneControllerNotice(t *testing.T) {
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -241,23 +248,18 @@ func TestASharedOutageIsOneControllerNotice(t *testing.T) {
 			if ok, err := st.RegisterController(ctx, token, generation, "ses-controller", []byte("secret"), time.Now(), 0); err != nil || !ok {
 				t.Fatalf("register the controller = %t, %v", ok, err)
 			}
-			// Another claim of the project, the architect of LEGION-2, in a run of provider-error turns.
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion",
-				Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateQueued,
-				ProviderErrorRun: tc.otherRun}, ""); err != nil {
-				t.Fatalf("create the other claim: %v", err)
-			}
+			seedSpentProviderRecovery(t, pool, st, supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect),
+				Project: token, Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, Generation: 1, ProviderErrorRun: tc.otherRun}, true)
 			log := quietLogger()
 			projected := projectRecords{Store: records, project: "LEGION", log: log}
 			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 			admission := admit.New(projected, engine, 1, "LEGION", log)
 			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
-				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log,
-				outbox: &outbox{supervisor: sup}}
+				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
 
-			w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleImplementer), Project: "legion", Tree: "LEGION-1",
-				Issue: "LEGION-1", Role: claim.RoleImplementer, Generation: 1, ProviderErrorRun: 6}, reason)
+			report := seedSpentProviderRecovery(t, pool, st, supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleImplementer), Project: "legion",
+				Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer, Generation: 1, ProviderErrorRun: record.ProviderErrorThreshold}, false)
+			w.providerErrorTurnEnded(report, reason)
 			// The rows are one transaction, so once the architect's row is there every row is.
 			count := func(kind record.OutboxKind) int {
 				var rows int
@@ -326,8 +328,9 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
 				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
 
-			w.providerErrorRunReached(supervise.Claim{Token: tc.token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-				Role: claim.RoleTester, Generation: 1}, reason)
+			report := seedSpentProviderRecovery(t, pool, st, supervise.Claim{Token: tc.token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+				Role: claim.RoleTester, Generation: 1, ProviderErrorRun: record.ProviderErrorThreshold}, false)
+			w.providerErrorTurnEnded(report, reason)
 			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the provider-errors notices to commit", func() bool {
 				var rows int
@@ -370,4 +373,27 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 			}
 		})
 	}
+}
+
+func seedSpentProviderRecovery(t *testing.T, pool *store.Pool, st *store.Store, c supervise.Claim, told bool) supervise.Claim {
+	t.Helper()
+	c.State = supervise.StateQueued
+	admitted, err := st.AdmitClaim(t.Context(), c)
+	if err != nil {
+		t.Fatalf("admit the claim of a spent provider recovery: %v", err)
+	}
+	admitted.ProviderErrorRun = c.ProviderErrorRun
+	if err := st.PutClaim(t.Context(), admitted); err != nil {
+		t.Fatalf("seed the claim's provider run: %v", err)
+	}
+	if err := store.TransactScoped(t.Context(), pool, "seed a spent provider recovery", treelock.ForClaims(string(c.Token)),
+		func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `insert into recoveries (claim, recovery, step, op, outcome, queued_at, ended_at, controller_told_at)
+				values ($1, 'provider-errors', 2, 'fresh_session', 'spent', now(), now(), case when $2 then now() end)`,
+				string(c.Token), told)
+			return err
+		}); err != nil {
+		t.Fatalf("seed %s's spent provider recovery: %v", c.Token, err)
+	}
+	return admitted
 }

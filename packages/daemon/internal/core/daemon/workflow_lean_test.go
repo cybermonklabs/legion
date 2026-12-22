@@ -936,12 +936,75 @@ func wfRequireLean(tb testing.TB) {
 	}
 }
 
+// A supervision failure is routed separately from a worker's report. Compare the whole
+// answer on the same input the production entry gives to the composed core.
+func compareWorkerFailures(t *testing.T) {
+	t.Helper()
+	l := daemon.DefaultLimits()
+	issue := wfAt(2, wfLine())
+	run := workflow.OpenRun{Generation: 3, Task: "a", Place: 2, Role: workflow.Tester, Claim: wfClaim(workflow.Tester), Entry: 1}
+	issue.OpenRuns = []workflow.OpenRun{run}
+	start := wfOpened(l, issue)
+	stale := run
+	stale.Entry--
+	step := func(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
+		return daemon.StepWorkflowWorkerFailure(l, s, e.Issue, e.Workflow.At, e.Workflow.Failure)
+	}
+	for _, tc := range []struct {
+		name    string
+		run     workflow.OpenRun
+		stopped bool
+		target  int64
+	}{
+		{"return the test to implementation", run, false, 1},
+		{"backlog records the failure without a start", run, true, 0},
+		{"an earlier entry changes nothing", stale, false, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := daemon.WorkflowCoreEvent(wfIssue, workflow.NewWorkerFailed(5000,
+				workflow.WorkerFailure{Run: tc.run, Stopped: tc.stopped, Reason: "the worker died"}))
+			next, effects := step(l, start, e)
+			if tc.target < 0 {
+				if len(effects) != 0 || !reflect.DeepEqual(next, start) {
+					t.Fatalf("the stale worker failure gave effects %+v or changed the state", effects)
+				}
+			} else {
+				var end workflow.StepRecord
+				started := false
+				for _, effect := range effects {
+					if effect.Part != daemon.PartWorkflow {
+						continue
+					}
+					switch effect.Workflow.Kind {
+					case workflow.EffectEndStep:
+						end = effect.Workflow.Step
+					case workflow.EffectOweTask:
+						started = effect.Workflow.Owe.Task == "a" && effect.Workflow.Owe.Place == 1
+					}
+				}
+				if end.Result != "failed" || end.Claim != run.Claim || end.Entry != 1 || end.ReturnedTo != tc.target ||
+					end.Reason != "the worker died" || started != (tc.target > 0) {
+					t.Fatalf("ended run = %+v, started implementation = %t; want the failed entry 1 with next place %d", end, started, tc.target)
+				}
+				if _, held := wfFind(next.Table, wfOwedID(issue)); held {
+					t.Fatal("the failed run's obligation is still open")
+				}
+			}
+			difference, err := wfCompare(leancopy.Workflow, step, l, start, []daemon.WorkflowEvent{e}, nil)
+			if err != nil || difference != nil {
+				t.Fatalf("worker failure parity: %v, %v", difference, err)
+			}
+		})
+	}
+}
+
 // The routed step (workflow.go) and its Lean copy (Cores/Daemon/Workflow.lean) agree on the whole
 // next state and every effect after each event of the fixed cases and the fixed seeds, and together
 // they reach every route of wfRules.
 func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	wfRequireLean(t)
+	t.Run("a supervisor reports a failed worker", compareWorkerFailures)
 	plan, err := wfSeeds()
 	if err != nil {
 		t.Fatal(err)

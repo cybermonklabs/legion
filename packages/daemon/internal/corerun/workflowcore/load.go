@@ -177,6 +177,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
+	if s.Lingers && e.Kind == workflow.EventSettle {
+		// The recovery checked the real stop and kept this exact run. A root's
+		// legacy linger must not end it before the queued resend checks its entry.
+		open = slices.DeleteFunc(open, func(run record.Run) bool { return c.flow.RecoveryRestartsRun(ctx, run.Ref) })
+	}
 	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue, open); err != nil {
 		return workflow.State{}, err
 	}
@@ -195,6 +200,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
+	case workflow.EventWorkerFailed:
+		err = c.subjectOf(ctx, tx, *issue, stored, e.Failure.Run.Task, &s)
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
 	case workflow.EventSettle:

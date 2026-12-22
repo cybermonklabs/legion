@@ -54,7 +54,8 @@ type Admission struct {
 	// admission a test that configures none builds: a daemon always sets a positive number,
 	// since the loader refuses zero for a key in hours and gives six hours to a file that
 	// names none (config.Config.StalledTreeNotice).
-	stalledTreeNotice time.Duration
+	stalledTreeNotice   time.Duration
+	recoveryRootMissing func(issue, root string)
 
 	// mu guards pending, stamps, target, catchingUp, retroHeldReads, retroHeldPass, waitsLogged,
 	// waitsPass, unclassifiedLogged, the catch-up releases and the owed pass's state.
@@ -206,6 +207,11 @@ type operation struct {
 // setter for the reason UseExperiments is.
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
+}
+
+// UseRecoveryRootMissing sets the daemon's shared log for missing tree roots.
+func (a *Admission) UseRecoveryRootMissing(log func(issue, root string)) {
+	a.recoveryRootMissing = log
 }
 
 // ReportCapabilities registers open, whose answer every tick controller notice carries as its
@@ -1059,9 +1065,8 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // that speaks for the project is one wake per project, which is what the slot wakes and the tick
 // want, and a kind that speaks for one claim is one wake per claim — its issue, its role and the
 // claim the notice names (record.Notice.Claim, none for the role's own claim). The second is the
-// provider-errors notice: in an outage every claim's turns fail, each claim owes a notice of its
-// own, and the machine tells at exactly the sixth turn in a row, so a notice dropped because
-// another claim's still waited would never be sent. Two claims of one issue, an architect and
+// provider-errors notice: in an outage, one claim's waiting notice cannot hide
+// another claim's. Two claims of one issue, an architect and
 // its worker, or a role's second claim (a second agent of the role on its own numbered claim),
 // are two such claims, which is why the role and the claim are part of the key. The tree-stalled
 // notice is keyed the same way with no role and no claim at all, which keys it by its issue alone:
@@ -1071,10 +1076,9 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // controller is registered, and the controller that registers next reads the project's state at
 // its start, so a wake queued now would only repeat it; and an older notice of the same
 // kind, issue, role and claim still waits unsent. A caller that records something of its own about
-// the wake must know which happened, and one does: the stalled-tree rule marks a root only for
-// a notice that went into the outbox, in this same transaction, so a tree that stopped while
-// no controller ran is told at a later pass instead of being marked told and lost
-// (tellStalledTrees). Every other caller has nothing to record and drops the answer.
+// the wake must know which happened. Stalled trees mark the root only when a
+// row went into the outbox, and provider outage recovery records whether the
+// controller was actually told.
 func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
 	session, err := a.store.ControllerSession(ctx, tx, a.project)
 	if err != nil || session == "" {
@@ -1097,15 +1101,15 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	return true, nil
 }
 
-// TellController queues notice on issue in the caller's transaction, for a caller outside any
-// fact: the supervisor, whose machine decides inside its own lock (supervise's
-// Deps.ProviderErrorRunReached, wired in internal/daemon, which opens the transaction). It is
-// wakeController and nothing else: a controller that is not registered is told nothing, and a
-// notice the same wake already waits to send stops this one, so a run of the same cause on the
-// same claim is one wake and another claim's run is a wake of its own (record.NoticePerClaim).
+// TellController queues a controller notice in the caller's transaction.
 func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
-	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
+	_, err := a.QueueControllerNotice(ctx, tx, notice, issue)
 	return err
+}
+
+// QueueControllerNotice reports whether it added a row to the outbox.
+func (a *Admission) QueueControllerNotice(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) (bool, error) {
+	return a.wakeController(ctx, tx, notice, issue, a.now())
 }
 
 // queuePersonHandover queues the todo write of a person's handover of key: a root a person handed
@@ -4950,37 +4954,10 @@ const (
 	raiseArchitectEntry
 )
 
-// OwesEntryWork is whether the entry sweep's own pass would do anything for the project, read as
-// every admission pass reads the project (reread) and answered by the two selections that pass
-// itself acts on: a role owed the work of the entry it stands on, a phase worker's on its step's
-// open run and a root architect's on its phases row (owedEntryRoles), and an
-// arm of the stall reading that holds for a root architect the selection holds (readSlotHolders
-// names the three kinds of root it holds), that no mark has told the controller yet, while a
-// controller is registered to be told (architectStalls, record.Store.ArchitectStallsUntold,
-// wakeStalledArchitects). It writes nothing, so
-// the entry sweep's gate (internal/daemon's applyEntrySweep) asks it in a read-only transaction
-// of its own, before any fact. The answer is a yes or a no rather than the selection, so no
-// caller outside this package depends on the shape of a row the pass reads. A root architect the
-// selection names is owed exactly as a phase worker is, so the gate opens for it as it opens for
-// any other role.
-//
-// The arms are read only where nothing is owed, and then they are exactly the arms the pass
-// reads: that pass reads them after its sends, and a pass with nothing owed sends nothing. A
-// stalled architect is owed nothing the pass sends, so a gate that read no arm would answer no
-// for every stall, and a quiet project's controller would hear of the stall only at the next fact
-// of the project, which can be its own hourly tick. The gate reads the project's pause once,
-// before anything else, and that read gives the arms their floor (readStallFloor). Past it the
-// arms add two statements, the read of the controller's registration and the read
-// of their marks, only where an arm holds: the one arm that reads the record for a root itself
-// (architectTookNothing) reads it only for a root its own terms already hold. While no
-// controller is registered the pass tells nobody of a stall (wakeStalledArchitects), so the gate
-// answers no for a stall alone then: a gate that answered yes would apply a fact a minute for as
-// long as no controller runs, each one a processed event that nothing prunes.
-//
-// A paused project owes nothing here (decision 11 of dispatch://INFRA-3759): the pass promotes
-// nothing while the pause stands (promoteHolds), so a fact the gate let through would do nothing,
-// one a minute for as long as the pause lasts. The resume applies a pass of its own, and the sweep
-// after it asks again.
+// OwesEntryWork reports whether the entry sweep can resend a role's work,
+// queue a stall recovery step, or tell a registered controller of a stall.
+// It reads the same selection and decisions as the pass, without writing.
+// A paused project owes nothing; the resume applies a pass of its own.
 func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) {
 	floor, paused, err := a.readStallFloor(ctx, tx)
 	if err != nil || paused {
@@ -4998,14 +4975,10 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 		return true, nil
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
-	if err != nil || len(stalls) == 0 {
+	if err != nil {
 		return false, err
 	}
-	session, err := a.store.ControllerSession(ctx, tx, a.project)
-	if err != nil || session == "" {
-		return false, err
-	}
-	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
+	return a.owesArchitectStallWork(ctx, tx, stalls)
 }
 
 // owedEntryRoles is every role of an issue at work that is behind the entry it stands on
@@ -5511,10 +5484,8 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 // ticker applies): it reads the project's issues, its slots and its line facts as every pass
 // reads them (reread), sends each role behind the entry it stands on, a phase worker's on its
 // step's run and a root architect's on its phases row, that entry's work,
-// and wakes the controller for each stalled architect no wake has told yet
-// (resumeSlottedWorkers). It promotes nothing — a tick already does that, on a period of its own
-// — so what the sweep adds is that convergence and those wakes, run when no fact of the project
-// arrives to run them.
+// then runs the stall decisions (resumeSlottedWorkers). It promotes nothing:
+// the project tick already does that on a period of its own.
 func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 	// A paused project sends no role its entry's work (decision 11 of dispatch://INFRA-3759), as
 	// its promotion sends none (promoteHolds). The read that says so gives the stall arms their

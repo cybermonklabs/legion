@@ -74,6 +74,8 @@ type factRuns struct {
 	owesSlot      bool
 	parentChanged bool
 	endedRuns     map[string]bool
+	workerStops   []string         // issues whose worker failure saw a stop; do not hand on their agents
+	workerRetries []record.StepRef // open runs whose own fresh-session resend was queued
 	slotStarts    []string
 }
 
@@ -114,6 +116,13 @@ func factRunsOf(ctx context.Context) (*factRuns, error) {
 		return nil, errOutsideFact
 	}
 	return runs, nil
+}
+
+// RecoveryRestartsRun reports an exact open run whose phase restart this fact queued.
+// The core's settle must not close that unchanged run just for a legacy tree linger.
+func (e *Engine) RecoveryRestartsRun(ctx context.Context, ref record.StepRef) bool {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	return ok && slices.Contains(runs.workerRetries, ref)
 }
 
 // endOf is the end the fact named for run, and stopped where it named none.
@@ -202,6 +211,9 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		for _, key := range own {
+			if slices.Contains(runs.workerStops, key) {
+				continue
+			}
 			if err := pastTheSinksHold(e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key)); err != nil {
 				return err
 			}

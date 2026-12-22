@@ -281,6 +281,14 @@ func holdEnd(o workflow.Owe) bool {
 // place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) no row, and the
 // phase of the place it enters again; else the row of o's report (handoffOf).
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && q.failed.Claim != "" && q.failed.Task == o.Task &&
+		o.Report == (workflow.Handoff{}) {
+		at := q.failed.Place
+		if at < 1 || at > int64(len(on.line.phases)) {
+			return record.PhaseRow{}, "", fmt.Errorf("return task %s of %s after a worker failure: its line has no place %d", o.Task, on.issue.Key, at)
+		}
+		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[at-1], nil
+	}
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
 			return record.PhaseRow{}, "", fmt.Errorf("start the return of task %s of %s: its line has no place %d", o.Task, on.issue.Key, o.Failed.Place)
@@ -747,7 +755,13 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
 		pull = row.Decision.PullRequestAt(s.Commit)
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
+	// A supervisor's failure names an exact run and may start nothing (backlog).
+	// End that run before giving any new start, not on the strength of a phase change.
+	if s.Generation != 0 {
+		if err := c.endNamedRun(ctx, tx, subject, s, returnedTo); err != nil {
+			return err
+		}
+	} else if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
 	}
 	_, err = c.runStarts(ctx, tx)
@@ -765,6 +779,10 @@ func (c Core) endOverRun(ctx context.Context, tx pgx.Tx, subject string, s workf
 	if _, err := c.runStarts(ctx, tx); err != nil {
 		return err
 	}
+	return c.endNamedRun(ctx, tx, subject, s, nil)
+}
+
+func (c Core) endNamedRun(ctx context.Context, tx pgx.Tx, subject string, s workflow.StepRecord, returnedTo *int) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
 		return err
@@ -781,8 +799,18 @@ func (c Core) endOverRun(ctx context.Context, tx pgx.Tx, subject string, s workf
 		}
 		if run.Generation == s.Generation && run.Task == s.Task && run.Place == s.Place && run.Role == s.Role && run.Claim == s.Claim &&
 			run.Entry == s.Entry {
+			if s.Result == workflow.ResultFailed {
+				// Use the run's recorded place. An independent retro need not have
+				// a position on the plan's main line.
+				if err := c.flow.NameStepEnd(ctx, issue, row.Ref.Place(), s.Result, returnedTo, s.Record, s.Commit, nil); err != nil {
+					return err
+				}
+			}
 			return c.flow.EndRun(ctx, tx, issue, row)
 		}
+	}
+	if s.Result == workflow.ResultFailed {
+		return fmt.Errorf("end failed %s step of %s at entry %d: no exact open run", s.Role, subject, s.Entry)
 	}
 	return nil
 }
@@ -896,6 +924,7 @@ type starts struct {
 	moves           map[string]deferred
 	ready           []passed
 	report          *applied
+	failed          workflow.OpenRun
 	phaseRows       []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool

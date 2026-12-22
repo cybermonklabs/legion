@@ -216,12 +216,9 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	}
 }
 
-// A claim the fill settled that then fails wakes the project's controller once, and one whose
-// session then ends (queued, its session kept, still holding its role) wakes nobody: a message
-// to a queued claim, the start the daemon sends it, wakes it, so it is reachable. The fill marks the
-// first and the third arm and leaves the second unmarked, because the second reports a failed claim
-// with no start of its run queued to relaunch it: the record states that plainly, no send of the
-// sweep cures it, and the reason the fill stands on does not cover it.
+// A claim the fill settled that then fails gets one fresh session. A claim
+// whose session ended normally stays reachable: a start wakes its kept session.
+// Neither writes a notice mark; only the two marks the fill wrote are present.
 func TestTheArchitectUpgradeStillWakesForAClaimThatFailsAndNotForOneWhoseSessionEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -248,14 +245,14 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsAndNotForOneWhoseSession
 				applySweep(t, pool, admission, pass)
 			}
 
-			var want []record.ArchitectStallArm
-			marked := 2
 			if tc.woken {
-				want, marked = []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, 3
+				assertArchitectRecoverySteps(t, pool, root, admitRecoveryStep{"claim-unreachable", "fresh_session", 1})
+			} else {
+				assertArchitectRecoverySteps(t, pool, root)
 			}
-			assertArchitectWakes(t, pool, root, want, tc.why)
-			if marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration); len(marks) != marked {
-				t.Fatalf("the arms %s is marked told for = %v, want %d, the fill's two and any arm this pass raised: %s", root, marks, marked, tc.why)
+			assertArchitectWakes(t, pool, root, nil, tc.why)
+			if marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration); !slices.Equal(marks, upgradeMarks) {
+				t.Fatalf("the arms %s is marked told for = %v, want the fill's marks %v: %s", root, marks, upgradeMarks, tc.why)
 			}
 		})
 	}

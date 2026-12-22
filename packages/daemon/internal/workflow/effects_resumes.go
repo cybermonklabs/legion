@@ -9,6 +9,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+type recoveryRestartKey struct{}
+
+type recoveryRestart struct {
+	ref   record.StepRef
+	entry int64
+	role  claim.Role
+}
+
 // restart starts the phase worker of a phase entry the issue never left: the architect's or the
 // operator's retry of a held phase, which puts the issue back in the phase its worker's claim
 // failed in, with a task of its own that names the retry's reason. It hands the role the entry
@@ -18,9 +26,9 @@ import (
 // ever delivered, for good.
 // Carrying the run's own number rather than nothing keeps the fence live for a worker the retry
 // does start afresh: its start names that entry, so a later entry of the same phase still refuses
-// this one's completion. A retry told not to resume the claim's recorded session passes that on,
-// freshSession, and only the operator's `legion claims retry --fresh-session` does
-// (record.SuperviseRequest's FreshSession).
+// this one's completion. A retry told not to resume the claim's recorded session passes that on
+// (record.SuperviseRequest.FreshSession). Only the exact resend of a daemon recovery carries
+// RecoveryRestart.
 //
 // The start is marked a resend (record.SuperviseRequest.ResendEntry), because it hands the role
 // the work of the entry its run already names: a claim that confirmed that entry's last task and
@@ -61,13 +69,19 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	entry, err := e.entryRunOn(ctx, tx, issue, w, role)
-	if err != nil {
-		return err
+	recovery, marked := ctx.Value(recoveryRestartKey{}).(recoveryRestart)
+	marked = marked && freshSession && recovery.ref.Task() == s.taskID && recovery.role == role
+	entry, ref := recovery.entry, recovery.ref
+	if !marked {
+		run, err := e.entryRunOn(ctx, tx, issue, w, role)
+		if err != nil {
+			return err
+		}
+		entry, ref = run.Entry.Entry, run.Ref
 	}
 	work := told(at)
-	if entry.Entry.Entry != 0 {
-		if err := e.store.GiveRunTask(ctx, tx, entry.Ref, work, pull.snapshot()); err != nil {
+	if entry != 0 {
+		if err := e.store.GiveRunTask(ctx, tx, ref, work, pull.snapshot()); err != nil {
 			return err
 		}
 	}
@@ -75,7 +89,19 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, s, role, sent, entry.Entry.Entry, startMarks{resend: true, freshSession: freshSession})
+	if err := e.started(ctx, tx, s, role, sent, entry, startMarks{
+		resend: true, freshSession: freshSession, recoveryRestart: marked,
+	}); err != nil {
+		return err
+	}
+	if marked {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return err
+		}
+		runs.workerRetries = append(runs.workerRetries, ref)
+	}
+	return nil
 }
 
 // SendOwedEntry sends role the work of the entry its run stands on, at that entry, for a claim

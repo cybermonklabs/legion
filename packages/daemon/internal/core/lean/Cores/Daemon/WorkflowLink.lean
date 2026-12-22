@@ -100,7 +100,7 @@ def answer (stepFn : Limits → WorkflowState → WorkflowEvent → WorkflowStat
     ({ s with state := r.1 }, ⟨(Wire.put r.1 (Wire.put r.2 [])).toArray⟩)
 
 @[export cores_daemon_workflow_step]
-def step (s : WorkflowRun) (b : ByteArray) : Option (WorkflowRun × ByteArray) := answer stepWorkflow s b
+def step (s : WorkflowRun) (b : ByteArray) : Option (WorkflowRun × ByteArray) := answer stepWorkflowWithSupervision s b
 
 @[export cores_daemon_workflow_step_fault_no_owner_check]
 def stepNoOwnerCheck (s : WorkflowRun) (b : ByteArray) : Option (WorkflowRun × ByteArray) :=

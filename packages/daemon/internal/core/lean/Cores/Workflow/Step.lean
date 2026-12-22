@@ -446,6 +446,28 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
+/-- Final worker failure is a supervision input, not a report about the task's work. -/
+def stepWorkerFailure (s : State) (at_ : Core.Time) (f : WorkerFailure) : State × List Effect := Id.run do
+  let r := f.run
+  if r.generation != s.generation || r.claim == "" || !(decide (r ∈ s.openRuns)) then
+    return (s, [])
+  let mut st : Stepping := { s, effects := [], «at» := at_ }
+  let mut worked : StepRecord := { (default : StepRecord) with task := r.task, place := r.place,
+    role := r.role, claim := r.claim, entry := r.entry, generation := r.generation, result := ResultFailed,
+    reason := f.reason }
+  st := mootOwed st (fun o => o.task == r.task && o.place == r.place && o.role == r.role && o.entry == r.entry)
+    Core.NoLongerWanted
+  let (ti, found) := taskIndex s.tasks r.task
+  if found && !f.stopped then
+    let t := s.tasks.getD ti default
+    if t.state == TaskRunning && t.«at» == r.place && isStepPlace t r.place && !onMain t then
+      let t := { t with wait := "", «at» := returnPlace t 0, pass := t.pass + 1 }
+      worked := { worked with returnedTo := t.«at» }
+      st := { st with s := { st.s with movedAt := at_, tasks := putTask st.s.tasks ti t } }
+      st := enter st t true default f.reason default
+  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
+  return (st.s, st.effects)
+
 /-- `settleRound`'s round stuck other than on the merge state (doc.go:746-755): a review deferred or owed a merge
 forward waits; a round stuck as before tells nothing; else the owner hears the review is stuck. -/
 def stuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) : Stepping := Id.run do

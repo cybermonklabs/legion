@@ -25,7 +25,7 @@ import (
 // slot names the wait for callers that can read it.
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.Asker) (status int, notRestarted string, ok bool) {
-	return s.serveRecoveryStart(w, r, m, token, s.retryStartEffect(r.Context(), m, token, false, by))
+	return s.serveRecoveryStart(w, r, m, token, s.retryStartEffect(r.Context(), m, token, false, by, nil))
 }
 
 func (s *server) serveRecoveryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
@@ -60,7 +60,7 @@ func (s *server) serveRecoveryStart(w http.ResponseWriter, r *http.Request, m *s
 // queued agent (retryStartEffect), and the fresh session of a phase worker that comes back owing
 // no task (startFreshEffect). restarted is false if no phase start reaches the agent.
 //
-//   - an issue held for that worker's own role (a running step of the role held at the phase the
+//   - for an operator or controller, an issue held for that worker's own role (a running step of the role held at the phase the
 //     issue is held from, record.Issue.RunningAt, at step a role the deployment or the issue's
 //     plan defines, or the step a stop of its task ended there, record.Store.StoppedStep:
 //     worksPhase) is
@@ -73,13 +73,14 @@ func (s *server) serveRecoveryStart(w http.ResponseWriter, r *http.Request, m *s
 //   - an issue standing in that worker's own phase has that phase started again
 //     (intake.RestartPhase). It is where an operator's stop leaves an issue, since a stop is no
 //     death and holds nothing, and where a failure the workflow could not hold leaves one.
+//     Daemon recovery always asks to restart, not to release a hold; the workflow can refuse it.
 //
 // Either way the start is the workflow's, so a restart that ran reports 202, for its caller to
-// answer with the claim as it is until that start runs. A restart that did not run reports the
-// status and the sentence it is refused with, and writes neither itself, because the two
-// callers answer a refusal differently: the retry gives it as its own answer (retryStart),
-// while the fresh session has started the agent before it gets here and answers success with
-// the refusal named in it (freshSessionEffect). A restart that leaves the issue held relaunched
+// answer with the claim as it is until that start runs. A restart that did not run returns a
+// refusal without writing it. The retry gives it as its own answer (retryStart), while the fresh
+// session has already started the agent and answers success with the refusal named in it
+// (freshSessionEffect). beforeRestart is only for a recovery whose first write is this restart's
+// fact. A restart that leaves the issue held relaunched
 // nothing (a lingering tree's members stay where they stood), so it is refused naming the issue
 // rather than reported as a restart. So is one that moved the issue to awaiting_children: a
 // Dispatch child of it is open, so the workflow started no phase of it and holds the start
@@ -98,74 +99,83 @@ func (s *server) serveRecoveryStart(w http.ResponseWriter, r *http.Request, m *s
 // that waits for it is reported as waits, for the caller to name in its answer: before
 // dispatch://INFRA-5649 the answer said nothing of it, and the controller read a restart that had
 // not happened. The line this logs says the start waits and for what.
-func (s *server) restartWorkedPhase(ctx context.Context, token claim.Token, c supervise.Claim, fresh bool) (status int, refusal string,
-	waits *slotWait, restarted bool) {
+func (s *server) restartWorkedPhase(ctx context.Context, token claim.Token, c supervise.Claim, fresh bool, by supervise.Asker,
+	beforeRestart func(context.Context) *Refusal) (status int, refusal *Refusal, waits *slotWait, restarted bool) {
 	if !isPhaseWorker(c.Role) || s.pool == nil {
-		return 0, "", nil, false
+		return 0, nil, nil, false
 	}
 	if stopping := s.stopRefusal("retry"); stopping != "" {
-		return http.StatusServiceUnavailable, stopping, nil, true
+		return 0, &Refusal{Status: http.StatusServiceUnavailable, Message: stopping}, nil, true
 	}
 	recorded, err := s.recordedIssue(ctx, c.Issue)
 	if err != nil {
 		s.logContextFailure(ctx, err, "api: read the issue of a phase worker to retry", "claim", token)
-		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, true
+		return 0, &Refusal{Status: http.StatusInternalServerError, Message: fmt.Sprintf("could not read %s's record: %v", c.Issue, err)}, nil, true
 	}
 	held, heldOfClaim, err := s.heldTaskOfClaim(ctx, recorded, c.Role, c.Token)
 	if err != nil {
 		s.logContextFailure(ctx, err, "api: read the held tasks of a phase worker to retry", "claim", token)
-		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, true
+		return 0, &Refusal{Status: http.StatusInternalServerError, Message: fmt.Sprintf("could not read %s's plan: %v", c.Issue, err)}, nil, true
 	}
 	works := heldOfClaim
 	if !works {
 		if works, err = s.worksPhase(ctx, recorded, c.Role); err != nil {
 			s.logContextFailure(ctx, err, "api: read the steps of a phase worker to retry", "claim", token)
-			return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
+			return 0, &Refusal{Status: http.StatusInternalServerError, Message: fmt.Sprintf("could not read %s's steps: %v", c.Issue, err)}, nil, true
 		}
 	}
 	if !works {
-		return 0, "", nil, false
+		return 0, nil, nil, false
 	}
 	working := record.StandsAt(*recorded)
 	if heldOfClaim {
 		working = held.From
 	}
 	// The workflow fences the retry by the actual claim, including the role's own claim.
-	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token})
-	if heldOfClaim || recorded.Phase == phase.Held {
+	restart := intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token}
+	if by == supervise.AskedByDaemon {
+		restart.Asker = by
+	}
+	fact := intake.Fact(restart)
+	if by != supervise.AskedByDaemon && (heldOfClaim || recorded.Phase == phase.Held) {
 		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: held.Task, Claim: c.Token}
+	}
+	if beforeRestart != nil {
+		if refusal := beforeRestart(ctx); refusal != nil {
+			return 0, refusal, nil, true
+		}
 	}
 	result, err := s.apply(ctx, "api", requestFactID("operator/retry"), fact)
 	if err != nil {
 		s.logContextFailure(ctx, err, "api: apply the operator's retry of a phase", "claim", token, "issue", c.Issue)
-		return http.StatusInternalServerError, fmt.Sprintf("could not retry %s's phase %s: %v", c.Issue, working, err), nil, true
+		return 0, &Refusal{Status: http.StatusInternalServerError, Message: fmt.Sprintf("could not retry %s's phase %s: %v", c.Issue, working, err)}, nil, true
 	}
 	if result.Refusal != nil {
-		return result.Refusal.Status, result.Refusal.Message, nil, true
+		return 0, &Refusal{Status: result.Refusal.Status, Message: result.Refusal.Message}, nil, true
 	}
 	after, waits, err := s.restartedIssue(ctx, c.Issue, working)
 	if err != nil {
 		s.logContextFailure(ctx, err, "api: read the issue after the operator's retry of its phase", "claim", token, "issue", c.Issue)
-		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err), nil, true
+		return 0, &Refusal{Status: http.StatusInternalServerError, Message: fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err)}, nil, true
 	}
 	if after != nil && after.Phase == phase.Held {
-		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token), nil, true
+		return 0, &Refusal{Status: http.StatusConflict, Message: fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token)}, nil, true
 	}
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
 		back := "the daemon goes back to that start by itself"
 		if record.ReturnsPastImplementing(after.ChildrenWait.Start) {
 			back = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line), or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
 		}
-		return http.StatusConflict, fmt.Sprintf("%s waits on its open children after the retry of its phase %s, so no phase of it was started for %s: the retry moved it to awaiting_children, holding the start of %s (%s), and %s once no Dispatch child of %s is open",
-			c.Issue, working, token, after.ChildrenWait.Start, after.ChildrenWait.Reason, back, c.Issue), nil, true
+		return 0, &Refusal{Status: http.StatusConflict, Message: fmt.Sprintf("%s waits on its open children after the retry of its phase %s, so no phase of it was started for %s: the retry moved it to awaiting_children, holding the start of %s (%s), and %s once no Dispatch child of %s is open",
+			c.Issue, working, token, after.ChildrenWait.Start, after.ChildrenWait.Reason, back, c.Issue)}, nil, true
 	}
 	if waits != nil {
 		s.log.Info("api: a retry restarted a phase, and its start was not run: it waits for the issue's admission slot",
 			"claim", token, "issue", c.Issue, "phase", working, "waitsOn", waits.waitsOn)
-		return http.StatusAccepted, "", waits, true
+		return http.StatusAccepted, nil, waits, true
 	}
 	s.log.Info("api: a retry restarted a phase", "claim", token, "issue", c.Issue, "phase", working)
-	return http.StatusAccepted, "", nil, true
+	return http.StatusAccepted, nil, nil, true
 }
 
 // worksPhase says whether role works a step of recorded at the phase it stands at

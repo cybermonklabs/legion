@@ -145,10 +145,10 @@ func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
 //     pause then held (the unreachable arm's queued start, ten minutes).
 //
 // While the project is paused, the state's reading names no arm. The resume's own pass tells the
-// controller nothing and writes no mark. The three ten-minute arms tell the controller once their
-// bound has passed after the pause's end, and the gate arm once its own bound has passed. Each
-// reason that names a moment says that the time was counted from the pause's end. So the quiet
-// comes from the pause's end, and not from a fixture that no arm would read.
+// controller nothing and queues no recovery. Once the ten-minute arms pass
+// their bound, a stalled claim gets recovery and a missing claim gets a notice.
+// The gate arm keeps its own bound. The reasons name the pause's end where
+// their bound counts from it.
 func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -215,6 +215,7 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 		t.Fatalf("apply the resume's pass: %v", err)
 	}
 	for _, root := range roots {
+		assertArchitectRecoverySteps(t, pool, root)
 		if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
 			t.Fatalf("the architect wakes of %s after the resume's pass = %q, want none: the pause held the project for that time", root, reasons)
 		}
@@ -238,12 +239,13 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	now = ended.Add(pastTheHandshake)
 	dateStarts(unclaimed, pastTheHandshake)
 	applySweep(t, pool, admission, "after-the-pause-1")
-	floored(unsent, []record.ArchitectStallArm{record.ArchitectTookNothing},
-		"the task of its entry has stood unsent past the bound since the pause ended")
+	assertArchitectRecoverySteps(t, pool, unsent, admitRecoveryStep{"took-nothing", "compact", 1})
+	if reason := architectStallReasonOf(t, pool, admission, unsent, record.ArchitectTookNothing); !strings.Contains(reason, floor) {
+		t.Fatalf("the took-nothing reason for %s = %q, want it to say it was %s", unsent, reason, floor)
+	}
 	floored(unclaimed, []record.ArchitectStallArm{record.ArchitectClaimUnreachable},
 		"the work of its entry has stood with no claim past the bound since the pause ended")
-	assertArchitectWakes(t, pool, failed, []record.ArchitectStallArm{record.ArchitectClaimUnreachable},
-		"the start the pause held has stood unrun past the bound since the pause ended")
+	assertArchitectRecoverySteps(t, pool, failed, admitRecoveryStep{"claim-unreachable", "fresh_session", 1})
 	if reasons := architectWakes(t, pool, slow); len(reasons) != 0 {
 		t.Fatalf("the architect wakes of %s eleven minutes after the pause = %q, want none: the gate's bound is 90 minutes", slow, reasons)
 	}
@@ -252,11 +254,13 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	applySweep(t, pool, admission, "after-the-pause-2")
 	floored(slow, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
 		"it has stood at admitted with no gate step past the gate's bound since the pause ended")
-	for _, root := range []string{unsent, unclaimed, failed} {
-		if reasons := architectWakes(t, pool, root); len(reasons) != 1 {
-			t.Fatalf("the architect wakes of %s = %q, want the one told already", root, reasons)
-		}
+	assertArchitectRecoverySteps(t, pool, unsent, admitRecoveryStep{"took-nothing", "compact", 1})
+	assertArchitectRecoverySteps(t, pool, failed, admitRecoveryStep{"claim-unreachable", "fresh_session", 1})
+	for _, root := range []string{unsent, failed} {
+		assertArchitectWakes(t, pool, root, nil, "the recovery step is still queued")
 	}
+	floored(unclaimed, []record.ArchitectStallArm{record.ArchitectClaimUnreachable},
+		"the notice for a missing architect was sent once")
 }
 
 // The took-nothing arm counts no time before the architect's let-out from the wake pacing. The
@@ -332,15 +336,18 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			}
 			applySweep(t, pool, admission, "let-out-1")
 			applySweep(t, pool, admission, "let-out-2")
-			assertArchitectWakes(t, pool, root, tc.want, tc.why)
-			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); !slices.Equal(marks, tc.want) {
-				t.Fatalf("the arms %s is marked told for = %v, want %v: %s", root, marks, tc.want, tc.why)
+			assertArchitectWakes(t, pool, root, nil, tc.why)
+			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
+				t.Fatalf("notice marks of %s = %v, want none: %s", root, marks, tc.why)
 			}
 			if len(tc.want) == 0 {
+				assertArchitectRecoverySteps(t, pool, root)
 				return
 			}
-			if ready := tc.lastReady.UTC().Format(time.RFC3339); !strings.Contains(architectWakes(t, pool, root)[0], ready) {
-				t.Fatalf("the wake of %s = %q, want it to name %s, the agent's ready the arm counted from", root, architectWakes(t, pool, root)[0], ready)
+			assertArchitectRecoverySteps(t, pool, root, admitRecoveryStep{"took-nothing", "compact", 1})
+			reason := architectStallReasonOf(t, pool, admission, root, record.ArchitectTookNothing)
+			if ready := tc.lastReady.UTC().Format(time.RFC3339); !strings.Contains(reason, ready) {
+				t.Fatalf("the took-nothing reason for %s = %q, want it to name %s, the agent's ready the arm counted from", root, reason, ready)
 			}
 		})
 	}

@@ -68,8 +68,8 @@ type freshOutcome int
 
 const (
 	freshStarted freshOutcome = iota
-	freshStopped // The direct fresh session changed the claim but the new start failed.
-	freshLeft    // The retry left the claim running nothing, for example waiting for a slot.
+	freshStopped              // The direct fresh session changed the claim but the new start failed.
+	freshLeft                 // The retry left the claim running nothing, for example waiting for a slot.
 )
 
 func outcomeOf(started bool) freshOutcome {
@@ -81,7 +81,7 @@ func outcomeOf(started bool) freshOutcome {
 
 func (s *server) serveFreshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.Asker) (int, string, freshOutcome, bool) {
-	return s.serveFreshRecovery(w, r, m, token, s.freshSessionEffect(r.Context(), m, token, by))
+	return s.serveFreshRecovery(w, r, m, token, s.freshSessionEffect(r.Context(), m, token, by, RecoveryOptions{}))
 }
 
 // serveFreshRecovery shapes partial outcomes for older HTTP callers. A non-HTTP caller

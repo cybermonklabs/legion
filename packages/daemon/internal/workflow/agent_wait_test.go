@@ -499,16 +499,16 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []queuedOwner 
 // step of agent k, x, a tester's that needs p, an implementation task already done, passes, and a,
 // `implementer:k`, which needs x and comes before m in task id order, waits for k. The issue's
 // running steps hold m's and not a's; of k's claim and the implementer's own, both suspended, the
-// boot's resume names k's, the agent the plan names for m's step, once, at m's phase; and a failed
-// claim of k (failedClaimOf) holds m and leaves a waiting.
+// boot names k's, the agent the plan names for m's step, once, at m's phase; and a failed
+// claim of k ends m's run and retries m, leaving a waiting.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
 // m's: m is done, and a is not. Its stored run names k's full claim, which the completion must
 // name too.
 //
 // The fault it catches is a reader that gives a step that never started the work of its agent (its
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
-// read as k's: the failed claim holds a, whose step never started, and k's completion makes a
-// done and leaves m at work), and a boot that reads the owner of a step of one of several tasks
+// read as k's: the failed claim is charged to a, whose step never started, and k's completion
+// makes a done and leaves m at work), and a boot that reads the owner of a step of one of several tasks
 // from the role's phases row (its control: queuedPhaseOwners reading workers.of(step.Role),
 // under which the boot names the implementer's own claim, which works no step).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
@@ -526,10 +526,17 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 			t.Fatalf("the boot's owners of %s = %+v, want k's claim once, at m's implementing: the agent of m's step", root.Key, owners)
 		}
 
-		mustTake(t, "the failure of k", applyFacts(t, pool, engine)("k-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "k")))
+		before := entryOf(t, pool, root.Key, claim.RoleImplementer)
+		failed := failedClaimOf(t, root.Key, claim.RoleImplementer, "k")
+		mustTake(t, "the failure of k", applyFacts(t, pool, engine)("k-failed", failed))
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertHeld(t, tasks, "m", stepPlace(1), "")
+		assertRuns(t, tasks, "m", stepPlace(1))
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)
+		assertFailureOfRunningWorker(t, pool, root.Key, claim.RoleImplementer, phase.Implementing, failed.Cause)
+		assertLegacyWorkerRetry(t, pool, root.Key,
+			workerEnd{Task: "m", Claim: k, Role: claim.RoleImplementer, Place: 1, Generation: int64(root.Generation),
+				Entry: before.Entry.Entry, Result: "failed", ReturnedTo: 1},
+			workerRetry{Task: "m", Claim: k, Role: claim.RoleImplementer, Place: 1, Entry: before.Entry.Entry + 1, MovedBack: true})
 	})
 
 	t.Run("k's completion moves m", func(t *testing.T) {

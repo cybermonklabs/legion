@@ -1,6 +1,10 @@
 package record
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+)
 
 // RecoveryCase identifies one ladder per claim. All provider failures of a phase
 // worker share the failed-worker case, even when the next launch fails differently.
@@ -144,8 +148,10 @@ func (h RecoveryHold) Held() bool { return h.Reason != "" }
 
 func RecoveryHeld(issue Issue, members []Issue) RecoveryHold {
 	var hold RecoveryHold
-	if !InWorkflow(issue) || issue.Lingers() {
-		hold.Reason = "the issue is no longer taking recovery"
+	if issue.Status == "backlog" {
+		hold.Reason = "the issue is in backlog"
+	} else if issue.Status == DoneStatus || issue.Phase == phase.Done {
+		hold.Reason = "the issue's work has ended"
 	}
 	if issue.Tree == "" || issue.Key == issue.Tree {
 		return hold
@@ -158,10 +164,10 @@ func RecoveryHeld(issue Issue, members []Issue) RecoveryHold {
 	if hold.Held() {
 		return hold
 	}
-	// A legacy linger record on an otherwise open root does not stop its
-	// open children. Its actual terminal status or phase still does.
-	if found && !InWorkflow(root) {
-		hold.Reason = "the issue's tree root is outside the workflow"
+	// A root's own end or legacy linger does not stop an open child. Backlog
+	// is a stop of the entire line, including across a gap in the known parents.
+	if found && root.Status == "backlog" {
+		hold.Reason = "the issue's tree root is in backlog"
 		return hold
 	}
 	for _, ancestor := range Ancestors(issue, byKey) {

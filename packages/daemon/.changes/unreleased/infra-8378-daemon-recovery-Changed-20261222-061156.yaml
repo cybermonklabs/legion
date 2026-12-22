@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The daemon compacts or starts a fresh session for a stalled architect or failing worker, at most once per claim and recovery step. It sends no notice when recovery succeeds. When a phase worker's failure remains, the workflow records its next decision and tells the owning architect without placing the task on hold.
+time: 2026-12-22T06:11:56Z
+custom:
+    Issue: INFRA-8378

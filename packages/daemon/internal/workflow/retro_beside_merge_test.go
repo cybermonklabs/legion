@@ -376,7 +376,7 @@ func TestTheAgentOfAnOpenRetroCanReportDefectsBesideTheMerge(t *testing.T) {
 			}
 			switch at {
 			case phase.Held:
-				r.apply("merger-failed", failedClaim(key, claim.RoleMerger))
+				seedLegacyWorkerHold(t, r.pool, key, "", nil)
 			case phase.Verifying:
 				r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			}
@@ -510,8 +510,8 @@ func TestOneRetroForEachRun(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// The merger's claim fails while the retro beside the merge runs: the issue is held from merging,
-// and the retro goes on. The start of its task that the sign-off queued is still deliverable
+// The merger stands in a legacy hold from merging while the retro beside it runs.
+// The start of the retro's task that the sign-off queued is still deliverable
 // (record.RetroTaskHolds over the issue as stored), and its report is taken and rates the plan,
 // with the issue still held. The architect's retry then starts the merger again and opens no
 // second retro: no start of one, no retro step row and one record of the run, ended by the report.
@@ -525,10 +525,10 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 		t.Fatalf("starts of the retro at the sign-off = %+v, want one", starts)
 	}
 
-	r.apply("merger-failed", failedClaim(key, claim.RoleMerger))
+	seedLegacyWorkerHold(t, r.pool, key, "", new(r.engine.now()))
 	held := issueRecord(t, r.pool, key)
 	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Since: new(r.engine.now())}) {
-		t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging since %s", key, held.Phase, held.Hold, r.engine.now())
+		t.Fatalf("%s with the legacy hold stands in %s with hold %+v, want held from merging since %s", key, held.Phase, held.Hold, r.engine.now())
 	}
 	if !record.RetroTaskHolds(*held, 1) {
 		t.Fatal("the retro's task is not deliverable while the merger is held, want it delivered: the retro beside the merge goes on")

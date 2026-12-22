@@ -6,6 +6,7 @@
 -- delete from outbox where kind = 'supervise' and payload->>'op' in ('compact', 'fresh_session');
 -- drop index if exists outbox_pause_due;
 -- create index outbox_pause_due on outbox (project, next_at) where kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message', 'update_ask', 'merge_forward', 'merge_queue_removal', 'agent_message', 'check_wake', 'check_look', 'check_bound', 'wait_due') or (kind = 'supervise' and payload->>'op' = 'start');
+-- drop trigger if exists recoveries_tree_fence on recoveries;
 -- drop table recoveries;
 -- alter table claims drop column provider_error_at, drop column clean_turn_at;
 -- delete from schema_version where version = 20261222053042;
@@ -22,8 +23,11 @@ create table recoveries (
   failed_launch bigint not null default 0,
   queued_at timestamptz not null,
   ended_at timestamptz,
+  controller_told_at timestamptz,
   primary key (claim, recovery)
 );
+create trigger recoveries_tree_fence after insert or update or delete on recoveries
+  for each row execute function legion_tree_fence('claim', 'claim');
 alter table claims add column provider_error_at timestamptz, add column clean_turn_at timestamptz;
 
 drop index if exists outbox_pause_due;

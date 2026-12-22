@@ -519,8 +519,8 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsA
 
 // The owning architect's done on a merged child held with its task stopped while another task stands
 // held at its step for a failed claim leaves the child held, where its tasks put it
-// (heldChildAfterReplan): the claim of b's agent fails, which holds b at its implementer's step, and
-// the owner stops a where it waits. #43 merges, and the done leaves a stopped at no act and b held.
+// (heldChildAfterReplan): b starts with a legacy hold at its implementer's step, and the
+// owner stops a where it waits. #43 merges, and the done leaves a stopped at no act and b held.
 // The set-back tells the architect why the child stays held and names b.
 //
 // The fault it catches is a move into verifying that ends only the task that merges while another
@@ -528,8 +528,7 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsA
 func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsHeld(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {
-		step := planStandingOf(t, rig.pool, rig.engine, waitChild, waitGeneration).plan.Steps["b"][0]
-		mustTake(t, "the failure of b's agent's claim", rig.fact(failedClaimOf(t, waitChild, claim.RoleImplementer, step.Agent)))
+		seedLegacyWorkerHold(t, rig.pool, waitChild, "b", nil)
 	})
 	mergeInRun(rig)
 	architectsDone(rig)

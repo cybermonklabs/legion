@@ -188,6 +188,8 @@ type startMarks struct {
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
 	// --fresh-session` asks for it, which reaches the retry of a held phase alone (restart).
 	freshSession bool
+	// recoveryRestart authenticates only the phase resend of a daemon recovery (restart).
+	recoveryRestart bool
 	// readmission names the person's re-admission that produced the start
 	// (record.SuperviseRequest.Readmission), which starts the hour of its claim's failed launches
 	// over once for each claim: the promotion's start of a mid-phase
@@ -359,7 +361,7 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: queuedPhase, Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(view),
+		FreshSession: marks.freshSession, RecoveryRestart: marks.recoveryRestart, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(view),
 		Readmission: marks.readmission, OwedEffect: marks.owedEffect, Obligation: marks.obligation, ObligationGeneration: marks.obligationGeneration}
 }
 

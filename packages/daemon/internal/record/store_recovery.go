@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (s *Postgres) RecoveryMark(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase) (RecoveryMark, bool, error) {
@@ -89,14 +90,29 @@ func (s *Postgres) SpendRecovery(ctx context.Context, tx pgx.Tx, token claim.Tok
 }
 
 func (s *Postgres) ProviderOutageTold(ctx context.Context, tx pgx.Tx, project string, except claim.Token) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
 	var told bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from claims c join recoveries r on r.claim = c.token
 		where c.project = $1 and c.token <> $2 and c.provider_error_run >= $3
-		and r.recovery = 'provider-errors' and r.outcome = 'spent')`, project, string(except), ProviderErrorThreshold).Scan(&told)
+		and r.recovery = 'provider-errors' and r.outcome = 'spent' and r.controller_told_at is not null
+		and (c.clean_turn_at is null or c.clean_turn_at <= r.controller_told_at))`, project, string(except), ProviderErrorThreshold).Scan(&told)
 	if err != nil {
 		return false, fmt.Errorf("read whether another claim already reported the provider outage: %w", err)
 	}
 	return told, nil
+}
+
+// MarkRecoveryControllerNotice distinguishes an outage the controller was told
+// about from a spent ladder stopped by a guard or told only to the architect.
+func (s *Postgres) MarkRecoveryControllerNotice(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {
+	_, err := tx.Exec(ctx, `update recoveries set controller_told_at = $2
+		where claim = $1 and recovery = 'provider-errors' and outcome = 'spent'`, string(token), at)
+	if err != nil {
+		return fmt.Errorf("record the provider-outage notice of %s: %w", token, err)
+	}
+	return nil
 }
 
 // EnqueueRecovery queues the next ladder step and records its mark together.

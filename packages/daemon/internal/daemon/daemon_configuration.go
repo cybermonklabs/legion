@@ -552,11 +552,11 @@ type plan struct {
 	// a workflow, where every start a task owes is made.
 	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
-	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
-	// roles its own doc comment names; nil without a workflow, where nobody is told.
-	providerErrorRunReached func(c supervise.Claim, reason string)
+	// providerErrorTurnEnded asks the workflow to decide recovery after a committed failed turn.
+	// It is nil without a workflow.
+	providerErrorTurnEnded func(c supervise.Claim, reason string)
 	// claimWriteRefused tells the workflow of a claim write the store refused for good, once for
-	// each refusal, which tells the roles providerErrorRunReached's rule names once for each claim,
+	// each refusal, which tells the roles providerRecoveryNotice names once for each claim,
 	// generation, SQLSTATE and constraint; nil without a workflow, where the refusal's log line is
 	// all there is of it.
 	claimWriteRefused func(supervise.WriteRefusal)

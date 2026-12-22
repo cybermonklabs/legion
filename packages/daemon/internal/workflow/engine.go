@@ -112,6 +112,9 @@ type Config struct {
 	// takes it into that repository's recovery whatever it resolves to by then. It keeps no state
 	// of the issue's own. Nil notes none.
 	NoteUnread func(key, resolved string)
+	// RecoveryRootMissing reports the missing root found while deciding a worker's recovery.
+	// The daemon shares its deduplication with the other recovery readers.
+	RecoveryRootMissing func(issue, root string)
 	// HearRepository is told, inside the transaction that writes a new issue record or corrects
 	// a record onto another repository (ApplyRepositoryChange), of the repository GitHub spells
 	// that record's: the daemon has GitHub intake hear it and the runtime keep a repository
@@ -483,6 +486,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.claimReady(ctx, tx, fact)
 	case intake.ClaimFailed:
 		return e.claimFailed(ctx, tx, fact)
+	case intake.RecoveryRefused:
+		return intake.Result{}, e.recoveryRefused(ctx, tx, fact)
 	case intake.SessionLost:
 		return e.sessionLost(ctx, tx, fact)
 	case intake.SessionStoreFault:

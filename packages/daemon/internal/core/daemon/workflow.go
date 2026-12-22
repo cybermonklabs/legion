@@ -76,6 +76,17 @@ func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []
 	return st.s, st.effects
 }
 
+// StepWorkflowWorkerFailure gives one supervised worker failure to its owning workflow,
+// carrying the outcome and any obligation changes through the same table as a report.
+func StepWorkflowWorkerFailure(l Limits, s WorkflowState, issue string, at core.Time, failure workflow.WorkerFailure) (WorkflowState, []WorkflowEffect) {
+	st := &workflowRouting{l: l, s: s}
+	if i, found := st.issueIndex(issue); found {
+		next, effects := workflow.StepWorkerFailure(st.s.Issues[i], at, failure)
+		st.takeCore(i, issue, at, next, effects)
+	}
+	return st.s, st.effects
+}
+
 // workflowRouting holds one workflow step under way.
 type workflowRouting struct {
 	l       Limits
@@ -84,18 +95,26 @@ type workflowRouting struct {
 }
 
 func (st *workflowRouting) core(issue string, e workflow.Event) {
-	i, found := slices.BinarySearchFunc(st.s.Issues, issue, func(s workflow.State, issue string) int {
-		return cmp.Compare(s.Issue, issue)
-	})
+	i, found := st.issueIndex(issue)
 	if !found {
 		return
 	}
 	next, effects := workflow.Step(st.s.Issues[i], e)
+	st.takeCore(i, issue, e.At, next, effects)
+}
+
+func (st *workflowRouting) issueIndex(issue string) (int, bool) {
+	return slices.BinarySearchFunc(st.s.Issues, issue, func(s workflow.State, issue string) int {
+		return cmp.Compare(s.Issue, issue)
+	})
+}
+
+func (st *workflowRouting) takeCore(i int, issue string, at core.Time, next workflow.State, effects []workflow.Effect) {
 	issues := slices.Clone(st.s.Issues)
 	issues[i] = next
 	st.s.Issues = issues
 	for _, f := range effects {
-		st.coreEffect(issue, e.At, f)
+		st.coreEffect(issue, at, f)
 	}
 }
 

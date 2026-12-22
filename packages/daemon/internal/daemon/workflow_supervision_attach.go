@@ -135,6 +135,11 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
+	w.outbox.recoveryRootMissing = w.recoveryRootMissing
+	w.outbox.spendProviderRecovery = w.spendProviderRecovery
+	if w.admission != nil {
+		w.outbox.tellRefusedArchitectRecovery = w.admission.TellRefusedArchitectRecovery
+	}
 	if w.engine != nil {
 		w.outbox.deployment = w.engine.Deployment()
 		supervision.finalKept = w.engine.CountLateFinal

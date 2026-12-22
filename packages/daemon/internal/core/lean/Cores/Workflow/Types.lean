@@ -517,6 +517,14 @@ structure PullRequestEvent where
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 
+def EventWorkerFailed : EventKind := "worker_failed"
+
+structure WorkerFailure where
+  run : OpenRun
+  stopped : Bool
+  reason : String
+  deriving DecidableEq, Repr, Inhabited
+
 structure Event where
   kind : EventKind
   «at» : Core.Time
@@ -527,6 +535,7 @@ structure Event where
   agentGeneration : Int64 := 0
   agentStart : Owe := default
   starting : StartPlace := default
+  failure : WorkerFailure := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
