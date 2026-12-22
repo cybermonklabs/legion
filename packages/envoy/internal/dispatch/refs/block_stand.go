@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // blockStand is the row of document_block_versions that says what a document's blocks stand at,
@@ -297,17 +298,14 @@ func owedColumn(row, column string) string {
 // derive it from this one function: the tick's own logged figure (docs.ReconcileBlockIndex), which
 // runs only on a migrated database and reads OwedBlockIndexDebts, and the one `envoy-dispatch
 // census --store --sizing` prints for somebody holding the database and not the log
-// (graphcensus's readBlockIndexBacklog). The sizing can read a database whose migrations the
-// running build has not applied yet, and the mark's rule and artifact_retirements come from
-// separate migrations, so a database can hold either without the other: the sizing reads both
-// from the schema and takes the text of the state it finds. Each reader wraps the text in its own
-// aggregate and binds its build's marking rule as $1 where the text reads the mark.
-func OwedBlockIndexDebtsOver(markRule, retirements bool) string {
+// (graphcensus's readBlockIndexBacklog). The sizing reads both schema flags and the version form
+// from the catalogue. Each reader binds its marking rule as $1 where the text reads the mark.
+func OwedBlockIndexDebtsOver(markRule, retirements bool, form versions.Form) string {
 	owed := `b.version is null`
 	if markRule {
 		owed = `(` + owed + ` or ` + OwedMarkListed("b", "$1::integer") + `)`
 	}
-	debts := owedBlockIndexDebtsFrom + `
+	debts := owedBlockIndexDebtsFrom(form) + `
 		where ` + owed
 	if retirements {
 		debts += `
@@ -319,17 +317,20 @@ func OwedBlockIndexDebtsOver(markRule, retirements bool) string {
 // OwedBlockIndexDebts is OwedBlockIndexDebtsOver a migrated database, which holds the mark's rule
 // and artifact_retirements: the text the tick reads (docs.ReconcileBlockIndex), and the sizing
 // reads on such a database. It binds the marking rule as $1.
-var OwedBlockIndexDebts = OwedBlockIndexDebtsOver(true, true)
+var OwedBlockIndexDebts = OwedBlockIndexDebtsOver(true, true, versions.HeadForm)
 
-// owedBlockIndexDebtsFrom is the select every owed-debt text shares, so they all date a debt alike.
-const owedBlockIndexDebtsFrom = `
+// owedBlockIndexDebtsFrom is the select every owed-debt text shares, so they all date a debt alike,
+// over a database of form: the latest version that holds document text (Form.IsDocument).
+func owedBlockIndexDebtsFrom(form versions.Form) string {
+	return `
 		select coalesce(
 		         (select v.created_at from artifact_versions v
-		          where v.artifact_id = b.artifact_id and v.markdown is not null
+		          where v.artifact_id = b.artifact_id and ` + form.IsDocument("v") + `
 		          order by v.number desc limit 1),
 		         a.created_at) as owed_at
 		from document_block_versions b
 		left join artifacts a on a.id = b.artifact_id`
+}
 
 // OwedTimeText writes a time the block-index backlog is dated by as both of its readers print
 // it - the tick's log line (docs.ReconcileBlockIndex) and the sizing's backlog lines

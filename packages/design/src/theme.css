@@ -1,3 +1,5 @@
+@source "./ui/Button.tsx";
+
 /* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
    layers are plain custom properties. */
 :root {
@@ -13,13 +15,16 @@
   --color-surface-hover: var(--color-slate-100);
   --color-border: var(--color-slate-200);
   --color-border-strong: var(--color-slate-300);
+  --color-border-choice: var(--color-slate-500);
   --color-text: var(--color-slate-900);
   --color-text-muted: var(--color-slate-700);
+  --color-text-disabled: var(--color-slate-400);
   --color-accent: var(--color-sky-500);
   --color-focus: var(--color-sky-600);
   --color-primary: var(--color-sky-700);
   --color-on-primary: var(--color-white);
   --color-attention: var(--color-amber-500);
+  --color-attention-text: var(--color-amber-800);
   --color-attention-tint: var(--color-amber-50);
   --color-danger: var(--color-rose-700);
   --color-success: var(--color-emerald-700);
@@ -38,9 +43,11 @@
     --color-border-strong: var(--color-slate-700);
     --color-text: var(--color-slate-100);
     --color-text-muted: var(--color-slate-300);
+    --color-text-disabled: var(--color-slate-600);
     --color-accent: var(--color-sky-400);
     --color-focus: var(--color-sky-400);
     --color-attention-tint: var(--color-amber-950);
+    --color-attention-text: var(--color-amber-300);
     --color-danger: var(--color-rose-400);
     --color-success: var(--color-emerald-400);
     --color-merged: #cad5e2;

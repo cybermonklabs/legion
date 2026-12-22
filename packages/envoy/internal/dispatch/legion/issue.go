@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -166,6 +167,37 @@ func AdmissionOf(value []byte) *Admission {
 		return nil
 	}
 	return &admission
+}
+
+// HoldReasonOf is the daemon's reason for keeping key from its waiting line.
+func (a *Admission) HoldReasonOf(key string) string {
+	if a != nil {
+		for _, hold := range a.Held {
+			if hold.Issue == key {
+				return hold.Reason
+			}
+		}
+	}
+	return ""
+}
+
+// ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing:
+// it answers whether the issue started and whether it was paused.
+func ChildStartHistory(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, project, key string, inFlight []string) (bool, bool, error) {
+	var started, paused bool
+	err := q.QueryRow(ctx, `select exists (
+		select from events where issue_key = $1 and type in ('issue.created', 'issue.updated', 'issue.closed')
+		and (payload->>'status' = any($3) or payload->>'status' = 'done')
+	) or exists (
+		select from legion_observations where project = $2 and issue_key = $1 and field = $4
+		and value <> 'null'::jsonb and (value #>> '{}') <> all($5::text[])
+	), exists (
+		select from events where issue_key = $1 and type = 'issue.updated'
+		and payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('triage', 'backlog', 'icebox')
+	)`, key, project, inFlight, FieldPhase, []string{PhaseAdmitted, PhaseHeld, PhaseUnrecorded}).Scan(&started, &paused)
+	return started, paused, err
 }
 
 // Blockers is the issues `admission.blocked` names as holding each issue, by that issue, each list

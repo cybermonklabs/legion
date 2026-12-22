@@ -542,11 +542,6 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 // name it as no step and hold its title nowhere. The rest of the cascade runs. Each case starts
 // from issues of its own:
 //
-//   - include_parent over a private parent: the issue moves into work and its parent stays where
-//     it is. The rule judges that pair, so the dry run, which answers as the rule does whatever
-//     the setting, answers 409 PARENT_STATUS_CONFLICT, and its issues leave the parent out. The
-//     issue's own parent field still holds the parent's key, as it did before the call. The parent
-//     hears the issue's child.status event, as the parent of every child whose status moves does.
 //   - include_children into work over a private child: the parent moves and the child stays in
 //     triage.
 //   - unlink_children over a private child: the parent moves and the child stays under it.
@@ -556,12 +551,6 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	type family struct{ own, private, privateTitle string }
-	// above files a private parent and an issue of the token's own project under it.
-	above := func(title string) family {
-		privateTitle := title + ", the private parent"
-		private := rig.issue(t, privateTestProject, privateTitle, nil)
-		return family{own: rig.issue(t, brokerTestProject, title+", the issue", map[string]any{"parent": private}), private: private, privateTitle: privateTitle}
-	}
 	// below files a parent of the token's own project and a private child under it.
 	below := func(title string) family {
 		own := rig.issue(t, brokerTestProject, title+", the parent", nil)
@@ -581,11 +570,6 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 		own, private, moved [2]string
 	}{
 		{
-			name: "include_parent over a private parent", body: map[string]any{"status": "in_progress", "include_parent": true},
-			scoped: above("Started under a private parent"), named: above("Started by the naming token"),
-			dryRun: http.StatusConflict,
-		},
-		{
 			name: "include_children into work over a private child", body: map[string]any{"status": "todo", "include_children": true},
 			scoped: below("Picked up over a private child"), named: below("Picked up by the naming token"),
 			dryRun: http.StatusOK,
@@ -597,9 +581,8 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 		},
 	}
 	rig.makePrivate(t)
-	cases[0].own, cases[0].private, cases[0].moved = [2]string{"in_progress", cases[0].scoped.private}, [2]string{model.IssueStatusTriage, ""}, [2]string{"in_progress", ""}
-	cases[1].own, cases[1].private, cases[1].moved = [2]string{"todo", ""}, [2]string{model.IssueStatusTriage, cases[1].scoped.own}, [2]string{"todo", cases[1].named.own}
-	cases[2].own, cases[2].private, cases[2].moved = [2]string{"backlog", ""}, [2]string{model.IssueStatusTriage, cases[2].scoped.own}, [2]string{model.IssueStatusTriage, ""}
+	cases[0].own, cases[0].private, cases[0].moved = [2]string{"todo", ""}, [2]string{model.IssueStatusTriage, cases[0].scoped.own}, [2]string{"todo", cases[0].named.own}
+	cases[1].own, cases[1].private, cases[1].moved = [2]string{"backlog", ""}, [2]string{model.IssueStatusTriage, cases[1].scoped.own}, [2]string{model.IssueStatusTriage, ""}
 	checker := ruleRig{database: rig.database}
 
 	for _, test := range cases {
@@ -698,36 +681,27 @@ func privateRow(written string) string {
 //   - a status change to done with include_children, and its dry run: 409 PARENT_STATUS_CONFLICT
 //     with no issue listed, since the call leaves the child out.
 //   - a status change to done, and its dry run: 409 PARENT_STATUS_CONFLICT with no issue listed.
-//   - a status change to backlog with include_children over a child in work, and its dry run: 409
-//     PARENT_STATUS_CONFLICT with no issue listed, since the call leaves the child out.
 //   - a PATCH of the status to done: 409 PARENT_STATUS_CONFLICT with no issue listed.
 //
 // With the token that names the private project, the status change to done and the PATCH list the
-// child, and each status change with include_children moves the child and is taken. The
+// child, and the status change to done with include_children moves the child and is taken. The
 // rule refuses an acceptance write over such a child before its open-child check, so
 // TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild holds its 409 FOREIGN_CHILD_OPEN with the
 // rule off.
 func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRule: true})
+	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject, privateTestProject}})
 	type family struct{ parent, child, title string }
-	// family files a parent of the token's own project and an open private child under it. With
-	// started, a person moves the child, and so the parent, into work.
-	newFamily := func(title string, started bool) family {
+	// family files a parent of the token's own project and an open private child under it.
+	newFamily := func(title string) family {
 		parent := rig.issue(t, brokerTestProject, title+", the parent", nil)
 		childTitle := title + ", the private child"
 		child := rig.issue(t, privateTestProject, childTitle, map[string]any{"parent": parent})
-		if started {
-			requireTaken(t, "move the private child into work", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+child+"/status-change", map[string]any{
-				"status": "in_progress", "include_parent": true,
-			}), http.StatusOK)
-		}
 		return family{parent: parent, child: child, title: childTitle}
 	}
-	closeWithChildren := newFamily("Closed with its children", false)
-	closed := newFamily("Closed alone", false)
-	putBack := newFamily("Put back with its children", true)
-	patched := newFamily("Closed by a PATCH", false)
+	closeWithChildren := newFamily("Closed with its children")
+	closed := newFamily("Closed alone")
+	patched := newFamily("Closed by a PATCH")
 	rig.makePrivate(t)
 
 	// conflict is the whole of a refusal as these cases read it.
@@ -785,14 +759,6 @@ func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			[]string{closed.child}, statusChange(namingToken, closed, body))
 		refused(t, "the dry run of the token that names the private project", closed, http.StatusConflict, "PARENT_STATUS_CONFLICT",
 			[]string{closed.child}, statusChange(namingToken, closed, dryRun(body)))
-	})
-
-	t.Run("a status change to backlog with include_children over a child in work", func(t *testing.T) {
-		body := map[string]any{"status": "backlog", "include_children": true}
-		refused(t, "the call", putBack, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, putBack, body))
-		refused(t, "the dry run", putBack, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, putBack, dryRun(body)))
-		requireTaken(t, "the call of the token that names the private project", statusChange(namingToken, putBack, body)(), http.StatusOK)
-		ruleRig{database: rig.database}.requireIssue(t, putBack.child, "backlog", putBack.parent)
 	})
 
 	t.Run("a PATCH of the status to done", func(t *testing.T) {
