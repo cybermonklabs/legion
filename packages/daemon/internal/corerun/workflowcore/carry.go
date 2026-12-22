@@ -936,9 +936,10 @@ func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r work
 	return c.flow.ReadForward(ctx, tx, issue, row.ID, r.From, r.To)
 }
 
-// join queues the join of j's task's needs at the attempt the core raised (record.TaskBranch), and
-// keeps on the task's row the start the join holds (record.Store.KeepWaitedStart), as the engine's
-// waitForJoin does. A carried join (Join.Carried: the core settle's joinCarried, of a wait a
+// join queues the join of j's task's needs at the attempt the core raised (record.TaskBranch),
+// unless the task waits for a need a later version gave it that is not done (record.PlanTask.JoinsNeeds),
+// and keeps on the task's row the start the join holds (record.Store.KeepWaitedStart), as the
+// engine's waitForJoin does. A carried join (Join.Carried: the core settle's joinCarried, of a wait a
 // re-admission carried, and its rejoin of a task whose step never started) queues the join alone:
 // the start the task's row keeps stands as it is, its re-admission, pull selection and task among it.
 func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {
@@ -946,8 +947,16 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 	if err != nil {
 		return err
 	}
-	if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: issue.Generation, Task: j.Task, Attempt: int(j.Attempt)}); err != nil {
+	// The join of a running task a later version gave a need waits until that need is done: the
+	// engine queues it then (its joinHeldNeeds).
+	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
+	if err != nil {
 		return err
+	}
+	if row, ok := stored.TaskOf(j.Task); !ok || !row.JoinsNeeds || stored.NeedsDone(row) {
+		if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: issue.Generation, Task: j.Task, Attempt: int(j.Attempt)}); err != nil {
+			return err
+		}
 	}
 	if j.Carried {
 		return nil

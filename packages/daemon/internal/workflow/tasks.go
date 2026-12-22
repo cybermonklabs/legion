@@ -11,15 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each need finished its own steps. Runs admitted before attestation
-// retain the earlier rule, which requires final done.
+// needsDone says whether each need finished its own steps (record.StoredPlan.NeedsDone).
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
-	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
-			return false
-		}
-	}
-	return true
+	return stored.NeedsDone(task)
 }
 
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through

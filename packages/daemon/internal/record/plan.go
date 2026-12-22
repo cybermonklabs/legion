@@ -559,6 +559,18 @@ func (s *PlanStep) readNext(column string) error {
 	return nil
 }
 
+// NeedsDone says whether each need of task finished its own steps: done, or passed in a run that
+// attests task work (StoredPlan.TaskAttestations). Runs admitted before attestation retain the
+// earlier rule, which requires final done.
+func (p *StoredPlan) NeedsDone(task PlanTask) bool {
+	for _, need := range task.Needs {
+		if row, ok := p.TaskOf(need); !ok || row.State != TaskDone && !(p.TaskAttestations && row.State == TaskPassed) {
+			return false
+		}
+	}
+	return true
+}
+
 // RunPlace is the place each run of s names: its own place, else its position.
 func (s PlanStep) RunPlace() int {
 	if s.Place > 0 {
