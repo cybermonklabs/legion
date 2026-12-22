@@ -163,6 +163,9 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	}
 	_ = s.labelStep(step)
 	_ = s.stepIsGone(step)
+	if err := s.noteStepJudged(step); err != nil {
+		return nil, err
+	}
 	return nil, nil
 }
 

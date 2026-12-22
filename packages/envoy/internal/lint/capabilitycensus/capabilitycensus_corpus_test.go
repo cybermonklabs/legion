@@ -456,6 +456,14 @@ var (
 		reason: "a read of a row the request names that no row holds, which the judge reads as the target"}
 )
 
+// writesResultOnly is the writes tree's standard-library list: frameResultOnly, and a judge's
+// fmt.Fprintf into the writer it makes, whose Write the walk enters all the same.
+var writesResultOnly = func() map[string]string {
+	held := maps.Clone(frameResultOnly)
+	held["api.server.noteStepJudged fmt.Fprintf"] = "it formats into the note log the function makes"
+	return held
+}()
+
 // corpusKind is a walk or route stop's kind: Drops, whose claim is that a refusal beneath it never
 // reaches the answer, or Holds, whose pinned refusals no step's inputs can make refuse.
 type corpusKind int
@@ -705,7 +713,10 @@ var corpusRows = []corpusRow{
 	{task: "r3-writes", kind: "writes", form: "json-marshal-module-writer", check: ckWrites},
 	{task: "r3-writes", kind: "writes", form: "fmt-sprint-module-writer", check: ckWrites},
 	{task: "r3-writes", kind: "writes", form: "errors-is-module-writer", check: ckWrites},
+	{task: "r3-writes", kind: "writes", form: "fprintf-module-writer", check: ckWrites},
 	{task: "r3-corpus", kind: "writes", form: "admitted-detached-store", check: ckAdmitted},
+	{task: "r3-corpus", kind: "writes", form: "admitted-write-of-a-repair", check: ckAdmitted},
+	{task: "r3-corpus", kind: "writes", form: "admitted-writer-never-converted", check: ckAdmitted},
 	{task: "r3-corpus", kind: "writes", form: "admitted-resolution-token", check: ckAdmitted},
 	{task: "r3-corpus", kind: "writes", form: "admitted", check: ckAdmitted},
 	{task: "r3-corpus", kind: "writes", form: "admitted-resolution", check: ckAdmitted},
@@ -1061,7 +1072,7 @@ var corpusTables = map[string]corpusTable{
 	"writes": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
-		resultOnly:      frameResultOnly,
+		resultOnly:      writesResultOnly,
 		walk: map[string]corpusStop{
 			"api.server.storeTreesDetached": {kind: corpusDrops, dropsToday: "own",
 				reason: "the display tree is a cache the next read builds again: the store runs detached from the request, drops its failure, " +
