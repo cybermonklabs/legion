@@ -243,15 +243,13 @@ func (r *freshSessionRig) recordedPhase() (phase.Phase, phase.Phase) {
 	return current, *from
 }
 
-// wantsHeldForTheArchitect holds what a failure that holds the issue leaves: the issue held from
-// implementing, and the architect's held notice and the worker-died notice, each carrying the
-// failure's sentence in its failure record's `detail`, where every reader of the notice finds it
-// beside the cause word, so each names the status the provider answered.
-func (r *freshSessionRig) wantsHeldForTheArchitect() {
+// wantsTheWorkerDiedAlone checks that the issue stays in implementing without a hold and that
+// the architect receives only worker-died, with the provider's status in failure.detail.
+func (r *freshSessionRig) wantsTheWorkerDiedAlone() {
 	r.t.Helper()
 	current, from := r.recordedPhase()
-	if current != phase.Held || from != phase.Implementing {
-		r.t.Fatalf("after the refusal the issue is in %s held from %q, want held from implementing", current, from)
+	if current != phase.Implementing || from != "" {
+		r.t.Fatalf("after the refusal the issue is in %s held from %q, want implementing, held by nothing", current, from)
 	}
 	var kinds []string
 	for _, notice := range r.notices() {
@@ -260,21 +258,21 @@ func (r *freshSessionRig) wantsHeldForTheArchitect() {
 			r.t.Errorf("the %s notice's failure detail says %q, want the status the provider answered in it", notice.kind, notice.detail)
 		}
 	}
-	if want := []string{"held", "worker-died"}; !slices.Equal(kinds, want) {
+	if want := []string{"worker-died"}; !slices.Equal(kinds, want) {
 		r.t.Fatalf("the failure queued %v, want %v", kinds, want)
 	}
 }
 
-// A refused turn whose provider error cannot clear fails the claim at once, and the workflow holds
-// the issue for its architect. The turn makes both reports an Oh My Pi worker's refused turn
-// makes: its producer's report of the turn, refused, and the result of the prompt the turn ran,
-// which names the status and is what decides (supervise's providerErrored). The claim keeps its
-// session and the task it owes, which are the architect's to decide, and the task is not sent
-// again. The supervise tests of the same decision have no workflow, and the retry test below reads
-// the same hold after a run of refused turns that reaches launch_failure_limit, so this is the one
-// test in which a single refused turn holds the issue, with the claim's task kept and sent no
-// second time.
-func TestARefusal400HoldsTheIssueForItsArchitect(t *testing.T) {
+// A non-retryable provider error fails the claim at once. The workflow core takes the failure
+// (worker_lost) without holding the issue, and worker-died names the status. The test sends both
+// reports from an Oh My Pi refusal: the producer's refused-turn report and the prompt result.
+// The prompt result supplies the HTTP status that supervise's providerErrored uses. The claim
+// keeps its session and the task it owes, and the refusal sends the task no second time. The
+// supervise tests of the same decision have no workflow, and the retry test below reads the same
+// failure after a run of refused turns that reaches launch_failure_limit, so this is the one test
+// in which a single refused turn fails the claim, with the claim's task kept and sent no second
+// time.
+func TestARefusal400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t)
 
@@ -289,7 +287,7 @@ func TestARefusal400HoldsTheIssueForItsArchitect(t *testing.T) {
 	if got.Session != oldSession || got.Pending == nil {
 		t.Fatalf("the failed implementer records session %q holding %+v, want its session and the task it owes kept", got.Session, got.Pending)
 	}
-	rig.wantsHeldForTheArchitect()
+	rig.wantsTheWorkerDiedAlone()
 	if prompts := rig.conn.Prompts(); len(prompts) != 1 {
 		t.Fatalf("the implementer was prompted %d times, want once: a provider error that cannot clear sends nothing again", len(prompts))
 	}
@@ -299,10 +297,10 @@ func TestARefusal400HoldsTheIssueForItsArchitect(t *testing.T) {
 // with pi.sendMessage — has no prompt result, so the daemon judges it from its producer's report,
 // marked unprompted and carrying the status the provider refused it with (supervise's
 // turnOutcome, dispatch://INFRA-4508's R4). Refused with a 400, it fails the claim at once with
-// cause provider_error, and the workflow holds the issue for its architect, as a refused prompt's
-// 400 does in the test above. The claim first finishes its task's turn with no error, so it is
-// idle and owes nothing, which is where a worker is when its reminder fires.
-func TestAPluginTurnRefused400HoldsTheIssueForItsArchitect(t *testing.T) {
+// cause provider_error, and the workflow core takes the failure, as a refused prompt's 400 is in
+// the test above. The claim first finishes its task's turn with no error, so it is idle and owes
+// nothing, which is where a worker is when its reminder fires.
+func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t)
 	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
@@ -329,20 +327,21 @@ func TestAPluginTurnRefused400HoldsTheIssueForItsArchitect(t *testing.T) {
 			got.State, got.FailureCause, got.Failure)
 	}
 	if got.Session != oldSession {
-		t.Fatalf("the failed implementer records session %q, want %q kept for its architect's retry", got.Session, oldSession)
+		t.Fatalf("the failed implementer records session %q, want %q kept for a retry", got.Session, oldSession)
 	}
-	rig.wantsHeldForTheArchitect()
+	rig.wantsTheWorkerDiedAlone()
 }
 
 // A claim whose provider refused the recorded session's last launch_failure_limit turns in a row
 // keeps that session at its retry, whoever retries it, unless the retry asks for a new one
 // (supervise's freshSession, dispatch://INFRA-4508's R5). The run of refusals fails no claim: this
 // one fails because the prompt those turns ran ended in a provider error that cannot clear, and
-// its issue is held, so the tree's architect can retry it. That one retry resumes the recorded
-// session with fresh budgets and gives it the task the claim owes; if the provider refuses it
-// again, the claim fails again at once, and a new session stays the operator's or the
+// the workflow core takes the failure without holding the issue (worker_lost). The
+// operator's retry of the phase's worker (`legion claims retry`, the core's retry) resumes the
+// recorded session with fresh budgets and gives it the task the claim owes; if the provider refuses
+// it again, the claim fails again at once, and a new session stays the operator's or the
 // controller's choice.
-func TestAnArchitectsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *testing.T) {
+func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t)
 	ctx := context.Background()
@@ -354,13 +353,13 @@ func TestAnArchitectsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 		t.Fatalf("after its refused turns the implementer is %s on session %q with a refused run of %d, want failed with the refused session still recorded and a run of %d",
 			got.State, got.Session, got.RefusedRun(), limit)
 	}
-	rig.wantsHeldForTheArchitect()
+	rig.wantsTheWorkerDiedAlone()
 	spawned := len(rig.rt.CallsOf("Spawn"))
 
-	// The one command: the architect's retry of the held phase.
+	// The one command: the operator's retry of the phase's worker.
 	if _, err := intake.ApplyFact(ctx, rig.pool, "api", "retry:"+rig.issue.Key,
-		intake.RetryOrEscalate{Issue: rig.issue.Key, Decision: intake.RetryDecision}, rig.engine); err != nil {
-		t.Fatalf("the architect's retry: %v", err)
+		intake.RestartPhase{Issue: rig.issue.Key, Role: claim.RoleImplementer}, rig.engine); err != nil {
+		t.Fatalf("the operator's retry: %v", err)
 	}
 	// A start is two rows now (workflow.StartOrOwe): the relaunch leaves a failed claim to the row
 	// that carries the task, so the drain runs until both have run.

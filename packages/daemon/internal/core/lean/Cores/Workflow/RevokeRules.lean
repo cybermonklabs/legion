@@ -85,8 +85,8 @@ def EntryKeeps (T' X : Task) : Prop :=
   X.pass = T'.pass ∧ X.line = T'.line ∧ (X.wait = T'.wait ∨ X.wait = WaitAgent)
 
 theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) :
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} {startFresh : Bool}
+    (h : Entry B i T' mb c reason ended suffix s' effs startFresh) (hi : i < B.s.tasks.length) :
     EntryKeeps T' (s'.tasks.getD i default) := by
   have hw : ∀ X : Task, EntryKeeps T' X → EntryKeeps T' ((B.s.tasks.set i X).getD i default) := fun X hX => by
     rw [Workflow.getD_set_self hi]; exact hX
@@ -120,8 +120,8 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
 
 /-- An entry writes no task but the entered one. -/
 theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) {j : Nat} (hj : i ≠ j) :
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} {startFresh : Bool}
+    (h : Entry B i T' mb c reason ended suffix s' effs startFresh) {j : Nat} (hj : i ≠ j) :
     s'.tasks.getD j default = B.s.tasks.getD j default := by
   have hw : ∀ X : Task, (B.s.tasks.set i X).getD j default = B.s.tasks.getD j default := fun _ =>
     Workflow.getD_set_ne hj
