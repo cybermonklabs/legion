@@ -377,15 +377,16 @@ type PullRequest struct {
 	MergedIntoIssueBase bool
 	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its
 	// task's own pull request when its merge was recorded (workflow's ownOfTask, read over the row
-	// written merged) and did not merge into another issue's branch (IssueMerged), so for the task
-	// that merges it is the issue's merge. Like MergedIntoIssueBase it is decided when the merge is
-	// recorded, not from the rows recorded later: such a row stays its task's own pull request,
-	// whatever base a pull request of its branch that opens or reopens after it targets
-	// (pickOwnRow). It is false on every other row: one not merged, a merge into another issue's
-	// branch, and the merge of another pull request of the branch while the task's own stood open.
-	// The migration that adds it (20261204192929) sets it on each merge the release before
-	// recorded, but a merge into another issue's branch: that release kept one row of a branch, its
-	// task's pull request, and took each such merge as its task's own.
+	// written merged) and its merge takes (workflow's ownMergeTakes: to the issue's base, or a
+	// child's into another issue's branch), so for the task that merges it is the issue's merge.
+	// Like MergedIntoIssueBase it is decided when the merge is recorded, not from the rows recorded
+	// later: such a row stays its task's own pull request, whatever base a pull request of its
+	// branch that opens or reopens after it targets (pickOwnRow). It is false on every other row:
+	// one not merged, a root's merge into another issue's branch, and the merge of another pull
+	// request of the branch while the task's own stood open. The migration that adds it
+	// (20261204192929) sets it on each merge the release before recorded, but a merge into another
+	// issue's branch: that release kept one row of a branch, its task's pull request, and took each
+	// such merge as its task's own.
 	MergedAsOwn bool
 }
 
@@ -443,10 +444,11 @@ func LetsImplementationMove(pr *PullRequest) bool {
 	return pr != nil && slices.Contains(implementationMoveStates, pr.State) && !pr.MergedIntoIssueBase
 }
 
-// IssueMerged reports whether pr records the issue's own merge: merged, and not into another
-// issue's branch (MergedIntoIssueBase), which is no merge of the issue. It is nil-safe: no pull
-// request recorded is no merge. Every reader of a recorded PullRequest that asks whether the
-// issue's work merged asks it. Three readers hold no PullRequest and spell the same rule over
+// IssueMerged reports whether pr records a merge to the issue's base: merged, and not into another
+// issue's branch (MergedIntoIssueBase). It is nil-safe: no pull request recorded is no merge. It
+// answers where the work is on that base, not whether a task's merge takes: a child's own merge
+// into another issue's branch takes too (workflow's ownMergeTakes, StackedOwnMerge), and the
+// readers of a take ask that rule. Three readers hold no PullRequest and spell this rule over
 // their own fields: the merge evidence over a MergeEvidencePullRequest's State and
 // MergedIntoIssueBase (mergeEvidenceOf), and the store over the state and merged_into_issue_base
 // columns it scans of a row (Postgres.PutPullRequest, clearPullRequests).

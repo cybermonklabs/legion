@@ -165,13 +165,14 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// The merge of the task's own pull request refuses the move in every phase: in merging, which
 	// the merged pull request has finished (PhaseFinished) and which the merge leaves for verifying
 	// (closeMerged), and in an earlier phase whose pull request merged early, which the architect is
-	// told of (merged). A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-	// is no merge of the issue and refuses nothing.
+	// told of (merged). It refuses where the merge takes (ownMergeTakes): a child's own merge into
+	// another issue's branch is its merge too, and "the merged work does not return" (R22). A
+	// root's merge into another issue's branch is no merge of the root and refuses nothing.
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.IssueMerged(pr) {
+	if ownMergeTakes(*issue, pr) {
 		return refused("BACKWARD_REFUSED", fmt.Sprintf("the %s's move of %s to %s changed nothing: its pull request has merged; a merged change never moves back",
 			fact.Requester, issue.Key, fact.To)), nil
 	}

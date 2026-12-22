@@ -935,7 +935,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // (record.PullRequest.MergedIntoIssueBase) and tells the owning architect once
 // (otherIssueBaseReason). A child's own merge there is its merge (ownMergeTakes): it writes the
 // merge snapshot and is taken as a merge to its base is, and the child's close in verifying waits
-// for a merge into the default branch that contains it (record.PullRequestHoldUncarried). For a
+// for a merge out of other issues' branches that carries it on (record.PullRequestHoldUncarried). For a
 // root it is no merge of the issue: it writes no merge snapshot. The merge there of a pull
 // request the issue links holds the issue's close no longer, as every merge of a linked pull
 // request does: the review round is asked again (reaskRound) and the
@@ -1065,11 +1065,14 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if own {
 		pr.Linked = false
 	}
-	// The merge of the task's own pull request, and not into another issue's branch, is the task's
-	// own merge, and its row records so (record.PullRequest.MergedAsOwn). own is read here, over the
-	// row written merged above, and never again: a pull request of the branch that opens or reopens
-	// after this merge, onto any base, takes its place in nothing (record's pickOwnRow).
-	if own && !pr.MergedIntoIssueBase {
+	// The merge of the task's own pull request where it takes (ownMergeTakes: to the issue's base,
+	// or a child's into another issue's branch) is the task's own merge, and its row records so
+	// (record.PullRequest.MergedAsOwn); a root's merge into another issue's branch, any other merge
+	// there, moves nothing below. own is read here, over the row written merged above, and never
+	// again: a pull request of the branch that opens or reopens after this merge, onto any base,
+	// takes its place in nothing (record's pickOwnRow).
+	takes := own && ownMergeTakes(*issue, pr)
+	if takes {
 		pr.MergedAsOwn = true
 		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 			return intake.Result{}, err
@@ -1083,9 +1086,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.raisePullRequest(ctx, tx, s, "merged", *pr, false, fact.MergedAt); err != nil {
 		return intake.Result{}, err
 	}
-	// A child's own merge into another issue's branch is its merge (ownMergeTakes), taken below as a
-	// merge to its base is; any other merge there, a root's own among them, moves nothing.
-	takes := own && ownMergeTakes(*issue, pr)
 	if pr.MergedIntoIssueBase {
 		// The path is read for an issue done before this merge too, whose carried close
 		// (closeOtherTasksOnceCarried below) needs it; its notice reads none of it
@@ -1500,17 +1500,17 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 // closeOtherTasksCarriedBy queues, at the merge of merged into a branch that is not another
 // issue's (a carrier), the close of the other tasks' open pull requests of each issue whose task
 // that merges merged into another issue's branch that merged's merge carries on: a merge into
-// merged's branch, or, through later bases, into the branch of such a merge
-// (record.Store.StackedMergesOnBase, walked down from merged's branch, each branch once), whose
-// stacked path's carrier is merged (stackedMergePath, closeOtherTasksOnceCarried). It reads no
-// stacked check wait, so it closes them whether or not the project checks production and whether
-// or not the issue is done. A merge into another issue's branch carries nothing on.
+// merged's branch or its join branch (claim.JoinBranchSuffix), or, through later bases, into the
+// branch of such a merge or its join branch (record.Store.StackedMergesOnBase, walked down from
+// merged's branch, each branch once), whose stacked path's carrier is merged (stackedMergePath,
+// closeOtherTasksOnceCarried). It reads no stacked check wait, so it closes them whether or not
+// the project checks production and whether or not the issue is done. A merge into another
+// issue's branch carries nothing on.
 //
-// On the same walk it asks a read of the checks of each issue in verifying whose merge snapshot
-// names such a merge (askCloseRead): a child whose own merge into another issue's branch waits for
-// a merge into the default branch that contains it (record.PullRequestHoldUncarried). The read
-// compares the merges on GitHub (daemon's readCarriers), so GitHub's answer, not the merges' times,
-// proves the carrier.
+// On the same walk it asks a read of the checks of each child in verifying whose own merge into
+// another issue's branch is such a merge (record.StackedOwnMerge, askCloseRead), which waits for a
+// merge that carries it on (record.PullRequestHoldUncarried). The read compares the merges on
+// GitHub (daemon's readCarriers), so GitHub's answers, not the merges' times, prove the carrier.
 func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged *record.PullRequest) error {
 	if merged.MergedIntoIssueBase {
 		return nil
@@ -1523,6 +1523,10 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 	for frontier := []string{merged.Branch}; len(frontier) > 0; {
 		base := frontier[0]
 		frontier = frontier[1:]
+		if join := base + claim.JoinBranchSuffix; claim.JoinedBranch(base) == base && claim.JoinedBranch(join) == base && !seen[join] {
+			seen[join] = true
+			frontier = append(frontier, join)
+		}
 		for _, repo := range repos {
 			stacked, err := e.store.StackedMergesOnBase(ctx, tx, repo, base)
 			if err != nil {
@@ -1541,9 +1545,15 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 				if issue == nil {
 					continue
 				}
-				if issue.Phase == phase.Verifying && e.snapshotNames(*issue, pr.Repo, pr.Number) {
-					if err := e.askCloseRead(ctx, tx, *issue); err != nil {
+				if issue.Phase == phase.Verifying {
+					own, err := record.StackedOwnMerge(ctx, e.store, tx, *issue)
+					if err != nil {
 						return err
+					}
+					if own != nil && own.Number == pr.Number && e.sameRepository(own.Repo, pr.Repo) {
+						if err := e.askCloseRead(ctx, tx, *issue); err != nil {
+							return err
+						}
 					}
 				}
 				path, err := e.stackedMergePath(ctx, tx, pr)
@@ -1602,8 +1612,9 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 // no longer and has the close judged again (merged), so its words say that instead: the change
 // reaches the default branch only through the base's merge, and this merge opens no production
 // check of its own. A child's own merge there, which takes (takes, ownMergeTakes), ends its task,
-// and its words say that its close waits for a merge into the default branch that contains the
-// merge commit (record.PullRequestHoldUncarried) and for its checks, so nobody writes its status.
+// and its words say that its close waits for a merge out of other issues' branches that carries
+// the merge commit on (record.PullRequestHoldUncarried, record.CarrierPaths) and for its checks,
+// so nobody writes its status.
 // A merge into another issue's join branch says the change is on that join branch
 // (stackedJoinClause) in place of the base's merge.
 func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction, takes bool) string {
@@ -1622,7 +1633,7 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 		return reason
 	}
 	if takes && issue.Phase != phase.Done {
-		reason := fmt.Sprintf("Pull request #%d merged into `%s`. It is the merge of %s: it ends its task, and the close of %s waits for a merge into the default branch `%s` that contains its merge commit %s, and for its checks.",
+		reason := fmt.Sprintf("Pull request #%d merged into `%s`. It is the merge of %s: it ends its task, and the close of %s waits for its checks and for a merge out of other issues' branches, into the default branch `%s` or another base that is no issue's branch, that carries its merge commit %s on, which GitHub's comparisons prove.",
 			pr.Number, pr.Base, issue.Key, issue.Key, issue.DefaultBranch, pr.MergeSHA)
 		switch {
 		case join:

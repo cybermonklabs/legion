@@ -822,7 +822,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 
 	t.Run("carrier_under_the_partner_name", func(t *testing.T) {
 		t.Parallel()
-		stackedBaseAcrossRepositoryRename(t, "carrier_under_the_partner_name")
+		stackedBaseAcrossRepositoryRename(t)
 	})
 }
 
@@ -927,16 +927,21 @@ func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
 	}
 }
 
-// A pull request opened from the branch of a child whose last pull request merged into another
-// issue's branch is recorded, and it is the child's pull request from then on (pullRequestOpened).
+// A pull request opened from the branch of a child whose own merge went into another issue's
+// branch is recorded, and takes the place of the child's own pull request in nothing: that merge is
+// the child's own and its row records so (record.PullRequest.MergedAsOwn), so the child's own pull
+// request stays the merged #43 (record's pickOwnRow), as after a merge to its base.
 func TestAPullRequestOpenedAfterAStackedMergeIsRecorded(t *testing.T) {
 	t.Parallel()
 	const child = "ACME-1"
 	pool, apply := mergedIntoTheRootsBranch(t)
 	apply("reopened-onto-main", intake.PullRequestOpened{Repo: "acme/widgets", Number: 44, Branch: "legion/ACME-1", Base: "main",
 		HeadSHA: "head-44", UpdatedAt: time.Date(2026, 11, 29, 11, 0, 0, 0, time.UTC)})
-	if got := recordedPR(t, pool, child); got.Number != 44 || got.State != record.PullRequestOpen || got.Base != "main" {
-		t.Fatalf("%s's pull request after #44 opened = #%d %s into %s, want #44 open into main", child, got.Number, got.State, got.Base)
+	if got := storedPullRequest(t, pool, "acme/widgets", 44); got == nil || got.Issue != child || got.State != record.PullRequestOpen || got.Base != "main" {
+		t.Fatalf("#44 after it opened = %+v, want %s's pull request open into main", got, child)
+	}
+	if got := recordedPR(t, pool, child); got.Number != 43 || got.State != record.PullRequestMerged || !got.MergedAsOwn {
+		t.Fatalf("%s's own pull request after #44 opened = #%d %s (own %t), want the merged #43, its own merge", child, got.Number, got.State, got.MergedAsOwn)
 	}
 }
 
@@ -1037,5 +1042,52 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 				t.Fatalf("production check after the close = %+v, want open on the carrier #42 at merge-42", check)
 			}
 		})
+	}
+}
+
+// A child whose own pull request merged into its parent's branch before merging cannot be moved
+// back: that merge is its merge (ownMergeTakes), and "the merged work does not return" (R22). The
+// reviewer's move of ACME-1 from reviewing back to implementing after #43 merged into legion/ACME-0
+// is refused BACKWARD_REFUSED, and ACME-1 stays in reviewing.
+//
+// The fault it catches is the refusal read from record.IssueMerged, a merge to the base alone,
+// under which the child's merged work moves back.
+func TestAChildsOwnMergeIntoItsParentsBranchRefusesAMoveBack(t *testing.T) {
+	t.Parallel()
+	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
+	pool := migratedPool(t)
+	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil, testCore)
+	apply := func(id string, fact intake.Fact) intake.Result {
+		t.Helper()
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", id, fact, engine, admissionStub{})
+		if err != nil {
+			t.Fatalf("ApplyFact %s: %v", id, err)
+		}
+		return result
+	}
+	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
+	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: base, Base: "main", HeadSHA: "head-42", State: record.PullRequestOpen})
+	seedAt(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "child", Phase: phase.Reviewing, Status: "needs_review", Generation: 1, Rank: "B"}, phase.Reviewing)
+	seedStackedArchitects(t, pool, root, child)
+	seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: base, HeadSHA: "head",
+		State: record.PullRequestOpen})
+	seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: stackedClaim(t, child, claim.RoleReviewer)})
+	seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: stackedClaim(t, child, claim.RoleImplementer)})
+	if result := apply("merged", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base,
+		MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}); result.Refusal != nil {
+		t.Fatalf("the merge was refused: %+v", result.Refusal)
+	}
+	if got := storedIssue(t, pool, child); got.Phase != phase.Reviewing {
+		t.Fatalf("premise: %s after its merge before merging stands in %s, want reviewing", child, got.Phase)
+	}
+	const reason = "its pull request has merged; a merged change never moves back"
+	result := apply("reviewer-back", intake.BackwardMove{Issue: child, Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the spec changed"})
+	if refusalCode(result) != "BACKWARD_REFUSED" || !strings.Contains(result.Refusal.Message, reason) {
+		t.Fatalf("the reviewer's move back = %+v, want BACKWARD_REFUSED saying %q", result.Refusal, reason)
+	}
+	if got := storedIssue(t, pool, child).Phase; got != phase.Reviewing {
+		t.Fatalf("%s after the refused move back stands in %s, want reviewing", child, got)
 	}
 }

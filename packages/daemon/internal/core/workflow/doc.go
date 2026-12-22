@@ -712,7 +712,7 @@
 // whether a run of the merger given its task stands there, the highest entry (the engine's
 // mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
 // merge. A child's merge into another issue's branch so ends its task, and its close waits for a
-// merge into the default branch that contains it (R28). Where a root's own pull request merged into
+// merge out of other issues' branches that carries it on (R28). Where a root's own pull request merged into
 // another issue's branch, a merging place starts no merger and takes nothing (the engine's
 // startStandingStep): the row loses its completion,
 // a task still owed there is mooted, T stands running at its merge with no entry raised and no task

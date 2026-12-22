@@ -218,8 +218,8 @@ func mergeClosesAtMove(issue record.Issue, pr *record.PullRequest, into phase.Ph
 // ownMergeTakes says whether pr, the merged own pull request of issue's task that merges, ends that
 // task and stands issue in verifying at that merge, by the workflow core's rule
 // (coreworkflow.OwnMergeTakes): a merge to the issue's base, and a child's merge into another
-// issue's branch, whose close then waits for a merge into the default branch that contains it
-// (record.PullRequestHoldUncarried). A root's merge into another issue's branch is no merge of
+// issue's branch, whose close then waits for a merge out of other issues' branches that carries it
+// on (record.PullRequestHoldUncarried). A root's merge into another issue's branch is no merge of
 // its own.
 func ownMergeTakes(issue record.Issue, pr *record.PullRequest) bool {
 	return pr != nil && coreworkflow.OwnMergeTakes(!claim.IsTreeRoot(issue.Key, issue.Tree), pr.State == record.PullRequestMerged, pr.MergedIntoIssueBase)

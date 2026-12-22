@@ -514,8 +514,8 @@ func ownMergeTakes(s State, t Task) bool {
 // OwnMergeTakes says whether the merge of a task's own pull request ends that task and stands its
 // issue in verifying at that merge (R22: a merge ends a task and not the issue). A merge to the
 // issue's base takes. A merge into another issue's branch (intoIssueBase) takes for a child, whose
-// close then waits for a merge into the default branch that contains it (R28; the close's hold
-// record.PullRequestHoldUncarried), so no actor writes done on its merged work; for a tree's root
+// close then waits for a merge out of other issues' branches that carries it on (R28; the close's
+// hold record.PullRequestHoldUncarried), so no actor writes done on its merged work; for a tree's root
 // it is no merge of its own, and a person closes the root. The engine's take of a merge
 // (mergeClosesAtMove, merged, the boot's sweep, a stopped child's merge) reads this rule, as
 // takesMergeAtMove does.

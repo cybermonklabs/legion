@@ -685,7 +685,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if checkHeldBack(after.wait) || e.checkRole() == "" {
 		return nil
 	}
-	return e.openChecksInVerifying(ctx, tx, ended, after.assessed)
+	return e.openChecksInVerifying(ctx, tx, ended, after)
 }
 
 // changeMerged ends the issue's open next change at its merge and records the receipt on the

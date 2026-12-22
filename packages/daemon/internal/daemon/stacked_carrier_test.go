@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -25,36 +26,46 @@ import (
 
 // A child's own merge into its parent's branch ends the child's task and stands it in verifying,
 // where its close waits for its own checks and for a merge out of other issues' branches that
-// contains its merge commit (R22, R28). The close read asks GitHub whether a later merge contains
-// it, so neither a later merge time nor a pull request's record is that route: a carrier that
-// diverged from the child's merge leaves the child open, until a replacement that contains it
-// merges; a comparison GitHub cannot answer fails the read, so the outbox reads again, and grants
-// nothing until it answers; a carrier whose merge event arrives before the child's merge carries it
-// all the same; a redelivered merge changes nothing. A carrier that contains the merge closes the
-// child, after its production check on that carrier's merge where the project runs one. No actor
-// writes done on the child.
+// carries its merge commit on (R22, R28). The close read asks GitHub whether the carrier's final
+// head holds the child's merge commit, so neither a later merge time nor a pull request's record is
+// that route: a carrier that diverged from the child's merge leaves the child open, until a
+// replacement that holds it merges; a squash landing, a new commit on main whose only parent is
+// main's tip, carries it, since its pull request's final head holds it; a comparison GitHub cannot
+// answer fails the read, so the outbox reads again, and grants nothing until it answers; a carrier
+// whose merge event arrives before the child's merge carries it all the same; a redelivered merge
+// changes nothing; and the child's merge event under the other name of a configured rename finds
+// the same pull request and its carrier. A carrier that holds the merge closes the child, after
+// its production check on that carrier's merge where the project runs one. No actor writes done
+// on the child.
 //
-// The fault it catches is a stacked child's merge that moves nothing, which leaves its close to an
-// actor's done (its control: ownMergeTakes reading a child's merge into another issue's branch as
-// no merge, under which the child stays in merging), and a carrier read by time (its control:
-// readCarriers proving every candidate, under which the diverged carrier closes the child).
+// The faults it catches are a stacked child's merge that moves nothing, which leaves its close to
+// an actor's done (its control: ownMergeTakes reading a child's merge into another issue's branch
+// as no merge, under which the child stays in merging); a carrier read by time (its control:
+// readCarriers proving every candidate, under which the diverged carrier closes the child); a
+// carrier's merge commit compared in place of its final head, under which a squash landing is
+// never proven; and a close read that finds the stacked pull request under the merge event's name
+// alone, under which a rename leaves it uncarried.
 func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 	t.Parallel()
-	const root, child, repoName = "LEGION-300", "LEGION-301", "acme/widgets"
+	const root, child, served, legacy = "LEGION-300", "LEGION-301", "acme/widgets", "acme/widgets-legacy"
 	rootBranch, childBranch := claim.IssueBranch(root), claim.IssueBranch(child)
 	for _, tc := range []struct {
 		name       string
 		carrier    string
 		production bool
 		early      bool
+		rename     bool
 	}{
-		{"containing_without_production", "containing", false, false},
-		{"containing_with_production", "containing", true, false},
-		{"divergent_without_production", "divergent", false, false},
-		{"divergent_with_production", "divergent", true, false},
-		{"unavailable_without_production", "unavailable", false, false},
-		{"unavailable_with_production", "unavailable", true, false},
-		{"carrier_event_before_the_childs_merge", "containing", false, true},
+		{"containing_without_production", "containing", false, false, false},
+		{"containing_with_production", "containing", true, false, false},
+		{"squash_landing_without_production", "squash", false, false, false},
+		{"squash_landing_with_production", "squash", true, false, false},
+		{"divergent_without_production", "divergent", false, false, false},
+		{"divergent_with_production", "divergent", true, false, false},
+		{"unavailable_without_production", "unavailable", false, false, false},
+		{"unavailable_with_production", "unavailable", true, false, false},
+		{"carrier_event_before_the_childs_merge", "containing", false, true, false},
+		{"merge_event_under_the_partner_name", "containing", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -104,6 +115,16 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			if tc.production {
 				cfg.ProductionCheckRole = claim.RoleTester
 			}
+			// Under a rename the record keeps the old name, while GitHub sends the child's merge under
+			// the name it serves.
+			repoName, childEventRepo := served, served
+			repositories := newRepositories("LEGION", ghrepo.Renames{})
+			if tc.rename {
+				cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(legacy, served))
+				repositories = newRepositories("LEGION", cfg.RepositoryRenames)
+				repositories.fill(ghrepo.MustParse(served))
+				repoName = legacy
+			}
 			engine := workflow.New(records, cfg, quietLogger(), workflowtest.Core)
 			putOutboxIssue(t, pool, records, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: repoName, GitHubRepo: repoName,
 				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
@@ -137,7 +158,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			}})
 			runner := &outbox{log: quietLogger(), pool: pool, records: records,
 				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: child}},
-				handlers: []intake.Handler{engine}, now: clock, tokens: roleTokens{}, githubAPI: api}
+				handlers: []intake.Handler{engine}, now: clock, tokens: roleTokens{}, githubAPI: api, repositories: repositories}
 			reads := int64(0)
 			read := func(when string) {
 				t.Helper()
@@ -191,14 +212,17 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			carrier, carrierHead, carrierMerge := 42, childMerge, ""
 			carrierMerged := func() {
 				t.Helper()
-				if tc.carrier == "divergent" {
-					carrierHead, carrierMerge = rootTip, merge("main", "stale-root")
-				} else {
-					carrierMerge = merge("main", rootBranch)
-				}
 				wantComparison := "ahead"
-				if tc.carrier == "divergent" {
+				switch tc.carrier {
+				case "divergent":
+					carrierHead, carrierMerge, wantComparison = rootTip, merge("main", "stale-root"), "diverged"
+				case "squash":
+					// The squash lands one new commit on main, whose only parent is main's tip, with the
+					// tree of the root's branch: it descends from no commit of that branch.
+					carrierMerge = repo.Commit(t, "main", map[string]string{"root.txt": "root\n", "child.txt": "child\n"}, "root work (#42)")
 					wantComparison = "diverged"
+				default:
+					carrierMerge = merge("main", rootBranch)
 				}
 				assertContains(carrierMerge, wantComparison)
 				now = now.Add(time.Minute)
@@ -207,7 +231,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			}
 			childMerged := func(id string) {
 				t.Helper()
-				apply(id, intake.PullRequestMerged{Repo: repoName, Number: 43, HeadSHA: childHead, MergeSHA: childMerge, Base: rootBranch,
+				apply(id, intake.PullRequestMerged{Repo: childEventRepo, Number: 43, HeadSHA: childHead, MergeSHA: childMerge, Base: rootBranch,
 					MergedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)})
 			}
 

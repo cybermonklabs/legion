@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -55,10 +56,11 @@ import (
 //   - GitHub's comparison of each passed head of a task of the issue's plan in force with the head
 //     of each merge of the issue's set, naming each passed head no merged head holds
 //     (readUnmergedHeads), which the close never closes over;
-//   - where the merge snapshot names the issue's own pull request merged into another issue's
-//     branch, GitHub's comparison of that merge commit with each merge the record holds that
-//     could carry it out of other issues' branches (record.CarrierCandidates), proving each that
-//     holds it (readCarriers), which the close waits for (record.PullRequestHoldUncarried).
+//   - where the issue is a child whose own merge went into another issue's branch
+//     (record.StackedOwnMerge) and its stored wait keeps no proof of that merge, GitHub's comparison
+//     of each hop of each recorded path that could carry it on (record.CarrierPaths): the final
+//     head of each pull request with the merge commit before it, proving the first path that holds
+//     it all the way (readCarriers), which the close waits for (record.PullRequestHoldUncarried).
 //
 // A failed Dispatch read or GitHub comparison carries the fact with the failure and no answer,
 // so the record says the read failed, and fails the row, so the outbox reads again on its backoff,
@@ -378,10 +380,11 @@ type closeHeads struct {
 	candidates  []record.UnmergedHead
 	carried     []record.UnmergedHead
 	mergedHeads []string
-	// stacked is the issue's own pull request the merge snapshot names, where it merged into
-	// another issue's branch, and carriers the merges that could carry it on.
-	stacked  *record.PullRequest
-	carriers []record.PullRequest
+	// stacked is the issue's own merge into another issue's branch (record.StackedOwnMerge, the
+	// reader the workflow's close shares), and paths the recorded merges that could carry it on;
+	// both empty where the issue has none, or its stored wait kept a proof of that merge.
+	stacked *record.PullRequest
+	paths   []record.CarrierPath
 }
 
 func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHeads, error) {
@@ -451,19 +454,25 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 				keepHead(pulls[i].MergeSnapshot())
 			}
 		}
-		if !issue.Merge.Merged() {
-			return nil
-		}
-		stacked, err := r.records.PullRequestByNumber(ctx, tx, cmp.Or(issue.Merge.Repo, issue.GitHubRepo, issue.Repo), issue.Merge.Number)
-		if err != nil || stacked == nil || stacked.Issue != issue.Key || !record.MergedIntoIssueBranch(stacked) {
+		stacked, err := record.StackedOwnMerge(ctx, r.records, tx, issue)
+		if err != nil || stacked == nil {
 			return err
+		}
+		var stored record.StoredWait
+		if len(issue.CloseWait) > 0 {
+			if err := json.Unmarshal(issue.CloseWait, &stored); err != nil {
+				return fmt.Errorf("read the stored wait of %s: %w", issue.Key, err)
+			}
+		}
+		if stored.Carried != nil && stored.Carried.Carries(stacked.MergeSHA) {
+			return nil
 		}
 		var renames ghrepo.Renames
 		if r.repositories != nil {
 			renames = r.repositories.renames
 		}
 		heads.stacked = stacked
-		heads.carriers, err = record.CarrierCandidates(ctx, r.records, renames, tx, stacked.MergeSnapshot())
+		heads.paths, err = record.CarrierPaths(ctx, r.records, renames, tx, stacked.MergeSnapshot())
 		return err
 	})
 	return heads, err
@@ -551,49 +560,93 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 	return answer, nil
 }
 
-// readCarriers compares the merge commit of heads' stacked merge with the merge commit of each of
-// its carriers in turn, the earliest first, and proves the first that holds it (ghbranch.Holds:
-// ahead or identical): a later merge of the same branch may omit the change, so only GitHub's
-// answer proves a carrier. A comparison that fails fails the read, which the outbox reads again.
+// readCarriers proves, for heads' stacked merge, the first of its carrier paths, the earliest
+// carrier first, along which the final head of each pull request holds the merge commit before
+// it, the stacked merge's own first (ghbranch.Holds: ahead or identical), and answers that path's
+// carrier as proven. A final head is compared, and not a merge commit: a squash or a rebase lands a
+// new commit that descends from no commit of the branch it lands, as this repository's merges do,
+// while the pull request's final head holds everything it landed (as readUnmergedHeads reads it).
+// A later merge of the same branch may omit the change, so only GitHub's answers prove a carrier.
+// A comparison that fails fails the read, which the outbox reads again.
 func (r *outbox) readCarriers(ctx context.Context, heads closeHeads) ([]record.CarrierProof, error) {
 	stacked := heads.stacked
-	if stacked == nil || len(heads.carriers) == 0 {
+	if stacked == nil || len(heads.paths) == 0 {
 		return nil, nil
 	}
 	if !commitid.Valid(stacked.MergeSHA) {
 		return nil, fmt.Errorf("compare the carriers of %s#%d: its merge commit %q is not a GitHub commit ID", stacked.Repo, stacked.Number, stacked.MergeSHA)
 	}
-	if r.tokens == nil {
-		return nil, errors.New("the outbox has no GitHub App token manager")
-	}
 	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	clients := make(map[string]githubrest.Client)
-	for _, carrier := range heads.carriers {
-		if !commitid.Valid(carrier.MergeSHA) {
-			return nil, fmt.Errorf("compare the carrier %s#%d: its merge commit %q is not a GitHub commit ID", carrier.Repo, carrier.Number, carrier.MergeSHA)
-		}
-		recorded, err := ghrepo.Parse("the carrier's repository", carrier.Repo)
-		if err != nil {
-			return nil, err
-		}
-		repository := r.repositories.serving(recorded)
-		github, held := clients[strings.ToLower(repository.String())]
-		if !held {
-			if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
-				return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+	clients, err := r.newGitHubClients(reading)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range heads.paths {
+		carries := true
+		held := stacked.MergeSHA
+		for _, hop := range path {
+			tip := cmp.Or(hop.HeadSHA, hop.MergeSHA)
+			if !commitid.Valid(tip) || !commitid.Valid(hop.MergeSHA) {
+				return nil, fmt.Errorf("compare the carrier path %s#%d: its final head %q or merge commit %q is not a GitHub commit ID", hop.Repo, hop.Number, tip, hop.MergeSHA)
 			}
-			clients[strings.ToLower(repository.String())] = github
+			github, repository, err := clients.of("the carrier's repository", hop.Repo)
+			if err != nil {
+				return nil, err
+			}
+			holds, err := ghbranch.Holds(reading, github, repository, tip, held)
+			if err != nil {
+				return nil, err
+			}
+			if !holds {
+				carries = false
+				break
+			}
+			held = hop.MergeSHA
 		}
-		holds, err := ghbranch.Holds(reading, github, repository, carrier.MergeSHA, stacked.MergeSHA)
-		if err != nil {
-			return nil, err
-		}
-		if holds {
+		if carries {
+			carrier := path.Carrier()
 			return []record.CarrierProof{{Repo: carrier.Repo, Merge: stacked.MergeSHA, Number: carrier.Number, Carrier: carrier.MergeSHA}}, nil
 		}
 	}
 	return nil, nil
+}
+
+// githubClients mints, within one read, the implement App's client of each repository once,
+// keyed by the name GitHub serves it under (repositories.serving), so a read that compares commits
+// of several repositories, or of both names of a rename pair, asks one token each.
+type githubClients struct {
+	r       *outbox
+	reading context.Context
+	clients map[string]githubrest.Client
+}
+
+// newGitHubClients is the clients of one read whose comparisons run within reading.
+func (r *outbox) newGitHubClients(reading context.Context) (*githubClients, error) {
+	if r.tokens == nil {
+		return nil, errors.New("the outbox has no GitHub App token manager")
+	}
+	return &githubClients{r: r, reading: reading, clients: map[string]githubrest.Client{}}, nil
+}
+
+// of is the client of recorded, a repository as the record names it (what names it in an error),
+// and the repository GitHub serves it under.
+func (c *githubClients) of(what, recorded string) (githubrest.Client, ghrepo.Repository, error) {
+	parsed, err := ghrepo.Parse(what, recorded)
+	if err != nil {
+		return githubrest.Client{}, ghrepo.Repository{}, err
+	}
+	repository := c.r.repositories.serving(parsed)
+	key := strings.ToLower(repository.String())
+	if github, held := c.clients[key]; held {
+		return github, repository, nil
+	}
+	github, err := implementClient(c.reading, c.r.tokens, c.r.githubAPI, repository)
+	if err != nil {
+		return githubrest.Client{}, ghrepo.Repository{}, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+	}
+	c.clients[key] = github
+	return github, repository, nil
 }
 
 // The pull request's final head holds its commits even when the base records only a squash commit.
@@ -675,7 +728,7 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, resu
 	}
 	var ancestry []record.MergeAncestry
 	var compared map[[3]string]struct{}
-	var clients map[string]githubrest.Client
+	var clients *githubClients
 	reading := ctx
 	for _, check := range results.Checks {
 		basis, exact := facts.AfterMergeBasis(check, nil)
@@ -691,27 +744,18 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, resu
 			continue
 		}
 		if compared == nil {
-			if r.tokens == nil {
-				return nil, errors.New("the outbox has no GitHub App token manager")
-			}
 			var cancel context.CancelFunc
 			reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
 			defer cancel()
+			var err error
+			if clients, err = r.newGitHubClients(reading); err != nil {
+				return nil, err
+			}
 			compared = make(map[[3]string]struct{})
-			clients = make(map[string]githubrest.Client)
 		}
-		recorded, err := ghrepo.Parse("the check's merge repository", merge.Repo)
+		github, repository, err := clients.of("the check's merge repository", merge.Repo)
 		if err != nil {
 			return nil, err
-		}
-		repository := r.repositories.serving(recorded)
-		github, held := clients[key[0]]
-		if !held {
-			github, err = implementClient(reading, r.tokens, r.githubAPI, repository)
-			if err != nil {
-				return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
-			}
-			clients[key[0]] = github
 		}
 		holds, err := ghbranch.Holds(reading, github, repository, basis.MergeCommit, merge.SHA)
 		if err != nil {

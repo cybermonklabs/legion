@@ -657,9 +657,12 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 // checkPathsAtClose finds, for each merge of merges, merged pull requests of the issue's run
 // (mergesOfRun), what its check will use or wait for before the close retires claims: a merge into
 // a base that is not another issue's branch carries itself, and a merge into another issue's
-// branch is carried by the merge the newest read of its issue's checks proved holds it
-// (record.ProvenCarrier), the one its close waited for, and else follows the later merges of that
-// branch (stackedMergePath).
+// branch is carried by the proven carrier its issue's stored wait kept (record.StoredWait.Carried)
+// or the newest read of its issue's checks proves (provenCarrier), the one its close waited for.
+// Where no read proved one, it follows the later merges of that branch by their times
+// (stackedMergePath): this is the one fallback by merge time, the path of a person's close of a
+// stacked child before a proof, and of a root's merge into another issue's branch, which waits
+// for no carrier.
 func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*record.PullRequest) ([]stackedCheckPath, error) {
 	paths := make([]stackedCheckPath, len(merges))
 	for at, pr := range merges {
@@ -667,11 +670,7 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 			paths[at].carrier = pr
 			continue
 		}
-		answer, err := e.newestAnswer(ctx, tx, pr.Issue)
-		if err != nil {
-			return nil, err
-		}
-		proven, err := e.provenCarrier(ctx, tx, pr, answer)
+		proven, err := e.keptOrProvenCarrier(ctx, tx, pr)
 		if err != nil {
 			return nil, err
 		}
@@ -688,18 +687,41 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 	return paths, nil
 }
 
-// provenCarrier is the merge that answer, a read of the checks of pr's issue, proved holds pr's
-// merge into another issue's branch (record.ProvenCarrier over record.CarrierCandidates), nil for
-// none.
+// keptOrProvenCarrier is the carrier of pr, a merge into another issue's branch, that pr's issue's
+// stored wait kept for pr's merge commit (record.StoredWait.Carried, whose row can be gone), else
+// the one the newest read of that issue's checks proves (provenCarrier), nil for none.
+func (e *Engine) keptOrProvenCarrier(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (*record.PullRequest, error) {
+	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	stored, err := storedWaitOf(*issue)
+	if err != nil {
+		return nil, err
+	}
+	if kept := stored.Carried; kept != nil && kept.Carries(pr.MergeSHA) {
+		carrier := kept.PullRequest()
+		return &carrier, nil
+	}
+	answer, err := e.newestAnswer(ctx, tx, pr.Issue)
+	if err != nil {
+		return nil, err
+	}
+	return e.provenCarrier(ctx, tx, pr, answer)
+}
+
+// provenCarrier is the carrier that answer, a read of the checks of pr's issue, proved carries
+// pr's merge into another issue's branch on (record.ProvenCarrier over record.CarrierPaths), nil
+// for none.
 func (e *Engine) provenCarrier(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, answer *record.CheckReadAnswer) (*record.PullRequest, error) {
 	if answer == nil || len(answer.Carriers) == 0 {
 		return nil, nil
 	}
-	candidates, err := record.CarrierCandidates(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.MergeSnapshot())
+	paths, err := record.CarrierPaths(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.MergeSnapshot())
 	if err != nil {
 		return nil, err
 	}
-	return record.ProvenCarrier(e.cfg.RepositoryRenames, pr.MergeSHA, candidates, answer.Carriers), nil
+	return record.ProvenCarrier(e.cfg.RepositoryRenames, pr.MergeSHA, paths, answer.Carriers), nil
 }
 
 // mergesOfRun is each merge of issue's set that the record admits as a merge of its run, the
@@ -1029,9 +1051,14 @@ func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.
 	if now == nil || now.Phase != phase.Verifying {
 		return judgedMerge{moved: true, holds: holds}, nil
 	}
-	if len(holds) == 0 && len(held.PullRequests) > 0 {
+	// The uncarried hold of a child's own merge into another issue's branch is no link of the set
+	// (carrierOf), so its end is not this one: a read that proves the carrier ends it.
+	linked := slices.DeleteFunc(slices.Clone(held.PullRequests), func(held record.WaitPullRequest) bool {
+		return held.Hold == record.PullRequestHoldUncarried
+	})
+	if len(holds) == 0 && len(linked) > 0 {
 		e.logOnCommit(ctx, "workflow: the last pull request that held the close of an issue in verifying holds it no more; its checks are read again at once",
-			"issue", issue.Key, "held", len(held.PullRequests), "why", why)
+			"issue", issue.Key, "held", len(linked), "why", why)
 		if err := e.askCloseRead(ctx, tx, *now); err != nil {
 			return judgedMerge{}, err
 		}

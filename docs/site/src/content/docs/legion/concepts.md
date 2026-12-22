@@ -887,21 +887,26 @@ waits for, merge again at the head it re-reads, or tell the architect what no wo
 repository setting or an App permission only a person can change.
 
 On a repository that deletes a merged branch, GitHub points a pull request whose base is another
-Legion issue's branch at the default branch by itself when the base merges. A merge into such a
-base, by a person or by a merger, closes nothing and moves no phase:
-the daemon records the merge and tells the architect that owns the issue (the architect above a
-child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
-and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
-a root, without waiting for the base to merge. The merge that carries the change to the default
-branch or to a branch that is not another issue's closes the open pull requests of the issue's
-other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
-for it. A path into another issue's join branch ([another issue's
+Legion issue's branch at the default branch by itself when the base merges. A child's merge into
+such a base, by a person or by a merger, is the child's own merge: it ends the child's task and
+stands the child in `verifying` at that merge, and the daemon tells the architect above the child
+once, in a `pr-merged-into-base` notice that names the pull request and the base. The child's close
+waits for its checks and for a later merge out of other issues' branches that carries the change
+on: the read of its checks proves it by GitHub's comparisons, each merged pull request's final head
+holding the merge commit before it, so a squash or a rebase landing counts and a merge time proves
+nothing. Nobody writes the child's status; a person may still close it. A root's merge into such a
+base closes nothing and moves no phase: the root's own architect is told the same way, and a
+person closes the root. The merge that carries the change to the default branch or to a branch that
+is not another issue's closes the open pull requests of the issue's other tasks, with `Merged in
+#<n>.`, and the production check, where the project runs one, opens on it. Where no read proved a
+carrier, as for a root, or a child a person closed first, the check waits for that merge by the
+merges' times. A path into another issue's join branch ([another issue's
 branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
-no production check, records no wait and closes no other task's pull request, and the
-`pr-merged-into-base` notice tells the architect why: the change does not reach its task's branch
-on its own, since nothing Legion records merges the join into that branch again unless the task's
-join row runs again (a retry, a repair or a later join), and Legion opens no production check when
-such a run carries it on either.
+no production check by those times, records no wait and closes no other task's pull request, and
+the `pr-merged-into-base` notice tells the architect why: the change does not reach its task's
+branch on its own, since nothing Legion records merges the join into that branch again unless the
+task's join row runs again (a retry, a repair or a later join). A child's read can still prove such
+a path once a join run carried the change on.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
@@ -1405,8 +1410,8 @@ the architect of the tree's root, which puts it to you as one decision. A requir
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
 its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
 which starts the issue's next change. A child's pull request that merged into another issue's
-branch is its merge too: the child waits in `verifying`, where its close also waits for a merge into
-the default branch that contains that merge commit, which only GitHub's comparison proves. A root's
+branch is its merge too: the child waits in `verifying`, where its close also waits for a merge out
+of other issues' branches that carries that merge commit on, which only GitHub's comparisons prove. A root's
 pull request that merged into another issue's branch is the exception: the root stays in `merging`
 until you end it with `done`, so its retro sends an unmet requirement to its architect, as after a
 close.

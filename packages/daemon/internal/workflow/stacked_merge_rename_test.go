@@ -14,13 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
+func stackedBaseAcrossRepositoryRename(t *testing.T) {
 	t.Helper()
 	const root, child, other = "ACME-0", "ACME-1", "ACME-2"
 	const oldName, newName, shared = "acme-old/widgets", "acme-new/widgets", "shared"
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	childMerge := intake.PullRequestMerged{Repo: oldName, Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43", Base: shared, MergedAt: childAt}
-	const baseRow = "base_under_the_partner_name"
 	pool := migratedPool(t)
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 		ProductionCheckBound: checkBound, RepositoryRenames: ghrepo.MustRenames(ghrepo.MustRename(oldName, newName))}, nil, testCore)
@@ -40,9 +39,6 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 	seedStackedArchitects(t, pool, root, child)
 	masker := record.PullRequest{Issue: root, Repo: oldName, Number: 101, Branch: shared, Base: "release/draft", HeadSHA: "head-101",
 		State: record.PullRequestOpen, Failing: []string{}}
-	if name == baseRow {
-		masker.Issue, masker.State = child, record.PullRequestClosed
-	}
 	partner := record.PullRequest{Issue: other, Repo: newName, Number: 102, Branch: shared, Base: "main", HeadSHA: "head-102",
 		State: record.PullRequestOpen, Failing: []string{}}
 	seedPR(t, pool, masker)
@@ -97,13 +93,6 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 	}
 	if check := productionCheck(t, pool, child); check != nil {
 		t.Fatalf("production check after %s's merge = %+v, want none", child, check)
-	}
-	if name == baseRow {
-		apply("restart", intake.DaemonBooted{Boot: 1})
-		if got := storedIssue(t, pool, child); got.Phase != phase.Merging || got.Status != "retro" || got.Merge.Merged() {
-			t.Fatalf("%s after a restart = %s/%s with merge %+v, want merging/retro and no merge snapshot", child, got.Phase, got.Status, got.Merge)
-		}
-		return
 	}
 
 	carrierAt := childAt.Add(2 * time.Minute)
