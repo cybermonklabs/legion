@@ -43,7 +43,7 @@ Each capability's executor provides the following environment to tests that decl
 | `postgres=1` | `job-service=postgres` (`job_services`) | A PostgreSQL server at 127.0.0.1:5432, user `postgres`, password `ci`, with no TLS |
 | `nats=1` | `job-service=nats` | A NATS server with JetStream at 127.0.0.1:4222, its monitor at 127.0.0.1:8222 |
 | `browser=1` | `browser`, `leg-prepare:dispatch-host`, `leg-prepare:docs-chromium` | Browser runtime dependencies and at least 2 GiB of shared memory |
-| `docker=1` | `requires-docker` | The test Docker's contract of `bazel/sh/defs.bzl` and `packages/envoy/internal/dockercanary`: the images that the test declares, a daemon that the test reaches through its declared route alone, and the other routes closed. The canary runs on this pool and passes |
+| `docker=1` | `requires-docker` | The test Docker's contract in `bazel/sh/defs.bzl`: the test can start its declared images and reach the daemon only through its declared route. The other routes stay closed. |
 | `userns=1` | `requires-userns` | Unprivileged user namespaces |
 | `network=1` | `requires-network` without `requires-docker` | Egress to the internet. Such a test stays `external`, so its result is never cached |
 | `cpus=<N>` | `cpu:<N>` | N CPUs for the test |
