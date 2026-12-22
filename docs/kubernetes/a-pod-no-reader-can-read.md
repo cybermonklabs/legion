@@ -62,7 +62,10 @@ No step sends the architect to the controller for that confirmation, for the pod
 The notice tells the architect never to delete the pod or its Sandbox, and to confirm the release only after such a `Done`.
 It names this section for the full rules.
 The notice names [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) where it names work, and in the text of the ask.
-If a project's pause stopped a role in the pod, the notice says that no confirmation lets the idle release, a round or a launch take it. While the workflow or a retro still needs the pod, ask no person for confirmation. Follow [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) and [Pausing a project](pausing-a-project.md#pausing-a-project). Where the record names work, have a role push it.
+If a project's pause stopped a role in the pod, the notice says that no confirmation lets the idle release, a round or a launch take it.
+While the workflow or a retro still needs the pod, ask no person for confirmation.
+Follow [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) and [Pausing a project](pausing-a-project.md#pausing-a-project).
+Where the record names work, have a role push it.
 Only the close of a left pod can use confirmation once neither the workflow nor a retro needs the pod.
 The daemon sends no role a message for such a pod, since no reader can show what a role would have to push.
 The notice waits while that architect is absent.
@@ -202,13 +205,15 @@ That act reads the pod and can proceed by the confirmation if it finds no reader
 Its log line says that a person's confirmation let the act go on, never that the read found nothing.
 The record keeps the newest decision that the confirmation let through (`usedAct`, `usedAt`), even if an older decision is saved after it.
 This records the decision, not the removal of the pod.
-The act can still end without taking the pod, as a teardown does that finds the pod moved, and the suspension of a close can take nothing, so `usedAct` does not show that the pod went: the issue's `podHold` and its pod's uid do.
+The act can still end without taking the pod, as a teardown does that finds the pod moved, and the suspension of a close can take nothing, so `usedAct` does not show that the pod went:
+the issue's `podHold` and its pod's uid do.
 The architect's `workspace-taken` notice of such a round's replacement names the person, the source and the time.
 A confirmation is of one pod: a read or a confirmation of another pod than the one the act is over lets nothing go.
 A start or a turn of a role of the issue after the confirmation ends its authority, since that work can write to the disk.
 The record stays, and the pod stays until a confirmation given after that start or turn.
 So a round over live roles never replaces the pod under an earlier confirmation: its ask to each role starts a turn.
-Such a pod goes at its idle release once a confirmation given after its last turn stands, unless a project's pause stopped a role in it. For a pod not covered by a pause stop, the architect or the controller confirms once the pod is idle.
+Such a pod goes at its idle release once a confirmation given after its last turn stands, unless a project's pause stopped a role in it.
+For a pod not covered by a pause stop, the architect or the controller confirms once the pod is idle.
 The rule for a second confirmation uses the start and turn fence (`pods.ReleaseConfirmation.Holds`, `internal/pods/pods.go`).
 Compare each claim's `lastTurnStart` with the confirmation's `turnStart`.
 The architect reads `lastTurnStart` on the claim views of the issue's record, which `read_record` with the issue answers (`architect` and each worker's `claim`), the controller reads it in `read_state`, and an operator reads it in `legion state --json`.
