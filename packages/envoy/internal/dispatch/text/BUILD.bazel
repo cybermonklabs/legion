@@ -86,3 +86,13 @@ filegroup(
     srcs = ["testdata/head-refs.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
+
+# The reference-form fixtures, the text/testdata of this tree's own build in the layout
+# packages/envoy/scripts/build-dispatch-build.sh gives an earlier build, which the cacheable
+# two-build targets hold (//packages/envoy/cmd/dispatch:dispatch_current_build).
+# keep
+filegroup(
+    name = "files_testdata_any",
+    srcs = glob(["testdata/*"]),
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
