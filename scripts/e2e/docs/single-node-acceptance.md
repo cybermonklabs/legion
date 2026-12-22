@@ -23,7 +23,8 @@ Each run makes a project key of its own, `SN<digits>`, and every branch it touch
 Its Postgres and NATS are docker containers of its own, named by the script's pid, with the limits [the overview](overview.md#running-the-proofs) gives.
 Its Envoy listener, Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, and every process carries its mark (`LEGION_E2E_RUN`).
 Nothing is shared with another run but the test repository and the secrets broker.
-The daemon starts without the operator's own Oh My Pi session, Envoy, Dispatch, Legion and GitHub routing variables (`PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs, `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, `GIT_CONFIG_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
+The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `NATS_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs, `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, `GIT_CONFIG_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
+An operator's `NATS_AUTH=broker` in a pane has the agent's plugin trade a machine identity the rig's broker does not prove, and the agent exits at its first turn; the rig's NATS takes no credential.
 
 ## The scenarios
 

@@ -99,15 +99,17 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
 unset DISPATCH_TOKEN
-# The operator's own Oh My Pi session, Envoy, Dispatch and GitHub routing are in this shell's
+# The operator's own Oh My Pi session, Envoy, NATS, Dispatch and GitHub routing are in this shell's
 # environment, and the daemon would pass them to every pane: an agent would then take the operator's
-# session file, settings, Envoy identity or GitHub credential for its own. The driver keeps them,
-# since its gh is the proof human; the daemon starts without them.
+# session file, settings, Envoy identity or GitHub credential for its own, and a NATS_AUTH=broker
+# has each agent's plugin trade a machine identity the rig's broker does not prove, and exit. The
+# rig's NATS takes no credential. The driver keeps them, since its gh is the proof human; the
+# daemon starts without them.
 session_unsets=()
 for name in $(compgen -e); do
   case $name in
     LEGION_E2E_* | LEGION_OMP_PATH) ;;
-    PI_* | OMP_* | OMPCODE | ENVOY_* | DISPATCH_* | LEGION_* | GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*)
+    PI_* | OMP_* | OMPCODE | ENVOY_* | NATS_* | DISPATCH_* | LEGION_* | GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*)
       session_unsets+=(-u "$name") ;;
   esac
 done
