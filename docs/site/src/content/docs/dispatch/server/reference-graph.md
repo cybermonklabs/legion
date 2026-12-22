@@ -12,6 +12,9 @@ each block the attribute points at is an edge of that kind from the typed block 
 A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/visibility.go`, names the kinds it knows).
 The [provenance migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/0032_refs_provenance.up.sql) owns its anchor precondition.
 
+`GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` return `gone: true`, `ref`, and `kind` for a target in a project the caller cannot read, just as they do for a missing target.
+This applies to every target kind, including issues, asks, comments, messages, documents, and their blocks.
+
 Each block of a document is a node of the graph too (migration `0121`).
 Its reference is the document's with `#b-` and the block's id, percent-encoded as `encodeBlockId` (`@legion/contracts`) writes it:
 `dispatch://KEY/spec#b-<id>`, `dispatch://KEY/artifact/<slug>#b-<id>` or `dispatch://PROJECT/artifact/<slug>#b-<id>`.
