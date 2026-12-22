@@ -188,6 +188,10 @@ func namesAStoredObject(route apiRoute, wildcard string) bool {
 		return false
 	case wildcard == "key" && route.RaisesFence:
 		return false
+	// A project's list names a person by email whether or not Dispatch holds them yet: the PUT names
+	// one who has never signed in, and the DELETE of one the list does not name changes nothing.
+	case wildcard == "email" && strings.HasSuffix(route.Pattern, "/access/persons/{email}"):
+		return false
 	}
 	return true
 }

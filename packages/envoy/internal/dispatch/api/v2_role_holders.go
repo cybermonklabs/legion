@@ -31,7 +31,7 @@ import (
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
-	"role the deployment or the issue's plan defines, by name, [] when no session holds a role"
+	"role the issue's plan defines, by name, [] when no session holds a role"
 
 // issueRoleHolderRevisionText is what the descriptions of the per-role set's routes (/api/v1's
 // role-holders and /api/v2's role-holder-set) say of the revision they answer beside the fold

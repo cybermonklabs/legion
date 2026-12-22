@@ -187,7 +187,7 @@ def reportWith (rule7a place9a : Bool) (runs : State → Phase → String → Bo
   let endsRetro := current && stands == Retro
 
   let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
+  row := { row with reviews := reviewHistory s t row }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
@@ -240,7 +240,7 @@ def reportWith (rule7a place9a : Bool) (runs : State → Phase → String → Bo
       st := move st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
     if r.verdict == VerdictPass then
       st := move st ti carried ended worked
     else if r.verdict == VerdictFail then
