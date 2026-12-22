@@ -329,6 +329,11 @@ func releaseIntoNextChange(t *testing.T, rig *waitRig, gen uint64, task string) 
 	assertTask(t, tasks, task, record.TaskWaiting, record.TaskPlace{})
 	joinsEnd(t, rig.pool, rig.engine, waitRoot)
 	deliverStart(t, rig.pool, waitRoot, "a", claim.RoleImplementer)
+	// a pushes head-a2 to its own pull request, as the daemon's read of GitHub records it before the
+	// completion at that head: an implementation passes only at its task's own pull request's head
+	// (#11578).
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
+		Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a2", Failing: []string{}})
 	again := completedBy(t, waitRoot, claim.RoleImplementer, "impl-a", "a", "")
 	again.Generation, again.Commit, again.HandoffRecord = changed.Generation, "head-a2", "a-in-the-change"
 	again.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "a", claim.RoleImplementer).Entry.Entry

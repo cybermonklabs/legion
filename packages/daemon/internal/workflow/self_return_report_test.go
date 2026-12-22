@@ -24,7 +24,8 @@ import (
 // workflow core's runner, then the engine), and is started again at step 1 with its own report,
 // one pass counted. The control is plan
 // `implementer checker`: the checker at step 2 fails back to the implementer at step 1, another
-// place, whose entry clears no row of the checker's.
+// place, whose entry clears no row of the checker's. Its implementation passes at the head of the
+// task's own pull request, the one head an implementation step passes at (#11578).
 //
 // The fault it catches: a runner that reads the owed start's report back from the row, which finds
 // the cleared row, fails the apply and answers every retry 500 FACT_APPLY_FAILED.
@@ -51,6 +52,7 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testin
 			}
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			if tc.at == 2 {
+				ownPullRequestAt(t, pool, root.Key, stepHead)
 				stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			}
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(tc.at))
