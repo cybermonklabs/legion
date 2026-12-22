@@ -233,7 +233,7 @@ private def decideStatus (writer : Writer) (s : String) (personMayClose : Bool) 
 
 private def decideStoppedMerge (f : StoppedMergeEvidence) : Action :=
   if !f.isChild || !f.heldForStoppedTask || outOfWorkflow f.boardStatus ||
-      !f.ownMergedPullRequest || !f.otherTasksDone then .keepStanding
+      !f.ownMergedPullRequest then .keepStanding
   else if !f.hasMergingPlace then .invalidMergeWalk
   else if !f.linksRead || f.pullRequestHolds || !f.rowEntersVerifying then .keepStanding
   else .enterVerifying
