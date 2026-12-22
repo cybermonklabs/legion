@@ -247,7 +247,7 @@ Its inputs are `DATABASE_URL` (an empty database on this machine that the run cr
 From the repository root:
 
 ```bash
-go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+go -C packages/envoy build -tags testhooks -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
 createdb -h 127.0.0.1 -U postgres results_commit_pulls
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=disable \
   RESULTS_COMMIT_PULLS_EVIDENCE_DIR="$TMPDIR/results-commit-pulls" \
@@ -893,7 +893,7 @@ with its own stamped process, never moves the row, and fails row `control`. Its 
 `OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
 
 ```bash
-(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+(cd packages/envoy && go build -tags testhooks -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
 # OLD: the same build of the release before, from its own checkout, stamped with its commit.
 createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
 DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
@@ -936,7 +936,7 @@ drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` it serves,
 `CI_RECONCILE_READS_EVIDENCE_DIR`. From the repository root:
 
 ```bash
-go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+go -C packages/envoy build -tags testhooks -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
 createdb -h 127.0.0.1 -U postgres ci_reconcile_reads
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/ci_reconcile_reads?sslmode=disable \
   CI_RECONCILE_READS_EVIDENCE_DIR="$TMPDIR/ci-reconcile-reads" \
@@ -955,7 +955,7 @@ and `process-1.log`, `process-2.log`, `listener.log` and `nats.log`.
 Three negative controls show that the rows can fail:
 
 1. `DISPATCH_E2E_SERVER_BIN` set to main's `envoy-dispatch`, built from a checkout at main with
-   `go -C <main>/packages/envoy build -o "$TMPDIR/bin/envoy-dispatch-main" ./cmd/dispatch`, the
+   `go -C <main>/packages/envoy build -tags testhooks -o "$TMPDIR/bin/envoy-dispatch-main" ./cmd/dispatch`, the
    driver and the rig this tree's: it fails at `named-stamped`, `empty-stamped`,
    `head-branch-stamped`, `pass-line` and `restart-keeps-stamps`, where main reads every head
    whose record no webhook marked again after its wait, and is `ok` at the other rows.
