@@ -447,7 +447,12 @@ func TestPromptWaitsForRewind(t *testing.T) {
 		if end.InputSeq <= cp.Seq || end.Code != string(event.CodeDone) {
 			t.Fatalf("prompt response %+v; want a completed turn with input after checkpoint %d", end, cp.Seq)
 		}
-		r.requireModelLine(text, []string{"g10-first", text}, []string{"g10-rewind-abandon"})
+		abandoned, err := r.log.Range(r.ctx, sid, first.Seq+1, cp.Seq-1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		excluded := r.withCallIDs(abandoned, "g10-rewind-abandon", "rewind-abandon.marks")
+		r.requireModelLine(text, []string{"g10-first", text}, excluded)
 		requireDeliveries(r, sid, "keep", "abandon", delivery)
 		requireRewindCount(r, sid, 1)
 		requireUniqueStarts(r, sid)
@@ -504,7 +509,8 @@ func testRetryCommittedRewind(t *testing.T, m mode) {
 	}
 	requireRewindCount(r, sid, 1)
 	c.prompt(sid, "g10-retry-continue", "retry-after").wait(t, forkTestBound)
-	r.requireModelLine("g10-retry-continue", []string{"g10-first", "g10-retry-continue"}, []string{"g10-second"})
+	r.requireModelLine("g10-retry-continue", []string{"g10-first", "g10-retry-continue"},
+		[]string{"g10-second", "The second answer belongs to the parent."})
 	requireDeliveries(r, sid, "keep", "delete", "retry-after")
 	requireUniqueStarts(r, sid)
 }
