@@ -29,11 +29,9 @@ create table take_ins (
     include_children boolean not null,
     issues text[] not null check (issue = any(issues)),
     state text not null check (state in ('pending', 'taken', 'refused')),
-    generation bigint,
     moved jsonb not null default '{}',
     refusal_code text not null default '',
     refusal_message text not null default '',
-    check ((state = 'taken') = (generation is not null)),
     check ((state = 'refused') = (refusal_code <> ''))
 );
 create unique index take_ins_pending_issue on take_ins (issue) where state = 'pending';

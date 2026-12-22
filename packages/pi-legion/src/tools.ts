@@ -1131,7 +1131,7 @@ export function createLegionTool(deps: {
         "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
         "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
         "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
-        "of it runs. On an " +
+        "of it runs. A taken-in issue without a plan has no task to stop. The answer says that nothing stopped. On any other " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
         "current-generation plan or, without one, the project's default steps (task default) for a next change and the newest plan " +
         "you gave or the default steps for any other run. The daemon refuses a task the plan does not hold " +
@@ -1198,11 +1198,6 @@ export function createLegionTool(deps: {
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
         "Do what the refusal's own message says. " +
-        "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
-        "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
-        "under it now. Unless the ancestor's pull request has merged, ask the merger, which works its phase merging, " +
-        "to take it back with request_backward_move. An ancestor in retro, or held before it, waits for its merger. " +
-        "Or, where the ancestor is not the tree's root, call the same operation again once it has closed. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
         "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
@@ -1743,13 +1738,13 @@ export function createLegionTool(deps: {
             const issue = requiredString(parameters, operation, "issue");
             const task = requiredString(parameters, operation, "task");
             // A repeat after a stop that landed finds the task stopped and changes nothing.
-            await retryWhileDaemonRestarts(
+            const stopped = await retryWhileDaemonRestarts(
               "stop_task",
               async () =>
                 client.taskStop({ grantId: await mintClaimGrant(client, active), issue, task }),
               restart
             );
-            return jsonSuccess({});
+            return jsonSuccess(stopped);
           }
           case "release_children": {
             const issues = parameters.issues;

@@ -80,7 +80,8 @@ func otherRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 func adoptInto(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, root record.Issue) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
+		_, err := engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
+		return err
 	})
 }
 

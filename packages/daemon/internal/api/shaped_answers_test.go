@@ -1506,6 +1506,15 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerTakeIn, take, at-1, at-1); shaped != any(legacy) {
 					t.Errorf("take-in before the takeover contract = %+v, want %+v", shaped, legacy)
 				}
+			case AnswerTaskStop:
+				answer := TaskStopResponse{Message: taskStopNoPlanMessage}
+				at := entryNumber(taskStopResultContract)
+				if shaped, _ := shapeAnswer(AnswerTaskStop, answer, at-1, at-1); shaped != any(TaskStopResponse{}) {
+					t.Errorf("stop_task's answer below its entry = %+v, want the empty object", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerTaskStop, answer, at, at); shaped != any(answer) {
+					t.Errorf("stop_task's answer at its entry = %+v, want %+v", shaped, answer)
+				}
 			default:
 				body := map[string]string{"shape": "unmoved"}
 				if shaped, _ := shapeAnswer(answer.ID, body, ServingFloor, ServingFloor); !reflectEqualBody(shaped, body) {
@@ -1518,7 +1527,7 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 
 // A typed row panics on the wrong body instead of serving it unshaped.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed, AnswerTakeIn} {
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed, AnswerTakeIn, AnswerTaskStop} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {

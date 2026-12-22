@@ -71,8 +71,8 @@ func TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit(t *testing.T) 
 		t.Fatal("the seeded project holds no issue with Legion phase work, so a whole read of it writes no row: this test examined nothing")
 	}
 	databaseURL := databaseURLOf(t, database)
-	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-facts-c1", factsReleaseC1)
-	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-facts-c2", factsReleaseC2)
+	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-facts-c1", factsReleaseC1, serverTag)
+	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-facts-c2", factsReleaseC2, serverTag)
 
 	first := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: c1})
 	first.waitHealthy(t)

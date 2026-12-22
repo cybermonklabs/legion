@@ -406,6 +406,7 @@ const (
 	lockPatchParent patchParentLockMode = iota
 	lockPatchReopenChain
 	lockPatchStatusAuthority
+	lockPatchForeignStatusAuthority
 	lockPatchMoveChains
 )
 
@@ -413,11 +414,10 @@ type patchParentChains struct {
 	physical, authority []string
 }
 
-// Lock the current parent when this write can append its child event. For a reparent, also
-// lock every ancestor that can decide the move. A status-only write of an open issue checks
-// authority within its own project. Reopening a closed issue can affect any ancestor.
+// Lock the physical parent for its child event. Status authority uses the authority chain,
+// and reopening a closed issue also locks the physical ancestors it could reopen.
 func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, mode patchParentLockMode, named ...string) (patchParentChains, error) {
-	lockChain := mode == lockPatchStatusAuthority || mode == lockPatchMoveChains
+	lockChain := mode == lockPatchMoveChains
 	checkChain := mode != lockPatchParent
 	read := parentKeyRead
 	switch mode {
@@ -425,6 +425,8 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, mode p
 		read = lockChainRead
 	case lockPatchStatusAuthority:
 		read = authorityLockChainRead
+	case lockPatchForeignStatusAuthority:
+		read = foreignAuthorityLockChainRead
 	case lockPatchMoveChains:
 		read = reparentLockChainRead
 	}
@@ -490,20 +492,30 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, mode p
 // it, parent first, in one statement (refs.IssueAncestorsTerm); null for an open issue. An issue
 // no row has is pgx.ErrNoRows.
 var lockChainRead = `select i.parent_key, i.closed_at is not null,
-	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + ` end,
+	` + closedIssueAncestors + `,
 	null::text[] from issues i where i.key = $1`
 
 const issueAuthorityParent = `coalesce(m.authority_parent, i.parent_key)`
 const issueWithManager = `issues i left join issue_managers m on m.issue_key = i.key`
 
+var physicalIssueAncestors = refs.IssueAncestorsTerm("i.parent_key")
+var closedIssueAncestors = `case when i.closed_at is not null then ` + physicalIssueAncestors + ` end`
+var sameProjectStatusAncestors = refs.IssueAuthorityAncestorsTerm(issueAuthorityParent, "i.project_key")
+var allStatusAncestors = refs.IssueAuthorityAncestorsTerm(issueAuthorityParent, "")
+
 var authorityLockChainRead = `select i.parent_key, i.closed_at is not null,
-	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + ` end,
-	` + refs.IssueAuthorityAncestorsTerm(issueAuthorityParent, "i.project_key") + `
+	` + closedIssueAncestors + `,
+	` + sameProjectStatusAncestors + `
+	from ` + issueWithManager + ` where i.key = $1`
+
+var foreignAuthorityLockChainRead = `select i.parent_key, i.closed_at is not null,
+	` + closedIssueAncestors + `,
+	` + allStatusAncestors + `
 	from ` + issueWithManager + ` where i.key = $1`
 
 var reparentLockChainRead = `select i.parent_key, i.closed_at is not null,
-	` + refs.IssueAncestorsTerm("i.parent_key") + `,
-	` + refs.IssueAuthorityAncestorsTerm(issueAuthorityParent, "") + `
+	` + physicalIssueAncestors + `,
+	` + allStatusAncestors + `
 	from ` + issueWithManager + ` where i.key = $1`
 
 // validateIssueParent reads the ancestor chain while the dependency locks are held, and refuses a

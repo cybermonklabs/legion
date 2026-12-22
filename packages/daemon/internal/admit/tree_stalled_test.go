@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -654,6 +656,73 @@ func TestAQuietTreeWhoseRootWaitsForItsChildIsNoStall(t *testing.T) {
 			t.Fatalf("%s stands at %s/%s after the passes, want it still waiting in verifying: an issue the pass took out of the workflow is told to nobody for another reason",
 				key, got.Phase, got.Status)
 		}
+	}
+}
+
+func TestATreeWaitingForATakenInChildsPlanIsToldToTheController(t *testing.T) {
+	t.Parallel()
+	for _, selected := range []bool{false, true} {
+		name := "awaiting_plan"
+		if selected {
+			name = "registered_plan"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool, admission := loneTree(t, phase.Verifying, record.PullRequestMerged, phase.Admitted)
+			child := issue(t, pool, loneChild)
+			child.Status, child.DispatchStatus = "todo", "todo"
+			putIssue(t, pool, child)
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx, records := t.Context(), record.NewStore()
+				take := record.TakeIn{Operation: "48e3a7cb-e9eb-43c9-a96e-396c07a312c3", Issue: loneChild,
+					Tree: loneRoot, Parent: loneRoot, Session: "owner", Issues: []string{loneChild}}
+				if err := records.PutTakeIn(ctx, tx, take); err != nil {
+					t.Fatal(err)
+				}
+				take.State = record.TakeInTaken
+				if err := records.SettleTakeIn(ctx, tx, take, map[string]uint64{loneChild: child.Generation}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			seedQuietRoot(t, pool, movingRoot, "B", phase.Implementing)
+			seedClaim(t, claimStore(t, pool), movingRoot, movingRoot, claim.RoleImplementer, supervise.StateWorking)
+			now := settleMovements(t, pool, loneRoot, loneChild, movingRoot).Add(admission.stalledTreeNotice + time.Hour)
+			admission.now = func() time.Time { return now }
+			markMoved(t, pool, movingRoot, now)
+			if !lineMoves(t, pool, admission) {
+				t.Fatal("the other tree is not keeping the line moving")
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				records := record.NewStore()
+				_, taken, err := records.TakeInHolds(t.Context(), tx, []record.Issue{child})
+				if _, ok := taken[loneChild]; err != nil || !ok {
+					t.Fatalf("%s has no take-in fence: %v, %v", loneChild, taken, err)
+				}
+			})
+
+			var want []string
+			if selected {
+				applyOwnersCall(t, pool, admission, "register-plan", intake.PlanGiven{Issue: loneChild,
+					Generation: child.Generation, GivenBy: architectClaim(t, loneRoot),
+					Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 1, Tasks: []plan.Task{{
+						ID: "a", Text: "Implement the child.", Steps: []plan.Step{{Role: "implementer"}},
+					}}}})
+				inTx(t, pool, func(tx pgx.Tx) {
+					given, err := record.OwnersNewestPlan(t.Context(), record.NewStore(), tx, child)
+					if err != nil || given == nil {
+						t.Fatalf("register_plan left %s without its selected plan: %v", loneChild, err)
+					}
+				})
+			} else {
+				want = []string{loneRoot}
+			}
+			tick(t, pool, admission, "take-in-plan-stall")
+			if got := stalledRoots(t, pool); !slices.Equal(got, want) {
+				t.Fatalf("the controller was told of %v, want %v", got, want)
+			}
+			if !selected && !strings.Contains(stalledNotices(t, pool)[0].reason, loneChild) {
+				t.Fatalf("the stall notice did not name the child awaiting its plan: %+v", stalledNotices(t, pool))
+			}
+		})
 	}
 }
 

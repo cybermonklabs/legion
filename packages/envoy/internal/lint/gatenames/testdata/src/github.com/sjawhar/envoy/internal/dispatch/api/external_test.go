@@ -1,4 +1,4 @@
-package api_test // want package:`^\{package api_test \(\S+\) declares refuseBlockPointers, refuseEmpty, refuseExternalOnly, refuseLarge, refuseOwnCheck, refuseShape, refuseStale, refuseTestOnly, withinBudget, withinDepth, withinLimit\}$`
+package api_test // want package:`^\{package api_test \(\S+\) declares refuseBlockPointers, refuseEmpty, refuseExternalOnly, refuseIgnoredExternalOnly, refuseInAnotherFile, refuseInThisFile, refuseLarge, refuseOwnCheck, refuseShape, refuseStale, refuseTestOnly, withinBudget, withinDepth, withinLimit\}$`
 
 import "github.com/sjawhar/envoy/internal/dispatch/api"
 

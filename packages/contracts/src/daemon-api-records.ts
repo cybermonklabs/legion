@@ -54,6 +54,7 @@ const RouteChange = z.strictObject({
 const EntryAnswerRow = z.strictObject({
   id: word,
   routes: words,
+  removeRoutes: words.optional(),
   noBody: z.boolean(),
   typedSettings: z
     .array(z.strictObject({ key: word, until: z.literal(true).optional() }))
@@ -85,10 +86,10 @@ const EntryEnumeratedRow = z.strictObject({
  * - `routes`: one element for each route a plugin calls whose request the entry changes, with
  *   `change` as above, and `addFieldPaths` and `removeFieldPaths` the field paths it adds and
  *   removes.
- * - `answerRows`: the rows the entry adds to `answers.json`, without `since`: the entry is their
- *   arrival. A row of an answer no row before it names is the whole row. A row of an answer a row
- *   before it names holds only the routes and the typed settings the entry adds to that row, and
- *   that row's own `noBody`. A typed setting is its key alone: it is typed from the entry on.
+ * - `answerRows`: the changes to rows of `answers.json`, without `since`. A row of an answer no
+ *   row before it names is the whole row and arrives at the entry. A row of an existing answer
+ *   holds the routes it adds, the routes it removes in `removeRoutes`, its own `noBody`, and its
+ *   typed settings changes. A typed setting is its key alone: it is typed from the entry on.
  *   `until: true` beside the key says the entry takes the key off the settings instead: the row's
  *   typing of it with no end, which the row before it holds, ends at the contract below the
  *   entry's number and stays where it stands in the row.
@@ -421,12 +422,26 @@ function withAnswerRows(
     throw refused(`adds two rows of the ${id} answer to answers.json`);
   }
   for (const added of entry.fixture.answerRows) {
+    const removed = added.removeRoutes ?? [];
+    for (const route of repeated(added.routes)) {
+      throw refused(`adds ${route} twice to the ${added.id} row of answers.json`);
+    }
+    for (const route of repeated(removed)) {
+      throw refused(`removes ${route} twice from the ${added.id} row of answers.json`);
+    }
     const typed = (added.typedSettings ?? [])
       .filter(({ until }) => !until)
       .map(({ key }) => ({ key, since: entry.number }));
     const ended = (added.typedSettings ?? []).filter(({ until }) => until).map(({ key }) => key);
     const at = after.findIndex((row) => row.id === added.id);
     const before = after[at];
+    for (const route of removed) {
+      if (!before?.routes.includes(route)) {
+        throw refused(
+          `removes ${route} from the ${added.id} row of answers.json, and that row does not hold it`
+        );
+      }
+    }
     if (before === undefined) {
       if (ended.length > 0) {
         throw refused(
@@ -476,9 +491,19 @@ function withAnswerRows(
     const typedSettings = [...settings, ...typed];
     after[at] = {
       ...before,
-      routes: [...before.routes, ...added.routes],
+      routes: [...before.routes.filter((route) => !removed.includes(route)), ...added.routes],
       ...(typedSettings.length > 0 ? { typedSettings } : {}),
     };
+  }
+  // The frozen registration route deliberately has two answers. Reject new overlaps, not those
+  // already present in the numbered contracts.
+  for (const added of entry.fixture.answerRows) {
+    for (const route of added.routes) {
+      const other = after.find((row) => row.id !== added.id && row.routes.includes(route));
+      if (other !== undefined) {
+        throw refused(`${route} belongs to both the ${other.id} and ${added.id} answers`);
+      }
+    }
   }
   return after;
 }

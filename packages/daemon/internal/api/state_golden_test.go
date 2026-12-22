@@ -935,7 +935,7 @@ func TestOwnerPlanRouteGoldens(t *testing.T) {
 			Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
 		}},
 	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})})
-	golden(t, "task-stop.json", EmptyResponse{})
+	golden(t, "task-stop.json", TaskStopResponse{})
 }
 
 // The table of answers a plugin parses (answers.go): one row per response schema, the routes

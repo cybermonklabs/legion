@@ -106,20 +106,15 @@ func (s *Postgres) PutTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn) error {
 }
 
 func (s *Postgres) SettleTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn, moved map[string]uint64) error {
-	var generation *uint64
-	if t.State == TakeInTaken {
-		g := moved[t.Issue]
-		generation = &g
-	}
 	if moved == nil {
 		moved = map[string]uint64{}
 	}
-	tag, err := tx.Exec(ctx, `update take_ins set state = $2, generation = $3, moved = $4,
-		refusal_code = $5, refusal_message = $6,
-		issues = case when $2 <> 'taken' then issues when kind = 'takeover' then $7::text[]
-			else array(select unnest(issues) union select jsonb_object_keys($4) order by 1) end
+	tag, err := tx.Exec(ctx, `update take_ins set state = $2, moved = $3,
+		refusal_code = $4, refusal_message = $5,
+		issues = case when $2 <> 'taken' then issues when kind = 'takeover' then $6::text[]
+			else array(select unnest(issues) union select jsonb_object_keys($3) order by 1) end
 		where operation = $1 and state = 'pending'`,
-		t.Operation, t.State, generation, moved, t.RefusalCode, t.RefusalMessage, t.Issues)
+		t.Operation, t.State, moved, t.RefusalCode, t.RefusalMessage, t.Issues)
 	noteRowsWritten(ctx, tag)
 	return err
 }

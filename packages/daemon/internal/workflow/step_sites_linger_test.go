@@ -336,7 +336,8 @@ func TestAnAdoptedMemberEndsItsOldRun(t *testing.T) {
 	seedAt(t, pool, member, phase.Implementing)
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.moveIntoTree(ctx, tx, member, root, intake.AdoptedChild{})
+		_, err := engine.moveIntoTree(ctx, tx, member, root, intake.AdoptedChild{})
+		return err
 	})
 	writes := stepWrites(t, pool, "LEGION-300")
 	if len(writes) != 1 {

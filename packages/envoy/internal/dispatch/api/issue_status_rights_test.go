@@ -720,3 +720,129 @@ func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
 		}
 	}
 }
+
+func TestProvenAgentsCannotCloseOrDeferChildrenOfForeignLegionTrees(t *testing.T) {
+	t.Parallel()
+	for _, listed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("listed %t", listed), func(t *testing.T) {
+			rig := newIssueTakeInRig(t, listed, false)
+			createTestProject(t, rig.handler, legionOtherProject)
+			root := foreignMoveRoot(t, rig, []string{"legion"})
+			parent := rig.issue(t, nil, root, "in_progress")
+			agent := rig.provenSession(t, "ses-local-child-writer")
+			foreignDaemon := rig.brokerCredential(t, "foreign project daemon", func(token *ciphertoken.Introspection) {
+				*token = liveDaemonTokenOf(token.Thumbprint, legionOtherProject)
+			})
+			requireTaken(t, "publish the foreign tree's architect", foreignDaemon.send(t, http.MethodPut,
+				"/api/v1/issues/"+root+"/role-holders", map[string]any{"holders": []issueRoleHolder{architectOf(childStatusArchitect)}}), http.StatusOK)
+			architect := rig.brokerCredential(t, "the foreign tree's architect", func(token *ciphertoken.Introspection) {
+				token.Projects = []string{legionOtherProject}
+				token.Session = childStatusArchitect
+			})
+			controller := rig.provenSession(t, childStatusController)
+			person := legionCredential{name: "person", send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+				return rig.asPerson(t, method, path, body)
+			}}
+			for _, route := range childStatusRoutes {
+				if (route.cascade && route.version != "v1") || (route.marked && route.version != "v2") {
+					continue
+				}
+				t.Run(route.name, func(t *testing.T) {
+					for _, status := range []string{"done", "triage", "backlog", "icebox"} {
+						t.Run(status, func(t *testing.T) {
+							for _, writer := range []legionCredential{agent, architect} {
+								t.Run(writer.name, func(t *testing.T) {
+									child := rig.issue(t, nil, parent, "in_progress")
+									keys := []string{root, parent, child}
+									before := childStatusSnapshotOf(t, rig, keys...)
+									requireChildStatusRefusal(t, route.write(t, rig, writer, child, status, false),
+										"STATUS_WRITE_NOT_PERMITTED", status)
+									requireChildStatusUnchanged(t, rig, before, keys...)
+								})
+							}
+							for _, writer := range []legionCredential{person, controller} {
+								child := rig.issue(t, nil, parent, "in_progress")
+								requireTaken(t, writer.name+" sets "+status, route.write(t, rig, writer, child, status, false), http.StatusOK)
+								(ruleRig{database: rig.database}).requireIssue(t, child, status, parent)
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestClosingOrDeferringALegionChildLocksForeignAncestors(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, false, false)
+	createTestProject(t, rig.handler, legionOtherProject)
+	caller := newBrokerCaller(t)
+	const token = "foreign-ancestor-status-writer"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	for _, route := range []childStatusRoute{childStatusRoutes[1], childStatusRoutes[2]} {
+		t.Run(route.name, func(t *testing.T) {
+			root := foreignMoveRoot(t, rig, nil)
+			parent := rig.issue(t, nil, root, "in_progress")
+			child := rig.issue(t, nil, parent, "in_progress")
+			before := childStatusSnapshotOf(t, rig, child, parent)
+			holder, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if err := store.LockOwner(t.Context(), holder, store.IssueOwner(root)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := holder.Exec(t.Context(), `update issues set labels = array['legion'] where key = $1`, root); err != nil {
+				t.Fatal(err)
+			}
+			handler, pid := oneConnectionHandler(t, rig.deps)
+			body := map[string]any{"status": "backlog"}
+			if route.cascade {
+				body["dry_run"] = true
+			}
+			request := caller.presenting(t, route.method, "/api/"+route.version+"/issues/"+child+route.suffix, token, body)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			if response, replied := storetest.WaitForQueuedBehind(t, holder, pid, answered); replied {
+				t.Fatalf("the status write did not wait for foreign ancestor %s: %d %s", root, response.Code, response.Body)
+			}
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			response := testwait.Receive(t, "the status answer after the foreign ancestor changed", answered)
+			requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "backlog")
+			requireChildStatusUnchanged(t, rig, before, child, parent)
+		})
+	}
+}
+
+// TestAPersonsPodTokenHasNoPersonsStatusRights: a person's pod token holds the person scope but is
+// never the person (personPodRequest), so its move of a Legion child to backlog and its removal of
+// the legion label are refused as any agent's are and change nothing; the same person's own token
+// takes the move.
+func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.issue(t, nil, root, "in_progress")
+	caller := newBrokerCaller(t)
+	own := personScopedTokenAnswer(caller.jkt)
+	pod := own
+	pod.PersonPod = true
+	rig.broker.Says("pod-token", pod)
+	rig.broker.Says("person-token", own)
+	before := childStatusSnapshotOf(t, rig, root, child)
+	requireChildStatusRefusal(t, rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "pod-token",
+		map[string]any{"status": "backlog"})), "STATUS_WRITE_NOT_PERMITTED", "backlog")
+	requireChildStatusRefusal(t, rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+root, "pod-token",
+		map[string]any{"labels": []string{}})), "LEGION_LABEL_NOT_PERMITTED", "legion label")
+	requireChildStatusUnchanged(t, rig, before, root, child)
+	requireTaken(t, "the person's own token parks the child", rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "person-token",
+		map[string]any{"status": "backlog"})), http.StatusOK)
+}

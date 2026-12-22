@@ -158,7 +158,7 @@ reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.g
 reader_overlay_sha=
 previous_migrator=
 if [[ -z "$writer" ]]; then
-  go -C "$scratch/previous/packages/envoy" build -o "$scratch/previous-dispatch" ./cmd/dispatch
+  go -C "$scratch/previous/packages/envoy" build -tags testhooks -o "$scratch/previous-dispatch" ./cmd/dispatch
 fi
 if [[ "$declared_cases" == *,readers,* ]]; then
   cp "$root/$reader_overlay" "$scratch/previous/$reader_overlay"

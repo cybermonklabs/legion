@@ -394,7 +394,7 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 	}
 	var adopted int
 	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from take_ins t join issues i on i.key = t.issue
-		where t.issue = $1 and t.tree = $2 and t.state = 'taken' and i.generation = t.generation`, child, winner).Scan(&adopted); err != nil {
+		where t.issue = $1 and t.tree = $2 and t.state = 'taken' and i.generation = (t.moved->>i.key)::bigint`, child, winner).Scan(&adopted); err != nil {
 		t.Fatal(err)
 	}
 	if receipts != 1 || adopted != 1 {

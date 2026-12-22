@@ -29,6 +29,29 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
+var (
+	// projectKeyPattern is a whole project key, the one rule Dispatch creates keys by, which both
+	// the exclusion roster's readers and the parent status rule's projects are read by.
+	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
+	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
+
+func exclusionRosterReaders(value string) (map[string]string, error) {
+	const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
+	readers := make(map[string]string)
+	for i, entry := range strings.Fields(value) {
+		project, service, found := strings.Cut(entry, "=")
+		if !found || !projectKeyPattern.MatchString(project) || !rosterServiceName.MatchString(service) {
+			return nil, fmt.Errorf("%s entry %d must be PROJECT=service", setting, i+1)
+		}
+		if readers[project] != "" {
+			return nil, fmt.Errorf("%s repeats a project at entry %d", setting, i+1)
+		}
+		readers[project] = service
+	}
+	return readers, nil
+}
+
 func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
 	var err error
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
@@ -176,6 +199,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	boot.OIDCAudience = audience
 	if boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS",
 		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS")); err != nil {
 		return bootConfig{}, err
 	}
 
@@ -377,9 +403,6 @@ func parentStatusRuleProjects(env settingValues) ([]string, error) {
 	}
 	return projects, nil
 }
-
-// projectKeyPattern is a whole project key, the one rule Dispatch creates keys by.
-var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // devSignInFence is the dev sign-in fence over the environment; devSignInLoadedFence covers what
 // main loads after it. With the flag any loopback client signs in as any person it names, so the

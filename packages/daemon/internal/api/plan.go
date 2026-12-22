@@ -434,8 +434,17 @@ type TaskStopRequest struct {
 	Task    string `json:"task"`
 }
 
+const AnswerTaskStop AnswerID = "task-stop"
+
+const taskStopNoPlanMessage = "Nothing was stopped. This issue has no task until its tree registers a plan."
+
+type TaskStopResponse struct {
+	Message string `json:"message,omitempty"`
+}
+
 // stopTask is stop_task: an architect of the tree of an issue the daemon has recorded
-// (architectForIssue) stops one task of it, answered 200 with no body. The stop is the
+// (architectForIssue) stops one task of it. An issue that has been taken in but has no plan
+// waits for its owner to select one instead of settling a default task. The stop is the
 // workflow's (intake.TaskStopped), at the generation the route read: the workflow judges the
 // owner and the generation again under the fact lock, since an adoption or a new run can commit
 // between this read and the fact, and it answers a task the plan does not hold (TaskNotFound), one
@@ -461,7 +470,16 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
+	result, ok := s.takeFact(w, r, requestFactID("tasks/stop"),
+		intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation})
+	if !ok {
+		return
+	}
+	var answer TaskStopResponse
+	if result.TaskStopUnselected {
+		answer.Message = taskStopNoPlanMessage
+	}
+	s.writeAnswer(w, r, AnswerTaskStop, http.StatusOK, answer)
 }
 
 // planAt is the plan in version of the document artifactID, which documentOfIssue already held

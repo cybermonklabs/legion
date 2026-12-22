@@ -531,11 +531,8 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // The words that do not silence are each a tree's own work or a person's: a tree closed or
 // parked waits for a re-admission (tree_closed, tree_parked), a root whose label is off waits
 // for a person to hand it over (label_off), a root a live tree has not released waits for its
-// architect (ancestry), an issue under an accepted ancestor waits while that ancestor stands
-// in retro or merging (accepted_ancestor), and an issue in accepting, retro or merging is at
-// work on no slot, whose stillness is
-// the stall itself (at_work). None of them is the daemon holding work it means to start, which
-// is what a wait by design is.
+// architect (ancestry), and an issue in accepting, retro or merging is at work on no slot
+// (at_work). None is a wait imposed by the daemon on work it is ready to start.
 //
 // The two holds an owner's plan makes do not silence either: a parent held before its retro for
 // the issues beneath it (children_before_retro) and a task that was stopped (task_stopped). Each
@@ -545,6 +542,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // that waits in accepting for its children is judged, and each issue beneath it by its own word;
 // a stopped task waits for its owner's next version of the plan or for a person, the tree's own
 // work or a person's (TestAHoldOfAPlanIsNoWaitByDesign).
+// A taken-in child waiting for its first plan also needs its tree's architect to act.
 //
 // A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
 // words from the record package's own source: a word added to the vocabulary and left out of
@@ -556,13 +554,12 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldLabelOff:            false,
 	record.HeldAncestry:            false,
 	record.HeldTakingIn:            false,
-	record.HeldAwaitingPlan:        true,
+	record.HeldAwaitingPlan:        false,
 	record.HeldRootAwaitingPerson:  true,
 	record.HeldDesignGate:          true,
 	record.HeldDispatchBlocker:     true,
 	record.HeldChildrenFirst:       true,
 	record.HeldAwaitingChildren:    true,
-	record.HeldAcceptedAncestor:    false,
 	record.HeldChildrenBeforeRetro: false,
 	record.HeldTaskStopped:         false,
 	record.HeldCloseWaits:          true,

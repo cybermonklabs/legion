@@ -648,15 +648,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// Status authority stays in its own project. A move and a closed issue's reopen can
-	// also depend on ancestors outside it.
 	var chains patchParentChains
 	if input.Status != nil || parentProvided || takingOver {
 		mode := lockPatchParent
 		switch {
 		case move.reparents || takingOver:
 			mode = lockPatchMoveChains
-		case parentProvided || checkStatusRights || unlistedStatusChecked(call.writer, legionProjectOf(key), status):
+		case input.Status != nil && checksLegionStatusAcrossProjects(call.writer, legionProjectOf(key), status):
+			mode = lockPatchForeignStatusAuthority
+		case parentProvided || checkStatusRights:
 			mode = lockPatchStatusAuthority
 		case ruleStatus && !closes:
 			mode = lockPatchReopenChain
@@ -759,6 +759,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			reopen, err = s.deps.ParentStatusRule.decidePatchReopen(ctx, tx, call, before, chains.physical, fields)
 			if err != nil {
 				return issueWriteResult{}, err
+			}
+			// The daemon's undo of its own acceptance close that a person's later close of an
+			// ancestor supersedes writes nothing: it answers the issue as it stands.
+			if reopen == reopenUndoKept {
+				return issueWriteResult{issue: before, previousLastSeq: before.LastSeq}, nil
 			}
 		}
 	}
@@ -1234,7 +1239,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	payload.WriteID = call.writeID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
 	payload.TakenIn = takenIn
-	payload.ClosedByPerson = closing && call.writer.credential.Holds(model.ScopePerson)
+	// A person's pod's token holds the person scope, but its close is no person's close
+	// (model.Credential.IsPerson).
+	payload.ClosedByPerson = closing && call.writer.credential.IsPerson()
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read

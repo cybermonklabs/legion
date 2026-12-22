@@ -44,7 +44,7 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 }
 
 // attestationBlockIdentityRelease names the release whose way back the header of
-// 20261221105704_attestation_block_identity carries, as a failure to read that block names it.
+// 20261221211005_attestation_block_identity carries, as a failure to read that block names it.
 const attestationBlockIdentityRelease = "the release that binds attestations to the registered plan"
 
 func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
