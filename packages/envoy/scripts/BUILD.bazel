@@ -710,6 +710,7 @@ exports_files(
 # server. Each starts its own PostgreSQL service. The compiler and module proxy are build inputs,
 # not test runfiles.
 _FORCED_ORDER_INTAKE = ["./internal/intake"]
+
 _FORCED_ORDER_INTAKE_SOURCES = [
     ":forced_order_intake_go_srcs",
     "//:go_work",
@@ -725,6 +726,7 @@ _FORCED_ORDER_LINKED = [
     "./cmd/listener",
     "./internal/dispatch/legion",
 ]
+
 _FORCED_ORDER_LINKED_SOURCES = [
     ":forced_order_linked_go_srcs",
     "//:go_work",
