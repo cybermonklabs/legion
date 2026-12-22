@@ -59,6 +59,7 @@ STANDIN_ADDR=127.0.0.1:19040
 SECRET=ci-repair-test-secret
 PIDS=()
 RUNNER=
+REPLAY_ARMED=0
 
 # The pod's $OUT is gone when the Job ends, so a stop prints the tail of each log it names.
 unknown() {
@@ -124,9 +125,15 @@ explain_only() {
   fi
 }
 cleanup() {
-  local p
+  local rc=$? p
   for p in "${PIDS[@]}"; do kill "$p" 2> /dev/null || :; done
   for p in "${PIDS[@]}"; do wait "$p" 2> /dev/null || :; done
+  if [ "$rc" -ne 0 ] && [ "$REPLAY_ARMED" = 1 ]; then
+    # The writers are stopped. Capture only this run's database, preserving the
+    # original verdict even if capture is unavailable or runs out of space.
+    PGDATABASE="$DATABASE" bash "$HERE/d7-replay.sh" "$OUT" "$DBNAME" "$rc" || :
+  fi
+  return "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -357,6 +364,7 @@ if [ "$D7_BENCH" = 1 ]; then
   done
   [ "$ready" = 1 ] || unknown "recording GitHub did not start; see $OUT/d7bench-dispatch.log"
   # The candidate applies its migration now, after all old-view measurements.
+  REPLAY_ARMED=1
   start_dispatch "http://$D7_GITHUB" "$DATA/bin/dispatch" "$OUT/dispatch-frontier.log" 1800
   date -u +%FT%T.%NZ > "$DATA/d7-dispatch-ready"
   mark dispatch-frontier-ready
