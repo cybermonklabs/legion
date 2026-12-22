@@ -4,7 +4,7 @@
 // scripts/dev-broker.sh), each pinned here as the person meets it: what the trade's refusal says.
 //
 // 1. A trade waits for the login's lock inside its own attempt (`TRADE_ATTEMPT_MS`, 30 s), and a
-//    wait that outlasts the attempt is reported as "the secrets broker did not answer the trade",
+//    wait that outlasts the attempt was reported as "the secrets broker did not answer the trade",
 //    while the broker was never asked: another process of this machine held the lock. On the dev
 //    stack a session waiting on a holder that stayed alive (it ran as a background job of a
 //    non-interactive shell, which ignores SIGINT, so the SIGINT meant to end it did not) failed
@@ -76,7 +76,7 @@ test("a trade given up while another live holder keeps the login's lock names th
   expect(stub.trades).toHaveLength(0);
   expect(stub.refreshes).toHaveLength(0);
   expect(refusal).not.toBeNull();
-  expect(refusal?.message).not.toContain("did not answer");
+  expect(refusal?.message).not.toContain("had no answer");
   expect(refusal?.message).toContain("lock");
 });
 
