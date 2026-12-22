@@ -140,6 +140,10 @@ const (
 	// task of the issue holds, before the close of the last open pull request of the issue's set
 	// that held its close is decided (PullRequestBranchRead).
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
+	// OutboxKindStackedCarryRead reads from GitHub whether the merge of an issue's task that
+	// merges into its default branch holds the commit at which a done issue's production check
+	// waits on a branch of another task of that issue (StackedCarryRead).
+	OutboxKindStackedCarryRead OutboxKind = "stacked_carry_read"
 	// OutboxKindAgentMessage is for giving an agent of the issue whose claim the daemon released
 	// a message its answer loop does not answer for it, waking the claim for it (AgentMessage).
 	OutboxKindAgentMessage OutboxKind = "agent_message"
@@ -203,7 +207,9 @@ const (
 // write of the issue's Dispatch row, so it runs on the board lane among the issue's other writes,
 // ahead of the status write of its close.
 // It also runs forward_merge_read, a bounded Dispatch computation that records its answer and
-// starts no role or workflow move.
+// starts no role or workflow move, and the read of whether the merge of an issue's task that
+// merges holds the change a done issue's production check waits for (stacked_carry_read), which
+// reads GitHub and applies what it read as a fact, as the merge read does, and speaks to no role.
 // The record lane runs the writes of the records of the issue's work — each step's record and the
 // rating a retro gave the plan (step_record), and the plan of each run (plan_record) — on a lane of
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
@@ -257,7 +263,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
-	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindStackedCarryRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -584,16 +590,20 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // done-by-checks migration deletes their unsent rows.
 //
 // `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
-// into another Legion issue's branch (workflow's Engine.OtherIssueBase): a non-default branch
-// recorded as the head of another issue's pull request in the same project and repository, or
-// one whose name is another issue's Legion branch, whether or not that issue has a pull request
-// yet. The merge of the issue's own pull request closes no issue
+// into a base that holds no merge of the issue (workflow's Engine.OtherIssueBase): another Legion
+// issue's branch, a non-default branch recorded as the head of another issue's pull request in the
+// same project and repository, or one whose name is another issue's Legion branch, whether or not
+// that issue has a pull request yet, or any join branch, the issue's own among them. The merge of
+// the issue's own pull request closes no issue
 // and moves no phase; the merge of a pull request the issue links holds its close no longer, so
 // the close is judged again. The notice tells the architect
 // above a child, or a root's own architect, what the merge means for the issue and its production
 // check. Workflow's strandedNotice writes it too, at an issue's close or at a merge its production
-// check waited for, where the change of the issue's merge went on into another issue's join branch
-// and stays there, so no production check opens or waits for it. Earlier releases decode outbox
+// check waited for, where the change of the issue's merge went on into a join branch and stays
+// there, so no production check opens or waits for it; and workflow's tellUnshownCarry, at the
+// merge of another issue's task that merges into its default branch, where that merge is not shown
+// to hold the change a done issue's production check waits for on a branch of another task of that
+// issue (StackedCarryRead), so no check opens on it and the wait stands. Earlier releases decode outbox
 // payloads strictly and refuse this kind, so the way back of migration 20261130100000 deletes its
 // unsent rows before rollback.
 //
@@ -1158,6 +1168,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindPullRequestBranchRead:
 		value := PullRequestBranchRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindStackedCarryRead:
+		value := StackedCarryRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
