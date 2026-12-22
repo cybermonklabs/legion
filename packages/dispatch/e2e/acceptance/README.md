@@ -225,10 +225,20 @@ copies of GitHub's CI deliveries that the Envoy listener publishes on the CI lan
 builds this checkout's listener and `fixturebuckets`, starts the listener on the server's bus with
 the copies on (`e2e/run-github-listener.sh`, `ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret of
 the run's own, and posts each head whole, signed: each run's `check_run`, its check suite's
-`workflow_run` and, once its runs completed, the suite's completed `check_suite`. A re-run adds the
-next attempt's `workflow_run` and each run's `workflow_job`. It waits until the server's CI intake
-has bound `dispatch-ci` (`ci_event_positions`) before the first post, and after each head until the
-intake has applied each delivery (`applied_deliveries`).
+`workflow_run` and, once its runs completed, the suite's completed `check_suite`. Each `check_run`
+and `check_suite` carries the suite's `created_at`, the start of its workflow run's first attempt,
+as GitHub's do. A re-run adds the next attempt's `workflow_run` and each run's `workflow_job`. It
+waits until the server's CI intake has bound `dispatch-ci` (`ci_event_positions`) before the first
+post, and after each head until the intake has applied each delivery (`applied_deliveries`).
+
+Dispatch's CI record reads no head whole before an activation of its CI lane is recorded
+(`ci_lane_controls`), nor while the latest control is a suspension, and reads a fact whose GitHub
+time is not more than 5 minutes after the latest activation as incomplete. So before the first post
+the script makes the lane active from long before every GitHub time it posts: where the server's
+database holds no lane control, it records an activation on 2000-01-01, as the CI intake writes one
+but for its time; it fails at setup where the latest control is a suspension, or the latest
+activation is not more than 5 minutes before `2026-11-12T09:00:00Z`, the earliest GitHub time it
+posts.
 
 Its inputs are all required: `DISPATCH_URL`, the bearer, `PROJECT`, `FAKE_GITHUB_PORT` (the fake
 GitHub the server reads), `DATABASE_URL` (the server's own database), `DEV_SIGNIN_LOGIN` (a
@@ -241,7 +251,8 @@ it has one, and otherwise one of the run's own, which is no project's default. B
 result, the run gives its own session the tester role of `k1`'s issue, as `verification.sh` does,
 since `k4` reads the tester's pass back by the role Dispatch stores. It writes nine issues in
 `PROJECT` and closes every one of them, also when a check fails; on exit it deletes the rows it
-staged, empties the fake and stops its listener. Start a JetStream NATS of your own and provision
+staged, empties the fake and stops its listener. The CI record's rows and the lane's activation
+stay, and a later run records no second activation. Start a JetStream NATS of your own and provision
 `ENVOY_NOTIFICATIONS` with `natsd -envoy-stream`, as `e2e/README.md` says, then `bun run
 dispatch:local` on that bus, with the URL, the fake GitHub's port and the database it prints:
 

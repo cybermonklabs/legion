@@ -4,17 +4,18 @@
  *  listener's health, the durable application of a delivery in Dispatch, and of a CI delivery's
  *  copy in Dispatch's CI record, the stored envelope and Dispatch's delivery intake durable on the
  *  stack's own JetStream, a durable write held failed until a row releases it, and the Postgres
- *  notification relay's blackout.
+ *  notification relay's blackout. A row that reads CI first records an activation of Dispatch's CI
+ *  lane long before its deliveries (activateCILane).
  *
  *  Each repository, installation and authorization body is a published provider example under
  *  `testdata/github-provider/events/` (octokit's payload examples, byte-for-byte, and one mutated
  *  `repository.deleted`; the README there says which) with the row's own repository, installation
  *  or account written over the example's; a CI body is the row's own, in the fields GitHub's
- *  check_run, check_suite and workflow_run deliveries carry. Each delivery carries GitHub's
- *  delivery headers with a fresh delivery id and an HMAC-SHA256 signature of the exact body bytes
- *  under the stack's throwaway webhook secret, the one the listener verifies with. No delivery here
- *  comes from GitHub, and no signature proves who sent a delivery beyond holding that throwaway
- *  secret. */
+ *  check_run, check_suite and workflow_run deliveries carry, the check suite's `created_at` among
+ *  them. Each delivery carries GitHub's delivery headers with a fresh delivery id and an
+ *  HMAC-SHA256 signature of the exact body bytes under the stack's throwaway webhook secret, the one
+ *  the listener verifies with. No delivery here comes from GitHub, and no signature proves who sent
+ *  a delivery beyond holding that throwaway secret. */
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -233,6 +234,26 @@ export async function waitForApplied(delivery: string, timeout = 30_000): Promis
       timeout,
     })
     .toBeGreaterThan(0);
+}
+
+/** The time of the CI lane's activation that activateCILane records: long before every GitHub time
+ *  a row's CI deliveries carry. */
+const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
+
+/** Records an activation of Dispatch's CI lane at ciLaneActivatedAt, generation 1, as the CI intake
+ *  writes one from the operator's lane control (LaneControlHandler,
+ *  packages/envoy/internal/dispatch/cievents/lanestart.go), but for its time, which the intake takes
+ *  from the database's clock. Until an activation is recorded, Dispatch's CI record reads no head
+ *  whole; after one, a fact whose GitHub source time (a check run's or check suite's
+ *  `check_suite.created_at`, a workflow run attempt's `run_started_at`) is not more than 5 minutes
+ *  after it, or unknown, reads incomplete. Without it every name a row feeds reads unread for
+ *  read_failed. A row records it before it posts any CI; each row starts with none, since the reset
+ *  empties the lane's controls with the record (e2e/reset.ts). */
+export async function activateCILane(): Promise<void> {
+  await sql(
+    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+     values (1, 'activate', 'e2e-long-ago', 'e2e', '${ciLaneActivatedAt}', 0, 0, 'lane-control:1:e2e-long-ago', '{}')`
+  );
 }
 
 /** How far Dispatch's CI intake has applied `deliveries` to Dispatch's CI record: `applied`, how

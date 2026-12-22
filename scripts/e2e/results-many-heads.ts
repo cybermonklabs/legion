@@ -450,15 +450,24 @@ async function awaitFact(what: string, ms: number, read: () => Promise<string>):
   }
 }
 
+/** The time of the CI lane's activation feedCIRecord records: long before every GitHub time the
+ *  case's CI deliveries carry. */
+const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
+
 /** Feeds a head stack's Dispatch the case's CI as GitHub delivers it: every delivery of each CI run
  *  of the manifest (ciDeliveriesOf), posted signed to the stack's real listener, which publishes
  *  each one's copy on the CI lane. The head build reads a check CI proves only from Dispatch's CI
  *  record, which only its CI intake writes from those copies, so without them c-ci would read
  *  unread at every head where the base reads the same runs at GitHub. It first waits until the
- *  intake has bound its durable (dispatch-ci holds a position in ci_event_positions), and returns
- *  once the intake has applied every delivery: applied_deliveries holds its ci_* claim, with no
- *  hold of it pending in ci_event_held. A delivery the intake parked (ci_event_parked) never
- *  applies, and fails the step at once. Answers the cell's note. */
+ *  intake has bound its durable (dispatch-ci holds a position in ci_event_positions), and records
+ *  an activation of the CI lane at ciLaneActivatedAt, generation 1, as the intake writes one from
+ *  the operator's lane control but for its time, which the intake takes from the database's clock
+ *  (packages/envoy/internal/dispatch/cievents/lanestart.go): the record reads no head whole before
+ *  an activation, nor a fact whose GitHub time is not more than 5 minutes after it. Each cell's
+ *  database is a fresh copy of the seeded one, which holds no control. It returns once the intake
+ *  has applied every delivery: applied_deliveries holds its ci_* claim, with no hold of it pending
+ *  in ci_event_held. A delivery the intake parked (ci_event_parked) never applies, and fails the
+ *  step at once. Answers the cell's note. */
 async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   if (stack.listener_url === "") throw new Error("a head stack runs no listener");
   await awaitFact("the CI intake to bind dispatch-ci", 60_000, async () =>
@@ -468,6 +477,12 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
     )) === "0"
       ? "it holds no position"
       : ""
+  );
+  await psql(
+    databaseUrl,
+    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+     values (1, 'activate', 'results-many-heads-long-ago', 'results-many-heads', '${ciLaneActivatedAt}', 0, 0,
+       'lane-control:1:results-many-heads-long-ago', '{}')`
   );
   const posted: string[] = [];
   for (const run of manifest.ci_runs) {

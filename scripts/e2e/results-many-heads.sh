@@ -28,8 +28,9 @@
 # A head cell's stack also runs the head's real Envoy listener on that NATS, with GitHub's webhooks
 # and the CI copies on (packages/dispatch/e2e/run-github-listener.sh), and a webhook secret made for
 # the run: the head build reads a check CI proves only from Dispatch's CI record, which its CI
-# intake fills from those copies, so the driver posts the case's CI runs there as GitHub delivers
-# them before the cell's reads, while the baseline lists the same runs at the fake GitHub.
+# intake fills from those copies, so the driver records in the cell's database an activation of the
+# CI lane dated long before the case's CI, and posts the case's CI runs to the listener as GitHub
+# delivers them before the cell's reads, while the baseline lists the same runs at the fake GitHub.
 # The driver beside this script (results-many-heads.ts) seeds the case once, on the baseline server,
 # and runs and judges each cell; the cells are its `cells` list.
 #

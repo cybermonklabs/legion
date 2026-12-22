@@ -69,6 +69,12 @@ const tables = [
   "ci_check_suites",
   "ci_workflow_runs",
   "ci_workflow_jobs",
+  // The CI lane's activations and suspensions (migration 20261221082333_ci_lane_controls), with the
+  // covers and holds the closure below reaches through their foreign keys into it: a control a row
+  // left would read the next row's CI record as active or suspended from a time that row never
+  // set, and a cover or hold would read its head as whole or held. A row that reads CI records the
+  // activation it needs (activateCILane, e2e/github-events.ts).
+  "ci_lane_controls",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.

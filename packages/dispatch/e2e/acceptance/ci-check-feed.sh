@@ -1,10 +1,11 @@
 # shellcheck shell=bash disable=SC2016 # the single-quoted jq filters name jq variables
 # The listener of ci-check.sh and its feed of Dispatch's CI record, which that driver sources from
 # beside it after its fake GitHub's functions. Sourced, never run. It starts this checkout's
-# listener on the server's bus (start_listener), posts each head's CI deliveries to it, signed, as
-# GitHub delivers them (feed, runs_at, rerun), and waits until Dispatch's CI intake has bound its
-# durable and applied every delivery (intake_bound, applied). Its functions read and set the
-# driver's own variables.
+# listener on the server's bus (start_listener), makes Dispatch's CI lane active from long before
+# the run's CI (lane_active), posts each head's CI deliveries to the listener, signed, as GitHub
+# delivers them (feed, runs_at, rerun), and waits until Dispatch's CI intake has bound its durable
+# and applied every delivery (intake_bound, applied). Its functions read and set the driver's own
+# variables.
 
 # --- the listener and Dispatch's CI record ------------------------------------------------------
 
@@ -95,6 +96,43 @@ SQL
   pass setup "the server's CI intake has bound its durable dispatch-ci"
 }
 
+# When GitHub created each check suite the run feeds: when the suite's workflow run started its
+# first attempt (whole_head), before any run of the suite started. It is the earliest GitHub time
+# the run's deliveries carry.
+readonly suite_created_at="2026-11-12T09:00:00Z"
+# The time of the activation of Dispatch's CI lane lane_active records: long before every GitHub
+# time the run's deliveries carry.
+readonly lane_activated_at="2000-01-01T00:00:00Z"
+
+# lane_active: makes Dispatch's CI lane active from long before every GitHub time the run's
+# deliveries carry. Until an activation is recorded (ci_lane_controls), and while the latest control
+# is a suspension, the record reads no head whole; while it is active, a fact whose GitHub source
+# time (its check suite's created_at, its workflow run attempt's run_started_at) is not more than 5
+# minutes after the latest activation reads incomplete (packages/envoy/internal/dispatch/cievents/
+# lanestart.go). Either way every name the run feeds would read unread for read_failed. Where the
+# server's database holds no lane control, it records an activation at $lane_activated_at,
+# generation 1, as the CI intake writes one from the operator's lane control but for its time,
+# which the intake takes from the database's clock; a later run finds it and records nothing. It
+# fails the run where the latest control is a suspension, or the latest activation is not more than
+# 5 minutes before $suite_created_at.
+lane_active() {
+  local op activated after
+  sql setup "make Dispatch's CI lane active" -v at="$lane_activated_at" -v created="$suite_created_at" <<'SQL'
+insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+select 1, 'activate', 'ci-check-long-ago', 'ci-check', :'at'::timestamptz, 0, 0, 'lane-control:1:ci-check-long-ago', '{}'::jsonb
+where not exists (select 1 from ci_lane_controls);
+select l.op || '|' || a.recorded_at || '|' || (a.recorded_at + interval '5 minutes' < :'created'::timestamptz)
+from (select op from ci_lane_controls order by generation desc limit 1) l,
+  (select recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1) a;
+SQL
+  IFS='|' read -r op activated after <"$work/sql"
+  [[ "$op" == activate ]] ||
+    fail setup "Dispatch's CI lane is active" "its latest control is a suspension (ci_lane_controls), so the record reads no head whole"
+  [[ "$after" == true ]] ||
+    fail setup "Dispatch's CI lane is active from before the run's CI" "its latest activation, at $activated, is not more than 5 minutes before $suite_created_at, the earliest GitHub time the run's deliveries carry, so every name the run feeds would read unread"
+  pass setup "Dispatch's CI lane is active since $activated, before every GitHub time the run's deliveries carry"
+}
+
 # The deliveries posted since the last applied, by delivery id, and the count of every delivery
 # the run posted, which numbers each one's id.
 posted=()
@@ -166,6 +204,8 @@ check_run() {
 # and, once every run completed, the suite's completed check_suite, counting the runs. Attempt n
 # starts 2(n-1) hours after 09:00 on 2026-11-12, each of its runs half an hour after that and ends
 # half an hour later, and the suite's completion is updated after the attempt's last run ended.
+# Each check_run and check_suite delivery carries the suite's created_at ($suite_created), the
+# start of the first attempt, as GitHub's do.
 readonly whole_head='
   def at($minutes): "2026-11-12T09:00:00Z" | fromdateiso8601 + ($attempt - 1) * 7200 + $minutes * 60 | todateiso8601;
   ($repo | split("/")) as [$owner, $name]
@@ -173,7 +213,8 @@ readonly whole_head='
   | {login: "github-actions[bot]", type: "Bot"} as $sender
   | ($suite + 50000) as $workflow_run
   | ($workflow | split("/") | last) as $file
-  | ($runs | map(. + {head_sha: $sha, check_suite: {id: $suite, head_branch: "ci-check", head_sha: $sha},
+  | ($runs | map(. + {head_sha: $sha,
+      check_suite: {id: $suite, head_branch: "ci-check", head_sha: $sha, created_at: $suite_created},
       app: (.app // $app), pull_requests: [], started_at: at(30),
       completed_at: (if .status == "completed" then at(60) else null end)})) as $runs
   | ($runs | all(.status == "completed")) as $completed
@@ -197,6 +238,7 @@ readonly whole_head='
       repository: $repository, sender: $sender}},
     (if $completed then {event: "check_suite", body: {action: "completed",
       check_suite: {id: $suite, head_sha: $sha, head_branch: "ci-check", status: "completed",
+        created_at: $suite_created,
         conclusion: $conclusion, latest_check_runs_count: ($runs | length), app: $app,
         pull_requests: [], updated_at: at(65)},
       repository: $repository, sender: $sender}} else empty end)'
@@ -210,6 +252,7 @@ feed() {
   fake "$1" "$2: the fake holds $3" '.commits |= (. + [$sha] | unique)' --arg sha "$3"
   jq -cn --arg repo "$driven_repo" --argjson repo_id "$(id_of 0)" --arg sha "$3" --argjson suite "$4" \
     --argjson attempt "$5" --argjson runs "$6" --argjson app "$actions_app" --arg workflow "$ci_workflow" \
+    --arg suite_created "$suite_created_at" \
     "$whole_head" >"$work/deliveries" 2>&1 || fail "$1" "$2" "jq: $(<"$work/deliveries")"
   while IFS= read -r line; do
     deliver "$1" "$2" "$(jq -r '.event' <<<"$line")" "$(jq -c '.body' <<<"$line")"
