@@ -574,7 +574,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
 		entry, req.Commit, req.Verdict)
 	if role == claim.RoleSubOwner {
-		eventID = subOwnerHandoffKey(grant.Issue, position.task, issue.Generation, completing, req.Commit)
+		eventID = subOwnerHandoffKey(grant.Issue, position.task, issue.Generation, completing, req.Commit, recordBacked)
 	}
 	returnTo := 0
 	if req.ReturnTo != nil {
@@ -586,9 +586,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	eventIDs := []string{eventID}
 	var subOwnerReplay string
-	if grant.Role == claim.RoleSubOwner && role != claim.RoleSubOwner && req.Report != "" && req.Verdict == "" &&
+	if grant.Role == claim.RoleSubOwner && req.Report != "" && req.Verdict == "" &&
 		req.ReturnTo == nil && len(req.FailedTasks) == 0 && rating == nil {
-		subOwnerReplay = position.finishedSubOwnerHandoff(grant.Claim, c.Session, req.Commit)
+		subOwnerReplay = position.finishedSubOwnerHandoff(grant.Claim, req.Commit)
 		if subOwnerReplay != "" {
 			eventIDs = append(eventIDs, subOwnerReplay)
 		}

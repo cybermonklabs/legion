@@ -186,28 +186,29 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
 }
 
-func subOwnerHandoffKey(issue, task string, generation uint64, run record.Run, commit string) string {
-	return fmt.Sprintf("sub-owner-handoff:%s:%s:%d:%d:%d:%s", issue, task, generation, run.Ref.Starts(), run.Entry.Entry, commit)
+func subOwnerHandoffKey(issue, task string, generation uint64, run record.Run, commit string, recordBacked bool) string {
+	key := fmt.Sprintf("sub-owner-handoff:%s:%s:%d:%d:%d:%s", issue, task, generation, run.Ref.Starts(), run.Entry.Entry, commit)
+	if recordBacked {
+		key += ":record"
+	}
+	return key
 }
 
 // The same claim can now serve acceptance. A retry of its joined report still names
 // the completed stand-in rather than attempting acceptance with handoff_complete.
-func (p completionPosition) finishedSubOwnerHandoff(token claim.Token, session, commit string) string {
+func (p completionPosition) finishedSubOwnerHandoff(token claim.Token, commit string) string {
 	if p.task == "" || commit == "" || p.at.Kind != record.PlaceStep || p.at.Position <= 1 {
 		return ""
 	}
 	const role = claim.RoleSubOwner
-	row, found := record.StepRowOf(p.rows, role, p.task, 1)
-	if found != record.RowOfTheStep || row.Claim != token || row.HandoffRecord == "" ||
-		row.HandoffCommit != commit || row.HandoffSession != session {
-		return ""
-	}
 	run := record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role,
 		record.StepPlace{Task: p.task, Kind: record.PlaceStep, Place: 1}, true)
-	if run.Claim != token || run.Ref.Generation() != p.issue.Generation || run.Ref.Starts() == 0 {
+	if run.Claim != token || run.Ref.Generation() != p.issue.Generation || run.Ref.Starts() == 0 ||
+		run.Mark != record.RunEnded || run.EndCommit != commit {
 		return ""
 	}
-	return subOwnerHandoffKey(p.issue.Key, p.task, p.issue.Generation, run, commit)
+	// A replay may write to Dispatch only if the original event wrote a handoff record.
+	return subOwnerHandoffKey(p.issue.Key, p.task, p.issue.Generation, run, commit, true)
 }
 
 // stepWorker is the claim of the agent that works role's step where the task stands, in project:
