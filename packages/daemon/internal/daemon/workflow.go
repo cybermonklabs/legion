@@ -63,7 +63,7 @@ type workflowRuntime struct {
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
 	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -106,10 +106,6 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
-	// roleApps is the App of each role for a claim of an issue, the boot's one value (run's
-	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
-	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
-	roleApps appauth.RoleApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter

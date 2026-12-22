@@ -79,13 +79,13 @@ func readUnpushedWith(ctx context.Context, clock Clock, start procgroup.Starter,
 	if err := request.Validate(); err != nil {
 		return Unpushed{}, err
 	}
-	opened, done, err := openWorkspaceAt(ctx, clock, start, dir, "read", env, time.Duration(request.TimeoutMs)*time.Millisecond)
+	opened, done, err := openWorkspaceAt(ctx, clock, start, dir, env, time.Duration(request.TimeoutMs)*time.Millisecond)
 	if err != nil {
 		return Unpushed{}, err
 	}
 	defer done()
 	jj := opened.jj
-	runIn := func(at string, args ...string) (string, error) { return opened.runIn(at, nil, args...) }
+	runIn := opened.runIn
 	if err := workspace.SnapshotTaskWorkingCopies(runIn, jj, dir, request.Issue, nil); err != nil {
 		return Unpushed{}, err
 	}
