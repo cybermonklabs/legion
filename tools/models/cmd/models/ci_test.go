@@ -162,6 +162,39 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 	}
 }
 
+func TestAnExhaustiveJobReservesTheFitPeak(t *testing.T) {
+	for _, tc := range []struct {
+		heap, memory string
+	}{
+		// 1 GiB of TLC heap, the 2 GiB transpile server, 256 MiB of TLC overhead and 1 GiB of headroom.
+		{"1G", "4352Mi"},
+		{"4097K", "3333Mi"}, // The fractional MiB must round up.
+	} {
+		t.Run(tc.heap, func(t *testing.T) {
+			catalog := strings.Replace(ciCatalog(), `"heap":"1G"`, `"heap":"`+tc.heap+`"`, 1)
+			root := ciRepo(t, catalog)
+			args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", strings.Repeat("a", 40)}
+			var stdout, stderr bytes.Buffer
+			if code := execute(root, args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+				t.Fatalf("exit %d: %s", code, &stderr)
+			}
+			type object = map[string]any
+			var job object
+			if err := json.Unmarshal(stdout.Bytes(), &job); err != nil {
+				t.Fatal(err)
+			}
+			container := job["spec"].(object)["template"].(object)["spec"].(object)["containers"].([]any)[0].(object)
+			resources, _ := container["resources"].(object)
+			for _, key := range []string{"requests", "limits"} {
+				resource, _ := resources[key].(object)
+				if got := resource["memory"]; got != tc.memory {
+					t.Errorf("%s memory = %v, want %s", key, got, tc.memory)
+				}
+			}
+		})
+	}
+}
+
 func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
 	catalog := strings.Replace(ciCatalog(), `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
 	sha := strings.Repeat("a", 40)

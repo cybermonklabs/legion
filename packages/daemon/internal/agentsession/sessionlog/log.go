@@ -32,13 +32,15 @@ type Log interface {
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
 	// chunk and a second result for one call append nothing, the latter answering the first
 	// result's seq.
+	// A chunk or result for a call this session never planned is refused with ErrNotPlanned.
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
 	// Write appends evs only while epoch is the session's lease epoch and the lease has not expired
 	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
 	// that already has one appends nothing and answers the first result's seq.
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	// WriteChunks stores a driver-side call's exact output as its chunks from, from+1, ..., fenced
-	// by epoch as Write is; a chunk already stored under (call, n) stays.
+	// by epoch as Write is. A chunk already stored under (call, n) stays; a call this session
+	// never planned is refused with ErrNotPlanned.
 	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
 	// Acquire takes the session's lease for owner under a new epoch. ErrHeld while another lease is
 	// live.
@@ -198,7 +200,7 @@ var (
 	ErrNoExecutor = errors.New("sessionlog: no such executor")
 	// ErrResultExists is a tool_started for a call that already has a result.
 	ErrResultExists = errors.New("sessionlog: the call already has a result")
-	// ErrNotPlanned is a start or a result for a call the session never planned.
+	// ErrNotPlanned refuses a start, result or output for a call the session never planned.
 	ErrNotPlanned = errors.New("sessionlog: the call was never planned")
 	// ErrStarted is a second tool_started for one call.
 	ErrStarted = errors.New("sessionlog: the call was already started")

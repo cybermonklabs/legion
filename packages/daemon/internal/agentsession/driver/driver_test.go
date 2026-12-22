@@ -1638,6 +1638,134 @@ func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
 	}
 }
 
+func TestATurnResumesWithItsCheckpointSpendAndFiles(t *testing.T) {
+	t.Parallel()
+	t.Run("budget", func(t *testing.T) { testTurnResumesWithCheckpoint(t, false) })
+	t.Run("cancel", func(t *testing.T) { testTurnResumesWithCheckpoint(t, true) })
+}
+
+func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
+	r := newRig(t, rigOptions{lease: time.Minute})
+	const prompt, file = "You code.", "before-restart.txt"
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
+	interrupted := make(chan struct{})
+	resumed, cancelled := make(chan struct{}), make(chan struct{})
+	var replies, summaries atomic.Int32
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != prompt {
+			res := say("Wrote before-restart.txt.")
+			if summaries.Add(1) == 1 {
+				res.Step.Usage = agentloop.Usage{Input: 5, Output: 3, CostUSD: 0.5, Metered: true}
+			}
+			return res, nil
+		}
+		switch replies.Add(1) {
+		case 1:
+			res := calls(toolCall{"write", "write", `{"path":"before-restart.txt","content":"saved before restart"}`})
+			res.Step.Usage = agentloop.Usage{Input: 11, Output: 7, CostUSD: 1, Metered: true}
+			return res, nil
+		case 2:
+			// Stop the first driver after compaction, before the call can record another reply.
+			close(interrupted)
+			<-ctx.Done()
+			return agentloop.CallResult{}, ctx.Err()
+		case 3:
+			if cancelAfterResume {
+				close(resumed)
+				<-ctx.Done()
+				close(cancelled)
+				return agentloop.CallResult{}, ctx.Err()
+			}
+			// A tool call keeps the turn open so its new spend can reach the cost limit.
+			res := calls(toolCall{"over-budget", "write", `{"path":"over-budget.txt","content":"ran past the limit"}`})
+			res.Step.Usage = agentloop.Usage{Input: 13, Output: 2, CostUSD: 1, Metered: true}
+			return res, nil
+		default:
+			return say("continued past the limit"), nil
+		}
+	}
+	_, stopFirst := r.start("first", func(c *Config) { c.CompactAt = 1; c.CostLimit = 2.25 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"write"}, Workspace: r.ws})
+	r.send(sid, "write", "save a file")
+	testwait.Receive(t, "the first driver's second model request", interrupted)
+	stopFirst()
+
+	ctx := testwait.Context(t)
+	write := r.await(sid, "the first write's result", kind(event.KindToolResult))
+	if result := decode[event.ToolResult](t, write); result.Status != event.StatusOK || write.Author != event.AuthorExecutor {
+		t.Fatalf("the first write answered %+v by %s, want an executor success", result, write.Author)
+	}
+	if data, err := os.ReadFile(filepath.Join(r.execCfg.Workdir, file)); err != nil || string(data) != "saved before restart" {
+		t.Fatalf("the workspace file holds %q (%v), want saved before restart", data, err)
+	}
+	snap, err := r.log.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Head.OpenTurn != 1 || snap.Head.LeaseOwner != "" || snap.Checkpoint == nil {
+		t.Fatalf("after stopping the first driver: open turn %d, owner %q, checkpoint %v; want an unleased open turn with a checkpoint",
+			snap.Head.OpenTurn, snap.Head.LeaseOwner, snap.Checkpoint != nil)
+	}
+	cp := decode[event.Checkpoint](t, *snap.Checkpoint)
+	if cp.Method != event.MethodSoft || cp.CoversToSeq < write.Seq || snap.Checkpoint.Epoch != snap.Head.Epoch ||
+		slices.ContainsFunc(snap.Tail, kind(event.KindModelReply)) || slices.ContainsFunc(snap.Tail, kind(event.KindToolResult)) {
+		t.Fatalf("checkpoint %s through %d at epoch %d, replay tail %v; want lease %d to have covered the reply and write at seq %d",
+			cp.Method, cp.CoversToSeq, snap.Checkpoint.Epoch, kinds(snap.Tail), snap.Head.Epoch, write.Seq)
+	}
+
+	r.start("second", func(c *Config) { c.CostLimit = 2.25 })
+	if cancelAfterResume {
+		if cp.Turn == nil || cp.Turn.Model == "" {
+			t.Fatalf("checkpoint turn %+v has no model to restore", cp.Turn)
+		}
+		testwait.Receive(t, "the second driver's model request", resumed)
+		if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+			event.CancelRequested{DeliveryID: "cancel-after-restart"}), sessionlog.AppendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the resumed model call's context to end", cancelled)
+		end := r.await(sid, "the resumed turn to end", turnEnded(1))
+		wantUsage := event.Usage{Input: 16, Output: 10, CostUSD: 1.5, Metered: true}
+		if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled || b.Model != cp.Turn.Model || b.Usage != wantUsage || end.Epoch <= snap.Head.Epoch {
+			t.Fatalf("the resumed turn ended %s with model %q and usage %+v at epoch %d; want cancelled with checkpoint model %q and usage %+v after epoch %d",
+				b.Code, b.Model, b.Usage, end.Epoch, cp.Turn.Model, wantUsage, snap.Head.Epoch)
+		}
+		if slices.ContainsFunc(r.events(sid), func(ev event.Event) bool {
+			return ev.Seq > snap.Checkpoint.Seq && ev.Kind == event.KindModelReply
+		}) {
+			t.Fatal("the resumed turn recorded a model reply after the checkpoint")
+		}
+		return
+	}
+
+	end := r.await(sid, "the resumed turn to end", turnEnded(1))
+	wantUsage := event.Usage{Input: 29, Output: 12, CostUSD: 2.5, Metered: true}
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit || b.Usage != wantUsage || end.Epoch <= snap.Head.Epoch {
+		t.Fatalf("the resumed turn ended %s with usage %+v at epoch %d; want cost_limit with %+v after epoch %d",
+			b.Code, b.Usage, end.Epoch, wantUsage, snap.Head.Epoch)
+	}
+
+	// The next checkpoint recomputes the session's total spend from the restored sum and new reply.
+	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+		event.CompactRequested{DeliveryID: "compact-after-restart", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	next := r.await(sid, "the second driver's checkpoint", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && ev.Seq > end.Seq
+	})
+	if totals := decode[event.Checkpoint](t, next).Totals; totals.CostUSD != 2.5 || totals.Tokens != 41 {
+		t.Errorf("the next checkpoint has totals %+v, want $2.50 and 41 tokens", totals)
+	}
+	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
+		event.CloseRequested{DeliveryID: "close-after-restart"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	closed := decode[event.SessionEnded](t, r.await(sid, "the session to close", kind(event.KindSessionEnded)))
+	if closed.Code != event.CodeClosed || closed.Summary.Tokens != 41 || !slices.Equal(closed.Summary.ChangedFiles, []string{file}) {
+		t.Fatalf("the session ended %s with summary %+v; want closed, 41 tokens and only %s", closed.Code, closed.Summary, file)
+	}
+}
+
 // A reply the context window cut is the size trigger's backstop: the session compacts with no
 // client request and calls the step again, once, and the cut attempt ends nothing. When the
 // retry fits, the turn ends done; when the retry is cut too, the turn ends context_overflow.
@@ -2318,6 +2446,8 @@ func TestChildrenInheritASharedWorkspace(t *testing.T) {
 	}
 }
 
+// Returning ErrForbidden as an ordinary session error leaves the task started without a
+// result. Recovery then reports may_have_run instead of delivering the refusal to the model.
 func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -2357,8 +2487,9 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 		DeliveryID: "move-parent", Reason: event.WorkspacePause,
 		Workspace: &event.WorkspaceRef{ExecutorID: r.ws.ExecutorID, Dir: t.TempDir()},
 	})
-	if _, _, err := r.log.AppendInput(ctx, parent, testOwner, change, sessionlog.AppendOpts{}); err != nil {
-		t.Fatalf("move the parent's workspace: %v", err)
+	moveSeq, dup, err := r.log.AppendInput(ctx, parent, testOwner, change, sessionlog.AppendOpts{})
+	if err != nil || dup || moveSeq <= start.Seq {
+		t.Fatalf("move the parent's workspace after task start at seq %d: seq %d, dup %t, err %v", start.Seq, moveSeq, dup, err)
 	}
 	other, err := r.log.Create(ctx, event.Person("other@example.com"), sessionlog.SessionSpec{Agent: "lead", Workspace: r.ws})
 	if err != nil {
@@ -2369,9 +2500,10 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	want := "is in use by session " + other.String() + " of another owner"
 	answer := r.await(parent, "the task call's result", kind(event.KindToolResult))
 	result := decode[event.ToolResult](t, answer)
-	if result.Status != event.StatusError || !result.Refused || !result.Result.IsError || len(result.Result.Content) != 1 ||
-		!strings.Contains(result.Result.Content[0].Text, want) {
-		t.Fatalf("the task answered %+v, want an error containing %q", result, want)
+	callID := decode[event.ToolStarted](t, start).CallID
+	if answer.Seq <= moveSeq || result.CallID != callID || result.Status != event.StatusError || !result.Refused ||
+		!result.Result.IsError || len(result.Result.Content) != 1 || !strings.Contains(result.Result.Content[0].Text, want) {
+		t.Fatalf("task %s answered %+v at seq %d, want an error containing %q after the move at seq %d", callID, result, answer.Seq, want, moveSeq)
 	}
 	end := r.await(parent, "the parent's turn to end after the refusal", turnEnded(1))
 	if code := decode[event.TurnEnded](t, end).Code; code != event.CodeDone || answer.Epoch != start.Epoch || end.Epoch != start.Epoch {

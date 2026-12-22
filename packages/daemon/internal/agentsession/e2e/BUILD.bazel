@@ -102,6 +102,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "e2e_steps_test",
+    size = "large",
     of = "e2e_test",
     args = [
         "-test.run",
@@ -116,6 +117,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "e2e_memory_test",
+    size = "enormous",
     of = "e2e_test",
     args = [
         "-test.run",
