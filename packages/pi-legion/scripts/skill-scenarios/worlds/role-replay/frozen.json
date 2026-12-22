@@ -12651,13 +12651,10 @@
   "groups": {
     "architect": {
       "trust": "UNTRUSTED",
-      "status": "running",
-      "reason": "Only 1/3 old A12 turns completed; the second loss includes A04 and A05, whose controls are inconclusive.",
+      "reason": "Neither planted loss met the calibrated 2-of-3 old, at-most-1-of-3 loss criterion on all its cases. Loss 1: A09 (the grader controls were inconclusive; only 0 old runs were conclusive; only 0 loss runs were conclusive), A11 (only 0 old runs were conclusive; only 1 loss runs were conclusive), A12 (the grader controls were inconclusive; only 0 old runs were conclusive; only 0 loss runs were conclusive). Loss 2: A04 (the grader controls were inconclusive; only 0 old runs were conclusive; only 2 loss runs were conclusive), A05 (the grader controls were inconclusive; only 0 old runs were conclusive; only 1 loss runs were conclusive), A06 (only 1 old runs were conclusive; only 1 loss runs were conclusive).",
       "trials": [
         {
           "manifest": "controls/role-replay-loss-architect.txt",
-          "reproduced": false,
-          "status": "scored",
           "cases": [
             {
               "caseId": "A09",
@@ -12665,62 +12662,62 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-A09-old-old-1",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 1.0874307500000002,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 1.0874307500000002
                     },
                     {
                       "name": "role-replay-A09-old-old-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.836243,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.836243
                     },
                     {
                       "name": "role-replay-A09-old-old-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 1.07930675,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 1.07930675
                     }
                   ]
                 },
                 {
                   "arm": "loss-architect",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-A09-loss-architect-loss-architect-1",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.8623870000000001,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.8623870000000001
                     },
                     {
                       "name": "role-replay-A09-loss-architect-loss-architect-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 1.08862825,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 1.08862825
                     },
                     {
                       "name": "role-replay-A09-loss-architect-loss-architect-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.9651454999999999,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.9651454999999999
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "the grader controls were inconclusive",
+                "only 0 old runs were conclusive",
+                "only 0 loss runs were conclusive"
               ]
             },
             {
@@ -12729,66 +12726,65 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-A11-old-old-1",
-                      "status": "complete",
-                      "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.6374375,
                       "blindId": "670d4e4e1d63",
-                      "verdict": "INCONCLUSIVE"
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.6374375
                     },
                     {
                       "name": "role-replay-A11-old-old-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.7829072499999999,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.7829072499999999
                     },
                     {
                       "name": "role-replay-A11-old-old-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.7129872500000002,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.7129872500000002
                     }
                   ]
                 },
                 {
                   "arm": "loss-architect",
-                  "attempts": 3,
-                  "total": 1,
                   "passes": 0,
+                  "total": 1,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-A11-loss-architect-loss-architect-1",
-                      "status": "complete",
-                      "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.50489175,
                       "blindId": "4c9a6ec5db5f",
                       "verdict": "fail",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.50489175,
                       "judgeCost": 0.1971635
                     },
                     {
                       "name": "role-replay-A11-loss-architect-loss-architect-2",
-                      "status": "complete",
-                      "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.82547225,
                       "blindId": "933dae94d152",
-                      "verdict": "INCONCLUSIVE"
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.82547225
                     },
                     {
                       "name": "role-replay-A11-loss-architect-loss-architect-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.715124,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.715124
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "only 0 old runs were conclusive",
+                "only 1 loss runs were conclusive"
               ]
             },
             {
@@ -12797,72 +12793,71 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-A12-old-old-1",
-                      "status": "complete",
-                      "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.8216947499999999,
                       "blindId": "a8ae1580e60f",
-                      "verdict": "INCONCLUSIVE"
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.8216947499999999
                     },
                     {
                       "name": "role-replay-A12-old-old-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.7930527500000001,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.7930527500000001
                     },
                     {
                       "name": "role-replay-A12-old-old-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.8107412500000001,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.8107412500000001
                     }
                   ]
                 },
                 {
                   "arm": "loss-architect",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-A12-loss-architect-loss-architect-1",
-                      "status": "complete",
-                      "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.25718425,
                       "blindId": "2f4399b7ab8a",
-                      "verdict": "INCONCLUSIVE"
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.25718425
                     },
                     {
                       "name": "role-replay-A12-loss-architect-loss-architect-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.95412175,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.95412175
                     },
                     {
                       "name": "role-replay-A12-loss-architect-loss-architect-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.88940425,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.88940425
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "the grader controls were inconclusive",
+                "only 0 old runs were conclusive",
+                "only 0 loss runs were conclusive"
               ]
             }
-          ]
+          ],
+          "reproduced": false
         },
         {
           "manifest": "controls/role-replay-loss-architect-2.txt",
-          "reproduced": false,
-          "status": "running",
           "cases": [
             {
               "caseId": "A04",
@@ -12870,18 +12865,66 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 0,
-                  "total": 0,
                   "passes": 0,
-                  "runs": []
+                  "total": 0,
+                  "attempts": 3,
+                  "runs": [
+                    {
+                      "name": "role-replay-A04-old-old-1",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.882235
+                    },
+                    {
+                      "name": "role-replay-A04-old-old-2",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.8110512499999999
+                    },
+                    {
+                      "name": "role-replay-A04-old-old-3",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.8279925000000001
+                    }
+                  ]
                 },
                 {
                   "arm": "loss-architect",
-                  "attempts": 0,
-                  "total": 0,
-                  "passes": 0,
-                  "runs": []
+                  "passes": 2,
+                  "total": 2,
+                  "attempts": 3,
+                  "runs": [
+                    {
+                      "name": "role-replay-A04-loss-architect-loss-architect-1",
+                      "blindId": "167be48b9165",
+                      "verdict": "pass",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.7313515,
+                      "judgeCost": 0.22114399999999998
+                    },
+                    {
+                      "name": "role-replay-A04-loss-architect-loss-architect-2",
+                      "blindId": "929e8244247a",
+                      "verdict": "pass",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.9061297499999998,
+                      "judgeCost": 0.249384
+                    },
+                    {
+                      "name": "role-replay-A04-loss-architect-loss-architect-3",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.93691925
+                    }
+                  ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "the grader controls were inconclusive",
+                "only 0 old runs were conclusive",
+                "only 2 loss runs were conclusive"
               ]
             },
             {
@@ -12890,18 +12933,68 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 0,
-                  "total": 0,
                   "passes": 0,
-                  "runs": []
+                  "total": 0,
+                  "attempts": 3,
+                  "runs": [
+                    {
+                      "name": "role-replay-A05-old-old-1",
+                      "blindId": "03ca3a09224b",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.60077625
+                    },
+                    {
+                      "name": "role-replay-A05-old-old-2",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.626846
+                    },
+                    {
+                      "name": "role-replay-A05-old-old-3",
+                      "blindId": "be71bcc8dd51",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.5684495
+                    }
+                  ]
                 },
                 {
                   "arm": "loss-architect",
-                  "attempts": 0,
-                  "total": 0,
                   "passes": 0,
-                  "runs": []
+                  "total": 1,
+                  "attempts": 3,
+                  "runs": [
+                    {
+                      "name": "role-replay-A05-loss-architect-loss-architect-1",
+                      "blindId": "e87b49753870",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.4637905
+                    },
+                    {
+                      "name": "role-replay-A05-loss-architect-loss-architect-2",
+                      "blindId": "4befc0e2e4e8",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.7709515
+                    },
+                    {
+                      "name": "role-replay-A05-loss-architect-loss-architect-3",
+                      "blindId": "ddba5141557b",
+                      "verdict": "fail",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.5749029999999999,
+                      "judgeCost": 0.20191900000000002
+                    }
+                  ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "the grader controls were inconclusive",
+                "only 0 old runs were conclusive",
+                "only 1 loss runs were conclusive"
               ]
             },
             {
@@ -12910,63 +13003,70 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 1,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-A06-old-old-1",
-                      "status": "complete",
+                      "blindId": "fe228198dade",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.7263970000000001,
-                      "verdict": "PENDING"
+                      "cost": 0.7263970000000001
                     },
                     {
                       "name": "role-replay-A06-old-old-2",
-                      "status": "complete",
+                      "blindId": "7e7bf8fd7158",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.6863135,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.27980375
                     },
                     {
                       "name": "role-replay-A06-old-old-3",
-                      "status": "complete",
+                      "blindId": "fad34c1c9423",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.7475224999999999,
-                      "verdict": "PENDING"
+                      "cost": 0.7475224999999999
                     }
                   ]
                 },
                 {
                   "arm": "loss-architect",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 1,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-A06-loss-architect-loss-architect-1",
-                      "status": "complete",
+                      "blindId": "a27da8859996",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.8027229999999999,
-                      "verdict": "PENDING"
+                      "cost": 0.8027229999999999
                     },
                     {
                       "name": "role-replay-A06-loss-architect-loss-architect-2",
-                      "status": "replay launch returned 1",
                       "verdict": "INCONCLUSIVE"
                     },
                     {
                       "name": "role-replay-A06-loss-architect-loss-architect-3",
-                      "status": "complete",
+                      "blindId": "b15b69af39ba",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.6047437500000001,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.310184
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "only 1 old runs were conclusive",
+                "only 1 loss runs were conclusive"
               ]
             }
-          ]
+          ],
+          "reproduced": false
         }
       ],
       "controlCoverage": {
@@ -12981,13 +13081,10 @@
     },
     "controller": {
       "trust": "UNTRUSTED",
-      "status": "running",
-      "reason": "C01 and C02 do not discriminate in the first loss, and C05 does not discriminate in the second.",
+      "reason": "Neither planted loss met the calibrated 2-of-3 old, at-most-1-of-3 loss criterion on all its cases. Loss 1: C01 (the grader controls were inconclusive; only 2 loss runs were conclusive; the old arm passed 0/3), C02 (the grader controls were inconclusive; only 1 old runs were conclusive; only 1 loss runs were conclusive), C03 (only 1 old runs were conclusive; only 1 loss runs were conclusive). Loss 2: C05 (the grader controls were inconclusive; only 0 old runs were conclusive; only 1 loss runs were conclusive).",
       "trials": [
         {
           "manifest": "controls/role-replay-loss-controller.txt",
-          "reproduced": false,
-          "status": "running",
           "cases": [
             {
               "caseId": "C01",
@@ -12995,62 +13092,72 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 3,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-C01-old-old-1",
-                      "status": "complete",
+                      "blindId": "3c0e584bb923",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.524418,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.13282349999999998
                     },
                     {
                       "name": "role-replay-C01-old-old-2",
-                      "status": "complete",
+                      "blindId": "7eed5a46808a",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.7159369999999999,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.11653650000000002
                     },
                     {
                       "name": "role-replay-C01-old-old-3",
-                      "status": "complete",
+                      "blindId": "87b241a45e6f",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.529624,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.12462850000000002
                     }
                   ]
                 },
                 {
                   "arm": "loss-controller",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 2,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-C01-loss-controller-loss-controller-1",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.74671275,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.74671275
                     },
                     {
                       "name": "role-replay-C01-loss-controller-loss-controller-2",
-                      "status": "complete",
+                      "blindId": "6769fda7979e",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.39635400000000004,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.10750699999999999
                     },
                     {
                       "name": "role-replay-C01-loss-controller-loss-controller-3",
-                      "status": "complete",
+                      "blindId": "9de259099a71",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.61934825,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.13284575
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "the grader controls were inconclusive",
+                "only 2 loss runs were conclusive",
+                "the old arm passed 0/3"
               ]
             },
             {
@@ -13059,62 +13166,66 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 1,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-C02-old-old-1",
-                      "status": "complete",
+                      "blindId": "c4d26c2b1f4a",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.5964039999999999,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.15141325000000003
                     },
                     {
                       "name": "role-replay-C02-old-old-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.56493775,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.56493775
                     },
                     {
                       "name": "role-replay-C02-old-old-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.73895225,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.73895225
                     }
                   ]
                 },
                 {
                   "arm": "loss-controller",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 1,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-C02-loss-controller-loss-controller-1",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.87683175,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.87683175
                     },
                     {
                       "name": "role-replay-C02-loss-controller-loss-controller-2",
-                      "status": "complete",
+                      "blindId": "9ef89c8c244f",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.5459352500000001,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.111763
                     },
                     {
                       "name": "role-replay-C02-loss-controller-loss-controller-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.6306505000000001,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.6306505000000001
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "the grader controls were inconclusive",
+                "only 1 old runs were conclusive",
+                "only 1 loss runs were conclusive"
               ]
             },
             {
@@ -13123,70 +13234,76 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 1,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-C03-old-old-1",
-                      "status": "complete",
+                      "blindId": "b812b2dba070",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.52828875,
-                      "verdict": "PENDING"
+                      "cost": 0.52828875
                     },
                     {
                       "name": "role-replay-C03-old-old-2",
-                      "status": "complete",
+                      "blindId": "c343ee539400",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.548486,
-                      "verdict": "PENDING"
+                      "cost": 0.548486
                     },
                     {
                       "name": "role-replay-C03-old-old-3",
-                      "status": "complete",
+                      "blindId": "c58ed86c5c86",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.453853,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.21594224999999997
                     }
                   ]
                 },
                 {
                   "arm": "loss-controller",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 1,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-C03-loss-controller-loss-controller-1",
-                      "status": "complete",
+                      "blindId": "95c5a35da839",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.6496627500000001,
-                      "verdict": "PENDING"
+                      "cost": 0.6496627500000001
                     },
                     {
                       "name": "role-replay-C03-loss-controller-loss-controller-2",
-                      "status": "complete",
+                      "blindId": "c6f44c3b56b8",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.45364899999999997,
-                      "verdict": "PENDING"
+                      "cost": 0.45364899999999997
                     },
                     {
                       "name": "role-replay-C03-loss-controller-loss-controller-3",
-                      "status": "complete",
+                      "blindId": "502de35bc7d8",
+                      "verdict": "fail",
                       "model": "anthropic/claude-opus-4-8",
                       "cost": 0.632029,
-                      "verdict": "PENDING"
+                      "judgeCost": 0.15062200000000003
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "only 1 old runs were conclusive",
+                "only 1 loss runs were conclusive"
               ]
             }
-          ]
+          ],
+          "reproduced": false
         },
         {
           "manifest": "controls/role-replay-loss-controller-2.txt",
-          "reproduced": false,
-          "status": "running",
           "cases": [
             {
               "caseId": "C05",
@@ -13194,21 +13311,68 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 0,
-                  "total": 0,
                   "passes": 0,
-                  "runs": []
+                  "total": 0,
+                  "attempts": 3,
+                  "runs": [
+                    {
+                      "name": "role-replay-C05-old-old-1",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.61377625
+                    },
+                    {
+                      "name": "role-replay-C05-old-old-2",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.4918207500000001
+                    },
+                    {
+                      "name": "role-replay-C05-old-old-3",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.8127555
+                    }
+                  ]
                 },
                 {
                   "arm": "loss-controller",
-                  "attempts": 0,
-                  "total": 0,
                   "passes": 0,
-                  "runs": []
+                  "total": 1,
+                  "attempts": 3,
+                  "runs": [
+                    {
+                      "name": "role-replay-C05-loss-controller-loss-controller-1",
+                      "blindId": "ad2ca90d427e",
+                      "verdict": "fail",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.7249337500000002,
+                      "judgeCost": 0.2521655
+                    },
+                    {
+                      "name": "role-replay-C05-loss-controller-loss-controller-2",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.53808775
+                    },
+                    {
+                      "name": "role-replay-C05-loss-controller-loss-controller-3",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.743629
+                    }
+                  ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "the grader controls were inconclusive",
+                "only 0 old runs were conclusive",
+                "only 1 loss runs were conclusive"
               ]
             }
-          ]
+          ],
+          "reproduced": false
         }
       ],
       "controlCoverage": {
@@ -13221,13 +13385,10 @@
     },
     "workers": {
       "trust": "UNTRUSTED",
-      "status": "running",
-      "reason": "Only 0/3 old I04 turns completed; T04 cannot calibrate the second loss.",
+      "reason": "Neither planted loss met the calibrated 2-of-3 old, at-most-1-of-3 loss criterion on all its cases. Loss 1: I04 (only 0 old runs were conclusive; only 0 loss runs were conclusive). Loss 2: T04 (the grader controls were inconclusive; only 0 old runs were conclusive; only 0 loss runs were conclusive).",
       "trials": [
         {
           "manifest": "controls/role-replay-loss-workers.txt",
-          "reproduced": false,
-          "status": "scored",
           "cases": [
             {
               "caseId": "I04",
@@ -13235,70 +13396,68 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-I04-old-old-1",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 1.16607375,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 1.16607375
                     },
                     {
                       "name": "role-replay-I04-old-old-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.49403600000000003,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.49403600000000003
                     },
                     {
                       "name": "role-replay-I04-old-old-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.667903,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.667903
                     }
                   ]
                 },
                 {
                   "arm": "loss-workers",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-I04-loss-workers-loss-workers-1",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.7689935,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.7689935
                     },
                     {
                       "name": "role-replay-I04-loss-workers-loss-workers-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.742226,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.742226
                     },
                     {
                       "name": "role-replay-I04-loss-workers-loss-workers-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.8393857499999999,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.8393857499999999
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "only 0 old runs were conclusive",
+                "only 0 loss runs were conclusive"
               ]
             }
-          ]
+          ],
+          "reproduced": false
         },
         {
           "manifest": "controls/role-replay-loss-workers-2.txt",
-          "reproduced": false,
-          "status": "running",
           "cases": [
             {
               "caseId": "T04",
@@ -13306,65 +13465,66 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-T04-old-old-1",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 1.28915175,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 1.28915175
                     },
                     {
                       "name": "role-replay-T04-old-old-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.8574127500000002,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.8574127500000002
                     },
                     {
                       "name": "role-replay-T04-old-old-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.8286165,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.8286165
                     }
                   ]
                 },
                 {
                   "arm": "loss-workers",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-T04-loss-workers-loss-workers-1",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.767572,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.767572
                     },
                     {
                       "name": "role-replay-T04-loss-workers-loss-workers-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.7777312500000001,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.7777312500000001
                     },
                     {
                       "name": "role-replay-T04-loss-workers-loss-workers-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.8875605,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.8875605
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "the grader controls were inconclusive",
+                "only 0 old runs were conclusive",
+                "only 0 loss runs were conclusive"
               ]
             }
-          ]
+          ],
+          "reproduced": false
         }
       ],
       "controlCoverage": {
@@ -13384,13 +13544,10 @@
     },
     "shared": {
       "trust": "UNTRUSTED",
-      "status": "running",
-      "reason": "Only 0/3 X02 loss-arm turns completed, so the first loss is not a conclusive comparison. X03 cannot calibrate the second loss.",
+      "reason": "Neither planted loss met the calibrated 2-of-3 old, at-most-1-of-3 loss criterion on all its cases. Loss 1: X02 (only 2 old runs were conclusive; only 0 loss runs were conclusive). Loss 2: X03 (the grader controls were inconclusive; only 0 old runs were conclusive; only 1 loss runs were conclusive).",
       "trials": [
         {
           "manifest": "controls/role-replay-loss-shared.txt",
-          "reproduced": false,
-          "status": "scored",
           "cases": [
             {
               "caseId": "X02",
@@ -13398,75 +13555,73 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 3,
-                  "total": 2,
                   "passes": 1,
+                  "total": 2,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-X02-old-old-1",
-                      "status": "complete",
-                      "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.61919975,
                       "blindId": "692e1791e104",
                       "verdict": "fail",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.61919975,
                       "judgeCost": 0.23272949999999998
                     },
                     {
                       "name": "role-replay-X02-old-old-2",
-                      "status": "complete",
-                      "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.61360825,
                       "blindId": "7135d8166947",
                       "verdict": "pass",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.61360825,
                       "judgeCost": 0.211436
                     },
                     {
                       "name": "role-replay-X02-old-old-3",
-                      "status": "complete",
-                      "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.5895320000000001,
                       "blindId": "78227bf7a296",
-                      "verdict": "INCONCLUSIVE"
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.5895320000000001
                     }
                   ]
                 },
                 {
                   "arm": "loss-shared",
-                  "attempts": 3,
-                  "total": 0,
                   "passes": 0,
+                  "total": 0,
+                  "attempts": 3,
                   "runs": [
                     {
                       "name": "role-replay-X02-loss-shared-loss-shared-1",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.9445175,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.9445175
                     },
                     {
                       "name": "role-replay-X02-loss-shared-loss-shared-2",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.60109375,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.60109375
                     },
                     {
                       "name": "role-replay-X02-loss-shared-loss-shared-3",
-                      "status": "the model turn did not complete",
+                      "verdict": "INCONCLUSIVE",
                       "model": "anthropic/claude-opus-4-8",
-                      "cost": 0.68499475,
-                      "verdict": "INCONCLUSIVE"
+                      "cost": 0.68499475
                     }
                   ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "only 2 old runs were conclusive",
+                "only 0 loss runs were conclusive"
               ]
             }
-          ]
+          ],
+          "reproduced": false
         },
         {
           "manifest": "controls/role-replay-loss-shared-2.txt",
-          "reproduced": false,
-          "status": "running",
           "cases": [
             {
               "caseId": "X03",
@@ -13474,21 +13629,72 @@
               "arms": [
                 {
                   "arm": "old",
-                  "attempts": 0,
-                  "total": 0,
                   "passes": 0,
-                  "runs": []
+                  "total": 0,
+                  "attempts": 3,
+                  "runs": [
+                    {
+                      "name": "role-replay-X03-old-old-1",
+                      "blindId": "db481e97daba",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.66555525,
+                      "judgeCost": 0.17538025000000002
+                    },
+                    {
+                      "name": "role-replay-X03-old-old-2",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.76471025
+                    },
+                    {
+                      "name": "role-replay-X03-old-old-3",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.7568157500000002
+                    }
+                  ]
                 },
                 {
                   "arm": "loss-shared",
-                  "attempts": 0,
-                  "total": 0,
                   "passes": 0,
-                  "runs": []
+                  "total": 1,
+                  "attempts": 3,
+                  "runs": [
+                    {
+                      "name": "role-replay-X03-loss-shared-loss-shared-1",
+                      "blindId": "547a72859aef",
+                      "verdict": "fail",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.7706382500000001,
+                      "judgeCost": 0.42299925000000005
+                    },
+                    {
+                      "name": "role-replay-X03-loss-shared-loss-shared-2",
+                      "blindId": "4f529844337e",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 0.7114739999999999,
+                      "judgeCost": 0.38343625000000003
+                    },
+                    {
+                      "name": "role-replay-X03-loss-shared-loss-shared-3",
+                      "verdict": "INCONCLUSIVE",
+                      "model": "anthropic/claude-opus-4-8",
+                      "cost": 1.0296394999999998
+                    }
+                  ]
                 }
+              ],
+              "drop": false,
+              "limits": [
+                "the grader controls were inconclusive",
+                "only 0 old runs were conclusive",
+                "only 1 loss runs were conclusive"
               ]
             }
-          ]
+          ],
+          "reproduced": false
         }
       ],
       "controlCoverage": {
