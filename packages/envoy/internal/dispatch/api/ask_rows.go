@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -101,6 +102,15 @@ end`
 // the sides match as they are stored. The expression spans three tables, so no index on
 // issues.assignee (store/migrations/0034_issue_assignee.up.sql:6) serves a filter on it.
 const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assignee)`
+
+const askOwnerProject = "coalesce(i.project_key, ar.project_key)"
+
+// askProjectVisible checks the project of ask a, joined to its issue i and artifact ar.
+// A stored conversation-file ask keeps its visibility without a session ownership record.
+func askProjectVisible(viewer string) string {
+	return `(case when ` + askOwnerProject + ` is null then ar.session_id is not null
+		else ` + access.ProjectClause(askOwnerProject, viewer) + ` end)`
+}
 
 // ownerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both askedOfPersonJoins and projectOfComment (api/project_scope.go) append
@@ -421,23 +431,33 @@ func queueAskListDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ids
 	}
 }
 
-func (s *server) readAskListDetails(ctx context.Context, who model.Actor, asks []*model.Ask, threads *listedAskThreadRows, trees bool) error {
+// readAskListDetails reads queueAskListDetails's stage for asks and, where threads is given, the
+// threads' second stage (completeListedAskThreads): on tx where it is given, so they stand in the
+// snapshot the asks were read in, and on the pool where it is nil.
+func (s *server) readAskListDetails(ctx context.Context, tx pgx.Tx, who model.Actor, asks []*model.Ask, threads *listedAskThreadRows, trees bool) error {
 	if len(asks) == 0 {
 		return nil
 	}
 	ids := distinctAskIDs(asks)
 	var b pgx.Batch
 	apply := queueAskListDetails(ctx, &b, who, ids, threads, trees)
-	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
+	if err := s.sendStage(ctx, tx, &b).Close(); err != nil {
 		return err
 	}
 	if err := apply(asks); err != nil {
 		return err
 	}
 	if threads != nil {
-		return s.completeListedAskThreads(ctx, who, ids, threads, trees)
+		return s.completeListedAskThreads(ctx, tx, who, ids, threads, trees)
 	}
 	return nil
+}
+
+func (s *server) sendStage(ctx context.Context, tx pgx.Tx, b *pgx.Batch) pgx.BatchResults {
+	if tx != nil {
+		return s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, b)
+	}
+	return s.deps.Store.Pool.SendBatchInOneTrip(ctx, b)
 }
 
 // queueAskReadDetails is queueAskDetails for a read of asks a person is shown - an owner's asks,

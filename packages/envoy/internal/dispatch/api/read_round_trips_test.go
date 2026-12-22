@@ -88,11 +88,19 @@ func (r roundTripRoute) target(c threadCorpus) string {
 // visibility, then the projects the caller reads.
 var documentGateStages = []readStage{{"artifactProject"}, {"access.VisibleProjectsSQL"}}
 
+// askGateStages are what the hidden-target check of a route that names an ask by its id reads
+// before the handler runs, in an exchange of its own and as it stands now whatever cut the request
+// reads at (withinSeenTarget): the projects the caller reads. These rows' caller sees every row, so
+// the check reads nothing more.
+var askGateStages = []readStage{{"access.VisibleProjectsSQL"}}
+
 // gateStages are the stages a row's route reads before its handler.
 func (r roundTripRoute) gateStages() []readStage {
 	switch r.pattern {
 	case artifactAsksRoute, v2ArtifactAsksRoute:
 		return documentGateStages
+	case singleAskRoute, v2AskRoute:
+		return askGateStages
 	}
 	return nil
 }
@@ -150,16 +158,16 @@ func myRepliesStages(count, agent bool) []readStage {
 	if agent {
 		page = append(page, "myAgentPageQuery")
 	}
-	return []readStage{{beginSnapshot}, page, {"myReplyAnswersQuery", "resolveSessionTitlesQuery"}, {commitRead}}
+	return []readStage{{beginSnapshot}, {"access.VisibleProjectsSQL"}, page, {"myReplyAnswersQuery", "resolveSessionTitlesQuery"}, {commitRead}}
 }
 
 func v2InboxStages(filter string) []readStage {
-	return []readStage{{beginSnapshot}, {"askSnapshotV2Query", "askV2Read.countsQuery(" + filter + ")", "askV2RowsQuery(" + filter + ")"}, {commitRead},
-		slices.Concat(askListDetailsStage, listedAskThreadStage, readStage{"askAnswersStatement"}), readReplySides}
+	return []readStage{{beginSnapshot}, {"askSnapshotV2Query", "askV2Read.countsQuery(" + filter + ")", "askV2RowsQuery(" + filter + ")"},
+		slices.Concat(askListDetailsStage, listedAskThreadStage, readStage{"askAnswersStatement"}), readReplySides, {commitRead}}
 }
 
 func inboxStages() []readStage {
-	return []readStage{{"inboxRowsQuery"}, slices.Concat(askListDetailsStage, listedAskThreadStage, approvalGateStage), readReplySides}
+	return []readStage{{beginSnapshot}, {"inboxRowsQuery"}, slices.Concat(askListDetailsStage, listedAskThreadStage, approvalGateStage), readReplySides, {commitRead}}
 }
 
 func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
@@ -291,8 +299,8 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	add("openAsksStatement", openAsksStatement(false))
 	add("openAsksStatement", openAsksStatement(true))
-	add("inboxRowsQuery", inboxRowsQuery(true, 3))
-	add("inboxRowsQuery", inboxRowsQuery(false, 4))
+	add("inboxRowsQuery", inboxRowsQuery(true))
+	add("inboxRowsQuery", inboxRowsQuery(false))
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
 		if err := refs.QueueReplyBlocks(&batch, model.Actor{}, kind, nil, nil); err != nil {
@@ -345,11 +353,13 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		add("askV2RowsQuery("+owner+")", sql)
 		add("askV2Read.ownerCountQuery("+owner+")", read.ownerCountQuery())
 	}
-	read := askV2Read{order: askListOrder(querySort{}), conditions: []string{askStateCondition("open", true)}}
 	for _, filter := range []string{"all", "me"} {
+		read := askV2Read{order: askListOrder(querySort{}), conditions: []string{askStateCondition("open", true)}}
 		if filter == "me" {
 			read.where(askedOfPersonExpression + " = " + read.argument("alice"))
 		}
+		// listAsksV2 adds the caller's visibility after every filter.
+		read.where(askProjectVisible(access.ResolveArgumentSQL(read.argument(""))))
 		sql, _ := askV2RowsQuery(read, &pageQuery{})
 		add("askV2RowsQuery("+filter+")", sql)
 		add("askV2Read.countsQuery("+filter+")", read.countsQuery())
@@ -576,8 +586,10 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	case singleAskRoute:
 		stages[0] = append(stages[0], askAbsences...)
 	case issueAsksRoute, artifactAsksRoute, inboxRoute:
+		// The stage of the list's details: an artifact's list reads its document first, and the
+		// Inbox opens its snapshot first.
 		details := 1
-		if r.pattern == artifactAsksRoute {
+		if r.pattern == artifactAsksRoute || r.pattern == inboxRoute {
 			details = 2
 		}
 		stages[details] = append(stages[details], askAbsences...)
@@ -586,7 +598,9 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 }
 
 // requireCutStages holds a read at a cut to the clock read first, then the gate stages its route
-// reads before the handler, then each of want in a read-only transaction of its own.
+// reads before the handler, then each of want in a read-only transaction of its own, except the
+// stages between a {beginSnapshot} and a {commitRead} of want: those run in that one transaction,
+// each statement in an exchange of its own on its connection.
 func requireCutStages(t *testing.T, read readMeasurement, gate, want []readStage) {
 	t.Helper()
 	requirePreparationPrecedesExecution(t, read)
@@ -603,18 +617,44 @@ func requireCutStages(t *testing.T, read readMeasurement, gate, want []readStage
 		}
 		at++
 	}
+	snapshot := -1
 	for _, stage := range want {
-		end := at + len(stage) + 2
-		if end > len(stages) || !sameReadStage(stages[at], readStage{beginRead}) || !sameReadStage(stages[end-1], readStage{rollbackRead}) {
-			t.Errorf("want one read-only transaction of %v at exchange %d: %v", stage, at+1, read.exchanges)
+		if sameReadStage(stage, readStage{beginSnapshot}) || sameReadStage(stage, readStage{commitRead}) {
+			if at >= len(stages) || !sameReadStage(stages[at], stage) {
+				t.Errorf("want %v at exchange %d: %v", stage, at+1, read.exchanges)
+				return
+			}
+			if snapshot >= 0 && read.stageConnections[at] != read.stageConnections[snapshot] {
+				t.Errorf("cut snapshot moved connections before its commit: %v", read.exchanges)
+			}
+			snapshot = -1
+			if stage[0] == beginSnapshot {
+				snapshot = at
+			}
+			at++
+			continue
+		}
+		first, end := at, at+len(stage)
+		if snapshot < 0 {
+			first, end = at+1, at+len(stage)+2
+			if end > len(stages) || !sameReadStage(stages[at], readStage{beginRead}) || !sameReadStage(stages[end-1], readStage{rollbackRead}) {
+				t.Errorf("want one read-only transaction of %v at exchange %d: %v", stage, at+1, read.exchanges)
+				return
+			}
+		} else if end > len(stages) {
+			t.Errorf("want %v in the cut snapshot at exchange %d: %v", stage, at+1, read.exchanges)
 			return
 		}
+		connection := at
+		if snapshot >= 0 {
+			connection = snapshot
+		}
 		var statements readStage
-		for index := at + 1; index < end; index++ {
-			if read.stageConnections[index] != read.stageConnections[at] {
-				t.Errorf("cut stage moved connections before its rollback: %v", read.exchanges)
+		for index := first; index < end; index++ {
+			if read.stageConnections[index] != read.stageConnections[connection] {
+				t.Errorf("cut stage moved connections before its transaction ended: %v", read.exchanges)
 			}
-			if index == end-1 {
+			if snapshot < 0 && index == end-1 {
 				break
 			}
 			statement := stages[index]

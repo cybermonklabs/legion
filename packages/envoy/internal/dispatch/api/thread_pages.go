@@ -463,7 +463,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 		return askThreadPage{}, err
 	}
 	if threads != nil {
-		if err := s.completeListedAskThreads(ctx, who, ids, threads, trees); err != nil {
+		if err := s.completeListedAskThreads(ctx, nil, who, ids, threads, trees); err != nil {
 			return askThreadPage{}, err
 		}
 	}

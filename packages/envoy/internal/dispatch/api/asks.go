@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -920,22 +921,22 @@ type openAsksResponse struct {
 func openAsksStatement(atCut bool) string {
 	clock := `statement_timestamp()`
 	if atCut {
-		clock = `$4::timestamptz`
+		clock = `$5::timestamptz`
 	}
 	// mine names the ask columns active and the count read: a.* would compute every column for
 	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
 	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
 	// open test reads the ask's node where its row names one (askOpenOf).
 	return `
-		with recursive mine as (
+		with recursive ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$4") + ` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where
-				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)
+			where ` + askProjectVisible(inboxViewer) + `
+				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
+				or ($3 <> '' and ` + askOwnerProject + ` = $3))
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the
@@ -1018,8 +1019,14 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		since = &value
 	}
 
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+
 	// At a cut, as_of is the cut, and each ask's age counts from it.
-	args := []any{sessionID, since, project}
+	args := []any{sessionID, since, project, credential}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
 		args = append(args, cut.Time())
@@ -1027,7 +1034,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
-	err := s.deps.Store.Pool.QueryRow(r.Context(), openAsksStatement(atCut), args...).Scan(&asOf, &openedSince, &rawAsks)
+	err = s.deps.Store.Pool.QueryRow(r.Context(), openAsksStatement(atCut), args...).Scan(&asOf, &openedSince, &rawAsks)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1118,7 +1125,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if withThread {
 		threads = &listedAskThreadRows{includeAnswers: true}
 	}
-	if err := s.readAskListDetails(ctx, who, askReadPointers(asks), threads, trees); err != nil {
+	if err := s.readAskListDetails(ctx, nil, who, askReadPointers(asks), threads, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1164,6 +1171,12 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
+	// An ask its caller does not read (hidesID) answers as an id no ask has, the 404 of
+	// scanAskRowRead's pgx.ErrNoRows, before the batch queues anything naming it.
+	if hidesID(ctx, id) {
+		s.writeHandlerError(w, r, pgx.ErrNoRows)
+		return
+	}
 	trees := wantsDisplayTrees(r)
 	ids := []string{id}
 	var first pgx.Batch
@@ -1362,8 +1375,12 @@ func scanAskRowRead(row pgx.Row) (model.Ask, error) {
 }
 
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
-// ask.* event payloads, it carries WaitingOn for an open ask.
+// ask.* event payloads, it carries WaitingOn for an open ask. An ask its request's caller does not
+// read (hidesID) answers pgx.ErrNoRows, as an id no ask has, reading nothing.
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
+	if hidesID(ctx, id) {
+		return model.Ask{}, pgx.ErrNoRows
+	}
 	return scanAskRowRead(q.QueryRow(ctx, askRowSelect+events.AskOpenedEventIDSQL(ctx)+askRowWhere, id))
 }
 

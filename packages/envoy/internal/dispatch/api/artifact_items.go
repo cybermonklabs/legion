@@ -46,7 +46,7 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	// At a cut each ask leaves out what the records at the cut do not give of it.
 	trees := wantsDisplayTrees(r)
-	if err := s.readAskListDetails(ctx, who, askReadPointers(asks), nil, trees); err != nil {
+	if err := s.readAskListDetails(ctx, nil, who, askReadPointers(asks), nil, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

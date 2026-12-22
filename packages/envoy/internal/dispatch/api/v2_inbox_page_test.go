@@ -83,7 +83,7 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 
 func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names map[string]string, filter string, pageIDs []string) {
 	t.Helper()
-	wantSnapshot := v2InboxStages(filter)[:3]
+	wantSnapshot := v2InboxStages(filter)
 	counts := "askV2Read.countsQuery(" + filter + ")"
 	reads := map[string]int{
 		counts:                     0,

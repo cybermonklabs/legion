@@ -3285,14 +3285,14 @@ func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string,
 
 // seenArtifactID is id in canonical form for a read of the artifact it names by its id, or the 404
 // of an id no artifact has: for anything that is no uuid (parseArtifactID) and for the document ctx
-// marks as one its request's caller does not read (hidesDocument). Each such read starts with it,
-// before it sends or queues anything naming the id, so a hidden document's row is never read.
+// marks as one its request's caller does not read (hidesID). Each such read starts with it, before
+// it sends or queues anything naming the id, so a hidden document's row is never read.
 func seenArtifactID(ctx context.Context, id string) (string, error) {
 	parsed, err := parseArtifactID(id)
 	if err != nil {
 		return "", err
 	}
-	if hidesDocument(ctx, parsed) {
+	if hidesID(ctx, parsed) {
 		return "", artifactNotFound()
 	}
 	return parsed, nil

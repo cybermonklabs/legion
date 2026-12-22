@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -298,13 +299,27 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 	}
 }
 
+// credential is call.who's credential argument as a request binds it (requestCredentialArgument),
+// a credential that lists no project.
+func (b *readSize) credential(call askSizeCall) []byte {
+	b.t.Helper()
+	who := call.who
+	who.Credential = &model.Credential{}
+	credential, err := access.CredentialArgument(who)
+	if err != nil {
+		b.t.Fatalf("bind the credential of %s: %v", call.reader, err)
+	}
+	return credential
+}
+
 func (b *readSize) inboxReads(call askSizeCall, open []string) {
 	login := model.CanonicalLogin(call.who.ID)
-	b.stage(call, "inboxRowsQuery", inboxRowsQuery(false, 4), call.subject, "", "", login)
+	credential := b.credential(call)
+	b.stage(call, "inboxRowsQuery", inboxRowsQuery(false), call.subject, "", "", string(credential), login)
 	if call.reader == "person" {
 		filtered := call
 		filtered.route += "?assignee=me"
-		b.stage(filtered, "inboxRowsQuery", inboxRowsQuery(false, 4), call.subject, "login", login, login)
+		b.stage(filtered, "inboxRowsQuery", inboxRowsQuery(false), call.subject, "login", login, string(credential), login)
 	}
 	// The census size is independent of the selected project's exact count. A small smoke
 	// seed uses all its open asks; a production-size seed supplies all 158.
@@ -337,6 +352,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 			call.route += "&waiting_on=me"
 			read.where(askedOfPersonExpression + " = " + read.argument(call.who.ID))
 		}
+		read.where(askProjectVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
 		b.stage(call, "askSnapshotV2Query", askSnapshotV2Query)
 		b.stage(call, "askV2Read.countsQuery("+mode+")", read.countsQuery(), read.arguments...)
 		ids := b.v2AskPage(call, mode, read, includedPageDefault(v2AskList))
@@ -379,7 +395,13 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	s := &server{}
 	ctx := b.t.Context()
 	b.stage(call, "clock", selectNowQuery)
-	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil)}
+	who := call.who
+	who.Credential = &model.Credential{}
+	viewer, err := access.Resolve(ctx, b.conn, who)
+	if err != nil {
+		b.t.Fatalf("resolve what %s sees: %v", call.reader, err)
+	}
+	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil), access.VisibilityArgument(viewer)}
 	b.stage(call, "myRepliesCountQuery", myRepliesCountQuery, countArgs...)
 	// The unpaged v1 form binds a NULL limit; the paged v1 and v2 forms bind 50 (offset 0).
 	b.stage(call, "myRepliesPageQuery", myRepliesPageQuery, myRepliesPageArgs(countArgs, nil, nil)...)

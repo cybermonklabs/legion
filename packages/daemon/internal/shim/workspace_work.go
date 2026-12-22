@@ -41,7 +41,9 @@ func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
 // squash merge left on no branch of origin. It answers the working copy's commit, whether that
 // commit holds a change, and every work commit (workspace.WorkRevset and the side heads the clone
 // made, less those heads and less what origin's refs reach in Git, workspace.ReadWork), newest first.
-// The one thing it writes is jj's snapshot of each working copy.
+// What it writes is jj's snapshot of each working copy, and, while each command that names the side
+// heads runs, a private file of that command's revision set in the process's temporary directory
+// (workspace.ReadWork).
 func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
 	opened, done, err := s.openWorkspace("read", s.cfg.Env, time.Duration(request.TimeoutMs)*time.Millisecond)
 	if err != nil {
@@ -53,5 +55,5 @@ func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, c
 		return "", false, nil, err
 	}
 	run := func(args ...string) (string, error) { return runIn(opened.dir, args...) }
-	return workspace.ReadWork(run, opened.jj, opened.dir, request.MergedHeads)
+	return workspace.ReadWork(run, opened.jj, opened.dir, "", request.MergedHeads)
 }

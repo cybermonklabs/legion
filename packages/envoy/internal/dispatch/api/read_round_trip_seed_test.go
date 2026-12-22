@@ -310,7 +310,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 						_, _, stages := row.atCut()
 						requireCutStages(t, measurement, row.gateStages(), stages)
 					} else {
-						requireReadStages(t, measurement, row.stages)
+						requireReadStages(t, measurement, slices.Concat(row.gateStages(), row.stages))
 					}
 					if i == 1 {
 						compareRoundTripSizes(t, counts, label, n, measurement)
@@ -332,7 +332,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 			measurement := measureRead(t, names, descriptions, trips)
 			label := ask.label() + " (Dispatch-Trees: 1, " + cache + ")"
 			reportReadResponse(t, table, label, n, when, cache, response, measurement, http.StatusOK, "")
-			stages := ask.stages
+			stages := slices.Concat(ask.gateStages(), ask.stages)
 			if atCut {
 				_, _, stages = ask.atCut()
 			}
@@ -371,7 +371,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 					response, trips := rig.request(t, fixture.target, false)
 					measurement := measureRead(t, names, descriptions, trips)
 					reportReadResponse(t, table, row.label()+" (missing root)", n, when, "1", response, measurement, http.StatusNotFound, "")
-					requireReadStages(t, measurement, row.stages[:1])
+					requireReadStages(t, measurement, slices.Concat(row.gateStages(), row.stages[:1]))
 				})
 			}
 		}
@@ -418,7 +418,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	rig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
 	conn := rig.acquire(t)
 	conn.Release()
-	stages := slices.Clone(roundTripRoutes[0].stages)
+	stages := slices.Concat(roundTripRoutes[0].gateStages(), roundTripRoutes[0].stages)
 	stages[len(stages)-1] = slices.Concat(stages[len(stages)-1], readStage{"routeRosterQuery"})
 	var live int
 	for _, roster := range []string{"fresh roster", "unreadable roster"} {

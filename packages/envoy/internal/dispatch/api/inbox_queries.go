@@ -131,7 +131,8 @@ func queueListedAskThreads(ctx context.Context, b *pgx.Batch, ids []string, thre
 	}
 }
 
-func (s *server) completeListedAskThreads(ctx context.Context, who model.Actor, ids []string, rows *listedAskThreadRows, trees bool) error {
+// completeListedAskThreads reads the listed threads' second stage (readAskThreadSides).
+func (s *server) completeListedAskThreads(ctx context.Context, tx pgx.Tx, who model.Actor, ids []string, rows *listedAskThreadRows, trees bool) error {
 	var places []string
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		places = make([]string, len(rows.replies))
@@ -146,7 +147,20 @@ func (s *server) completeListedAskThreads(ctx context.Context, who model.Actor, 
 			}
 		}
 	}
-	return s.readAskThreadSides(ctx, who, rows.replies, rows.reaches, func(index int) string { return places[index] }, trees)
+	return s.readAskThreadSides(ctx, tx, who, rows.replies, rows.reaches, func(index int) string { return places[index] }, trees)
+}
+
+// resolveRoutes reads each routed thread's reach, for a read whose second stage ran on a
+// transaction and so read no roster (readAskThreadSides). Call it once that transaction has
+// ended, since askRouteReachReader may call the listener and store its answer.
+func (rows *listedAskThreadRows) resolveRoutes(resolve func(*askReach)) {
+	if rows == nil {
+		return
+	}
+	for id, reach := range rows.reaches {
+		resolve(&reach)
+		rows.reaches[id] = reach
+	}
 }
 
 func (rows *listedAskThreadRows) shape(id string, reader *displayTreeReader) askThread {
@@ -193,15 +207,18 @@ func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, i
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		leaveOutRouteReach(ctx, rows.reaches[id].Route, "")
 	}
-	return s.readAskThreadSides(ctx, who, rows.replies, rows.reaches, elementsOf("/replies"), trees)
+	return s.readAskThreadSides(ctx, nil, who, rows.replies, rows.reaches, elementsOf("/replies"), trees)
 }
 
-// Read the replies' side tables and, last, the stored roster. Only after this
-// batch releases its connection may the roster reader call the listener.
-func (s *server) readAskThreadSides(ctx context.Context, who model.Actor, replies []model.Comment, reaches map[string]askReach, at func(int) string, trees bool) error {
+// readAskThreadSides reads the replies' side tables in one stage. On the pool (tx nil) the stored
+// roster goes last in that stage, and each routed reach is read from it once the batch has
+// released its connection, since only then may the roster reader call the listener. On tx it
+// queues no roster, since a failed read of it would end tx: tx's caller reads the routes once tx
+// has ended (listedAskThreadRows.resolveRoutes).
+func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, reaches map[string]askReach, at func(int) string, trees bool) error {
 	_, atCut := asof.CutFrom(ctx)
 	routed := false
-	if !atCut {
+	if !atCut && tx == nil {
 		for _, reach := range reaches {
 			if reach.Route != nil {
 				routed = true
@@ -224,7 +241,7 @@ func (s *server) readAskThreadSides(ctx context.Context, who model.Actor, replie
 		roster = s.queueRouteRoster(&sides)
 	}
 	if sides.Len() != 0 {
-		err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &sides).Close()
+		err := s.sendStage(ctx, tx, &sides).Close()
 		if err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
 			return err
 		}
@@ -242,6 +259,25 @@ func (s *server) readAskThreadSides(ctx context.Context, who model.Actor, replie
 		}
 	}
 	return nil
+}
+
+// askRouteReachReader reads a reach's route status from one roster for the whole response, read
+// the first time a routed reach asks for it and not at a cut. Call it only once the read's
+// database connection is released.
+func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
+	_, atCut := asof.CutFrom(ctx)
+	var roster routeRoster
+	loaded := false
+	return func(reach *askReach) {
+		if reach.Route == nil || atCut {
+			return
+		}
+		if !loaded {
+			roster = s.routeRosterOrUnknown(ctx)
+			loaded = true
+		}
+		reach.IssueRouteReach = roster.reach(reach.Route)
+	}
 }
 
 func (rows *singleAskThreadRows) shape(id string, reader *displayTreeReader) askThread {
