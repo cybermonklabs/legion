@@ -17,6 +17,7 @@ var _ = capabilityMatrixStates{
 	"api.server.refuseClaimedValue": {noFixture: "a rule of the corpus's unread tree"},
 	"api.refuseGeneric":             {noFixture: "a rule of the corpus's unread tree"},
 	"api.stateRule.Refuse":          {noFixture: "a rule of the corpus's unread tree"},
+	"api.observeApplied":            {noFixture: "a rule of the corpus's unread tree"},
 	"the function literal at internal/dispatch/api/rows_unread.go:165 in api.refuseInWaitGroup": {noFixture: "a rule of the corpus's unread tree"},
 	"api.refuseInGoroutine":      {noFixture: "a rule of the corpus's unread tree"},
 	"api.refuseHeldIssue":        {noFixture: "a rule of the corpus's unread tree"},

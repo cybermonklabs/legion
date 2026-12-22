@@ -261,9 +261,10 @@ func (r *reader) returnedFuncs(n *node, c *call, index int, callees []*node, sit
 }
 
 // paramFuncs is what parameter param of n (-1 its receiver) can be as a func value at every call
-// of n the program holds. It is unread where n is a function literal, or a function its program
-// takes as a value, whose calls through the value the census cannot list, and where the program
-// holds no call of n.
+// of n the program holds. A function literal its holder passes to a function outside the module
+// that hands it that parameter is read by Census.Callbacks (callbackFuncs). It is unread where n is
+// any other function literal, or a function its program takes as a value, whose calls through the
+// value the census cannot list, and where the program holds no call of n.
 func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	key := paramKey{n, param}
 	if seen[key] {
@@ -271,6 +272,9 @@ func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	}
 	seen[key] = true
 	defer delete(seen, key)
+	if fns, ok := r.callbackFuncs(n, param); ok {
+		return fns
+	}
 	if r.takenAsValue(n) {
 		return funcs{unread: true}
 	}
@@ -298,9 +302,11 @@ func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 // a non-test file writes anything else, or that a setter a call of the program runs writes, is
 // reported too (seamStored, seamSetters). A key no non-test file of the closure writes that
 // Census.DepsFields names, a field main wires in, calls nothing too (mainMet), and one of those a
-// non-test file of the closure writes is reported (mainStored). It is unread where a write stores
-// any other value, takes the key's address or writes its element type through another slice, and
-// where a function written there is one the census does not hold.
+// non-test file of the closure writes is reported (mainStored). A context's value under a key type
+// (program.ContextKeySuffix) holds what every context.WithValue of that key the program holds
+// stores, and is unread where none does. It is unread where a write stores any other value, takes
+// the key's address or writes its element type through another slice, and where a function written
+// there is one the census does not hold.
 func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	if seen[storedKey(key)] {
 		return funcs{}
@@ -323,6 +329,8 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 		return funcs{inert: true}
 	case !written && seam:
 		return funcs{inert: true}
+	case !written && strings.HasSuffix(key, program.ContextKeySuffix):
+		return funcs{unread: true}
 	case !written:
 		return funcs{seams: []string{name}}
 	}
@@ -386,6 +394,62 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 		all.free = slices.Clone(all.fns)
 	}
 	return all
+}
+
+// callbackFuncs is what parameter param of n can be where n is a function literal its holder
+// passes to a function outside the module whose entry of Census.Callbacks names that argument and
+// that parameter: the functions the entry names; ok is false for any other n or parameter.
+func (r *reader) callbackFuncs(n *node, param int) (funcs, bool) {
+	if n.fn == nil || n.fn.Declaring == nil {
+		return funcs{}, false
+	}
+	holder := n.fn.Within
+	if holder == nil {
+		holder = n.fn.Declaring
+	}
+	h := r.nodes[holder]
+	if h == nil {
+		return funcs{}, false
+	}
+	for _, c := range h.calls {
+		entry, ok := r.callbacks[outsideCallee(c)]
+		if !ok || entry.Param != param || !r.passes(h, c, entry.Arg, n) {
+			continue
+		}
+		var all funcs
+		for _, name := range entry.Runs {
+			all.fns = append(all.fns, r.named[name]...)
+		}
+		return all, true
+	}
+	return funcs{}, false
+}
+
+// outsideCallee is the function outside the module c calls, as Census.Callbacks names it
+// ("<import path>.<name>", a method as "<type>.<method>"); "" for a call of the module's own.
+func outsideCallee(c *call) string {
+	switch {
+	case c.site != nil && c.site.Callee.Path != "":
+		if report.InModule(c.site.Callee.Path) {
+			return ""
+		}
+		return c.site.Callee.Path + "." + c.site.Callee.Name
+	case c.called != nil && c.called.Pkg() != nil && !report.InModule(c.called.Pkg().Path()):
+		name := c.called.Name()
+		if recv := c.called.Signature().Recv(); recv != nil {
+			if named := namedOf(recv.Type()); named != nil {
+				name = named.Obj().Name() + "." + name
+			}
+		}
+		return c.called.Pkg().Path() + "." + name
+	}
+	return ""
+}
+
+// passes reports whether c, a call of h's, passes the function literal n as its argument index.
+func (r *reader) passes(h *node, c *call, index int, n *node) bool {
+	v := r.funcArgument(h, c, index)
+	return v.target == n || slices.ContainsFunc(v.of, func(each value) bool { return each.kind == program.ReadFunc && each.target == n })
 }
 
 // funcArgument is where the argument index of c, a call of n's, comes from as a func value, index

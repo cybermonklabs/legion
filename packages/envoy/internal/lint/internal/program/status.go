@@ -381,8 +381,9 @@ func (s *Sink) Origins(expression ast.Expr) []Origin {
 // FuncOrigins is where expression, a func value of the body, comes from: a function literal or a
 // function expression (ReadFunc), nil, a parameter the body never assigns or the receiver of a
 // method of a func type (ReadParam), a call's result (ReadResult), a capture (ReadCapture), a
-// package-level variable or a field, or an element of a slice, an array or a map held in one
-// (ReadStored), through a local the body gives each value it holds, a slice it builds, a range
+// package-level variable or a field, or an element of a slice, an array or a map held in one, and
+// a context's value under a key type, asserted (ReadStored with no Var, its Name the key,
+// contextLoad), through a local the body gives each value it holds, a slice it builds, a range
 // over such a slice and a conversion; any other value is unread.
 func (s *Sink) FuncOrigins(expression ast.Expr) []Origin {
 	return s.values(expression, readsFunc, map[*types.Var]bool{})
@@ -2186,6 +2187,12 @@ func (s *Sink) funcValues(expression ast.Expr, seen map[*types.Var]bool) []Origi
 		if origins := s.pointees(x.X, map[*types.Var]bool{}); origins != nil {
 			return origins
 		}
+	case *ast.TypeAssertExpr:
+		if c, ok := ast.Unparen(x.X).(*ast.CallExpr); ok && x.Type != nil {
+			if key := contextLoad(s.info, c); key != "" {
+				return []Origin{{Kind: ReadStored, Name: key}}
+			}
+		}
 	}
 	return unread
 }
@@ -2498,7 +2505,8 @@ func (s *Sink) assignmentsOf(variable *types.Var) *assignments {
 
 // readLocals reads each value the body gives each variable in its own statements and in those of
 // its function literals, an assignment or a declaration, a func value a comma-ok index of a map
-// gives as that element among them, and the error errors.As reads a variable's value from; and
+// gives as that element and the value a comma-ok assertion of a context's value under a key type
+// gives (contextLoad) among them, and the error errors.As reads a variable's value from; and
 // marks unread each it gives one the census cannot follow: a range's key or value, an increment,
 // an assignment that computes, an address taken but errors.As's and a sync/atomic.Pointer's
 // Store's, and a literal's range of a variable.
@@ -2526,6 +2534,12 @@ func (s *Sink) readLocals() {
 		if element, ok := ast.Unparen(values[0]).(*ast.IndexExpr); ok && len(values) == 1 && index == 0 {
 			if _, isFunc := s.info.TypeOf(target).Underlying().(*types.Signature); isFunc {
 				each.values = append(each.values, assigned{value: element})
+				return
+			}
+		}
+		if assertion, ok := ast.Unparen(values[0]).(*ast.TypeAssertExpr); ok && len(values) == 1 && index == 0 {
+			if c, ok := ast.Unparen(assertion.X).(*ast.CallExpr); ok && contextLoad(s.info, c) != "" {
+				each.values = append(each.values, assigned{value: assertion})
 				return
 			}
 		}
@@ -3053,6 +3067,8 @@ func (b *builder) reads(n *node, origins []Origin) []Read {
 			}
 		case origin.Kind == ReadCapture:
 			read = b.capture(n, origin.Var, origin.Elements)
+		case origin.Kind == ReadStored && origin.Var == nil:
+			read = Read{Kind: ReadStored, Name: b.str(origin.Name)}
 		case origin.Kind == ReadStored:
 			read = Read{Kind: ReadUnread, Name: b.str("stored " + origin.Var.Name())}
 			if key := b.keyer.Key(origin.Var.Origin()); key != "" {

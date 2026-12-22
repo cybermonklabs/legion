@@ -144,6 +144,7 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/sinkstore/context-err", (*server).judgeContextErr)
 	declareCapabilityJudge("POST /api/v2/sinkstore/retry-fallback", (*server).judgeRetryFallback)
 	declareCapabilityJudge("POST /api/v2/sinkstore/retry-relay", (*server).judgeRetryRelay)
+	declareCapabilityJudge("POST /api/v2/sinkstore/retry-context", (*server).judgeRetryContext)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {

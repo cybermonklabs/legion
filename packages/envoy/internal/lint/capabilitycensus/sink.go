@@ -183,6 +183,9 @@ func (r *reader) origin(n *node, o program.Origin) value {
 	case program.ReadCapture:
 		return r.captured(n, o.Var, o.Elements)
 	case program.ReadStored:
+		if o.Var == nil {
+			return value{kind: program.ReadStored, name: o.Name}
+		}
 		if key := r.keyer.Key(o.Var.Origin()); key != "" {
 			return value{kind: program.ReadStored, name: key}
 		}

@@ -43,15 +43,21 @@ const (
 // a sync/atomic.Pointer's Store writes and its Load reads back (keeper.Gated,
 // the gate keeper.SetGate stores); and the hooks websocket.Server.Apply runs, the funcs its
 // OnInject and OnLoadDocument fields hold and its persistence adapter's LoadDoc (keeper.Hooked),
-// whose Apply's own errors stay a code the handler cannot read.
+// whose Apply's own errors stay a code the handler cannot read. An entry of Census.Callbacks that
+// names a function the program does not hold as run by Apply's transact is reported.
 func TestOriginsAreReadThroughTheirForms(t *testing.T) {
 	t.Parallel()
 	census := Census{StatusAnswerers: answerers, Walk: map[string]WalkStop{
 		"api.heldPlan.recordHeld": {Kind: Holds, Reason: "a row of the census's origins tree: a stopped function that keeps its refusal in a field"},
+	}, Callbacks: map[string]Callback{
+		"github.com/reearth/ygo/provider/websocket.Server.Apply": {Arg: 2, Param: 1, Runs: []string{"keeper.Hooked", "keeper.unregistered"},
+			Reason: "a test entry"},
 	}}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "origins"), newAnalyzer(held(t, census, "origins")), linttest.Unmatched, apiTree),
 		reported("internal/dispatch/api/callbacks.go", 13, checkRule, "api.transacted",
 			"POST /api/v2/origins/transacted: the function literal at internal/dispatch/api/callbacks.go:13 in api.transacted 409 ISSUE_CLOSED"),
+		reported("internal/dispatch/api/callbacks.go", 1, checkUnread, "github.com/reearth/ygo/provider/websocket.Server.Apply",
+			"Census.Callbacks names keeper.unregistered as run by a call of the parameter it hands the callback, and the program holds no function of that name"),
 		handler(originsFile, 138, "POST /api/v2/origins/conflict", "api.conflictOf", "409 PARENT_STATUS_CONFLICT"),
 		handler(originsFile, 138, "POST /api/v2/origins/mixed-field", "api.conflictOf", "409 PARENT_STATUS_CONFLICT"),
 		handler(originsFile, 166, "POST /api/v2/origins/reply", "api.checkBlock", "410 BLOCK_GONE"),

@@ -896,8 +896,9 @@ func (r *reader) mapMatches() bool {
 // production closure whose form the census cannot read, each entry of Census.Seams no call met,
 // that a non-test file stores, or that a function the program calls sets (a setter a non-test
 // caller runs), each entry of Census.DepsFields no call met, each Deps field the table names
-// that a file of package api stores but as the copy from DepsInput, and each entry of
-// Census.Implementers that names no interface a call the walks met cannot list.
+// that a file of package api stores but as the copy from DepsInput, each entry of
+// Census.Implementers that names no interface a call the walks met cannot list, and each function
+// an entry of Census.Callbacks names that the program does not hold.
 func (r *run) unreadFaults() []finding {
 	for _, each := range r.unread.unresolved {
 		if len(each.w.arguments().incoming[each.key.fn]) > 0 {
@@ -957,6 +958,14 @@ func (r *run) unreadFaults() []finding {
 		if !r.c.implementersMet[name] {
 			faults = append(faults, r.c.staleAt(name, checkUnread, "Census.Implementers names it, and no call a walk enters runs a method of it whose "+
 				"implementations the program cannot list: take the entry off, or point it at the interface"))
+		}
+	}
+	for _, outside := range slices.Sorted(maps.Keys(r.c.callbacks)) {
+		for _, name := range r.c.callbacks[outside].Runs {
+			if len(r.c.named[name]) == 0 {
+				faults = append(faults, r.c.staleAt(outside, checkUnread, "Census.Callbacks names "+name+" as run by a call of the parameter it hands "+
+					"the callback, and the program holds no function of that name: name each function that call runs, by the census's name"))
+			}
 		}
 	}
 	return faults

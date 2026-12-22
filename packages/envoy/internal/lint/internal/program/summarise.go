@@ -1673,13 +1673,15 @@ type storeWrites struct {
 // its function literals', each of which is a node of its own (recordStores).
 func (b *builder) readStores(root ast.Node, n *node, stores map[string]*storeWrites, keys *[]string, open map[string]bool) {
 	info := b.pass.TypesInfo
-	writes := func(variable *types.Var) *storeWrites {
-		key := b.varKey(variable.Origin())
+	writesKey := func(key string) *storeWrites {
 		if stores[key] == nil {
 			stores[key] = &storeWrites{}
 			*keys = append(*keys, key)
 		}
 		return stores[key]
+	}
+	writes := func(variable *types.Var) *storeWrites {
+		return writesKey(b.varKey(variable.Origin()))
 	}
 	write := func(target ast.Expr, value ast.Expr) {
 		if index, ok := ast.Unparen(target).(*ast.IndexExpr); ok {
@@ -1816,6 +1818,11 @@ func (b *builder) readStores(root ast.Node, n *node, stores map[string]*storeWri
 					}
 				}
 			}
+			if key, value := contextStore(info, x); key != "" {
+				if _, isFunc := info.TypeOf(value).Underlying().(*types.Signature); isFunc {
+					b.storeFunc(writesKey(key), value, n)
+				}
+			}
 		}
 		return true
 	})
@@ -1847,9 +1854,10 @@ func (b *builder) writeField(field *types.Var, value ast.Expr, n *node, writes f
 }
 
 // storedParamHolder is the function whose parameter n's own body writes into a variable or a
-// field of a func type, or of a slice, an array or a map of them, or into a sync/atomic.Pointer of
-// a func type by its address, which a Store keeps as one of its Params; nil where its body writes
-// none. Both are kept, since the census follows the parameter at that function's calls.
+// field of a func type, or of a slice, an array or a map of them, into a sync/atomic.Pointer of a
+// func type by its address, or under a context key (contextStore), which a Store keeps as one of
+// its Params; nil where its body writes none. Both are kept, since the census follows the
+// parameter at that function's calls.
 func (b *builder) storedParamHolder(n *node) *node {
 	info := b.pass.TypesInfo
 	var holder *node
@@ -1907,6 +1915,9 @@ func (b *builder) storedParamHolder(n *node) *node {
 			}
 		case *ast.CallExpr:
 			if pointer, value, ok := atomicStore(info, x); ok && value != nil && storeVar(info, pointer) != nil {
+				param(value)
+			}
+			if key, value := contextStore(info, x); key != "" {
 				param(value)
 			}
 		}
@@ -2016,8 +2027,11 @@ func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
 			b.storeOrigins(each, held, declaring)
 		case ReadStored:
 			// An element of a slice, an array or a map stays open: which element a read finds is
-			// not read, and a missing key gives a nil the write did not choose.
-			if _, isFunc := origin.Var.Type().Underlying().(*types.Signature); !isFunc {
+			// not read, and a missing key gives a nil the write did not choose. A context's value
+			// under a key (no Var) holds what the key's stores hold.
+			if origin.Var == nil {
+				each.copies = append(each.copies, origin.Name)
+			} else if _, isFunc := origin.Var.Type().Underlying().(*types.Signature); !isFunc {
 				each.open = true
 			} else if key := b.keyer.Key(origin.Var.Origin()); key != "" {
 				each.copies = append(each.copies, key)
@@ -2167,6 +2181,52 @@ func funcElement(t types.Type) types.Type {
 		return nil
 	}
 	return elem
+}
+
+// ContextKeySuffix ends the key of the values a context holds under one key type (contextKeyOf),
+// which no variable's or field's key ends with.
+const ContextKeySuffix = "{}"
+
+// contextKeyOf is the key of the values a context.WithValue stores, and a Context.Value reads,
+// under key, where key is the empty composite literal of a named struct type K (K{}): every value
+// of K is that one key, so each store under K is a store of every read of K. It is "" for any
+// other key, whose stores and reads the census cannot match.
+func contextKeyOf(info *types.Info, key ast.Expr) string {
+	literal, ok := ast.Unparen(key).(*ast.CompositeLit)
+	if !ok || len(literal.Elts) > 0 {
+		return ""
+	}
+	named, ok := types.Unalias(info.TypeOf(literal)).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return ""
+	}
+	if _, isStruct := named.Underlying().(*types.Struct); !isStruct {
+		return ""
+	}
+	return objectName(named.Obj()) + ContextKeySuffix
+}
+
+// contextStore reads c, a call of context.WithValue: the key contextKeyOf names, "" for any other
+// call or key, and the value it stores there.
+func contextStore(info *types.Info, c *ast.CallExpr) (key string, value ast.Expr) {
+	fn := calledFunc(info, c)
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "context" || fn.Name() != "WithValue" || len(c.Args) != 3 {
+		return "", nil
+	}
+	return contextKeyOf(info, c.Args[1]), c.Args[2]
+}
+
+// contextLoad is the key contextKeyOf names of c, a call of context.Context's Value; "" for any
+// other call or key.
+func contextLoad(info *types.Info, c *ast.CallExpr) string {
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "Value" || len(c.Args) != 1 {
+		return ""
+	}
+	if method, ok := info.Uses[selector.Sel].(*types.Func); !ok || method.FullName() != "(context.Context).Value" {
+		return ""
+	}
+	return contextKeyOf(info, c.Args[0])
 }
 
 // atomicFunc reports whether t is a sync/atomic.Pointer of a func type, which holds the func value

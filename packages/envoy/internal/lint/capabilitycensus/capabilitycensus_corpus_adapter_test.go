@@ -27,6 +27,7 @@ func (table corpusTable) census(pins string) Census {
 		DepsFields:      table.depsFields,
 		NotFoundReads:   table.notFoundReads,
 		AtCalls:         map[SiteKey][]string{},
+		Callbacks:       map[string]Callback{},
 	}
 	for name, stop := range table.walk {
 		census.Walk[name] = WalkStop{Reason: stop.reason, Kind: kindOf(stop)}
@@ -64,6 +65,9 @@ func (table corpusTable) census(pins string) Census {
 	}
 	for site, rules := range table.atCalls {
 		census.AtCalls[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = rules
+	}
+	for outside, callback := range table.callbacks {
+		census.Callbacks[outside] = Callback{Arg: callback.arg, Param: callback.param, Runs: callback.runs, Reason: callback.reason}
 	}
 	for _, write := range table.resolution {
 		census.Resolution = append(census.Resolution, ResolutionWrite{

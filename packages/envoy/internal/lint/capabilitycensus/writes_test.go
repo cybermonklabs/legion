@@ -121,8 +121,9 @@ const settleRows = "internal/dispatch/api/rows_settle.go"
 // function stores into, an element of a map whose literal holds only constants and no function
 // writes, or a leaf the entry names while no non-test file calls the function that sets it
 // (rows_built.go; a test file alone calls WithStepRewrite). The call of that leaf, a func value a
-// context's value holds, reports on the judge's walk and on the walk of the writes alike, in the
-// census's one reading, since no entry makes a call the census cannot follow followable. A helper
+// context's value holds, is followed into the one context.WithValue of its key, which stores
+// WithStepRewrite's parameter: no call of the program runs WithStepRewrite, and Census.Seams names
+// the key a test seam, so the call calls nothing on either walk. A helper
 // whose only effect is a call outside the module, which no summary keeps, reports that call
 // wherever a func value or an interface runs it (journal: a literal in a local, os.Remove in a
 // local, os.WriteFile in a field, the one type of an interface, and the one type of its package
@@ -152,6 +153,7 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			"example.com/strategy.Sink.Put": {Module: "example.com/strategy", Version: "v1.0.0", Reason: "a test entry"},
 		},
 		ResolutionCalls: map[string]string{"api.server.refreshSignIn": "the resolution's own renewal of the caller's sign-in"},
+		Seams:           map[string]string{"api.stepRewriteKey{}": "only WithStepRewrite stores it, and only tests call that"},
 		AtCut:           map[string]string{cutEnd: "a test entry"},
 		BuiltReads: map[SiteKey]BuiltRead{
 			{Function: "api.readFromTable", Form: "QueryRow", Ordinal: 1}: {Code: builtTableCode, Reason: "a test entry"},
@@ -171,8 +173,6 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			"Census.Resolution names its BeginTx 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
 		reported("internal/dispatch/api/capability.go", 1, "writes", "api.endJudgedSession",
 			"Census.Resolution names its Commit 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
-		reported("internal/dispatch/api/rows_built.go", 57, checkUnread, "api.readRewritten", "it calls rewrite, a func value the census cannot follow"),
-		reported("internal/dispatch/api/rows_built.go", 57, "writes", "api.readRewritten", "it calls rewrite, a func value the census cannot follow"),
 		reported("internal/dispatch/api/rows_gate.go", 79, "writes", "api.stashRow.Scan",
 			`it sends "insert into stash_reads (key) values ($1)", a write off the check's read-only transaction`),
 		reported("internal/dispatch/api/rows_journal.go", 18, "writes", "api.journalStep", "it calls os.WriteFile through journal.fileSink.Take, outside the module"),
