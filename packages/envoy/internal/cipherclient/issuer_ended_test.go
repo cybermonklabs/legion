@@ -58,13 +58,12 @@ var renewalFailures = []renewalFailure{
 }
 
 // newRenewalRig is a box with endedPerson signed in, whose broker mints access tokens that live a
-// minute: inside DefaultRenewBefore, so the client renews each at its half life (renewalAt), and
-// every renewal asks the issuer for a fresh identity token first. Its clients' clock stands still
-// (the authority's now, which personClient's clients read too) until renew moves it to the first
-// token's renewal moment, thirty seconds on, where Token trades again though that token is still
-// live; the clock stands still there, so the token in hand stays one Token could still answer
-// however long the box takes between two calls. Under f.held, the broker refuses every trade
-// after the first membership_held.
+// minute, which the client renews at its half life (renewalAt), and every renewal asks the issuer
+// for a fresh identity token first. Its clients' clock stands still (the authority's now, which
+// personClient's clients read too) until renew moves it to the first token's renewal moment,
+// thirty seconds on, where Token trades again though that token is still live; the clock stands
+// still there, so the token in hand stays one Token could still answer however long the box takes
+// between two calls. Under f.held, the broker refuses every trade after the first membership_held.
 func newRenewalRig(t *testing.T, f renewalFailure) (rig *signInRig, record SignInRecord, renew func()) {
 	t.Helper()
 	rig = newSignInRig(t, func(n int, _ url.Values) (int, map[string]any) {
