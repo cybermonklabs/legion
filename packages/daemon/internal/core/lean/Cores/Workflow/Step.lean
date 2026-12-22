@@ -162,8 +162,10 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
 
 def giveAuxiliary (st : Stepping) (o : Owe) : Stepping :=
   let o := { o with entry := max (highestEntry st.s.runs o.role) (roleEntry st.s.entries o.role) + 1 }
-  let run : Run := { (default : Run) with task := o.task, place := o.place, role := o.role, claim := o.claim,
-    entry := o.entry, given := true, phase := o.phase, auxiliaryRead := o.auxiliaryRead }
+  let run : Run :=
+    { (default : Run) with
+      task := o.task, place := o.place, role := o.role, claim := o.claim
+      entry := o.entry, given := true, phase := o.phase, auxiliaryRead := o.auxiliaryRead }
   owe { st with s.runs := putRun st.s.runs run } EffectOweTask o
 
 /-- A separate attestation run never changes the task's current place or its ordinary row
@@ -181,8 +183,10 @@ def requestAuxiliary (st : Stepping) (t : Task) (place : Int64) (read : Auxiliar
     previous := some input.key
   if st.s.openRuns.any (fun r => r.generation == st.s.generation && r.task == t.id && r.place == place) then
     return st
-  let o : Owe := { (default : Owe) with task := t.id, place, role := step.role, claim := claimOf st.s t place,
-    phase := step.phase, auxiliaryRead := some read }
+  let o : Owe :=
+    { (default : Owe) with
+      task := t.id, place, role := step.role, claim := claimOf st.s t place
+      phase := step.phase, auxiliaryRead := some read }
   if o.claim == "" then return st
   let a := agentOfStep step o.claim
   if !agentHeld st.s "" step a && !st.s.agentWaiters.any (fun w =>
@@ -191,12 +195,14 @@ def requestAuxiliary (st : Stepping) (t : Task) (place : Int64) (read : Auxiliar
   let identity : AgentWaitIdentity :=
     { generation := st.s.generation, since := st.«at», agent := a.planned, claimAgent := a.claim }
   let (id, st) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
-  let w : AgentWaiter := { generation := identity.generation, task := t.id, place, role := o.role, claim := o.claim,
-    agent := a.planned, claimAgent := a.claim, since := st.«at», episode := id, childrenHeld := false, start := o }
+  let w : AgentWaiter :=
+    { generation := identity.generation, task := t.id, place, role := o.role, claim := o.claim
+      agent := a.planned, claimAgent := a.claim, since := st.«at», episode := id, childrenHeld := false, start := o }
   let st := { st with s.agentWaiters := put st.s.agentWaiters w fun x y =>
     (compare x.since y.since).then <| (compare x.task y.task).then (compare x.episode y.episode) }
-  let opened : Core.Open := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
-    owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
+  let opened : Core.Open :=
+    { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id
+      owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
   return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
 
 def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : FailedInput) : Stepping := Id.run do
@@ -574,10 +580,11 @@ def completeAuxiliary (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Re
     return refuse st 409 "ATTESTATION_STALE_READ" staleReadWords
   if r.verdict != VerdictPass && r.verdict != VerdictFail then
     return refuse st 400 "STEP_VERDICT_REQUIRED" "the extra attestation must report pass or fail"
-  let ending : StepRecord := { (default : StepRecord) with
-    task := run.task, place := run.place, role := run.role, claim := run.claim
-    entry := run.entry, commit := r.commit, result := ResultStopped
-    generation := st.s.generation, auxiliary := true }
+  let ending : StepRecord :=
+    { (default : StepRecord) with
+      task := run.task, place := run.place, role := run.role, claim := run.claim
+      entry := run.entry, commit := r.commit, result := ResultStopped
+      generation := st.s.generation, auxiliary := true }
   let matchesRun := fun o : Owed => o.auxiliary && o.task == run.task && o.place == run.place && o.role == run.role &&
     o.claim == run.claim && o.entry == run.entry
   if !auxiliaryInputsCurrent st.s t run.place read then
@@ -588,23 +595,29 @@ def completeAuxiliary (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Re
   if onMainFailure st.s failed then return refuse st 409 "FAILED_INPUTS_ON_MAIN" (onMainWords t.id failed)
   let mut st := endAuxiliary (closeOwed (spend st r) matchesRun Core.Delivered)
     { ending with result := if r.verdict == VerdictFail then ResultFailed else ResultPassed, record := r.record }
-  let carried : Handoff := {
-    word := (handoffOf run.phase).1, version := r.version, role := r.role, session := r.session
-    head := r.commit, verdict := r.verdict, summary := r.summary, body := r.body
-    auxiliary := some { phase := run.phase, record := r.record } }
+  let carried : Handoff :=
+    { word := (handoffOf run.phase).1, version := r.version, role := r.role, session := r.session
+      head := r.commit, verdict := r.verdict, summary := r.summary, body := r.body
+      auxiliary := some { phase := run.phase, record := r.record } }
   for input in inputs do
     let verdict := if failed.contains input.key then VerdictFail else VerdictPass
-    st := { st with s.evidence := putAttestation st.s.evidence
-      { task := input.key, attester := t.id, position := run.place, entry := run.entry,
-        attempt := t.joinAttempt, sourceHead := input.head, readHead := read.head, verdict, report := r.record } }
+    let evidence : Attestation :=
+      { task := input.key, attester := t.id, position := run.place, entry := run.entry
+        attempt := t.joinAttempt, sourceHead := input.head, readHead := read.head, verdict, report := r.record }
+    st := { st with s.evidence := putAttestation st.s.evidence evidence }
     if verdict == VerdictFail then
       let (u, found) := taskOf st.s.tasks input.key
       if found && revocable u then
         st := tellInputHead st input.key input.head verdict read.head
         let place := lastImplementation u
         if place != 0 then
-          st := returnInput st input.key place { (default : FailedInput) with
-            task := t.id, place := run.place, input := input.key, head := input.head } carried
+          if aTaskVerifies st.s.tasks then
+            st := waitVerifying st (taskIndex st.s.tasks input.key).1
+          else
+            let why : FailedInput :=
+              { (default : FailedInput) with
+                task := t.id, place := run.place, input := input.key, head := input.head }
+            st := returnInput st input.key place why carried
   return (st.s, st.effects)
 
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
