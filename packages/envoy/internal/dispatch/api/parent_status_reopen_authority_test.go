@@ -70,7 +70,7 @@ func TestAReplacedProjectControllerCannotReopenAClosedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused := testwait.Receive(t, "the replaced controller's reopen to finish", answered)
-	requireRefused(t, refused, http.StatusConflict, "ISSUE_CLOSED")
+	requireChildStatusRefusal(t, refused, "STATUS_WRITE_NOT_PERMITTED", "closed child")
 	issues.requireIssue(t, child, "done", parent)
 }
 
@@ -197,9 +197,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						want := "todo"
 						if tree.refused && !writer.person {
 							want = "done"
-							if code, _ := refusalOf(t, got); got.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
-								t.Errorf("%s %s by the %s: got %d %s, want 409 ISSUE_CLOSED", door.method, path, writer.name, got.Code, got.Body.String())
-							}
+							requireChildStatusRefusal(t, got, "STATUS_WRITE_NOT_PERMITTED", "closed child")
 						} else {
 							requireTaken(t, "reopen by the "+writer.name, got, http.StatusOK)
 						}
@@ -233,6 +231,8 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 	createTestProject(t, rig.handler, brokerTestProject, ruleUnlistedProject)
 	issues := ruleRig{handler: rig.handler, database: rig.database}
 	parent := issues.fileIn(t, brokerTestProject, "Tree containing closed issues", "in_progress", "")
+	requireTaken(t, "make the children Legion-managed", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent,
+		map[string]any{"labels_add": []string{"legion"}}), http.StatusOK)
 	fenced := func(t *testing.T, key, status string) map[string]any {
 		t.Helper()
 		return map[string]any{"status": status, "expected_sequence": issueLastSeq(t, rig.database, key)}
@@ -243,7 +243,12 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 	}
 	refuse := func(t *testing.T, key, token string, body map[string]any, code string) {
 		t.Helper()
-		requireRefused(t, write(t, key, token, body), http.StatusConflict, code)
+		response := write(t, key, token, body)
+		if code == "STATUS_WRITE_NOT_PERMITTED" {
+			requireChildStatusRefusal(t, response, code, "closed child")
+		} else {
+			requireRefused(t, response, http.StatusConflict, code)
+		}
 		issues.requireIssue(t, key, "done", parent)
 	}
 	accept := func(t *testing.T, title string) (string, int) {
@@ -262,20 +267,20 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 
 	t.Run("person-closed", func(t *testing.T) {
 		key := issues.fileIn(t, brokerTestProject, "Filed and closed by a person", "done", parent)
-		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "ISSUE_CLOSED")
+		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "STATUS_WRITE_NOT_PERMITTED")
 	})
 	t.Run("ordinary-completion", func(t *testing.T) {
 		key := issues.fileIn(t, brokerTestProject, "Workflow completion close", "in_progress", parent)
 		requireTaken(t, "write an ordinary completion", write(t, key, ownDaemon, fenced(t, key, "done")), http.StatusOK)
-		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "ISSUE_CLOSED")
+		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "STATUS_WRITE_NOT_PERMITTED")
 	})
 	t.Run("without-daemon-scope", func(t *testing.T) {
 		key, _ := accept(t, "Acceptance without daemon scope")
-		refuse(t, key, unscopedSession, fenced(t, key, "in_progress"), "ISSUE_CLOSED")
+		refuse(t, key, unscopedSession, fenced(t, key, "in_progress"), "STATUS_WRITE_NOT_PERMITTED")
 	})
 	t.Run("another-projects-daemon", func(t *testing.T) {
 		key, _ := accept(t, "Acceptance of another project's daemon")
-		refuse(t, key, otherDaemon, fenced(t, key, "in_progress"), "ISSUE_CLOSED")
+		refuse(t, key, otherDaemon, fenced(t, key, "in_progress"), "STATUS_WRITE_NOT_PERMITTED")
 	})
 	t.Run("stale-fence", func(t *testing.T) {
 		key, beforeClose := accept(t, "Acceptance with a stale undo fence")
@@ -283,17 +288,17 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 	})
 	t.Run("missing-fence", func(t *testing.T) {
 		key, _ := accept(t, "Acceptance without an undo fence")
-		refuse(t, key, ownDaemon, map[string]any{"status": "in_progress"}, "ISSUE_CLOSED")
+		refuse(t, key, ownDaemon, map[string]any{"status": "in_progress"}, "STATUS_WRITE_NOT_PERMITTED")
 	})
 	t.Run("different-status", func(t *testing.T) {
 		key, _ := accept(t, "Acceptance with a different undo status")
-		refuse(t, key, ownDaemon, fenced(t, key, "todo"), "ISSUE_CLOSED")
+		refuse(t, key, ownDaemon, fenced(t, key, "todo"), "STATUS_WRITE_NOT_PERMITTED")
 	})
 	t.Run("mixed-with-external-links", func(t *testing.T) {
 		key, _ := accept(t, "Acceptance with links in the undo")
 		body := fenced(t, key, "in_progress")
 		body["external_links"] = []any{}
-		refuse(t, key, ownDaemon, body, "ISSUE_CLOSED")
+		refuse(t, key, ownDaemon, body, "STATUS_WRITE_NOT_PERMITTED")
 	})
 	t.Run("mixed-with-title", func(t *testing.T) {
 		const title = "Acceptance with a title in the undo"
@@ -315,7 +320,7 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 		key, _ := accept(t, "Acceptance before a person's close")
 		undo(t, key)
 		setIssueStatus(t, rig.handler, key, "done")
-		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "ISSUE_CLOSED")
+		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "STATUS_WRITE_NOT_PERMITTED")
 	})
 	// A person's pod's token holds the person scope, but its agent acts for its person and is not
 	// that person (model.Credential.PersonPod): its close of an ancestor after the acceptance close
