@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The workflow core handles a phase worker's failure (worker_lost) once per claim attempt.
@@ -23,7 +24,7 @@ func TestARepeatReportOfOneFailedAttemptTellsNoOneAgain(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	fail := func(id string, startRow int64) {
 		t.Helper()
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", id,
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", id,
 			intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut, StartRow: startRow},
 			engine, admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the implementer's failed claim %s: %v", id, err)
