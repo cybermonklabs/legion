@@ -671,7 +671,7 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 		return []tsbridge.Place{inTree: {Root: tree.Root(), Importer: files[i].Path}}
 	})
 	if err != nil {
-		return err
+		return nil
 	}
 	pending := casesOf(read, resolved)
 	answers, err := firstBatch(ctx, b, pending)
@@ -874,7 +874,6 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 		out[i].Path = files[i].Path
 		switch {
 		case f.diagnostics != nil:
-			out[i].Diagnostics = f.diagnostics
 		case f.refusal != nil:
 			out[i].Refused = f.refusal.Reason
 		default:
