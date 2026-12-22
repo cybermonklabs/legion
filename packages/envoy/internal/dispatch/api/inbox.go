@@ -70,7 +70,7 @@ type inboxAsk struct {
 	PriorityFrom     *string             `json:"priority_from"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
 	// A project document's ask has no issue and no gate.
-	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.
@@ -117,15 +117,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reads, err := s.readInboxAsks(r.Context(), caller, credential, project, assigneeMode, assigneeLogin)
+	// The ask threads and approval reasons share one lookup of stored display trees.
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	reads, err := s.readInboxAsks(r.Context(), caller, credential, project, assigneeMode, assigneeLogin, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The Inbox's asks and the threads under them are one read of the stored trees: each row
-	// registers its texts with this reader, and one query answers the page.
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
 	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
 	reader.resolve()
 	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
@@ -173,7 +172,7 @@ func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *
 // readInboxAsks is listInbox's read half: the asks the Inbox lists for project (every project
 // where it is empty) under the assignee filter inboxAssigneeFilter read, in the Inbox's order, each
 // with its details, its approval gate and its card thread's parts.
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {
 	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
 	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
@@ -283,6 +282,10 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	parts, err := s.readAskThreadParts(ctx, tx, caller, askIDs)
 	if err != nil {
 		return nil, err
+	}
+	// The rows of one issue share its gate, so each gate's reasons are registered once.
+	for _, gate := range gates {
+		registerApprovalGateTrees(reader, gate)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

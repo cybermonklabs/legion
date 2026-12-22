@@ -103,21 +103,21 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       50,
 		expertPressBlockAnswerChange: 56,
 		expertPressAskReply:          37,
-		// The one Inbox read is two statements over one snapshot beside the cookie's session read
-		// (cookie-get-ask's first) and the read of the projects the caller sees (access.Resolve,
-		// which the read's project filter binds): the list, in its import shape (importFirst),
-		// sends those two, the exporting transaction's begin, its snapshot export and the ask
-		// statement, the importing transaction's begin, its snapshot import and the thread
-		// statement, and each transaction's rollback; the counts alone send those two and the two
-		// counting statements, in no transaction. Each with and without display trees, which
-		// change no statement's count. The list's other shape, the thread statement on the
+		// The scope gate authenticates the cookie once and carries its caller to the handler.
+		// The Inbox resolves project visibility inside each data statement. The list's import
+		// shape (importFirst) sends the cookie's session-generation read,
+		// the exporting transaction's begin, snapshot export and ask statement, the
+		// importing transaction's begin, snapshot import and thread statement, and each
+		// transaction's rollback. The counts send the session-generation read and the two
+		// count statements, without a transaction. Display trees change none of these counts.
+		// The list's other shape, the thread statement on the
 		// exporter's own transaction, is pinned on a pool of one connection
 		// (inbox.TestReadIsTwoStatementsOverOneSnapshot). The shared agent token holds no person
 		// scope, so the subtest reads as the page does, by the cookie.
-		meInboxCookieList:          10,
-		meInboxCookieListNoTrees:   10,
-		meInboxCookieCounts:        4,
-		meInboxCookieCountsNoTrees: 4,
+		meInboxCookieList:          9,
+		meInboxCookieListNoTrees:   9,
+		meInboxCookieCounts:        3,
+		meInboxCookieCountsNoTrees: 3,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
@@ -130,10 +130,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
-		meInboxCookieCounts:          4,
-		meInboxCookieCountsNoTrees:   4,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
+		meInboxCookieCounts:          3,
+		meInboxCookieCountsNoTrees:   3,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
