@@ -26,7 +26,7 @@ func TestACloseRowThatDispatchRefusesForItsChecksTellsTheArchitect(t *testing.T)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.CloseStatusWrite("done", "in_progress", "merged", 1), now))
 	board := &outboxDispatch{
 		issue:     dispatch.Issue{Key: issue, Status: "in_progress", LastSeq: 4},
-		statusErr: &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHECKS_NOT_PASSING", Message: message, Echoed: true},
+		statusErr: &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHECKS_NOT_PASSING", Message: message},
 	}
 	runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", dispatch: board,
 		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
