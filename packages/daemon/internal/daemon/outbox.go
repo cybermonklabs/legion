@@ -277,6 +277,8 @@ type outbox struct {
 	// clock nil, which is the wall clock (timers).
 	now   func() time.Time
 	clock supervise.Clock
+	// Close evidence and the entry it must follow use the same workflow clock.
+	closeReadClock func() time.Time
 	// sweepEvery is how often Run sweeps the lanes (sweepInterval): zero is outboxLease, the
 	// daemon's. A whole-daemon test that changes a row behind the daemon — a lease it lets lapse, a
 	// backoff it makes due — sets it short through overrides.outboxSweep (attach), so the row runs

@@ -2012,7 +2012,7 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 	issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
 	issue.NextChangeFollows, issue.NextChangeFollowsRepo = merge.Number, merge.Repo
 	issue.CloseWaitSince = &merge.MergedAt
-	issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: merge.MergedAt})
+	issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
 	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
 		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
