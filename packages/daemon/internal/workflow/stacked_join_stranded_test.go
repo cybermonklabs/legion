@@ -168,7 +168,7 @@ func TestAMergeIntoAnotherIssuesJoinBranchIsStrandedThere(t *testing.T) {
 				t.Errorf("%s's %s notices = %+v, want one saying the change is on %s, naming %s, with no production check", child, record.PRMergedIntoBaseNotice, notices, join, tc.stranded)
 			}
 			for _, notice := range notices {
-				for _, said := range []string{"only with the merge of `" + join + "`", "waits for `" + base + "`", "waits for `" + join + "`"} {
+				for _, said := range []string{stackedBaseMergeClause("main", join), "waits for `" + base + "`", "waits for `" + join + "`"} {
 					if strings.Contains(notice.Reason, said) {
 						t.Errorf("%s's notice %q says %q, want no claim that a merge carries the change from %s", child, notice.Reason, said, join)
 					}

@@ -30,56 +30,17 @@ func endChildrenFirst(hold string) string {
 // instead.
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
-// endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
-// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase). A merge into
-// a join branch ends with joinMergeWords instead.
-const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
+const otherIssueMergeWords = "A merge into another issue's branch is no merge of the task's work. Do not close the issue for this merge."
 
-// joinMergeWords is what a merge into a join branch, the issue's own, a task's or another issue's,
-// means for the issue's end: its change is on no base of the issue, so the merge ends nothing, and
-// only a later merge that carries the task's branch to the default branch takes the change there.
-// It ends the notice of that merge (otherIssueBaseReason), a carried root's task in merging
-// (writeCarriedPhase) and the retro beside such a merge (retroStackedMergeTask), in place of the
-// words that end a root or a child.
+// joinMergeWords says why a merge into a join branch leaves the issue open in the merge notice,
+// in a carried root's first task and in the retro beside that merge.
 const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge that carries the task's branch to the default branch."
 
-// mergeEnding is how the words of a merge that moves no phase end: the notice of that merge
-// (otherIssueBaseReason) and a carried root's task in merging after it (writeCarriedPhase) both
-// end by it (mergeEndingOf, words).
-type mergeEnding int
-
-const (
-	// endChild: a child's architect ends it with its own status write (endChildWords).
-	endChild mergeEnding = iota
-	// endRoot: a person closes the root (endRootWords).
-	endRoot
-	// noEndJoin: the merge put the change on a join branch, no base of the issue, so the issue is
-	// not to be ended for it (joinMergeWords).
-	noEndJoin
-)
-
-// mergeEndingOf is the ending of the words of a merge into base of a root (root) or a child:
-// noEndJoin for a join branch (claim.JoinedBranch), else endRoot or endChild.
-func mergeEndingOf(base string, root bool) mergeEnding {
-	switch {
-	case claim.JoinedBranch(base) != base:
-		return noEndJoin
-	case root:
-		return endRoot
-	}
-	return endChild
-}
-
-// words is the sentence the ending is said with.
-func (m mergeEnding) words() string {
-	switch m {
-	case noEndJoin:
+func stackedMergeWords(base string) string {
+	if claim.JoinedBranch(base) != base {
 		return joinMergeWords
-	case endRoot:
-		return endRootWords
 	}
-	return endChildWords
+	return otherIssueMergeWords
 }
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the

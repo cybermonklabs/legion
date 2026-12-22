@@ -596,10 +596,10 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // that issue has a pull request yet, or any join branch, the issue's own among them. The merge of
 // the issue's own pull request closes no issue
 // and moves no phase; the merge of a pull request the issue links holds its close no longer, so
-// the close is judged again. The notice tells the architect
-// above a child, or a root's own architect, what the merge means for the issue and its production
-// check. Workflow's strandedNotice writes it too, at an issue's close or at a merge its production
-// check waited for, where the change of the issue's merge went on into a join branch and stays
+// the close is judged again. The notice starts at the issue's own architect and says what the
+// merge means for the issue and its production check. Workflow's strandedNotice writes it too,
+// at an issue's close or at a merge its production check waited for, where the change of
+// the issue's merge went on into a join branch and stays
 // there, so no production check opens or waits for it; and workflow's tellUnshownCarry, at the
 // merge of another issue's task that merges into its default branch, where that merge is not shown
 // to hold the change a done issue's production check waits for on a branch of another task of that

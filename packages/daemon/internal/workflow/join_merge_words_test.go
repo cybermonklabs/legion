@@ -16,19 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A merge into a join branch puts the change on no base of the issue, whose join branch it is or
-// not, so its ending is noEndJoin (mergeEndingOf), and its notice tells the architect not to end
-// the issue for it (joinMergeWords) and carries neither the words that end a child (endChildWords)
-// nor those that end a root (endRootWords). The join branches are the issue's own
-// (legion/ACME-1.join), its task's (legion/ACME-1.b.join) and another issue's
-// (legion/ACME-0.join). A carried root's task in merging after such a merge ends by the same
-// choice (writeCarriedPhase), so the root cases check mergeEndingOf's answer for each base. The
-// controls are a merge onto another issue's branch that is no join branch (legion/ACME-0 for a
-// child, legion/ACME-9 for a root), whose ending is endChild or endRoot and whose notice carries
-// the words that end the issue.
-//
-// The fault it catches is a join merge that tells the architect to end the issue with done, as if
-// another issue carried its change, while the change is on no base.
+// A merge into a join branch puts the change on no base of the issue. Its notice tells the
+// architect not to end the issue and explains where the change is. The control is a merge into
+// another issue's branch that is not a join branch: that notice says the task's work has not
+// merged without claiming that the change is on no base.
 func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 	t.Parallel()
 	const child, repo = "ACME-1", "acme/widgets"
@@ -44,9 +35,6 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got, want := mergeEndingOf(tc.base, false), map[bool]mergeEnding{true: noEndJoin, false: endChild}[tc.join]; got != want {
-				t.Errorf("mergeEndingOf(%s, a child) = %d, want %d", tc.base, got, want)
-			}
 			pool, engine := childInMergingOn(t, tc.base)
 			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
 				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
@@ -58,10 +46,10 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 				t.Fatalf("%s notices = %+v, want one %s notice", child, notices, record.PRMergedIntoBaseNotice)
 			}
 			assertStackedNoticeNames(t, notices[0], merge)
-			ends, noEnd := strings.Contains(notices[0].Reason, endChildWords), strings.Contains(notices[0].Reason, joinMergeWords)
-			if ends == tc.join || noEnd != tc.join {
-				t.Errorf("notice of #43 merged into %s = %q: carries endChildWords %t, joinMergeWords %t; want %t, %t",
-					tc.base, notices[0].Reason, ends, noEnd, !tc.join, tc.join)
+			stacked, joined := strings.Contains(notices[0].Reason, otherIssueMergeWords), strings.Contains(notices[0].Reason, joinMergeWords)
+			if stacked == tc.join || joined != tc.join {
+				t.Errorf("notice of #43 merged into %s = %q: has stacked clause %t, join clause %t; want %t, %t",
+					tc.base, notices[0].Reason, stacked, joined, !tc.join, tc.join)
 			}
 		})
 	}
@@ -70,23 +58,20 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		base string
-		want mergeEnding
+		join bool
 	}{
-		{"root_own_join_branch", "legion/ACME-0.join", noEndJoin},
-		{"root_control_another_issues_branch", "legion/ACME-9", endRoot},
+		{"root_own_join_branch", "legion/ACME-0.join", true},
+		{"root_control_another_issues_branch", "legion/ACME-9", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := mergeEndingOf(tc.base, true); got != tc.want {
-				t.Errorf("mergeEndingOf(%s, a root) = %d, want %d: the carried root's task in merging ends by that choice", tc.base, got, tc.want)
-			}
 			pr := record.PullRequest{Issue: root.Key, Repo: repo, Number: 42, Branch: "legion/ACME-0", Base: tc.base, State: record.PullRequestMerged,
 				MergedIntoIssueBase: true}
 			text := otherIssueBaseReason(root, &pr, stackedCheckPath{waitFor: pr.Branch}, false)
-			ends, noEnd := strings.Contains(text, endRootWords), strings.Contains(text, joinMergeWords)
-			if join := tc.want == noEndJoin; ends == join || noEnd != join {
-				t.Errorf("the merge notice after #42 merged into %s = %q: carries endRootWords %t, joinMergeWords %t; want %t, %t",
-					tc.base, text, ends, noEnd, !join, join)
+			stacked, joined := strings.Contains(text, otherIssueMergeWords), strings.Contains(text, joinMergeWords)
+			if stacked == tc.join || joined != tc.join {
+				t.Errorf("notice of #42 merged into %s = %q: has stacked clause %t, join clause %t; want %t, %t",
+					tc.base, text, stacked, joined, !tc.join, tc.join)
 			}
 		})
 	}
@@ -170,8 +155,8 @@ func TestANonMergingTasksMergeIntoItsJoinBranchSettlesItsReviewRound(t *testing.
 		t.Errorf("the rows that close pull requests after #45 merged into %s = %+v, want none", join, closes)
 	}
 	notices := noticesOf(t, pool, root.Key, record.PRMergedIntoBaseNotice)
-	if len(notices) != 1 || strings.Contains(notices[0].Reason, endRootWords) || !strings.Contains(notices[0].Reason, joinMergeWords) {
-		t.Errorf("%s notices after #45 merged into %s = %+v, want one that carries joinMergeWords and not endRootWords",
+	if len(notices) != 1 || strings.Contains(notices[0].Reason, otherIssueMergeWords) || !strings.Contains(notices[0].Reason, joinMergeWords) {
+		t.Errorf("%s notices after #45 merged into %s = %+v, want one that explains the join, not a merge into another issue's task branch",
 			root.Key, join, notices)
 	}
 }

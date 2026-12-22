@@ -1968,17 +1968,16 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 	return nil
 }
 
-// otherIssueBaseReason tells the architect what the merge means for the default branch and
-// how the issue leaves the workflow. A child's departure does not depend on the base merging. The
-// merge of a pull request the issue links that is not the task's own (merged reads the task's own
+// otherIssueBaseReason tells the issue's architect where the change went and why this merge
+// does not close the task's work.
+// The merge of a pull request the issue links that is not the task's own (merged reads the task's own
 // as not linked), in an issue not done yet, holds its close no longer and has the close judged
 // again (merged), so its words say that instead: the change reaches the default branch only
 // through the base's merge, and this merge opens no production check of its own. A merge into a
 // join branch, the issue's own, a task's or another issue's, says where the change is in place of
 // the base's merge: on the join branch (stackedJoinClause), or, for a join made of the pull
 // request's own head, on that head, which reaches the default branch only with its own later merge
-// (stackedMergePath). Its change is on no base of the issue, so it ends with joinMergeWords in
-// place of the words that end the issue.
+// (stackedMergePath). The words at the end tell the architect not to close the issue for this merge.
 func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) string {
 	joined := claim.JoinedBranch(pr.Base)
 	join := joined != pr.Base
@@ -2019,15 +2018,12 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 	if checksProduction {
 		reason += stackedCheckClause(issue.DefaultBranch, path)
 	}
-	return reason + " " + mergeEndingOf(pr.Base, claim.IsTreeRoot(issue.Key, issue.Tree)).words()
+	return reason + " " + stackedMergeWords(pr.Base)
 }
 
-// stackedBaseMergeClause is the sentence that the change reaches defaultBranch only with the merge
-// of base, directly or through later base merges. otherIssueBaseReason appends it to the reason of
-// every merge notice of a pull request merged into another issue's branch
-// (record.PRMergedIntoBaseNotice), whatever the phase of its issue, but a join branch's.
+// stackedBaseMergeClause says how this merge can carry the change to the default branch.
 func stackedBaseMergeClause(defaultBranch, base string) string {
-	return fmt.Sprintf(" The change reaches the default branch `%s` only with the merge of `%s`, directly or through later base merges.", defaultBranch, base)
+	return fmt.Sprintf(" A later merge of `%s` can carry this change to the default branch `%s`, directly or through intermediate bases.", base, defaultBranch)
 }
 
 // stackedJoinClause is the sentence that the change of stranded, merged into a join branch made of

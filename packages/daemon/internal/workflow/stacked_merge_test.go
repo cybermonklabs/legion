@@ -58,13 +58,13 @@ func assertStackedMergeNotice(t *testing.T, pool *pgxpool.Pool, issue record.Iss
 		t.Fatalf("merge notices for %s = %+v, want one %s for an architect", issue.Key, notices, record.PRMergedIntoBaseNotice)
 	}
 	notice := notices[0]
-	parent, child := stackedArchitect(t, issue.Tree), stackedArchitect(t, issue.Key)
+	child := stackedArchitect(t, issue.Key)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, "acme", issue.Tree)
 		if err != nil {
 			return err
 		}
-		// Without the parent start, this fixture must route to the child's own architect.
+		// Both architects hold their roles; the choice of where to start decides who hears it.
 		if got, err := walk.Architect(issue, false); err != nil || got != child {
 			t.Fatalf("child's architect does not hold its role: walk from %s = %s, %v; want %s", issue.Key, got, err, child)
 		}
@@ -72,11 +72,8 @@ func assertStackedMergeNotice(t *testing.T, pool *pgxpool.Pool, issue record.Iss
 		if err != nil {
 			return err
 		}
-		if recipient != parent {
-			t.Errorf("%s's architect did not get the %s notice: got %s, want %s", issue.Tree, notice.Kind, recipient, parent)
-		}
-		if recipient == child {
-			t.Errorf("%s's own architect got the %s notice, want none", issue.Key, notice.Kind)
+		if recipient != child {
+			t.Errorf("%s's %s notice reached %s, want its own architect %s", issue.Key, notice.Kind, recipient, child)
 		}
 		return nil
 	})
@@ -261,7 +258,7 @@ func TestAMergeIntoAnotherIssuesBranchOrAJoinBranchIsNoMergeOfTheIssue(t *testin
 // A merge into a stacked base records the merge without moving the child, writing its status or
 // writing its merge snapshot, since it is no merge of the child.
 // A boot or a later move into merging on that recorded merge does not close the child either.
-// The architect is told once how to end the child.
+// The issue's own architect is told that the task's work has not merged.
 // The production check reads the later merge that carried the change, never the child's merge.
 func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	t.Parallel()
@@ -432,7 +429,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				}
 			}
 			notice := assertStackedMergeNotice(t, pool, issue)
-			for _, want := range []string{fmt.Sprintf("#%d", merge.Number), merge.Base, endChildWords} {
+			for _, want := range []string{fmt.Sprintf("#%d", merge.Number), merge.Base, otherIssueMergeWords} {
 				if !strings.Contains(notice.Reason, want) {
 					t.Fatalf("merge notice = %q, want it to contain %q", notice.Reason, want)
 				}
@@ -552,9 +549,9 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 					if !mode.checks {
 						check = ""
 					}
-					// No other sentence belongs between the merge announcement and the child instruction.
+					// Keep the merge announcement, the path, and the disposition in order.
 					_, body, _ := strings.Cut(notice, ".")
-					if want := noMove + base + fact + check + " " + endChildWords; body != want {
+					if want := noMove + base + fact + check + " " + otherIssueMergeWords; body != want {
 						t.Errorf("notice clauses = %q, want %q", body, want)
 					}
 				})
@@ -568,9 +565,8 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 // closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the
 // release of a parent held for its child before its merge and its retro, once the child leaves
 // (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
-// (transition). The parent stays in merging, not done, and the task of the retro beside the merge
-// that the move gives does not say the issue is closed, and says that only a person writes done on
-// the parent, a root (retroStackedMergeTask).
+// (transition). The parent stays in merging, not done. The retro reports its findings to the
+// root architect and does not move the issue.
 func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
@@ -746,8 +742,8 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				apply("child-merged", childMerge)
 				notice := assertStackedMergeNotice(t, pool, issue)
 				assertStackedNoticeNames(t, notice, childMerge)
-				if name != "done_before_child_merge" && !strings.Contains(notice.Reason, endChildWords) {
-					t.Fatalf("merge notice = %q, want the child ending clause %q", notice.Reason, endChildWords)
+				if name != "done_before_child_merge" && !strings.Contains(notice.Reason, otherIssueMergeWords) {
+					t.Fatalf("merge notice = %q, want it to say the task's work has not merged", notice.Reason)
 				}
 				return notice
 			}
@@ -808,7 +804,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			case "kept_base_merged_too_early":
 				got := mergeChild().Reason
 				for _, want := range []string{"will not reach the default branch `main` through the recorded merge of `" + base + "`",
-					"production check waits for a later merge of `" + base + "`", endChildWords} {
+					"production check waits for a later merge of `" + base + "`", otherIssueMergeWords} {
 					if !strings.Contains(got, want) {
 						t.Fatalf("merge notice = %q, want it to contain %q", got, want)
 					}
@@ -816,7 +812,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			case "base_merged_in_the_same_second", "base_merge_with_no_time":
 				got := mergeChild().Reason
 				for _, want := range []string{"Legion cannot tell whether its recorded merge came before or after this merge",
-					"production check waits for a later merge of `" + base + "`", endChildWords} {
+					"production check waits for a later merge of `" + base + "`", otherIssueMergeWords} {
 					if !strings.Contains(got, want) {
 						t.Errorf("merge notice = %q, want it to contain %q", got, want)
 					}

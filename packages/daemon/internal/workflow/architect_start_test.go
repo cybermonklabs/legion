@@ -40,7 +40,7 @@ const (
 		"verifying, where it waits for its checks and the rest of its tree before the daemon closes it."
 	carriedStackedClosing = " Pull request #42 merged into `legion/LEGION-300`, so the daemon starts no worker for that phase. " +
 		"This merge closes nothing and moves no phase, so the root stays in merging. " +
-		"A person closes the root issue. `close_root` refuses it once its phase has started."
+		"A merge into another issue's branch is no merge of the task's work. Do not close the issue for this merge."
 	gateStandingClosing  = " Its own first phase starts only once its design gate opens."
 	readmittedClosing    = " Its own first phase starts only once its design gate opens again."
 	gateOpenInstructions = "Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands."
@@ -747,9 +747,9 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 // same pull request the promotion reads. A pull request that merged into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) ended the merger's work too, but it is no merge of the
 // root: it closes nothing and moves no phase (merged, transition), so the task names the base it
-// merged into, says the root stays in merging and that a person closes it, as the merge's own
-// notice says (otherIssueBaseReason), and never that the root moves into verifying. The control
-// is the same root whose pull request is still open, whose merger the promotion does start.
+// merged into and says the root stays in merging, as the merge's own notice says, rather than
+// moving into verifying. The control is the same root whose pull request is still open, whose
+// merger the promotion does start.
 func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

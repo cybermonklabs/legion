@@ -61,7 +61,7 @@ func TestEveryPhaseFinishedStartsAtItsIssue(t *testing.T) {
 	}
 }
 
-func TestMergeNoticesStartAtDifferentIssues(t *testing.T) {
+func TestMergeNoticesStartAtTheirIssue(t *testing.T) {
 	t.Parallel()
 	root, child := "LEGION-1", "LEGION-2"
 	tree := map[string]Issue{
@@ -78,8 +78,9 @@ func TestMergeNoticesStartAtDifferentIssues(t *testing.T) {
 		fromParent  bool
 	}{
 		{child, child, "pr-merged", false},
-		{child, root, PRMergedIntoBaseNotice, true},
-		{root, root, PRMergedIntoBaseNotice, true},
+		{child, child, PRMergedIntoBaseNotice, false},
+		{root, root, PRMergedIntoBaseNotice, false},
+		{child, root, "child-closed", true},
 	} {
 		fromParent := NoticeStartsAtParent(tc.kind, claim.RoleArchitect)
 		if fromParent != tc.fromParent {

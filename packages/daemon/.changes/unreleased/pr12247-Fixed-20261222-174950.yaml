@@ -1,5 +1,5 @@
 kind: Fixed
-body: The controller checks for merge runs that started at least two hours ago and are still open. It retries a failed or retired merger once and asks in Dispatch if the merger stays silent at the next check. It asks without retrying a working merger. If a task still awaits its merge one hour after its pull request merged into another issue’s branch, the controller checks for a new pull request to main. If none is open, it messages the architect once and asks in Dispatch at the next check if the wait remains. A merge into a release branch that belongs to no issue does not trigger this action.
+body: When a task’s pull request merges into another issue’s branch, Legion tells the task’s own issue architect instead of starting the notice at the parent. If the task still awaits its merge, its architect opens a new pull request to main instead of closing the issue.
 time: 2026-12-22T17:49:50.174041697Z
 custom:
     Issue: pr12247
