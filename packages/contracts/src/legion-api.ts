@@ -1640,7 +1640,11 @@ const legionBlockedIssue = z.object({
 });
 
 /**
- * `record.HeldReason` — the words of `admission.held`, in `record.HeldReasons`' order.
+ * `record.HeldReason` — the words of `admission.held`, in `record.HeldReasons`' order, and
+ * `children_before_retro` where it stood in that order: a parent an earlier release held before its
+ * retro for the issues beneath it. The daemon no longer gives that word (its store migration
+ * 20261221162813_obsolete_holds releases each such hold, and `record.HeldReasons` holds it no
+ * more); the list keeps it, so a body that carries it still parses.
  * `children_before_retro` and `task_stopped` came with contract 219; a caller below it is served
  * each such row as `unclassified` with no `heldBy` (the daemon's value strip
  * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is
