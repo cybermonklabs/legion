@@ -392,6 +392,16 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	// no release work. TestAStepOnProcessStartsTheDisplayTreeFillOnceReady holds it to after the gate.
 	env["DISPATCH_TEXT_TREE_FILL"] = "off"
 	releaseResult(t, env, 0, "", "migrate")
+	// The repair's project REL has no meaning-vector partition: a project acquires one in the
+	// background (api.RunMeaningVectorIndexBuild), which a step-on server starts only once it is
+	// ready, and its partition and graph are DDL after readiness, no release work. Make both now.
+	ctx := testwait.Context(t)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("make every project's meaning-vector partition: %v", err)
+	}
+	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+		t.Fatalf("build every partition's graph: %v", err)
+	}
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
 	p := stepProcess(t, db, env)

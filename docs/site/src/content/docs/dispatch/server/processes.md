@@ -215,13 +215,13 @@ What the two processes share, and what each keeps to itself:
   A step-on process listens before it opens the database: its readiness gate serves only `/livez`, `/readyz` and `/metrics` until the receipt is recorded and the registry of live servers admits the process, and it starts the events outbox and its background loops only once both hold, some (the boot repairs, the decisions step, the search index build, the meaning vector partitions and index build, the display tree fill, the event store's ClickHouse migrations and the `server.started` announcer below) only after the gate opens.
   A step-on process runs the repair again once its readiness gate has opened, as a one-shot boot repair under the lease `parent-status-repair-once-ready` (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`).
   During a roll that adds a project, a process of the earlier list can still close a newly listed issue over an open one until it stops; the next start or migrate run repairs it.
-  With the step off, the optional profiler, issuer discovery and receipt-stream checkpoint work can already be running during repair.
+  With the step off, the optional profiler, the NATS stream presence loop and receipt-stream checkpoint work can already be running during repair.
   Dispatch reopens each closed issue in a listed project with an open descendant, regardless of that descendant's project.
   Each reopen and its comment commit together, and it also reopens any closed ancestor in a listed project.
   The repair changes no links and leaves open issues, including held issues, alone.
   The repair itself takes no lease: the same issue owner locks as for an HTTP reopen prevent two processes reopening an issue twice; the boot repair's lease only keeps two step-on processes from running it at once.
   The repair logs its `reopened` and `failed` counts.
-  A failed read or reopen ends the migrate run or the step-off boot with exit 1 and no receipt, so no process of the new release serves.
+  A failed read or reopen ends the migrate run or the step-off boot with exit 1 and writes no new receipt: a failed migrate run stops the rollout (on Kubernetes, the migrate Job's failure stops the Deployment's update), and a failed step-off boot keeps that process from serving.
   Fix the failure and run it again.
   To restore serving with the rule disabled for the affected project, remove its key from the setting and run it again.
   If the open descendant should be closed or no longer belongs under the parent, close it or change its parent before retrying the repair.

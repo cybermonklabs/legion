@@ -1226,7 +1226,8 @@ files and configuration that its servers will use:
    loop can be before the server is ready, and the display tree fill, which it starts once it is
    ready, repairs a pending one. Once its readiness gate opens it runs the parent status repair
    again, beside the boot repairs, so it reopens a listed issue that a server of the earlier list
-   closed over an open one during the roll.
+   closed over an open one before that run; one closed after it waits for the next start or
+   `migrate` run.
    It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
    dist has no `index.html`, before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run
@@ -1265,7 +1266,8 @@ What the release passes leave, and how each one fails:
   reopens each closed issue of a listed project with an open issue below it
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)). Two runs
   at once take no lease; each reopen checks the issue again under its owner lock. A reopen that
-  fails ends the run with exit 1 and no receipt, and the next run repairs again from what stands.
+  fails ends the run with exit 1 and writes no new receipt, so the rollout does not go on, and the
+  next run repairs again from what stands.
   Once it finishes it records a receipt in `release_pass_receipts` for this build. With no project
   listed the pass reads and writes nothing, and readiness does not ask for the receipt.
 - The project owners pass fails while any project has no owner, naming each project and both
@@ -1356,8 +1358,10 @@ server that takes over after another dies starts from what is left.
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
 - A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
-  the earlier list closed over an open one after `migrate` repaired them, as the release pass does
-  ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)).
+  the earlier list closed over an open one after `migrate` repaired them and before this run, as
+  the release pass does
+  ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
+  closed after this run waits for the next start or `migrate` run.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll

@@ -52,8 +52,10 @@ var bootRepairJobs = [...]bootRepairJob{
 	// The parent status repair (api.RunParentStatusRepairAtBoot), once a step-on process's gate
 	// has opened: migrate's run repaired what stood before the rollout, and until the last process
 	// of the earlier DISPATCH_PARENT_STATUS_RULE_PROJECTS stops it can close a newly listed issue
-	// over an open one, which the next start repairs. It writes rows and runs no DDL, and gates no
-	// readiness: the release pass of the same repair does.
+	// over an open one, which the next start or migrate run repairs. A reopen's comment stores
+	// display trees, whose write can make a missing text_trees partition: DDL that this job runs only
+	// after the gate, since the boot repairs start there.
+	// It gates no readiness: the release pass of the same repair does.
 	{name: "parent-status-repair-once-ready", skip: func(deps *bootRepairDeps) bool {
 		return !deps.repairParentStatuses || !deps.ParentStatusRule.On()
 	}, run: func(ctx context.Context, deps *bootRepairDeps) bool {

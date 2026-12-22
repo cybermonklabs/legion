@@ -62,17 +62,18 @@ func twoBuildsOn(t *testing.T, build previousBuild, current twoBuildExecutable, 
 	}
 }
 
-// requireEarlierBuildAlone fails the test unless the lane recorded build's boot, and nothing else,
-// on db (previousOnlyDatabase): this tree's migrations have not run there yet.
+// requireEarlierBuildAlone fails the test unless the lane recorded the earlier build's boot as its
+// first step, and nothing else, on db (previousOnlyDatabase, soloDatabase): this tree's migrations
+// have not run there yet.
 func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit string) {
 	t.Helper()
 	var steps []string
-	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(build_commit || ' ' || step order by seq), '{}')
+	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
 		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
 		t.Fatalf("read the two-build order witness: %v", err)
 	}
-	if want := []string{earlierCommit + " boot"}; !slices.Equal(steps, want) {
-		t.Fatalf("two-build order witness = %q; want %q alone, the previous build's boot", steps, want)
+	if want := []string{"1 " + earlierCommit + " boot"}; !slices.Equal(steps, want) {
+		t.Fatalf("two-build order witness = %q; want %q alone, the earlier build's first boot", steps, want)
 	}
 }
 
