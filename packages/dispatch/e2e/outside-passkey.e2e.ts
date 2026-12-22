@@ -205,14 +205,27 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
 
       await test.step("repeating the mint does not reveal or replace the link", async () => {
         const key = await mint.headerValue("idempotency-key");
-        expect(key, "an idempotency key on the browser's mint request").toBeTruthy();
+        if (!key) throw new Error("the browser mint did not send an idempotency key");
         // A second mint can replace the first row without changing the row count.
         const linkHashes = "select encode(token_sha256, 'hex') from passkey_links";
         const stored = await sqlAt(database, [linkHashes]);
         expect(stored, "exactly one stored link hash before the repeat").toMatch(/^[0-9a-f]{64}$/);
-        const replay = await adminPage.request.fetch(mint, { maxRedirects: 0 });
-        expect(replay.status(), "repeat of the original admin request under the same key").toBe(409);
-        const body = await replay.text();
+        // Replay from the page so Chromium sends the same cookie and Origin as the first POST.
+        const { status, body } = await adminPage.evaluate(
+          async ({ path, key, data, contentType }) => {
+            const headers = new Headers({ "Idempotency-Key": key });
+            if (contentType) headers.set("Content-Type", contentType);
+            const reply = await fetch(path, { method: "POST", headers, body: data, redirect: "error" });
+            return { status: reply.status, body: await reply.text() };
+          },
+          {
+            path: new URL(mint.url()).pathname,
+            key,
+            data: mint.postData(),
+            contentType: await mint.headerValue("content-type"),
+          }
+        );
+        expect(status, "repeat of the original admin request under the same key").toBe(409);
         expect(JSON.parse(body)).toEqual({ code: "KEY_COMMITTED", error: expect.any(String) });
         expect(body.includes("/enroll")).toBe(false);
         expect(body.includes(new URL(link).hash.slice(1))).toBe(false);

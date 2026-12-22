@@ -253,7 +253,7 @@ func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte
 	}
 	if _, err := tx.Exec(ctx, `insert into passkeys (credential_id, email, user_handle, public_key, sign_count, aaguid, transports, flags)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)`, credential.ID, login, credential.UserHandle, credential.PublicKey,
-		int64(credential.SignCount), aaguidOf(credential.AAGUID), transportsOf(credential.Transports), int16(credential.Flags)); err != nil {
+		int64(credential.SignCount), aaguidOf(credential.AAGUID), transportsOf(credential.Transports), int64(credential.Flags)); err != nil {
 		return 0, fmt.Errorf("store the passkey: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `update passkey_links set used_at = now() where token_sha256 = $1`, tokenHash[:]); err != nil {
@@ -269,8 +269,7 @@ func (p *PgPasskeys) Passkey(ctx context.Context, credentialID []byte) (StoredPa
 
 func readPasskey(ctx context.Context, q Queryer, credentialID []byte, lock string) (StoredPasskey, error) {
 	var passkey StoredPasskey
-	var signCount int64
-	var flags int16
+	var signCount, flags int64
 	err := q.QueryRow(ctx, `select email, credential_id, user_handle, public_key, sign_count, aaguid, transports, flags
 		from passkeys where credential_id = $1 `+lock, credentialID).
 		Scan(&passkey.Email, &passkey.ID, &passkey.UserHandle, &passkey.PublicKey, &signCount, &passkey.AAGUID, &passkey.Transports, &flags)
@@ -308,7 +307,7 @@ func (p *PgPasskeys) SignInTx(ctx context.Context, tx pgx.Tx, read StoredPasskey
 		return 0, ErrPasskeySignCount
 	}
 	if _, err := tx.Exec(ctx, `update passkeys set sign_count = $2, flags = $3, last_used_at = now() where credential_id = $1`,
-		locked.ID, int64(signCount), int16(flags)); err != nil {
+		locked.ID, int64(signCount), int64(flags)); err != nil {
 		return 0, fmt.Errorf("record the passkey's use: %w", err)
 	}
 	return confirmPasskeySignInTx(ctx, tx, locked.Email)

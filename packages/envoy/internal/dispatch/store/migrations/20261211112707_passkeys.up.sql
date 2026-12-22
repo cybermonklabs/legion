@@ -23,7 +23,7 @@ create table passkeys (
   sign_count bigint not null default 0 check (sign_count between 0 and 4294967295),
   aaguid bytea not null check (octet_length(aaguid) in (0, 16)),
   transports text[] not null default '{}',
-  flags smallint not null check (flags between 0 and 255),
+  flags bigint not null check (flags between 0 and 255),
   created_at timestamptz not null default now(),
   last_used_at timestamptz
 );
