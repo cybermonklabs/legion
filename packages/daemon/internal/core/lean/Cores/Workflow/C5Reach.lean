@@ -341,6 +341,7 @@ theorem Kept.ids {s : State} {st : Stepping} (h : Kept s st) : st.s.tasks.map (Â
 /-! ## A move keeps the place of the task it holds -/
 
 abbrev passAttested_at := SettleFrame.passAttested_at
+abbrev passRecorded_at := SettleFrame.passRecorded_at
 
 
 /-! ## Who waits for attestation after a move -/

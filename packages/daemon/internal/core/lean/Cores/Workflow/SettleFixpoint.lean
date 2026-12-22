@@ -525,10 +525,10 @@ def waitCount (ts : List Task) : Nat := ts.countP waiting
 
 theorem waitCount_le_length (ts : List Task) : waitCount ts ≤ ts.length := List.countP_le_length
 
-/-- Where each task of `b` that waits is `a`'s at its index, `b` holds no more waiting tasks than `a`, and fewer where
-some task of `a` that waits does not wait in `b`. -/
+/-- If each attestation wait in `b` already waits in `a`, at the same index, the count cannot rise.
+It falls when one such wait in `a` is absent from `b`. -/
 theorem waitCount_lt : ∀ (a b : List Task), a.length = b.length →
-    (∀ j, waiting (b.getD j default) = true → b.getD j default = a.getD j default) →
+    (∀ j, waiting (b.getD j default) = true → waiting (a.getD j default) = true) →
     waitCount b ≤ waitCount a ∧
       ((∃ k, waiting (a.getD k default) = true ∧ waiting (b.getD k default) = false) → waitCount b < waitCount a)
   | [], [], _, _ => ⟨Nat.le_refl _, fun ⟨k, hk1, hk2⟩ => by
@@ -539,15 +539,14 @@ theorem waitCount_lt : ∀ (a b : List Task), a.length = b.length →
   | _ :: _, [], h, _ => absurd h (by simp)
   | x :: a, y :: b, hl, hw => by
     have hl' : a.length = b.length := by simpa using hl
-    have hw' : ∀ j, waiting (b.getD j default) = true → b.getD j default = a.getD j default := fun j h =>
+    have hw' : ∀ j, waiting (b.getD j default) = true → waiting (a.getD j default) = true := fun j h =>
       hw (j + 1) (by simpa using h)
     obtain ⟨ih1, ih2⟩ := waitCount_lt a b hl' hw'
-    have hy : waiting y = true → y = x := fun h => hw 0 (by simpa using h)
+    have hy : waiting y = true → waiting x = true := fun h => hw 0 (by simpa using h)
     unfold waitCount at ih1 ih2 ⊢
     simp only [List.countP_cons]
     by_cases hyw : waiting y = true
-    · have hyx := hy hyw
-      have hxw : waiting x = true := by rw [← hyx]; exact hyw
+    · have hxw := hy hyw
       simp only [hyw, hxw, ↓reduceIte]
       refine ⟨by omega, fun ⟨k, hk1, hk2⟩ => ?_⟩
       cases k with
@@ -590,9 +589,11 @@ theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
   have hids := (settled_pass x hN).2.2.1
   have hlen : x.s.tasks.length = (settlePass x).s.tasks.length := (length_of_ids hids).symm
   have hw : ∀ j, waiting ((settlePass x).s.tasks.getD j default) = true →
-      (settlePass x).s.tasks.getD j default = x.s.tasks.getD j default := fun j h => by
+      waiting (x.s.tasks.getD j default) = true := fun j h => by
     simp only [waiting, Bool.and_eq_true, beq_iff_eq] at h
-    exact hW j h.1 h.2
+    have hw := hW j h.1 h.2
+    simp only [waiting, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨hw.2.2.1, hw.2.2.2⟩
   obtain ⟨h1, h2⟩ := waitCount_lt _ _ hlen hw
   refine ⟨h1, fun ⟨k, hk, hmv, hg⟩ => h2 ⟨k, ?_, ?_⟩⟩
   · simp only [waiting, Bool.and_eq_true, beq_iff_eq]
@@ -624,7 +625,9 @@ theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
         · rw [hd]; exact hnext hp
         · rw [hd]; exact hnext hp
       by_cases hwt : waiting ((settlePass x).s.tasks.getD k default) = true
-      · have := congrArg Task.at (hw k hwt)
+      · have hwait := hwt
+        simp only [waiting, Bool.and_eq_true, beq_iff_eq] at hwait
+        have this := (hW k hwait.1 hwait.2).2.1
         rw [hat] at this
         exact absurd this (int64_succ_ne _)
       · simp only [waiting, Bool.and_eq_true, beq_iff_eq, not_and] at hwt

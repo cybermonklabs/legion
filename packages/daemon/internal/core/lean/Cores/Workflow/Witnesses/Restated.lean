@@ -76,6 +76,43 @@ theorem held_pass_ends_run :
     out.2.map (·.kind) = [EffectReadInputs, EffectEndStep] := by
   decide +kernel
 
+/-! ## A deferred repair can change a quiet pass -/
+
+private def quietRepair : Stepping :=
+  let t : Task := { (default : Task) with
+    id := "a"
+    «at» := 1
+    state := TaskRunning
+    wait := WaitAttestation
+    line := [lineStep Implementing Implementer "i" true]
+    ciFix := some { (default : CIFix) with place := 1, entry := 7, head := "h1" } }
+  let row : Row := { (default : Row) with
+    task := "a"
+    place := 1
+    role := Implementer
+    claim := "i"
+    completed := 100
+    commit := "h1"
+    report := "completed primary"
+    verdict := VerdictPass }
+  { s := { (default : State) with attests := true, tasks := [t], rows := [row] }, effects := [], «at» := 200 }
+
+/-- Without the primary run's entry, a pass writes the deferral but leaves all three stop counters unchanged. -/
+example :
+    let out := settlePass quietRepair
+    out.effects = quietRepair.effects ∧
+      doneTasks out.s.tasks = doneTasks quietRepair.s.tasks ∧
+      verifyingWaits out.s.tasks = verifyingWaits quietRepair.s.tasks ∧
+      (out.s.tasks.getD 0 default).wait = WaitCI ∧
+      ((out.s.tasks.getD 0 default).ciFix.getD default).stepReport.body = "completed primary" := by
+  decide +kernel
+
+/-- Recording the primary run adds the ending effect. -/
+example :
+    let x := { quietRepair with s.runs := [gatedRun 1 Implementer "i"] }
+    (settlePass x).effects.map (·.kind) = [EffectEndStep] := by
+  decide +kernel
+
 /-! ## A late review records its run when its row names a record -/
 
 def lateRun (task role claim : String) : Run :=

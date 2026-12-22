@@ -2916,7 +2916,9 @@ theorem SettleOK.pass {st : Stepping} (h : SettleOK s e st) : SettleOK s e (sett
   rw [hget] at hid hplace
   have hjl : j < st.s.tasks.length := by
     rw [← SettleFrame.length_of_ids hids]; exact hj
-  have hmem : st.s.tasks.getD j default ∈ st.s.tasks := SettleFrame.getD_mem hjl
+  have hmem : st.s.tasks.getD j default ∈ st.s.tasks := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
+    exact List.getElem_mem _
   rw [hid, hplace]
   exact hw hg'.1 hg'.2 _ hmem hrun hwait
 

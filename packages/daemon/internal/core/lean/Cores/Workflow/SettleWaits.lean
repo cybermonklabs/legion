@@ -219,63 +219,6 @@ theorem passAttested_through_wait (st : Stepping) (j : Nat) (hj : j < st.s.tasks
     simp only [↓reduceIte]
     rw [putTask_getD hj]
 
-/-- An ordinary primary move leaves its task waiting for attestation only where the merge gate held it. -/
-theorem moveOnPrimary_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
-    (hw : (x.s.tasks.getD j default).wait = WaitAttestation) (hs : (x.s.tasks.getD j default).state ≠ TaskPassed) :
-    (((moveOnPrimary x j c n w).s.tasks.getD j default).state = TaskRunning →
-      ((moveOnPrimary x j c n w).s.tasks.getD j default).wait = WaitAttestation →
-      (moveOnPrimary x j c n w).s.tasks.getD j default = x.s.tasks.getD j default) := by
-  have hF := (passAttested_frame x j).1
-  intro hrun hwa
-  revert hrun hwa
-  unfold moveOnPrimary
-  dsimp only [Id.run, pure, bind]
-  have hheld := passAttested_held_task x j hj hw hs
-  have hthru := passAttested_through_wait x j hj hw
-  generalize passAttested x j = p at hF hheld hthru ⊢
-  obtain ⟨held, st1⟩ := p
-  have hwt : ((x.s.tasks.getD j default).wait == WaitAttestation) = true := by rw [hw]; rfl
-  cases held
-  · try simp only [Bool.false_eq_true, ↓reduceIte]
-    have hl1 : j < st1.s.tasks.length := by rw [hF.1.length]; exact hj
-    have hw1 : (st1.s.tasks.getD j default).wait = "" := hthru rfl
-    have hN1 : (st1.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
-    generalize hT : st1.s.tasks.getD j default = T at hw1
-    have hM := Rows.mootOwed_tasks st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
-    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM ⊢
-    rw [← hM] at hl1 hN1 hT
-    split
-    · intro hrun _
-      have hl3 : j < (forgetRunningAgent st2 T.id).s.tasks.length := by
-        rw [Rows.forgetRunningAgent_tasks]; exact hl1
-      simp only [Rows.ite_s_tasks, Rows.emit_tasks, ite_self, Rows.tellEnded_tasks] at hrun
-      dsimp only at hrun
-      rw [putTask_getD hl3] at hrun
-      dsimp only at hrun
-      unfold doneState at hrun
-      split at hrun <;> exact absurd hrun (by decide)
-    · intro _ hwa
-      have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
-        rw [putTask, map_id_set (by rw [hT])]; exact hN1
-      have hl2 : j < (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).length := by simpa [putTask] using hl1
-      have hti : (taskIndex (putTask st2.s.tasks j { T with «at» := T.«at» + 1 })
-          ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
-        have := taskIndex_nodup hN2 hl2
-        simp only [putTask, getD_set_self hl1] at this ⊢
-        rw [this]
-      have hE := enter_wait { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
-        { T with «at» := T.«at» + 1 } false c "" n j hti hl2 (putTask_getD hl1)
-      simp only [Rows.ite_s_tasks, Rows.emit_tasks, ite_self] at hwa
-      rcases hE with hE | hE
-      · rw [hE] at hwa
-        rw [hw1] at hwa
-        exact absurd hwa (by decide)
-      · rw [hE] at hwa
-        exact absurd hwa (by decide)
-  · try simp only [↓reduceIte, hwt, Bool.not_true, Bool.false_and, Bool.false_eq_true]
-    intro _ _
-    exact hheld rfl
 
 /-- A primary move which still waits for attestation cannot have taken the branch that advances or finishes. -/
 theorem moveOnPrimary_wait_gate (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
@@ -327,6 +270,24 @@ theorem moveOnPrimary_wait_gate (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
       · rw [hE] at hwa
         exact absurd hwa (by decide)
   · exact fun _ _ => rfl
+
+/-- An ordinary primary move with a surviving attestation wait leaves the full task unchanged. -/
+theorem moveOnPrimary_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hw : (x.s.tasks.getD j default).wait = WaitAttestation) (hs : (x.s.tasks.getD j default).state ≠ TaskPassed)
+    (hr : ((moveOnPrimary x j c n w).s.tasks.getD j default).state = TaskRunning)
+    (hwa : ((moveOnPrimary x j c n w).s.tasks.getD j default).wait = WaitAttestation) :
+    (moveOnPrimary x j c n w).s.tasks.getD j default = x.s.tasks.getD j default := by
+  have hgate := moveOnPrimary_wait_gate x j c n w hj hN hr hwa
+  have hheld := passAttested_held_task x j hj hw hs hgate
+  have hwt : ((x.s.tasks.getD j default).wait == WaitAttestation) = true := by rw [hw]; rfl
+  unfold moveOnPrimary
+  dsimp only [Id.run, pure, bind]
+  generalize passAttested x j = p at hgate hheld ⊢
+  obtain ⟨held, st⟩ := p
+  simp only [Prod.fst, Prod.snd] at hgate hheld
+  subst held
+  simpa only [↓reduceIte, hwt, Bool.not_true, Bool.false_and, Bool.false_eq_true] using hheld
 
 private theorem returnAfterCI_no_attestation_wait (x : Stepping) (j : Nat) (t : Task) (place : Int64)
     (reason : String) (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
@@ -443,7 +404,7 @@ private theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice)
   | none =>
     simp only [he] at hr hw ⊢
     exact congrArg (fun t : Task => t.«at») (moveOnPrimary_waits x j c n W hj hN hW
-      (hR ▸ running_ne_passed) hr hw)
+      (by rw [hR]; exact running_ne_passed) hr hw)
   | some y =>
     simp only [he] at hr hw ⊢
     cases hf : (x.s.tasks.getD j default).ciFix with
