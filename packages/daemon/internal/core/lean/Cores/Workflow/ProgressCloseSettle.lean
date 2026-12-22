@@ -474,6 +474,10 @@ structure FixRel (Z : Stepping) (S : State) : Prop where
   fix : settlePass Z = Z
   unverified : aTaskVerifies Z.s.tasks = false → ∀ j,
     CloseMoved (Z.s.tasks.getD j default) (S.tasks.getD j default) ∧ (S.tasks.getD j default).wait ≠ WaitVerifying
+  entry : ∀ j, Attesting (S.tasks.getD j default) →
+    let t := S.tasks.getD j default
+    let role := (stepAt t t.«at»).1.role
+    (entryRun S.runs t.id t.«at» role).1.entry = (entryRun Z.s.runs t.id t.«at» role).1.entry
 
 theorem FixRel.views {Z : Stepping} {S : State} (h : FixRel Z S) : ViewsAgree Z.s.tasks S.tasks :=
   ⟨h.length, fun j => (h.moved j).view⟩

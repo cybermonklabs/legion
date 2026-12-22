@@ -1031,6 +1031,96 @@ theorem agentAvailable_entry {s : State} (at_ : Core.Time) (g : Int64)
   rw [hst]
   exact entryRun_entry_eq (hR x h p r).2
 
+theorem runEntries_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+    (id : String) (place : Int64) (role : String) :
+    runEntries id place role (holdsStart st t mb c ended).2.s.runs = runEntries id place role st.s.runs := by
+  unfold holdsStart
+  dsimp only [Id.run, pure, bind]
+  split
+  · unfold holdRetro
+    dsimp only [Id.run, pure, bind]
+    repeat' split
+    all_goals first | rfl | rw [runs_tellEnded]
+  · split
+    · unfold awaitChildren
+      dsimp only [Id.run, pure, bind]
+      split <;> first | rfl | exact runEntries_beforeWait _ _ _ _
+    · split <;> rfl
+
+theorem runs_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
+    (waitAgent st t step start since).s.runs = st.s.runs := by
+  unfold waitAgent
+  dsimp only [Id.run, pure, bind]
+  obtain ⟨_, _, _, he⟩ := mootAgentTask_eq st t.id Core.EntrySuperseded
+  rw [he]
+
+theorem runEntries_enterReady_other (st : Stepping) (t : Task) (step : LineStep) (claim reason : String)
+    (mb : Bool) (c : Handoff) (n : Notice) (fromAgent : Bool) (failed : FailedInput) {x : String} (hx : t.id ≠ x)
+    (p : Int64) (r : String) :
+    runEntries x p r (enterReady st t step claim mb c reason n fromAgent failed).s.runs =
+      runEntries x p r st.s.runs := by
+  cases fromAgent
+  case true => exact runEntries_enterReady_agent st t step claim reason mb c n failed hx p r
+  case false =>
+    unfold enterReady
+    dsimp only [Id.run, pure, bind, Bool.not_false, ↓reduceIte]
+    obtain ⟨_, _, _, he⟩ := mootAgentTask_eq st t.id Core.EntrySuperseded
+    rw [he]
+    repeat' split
+    all_goals try rw [runs_takeMerge]
+    all_goals try rw [runs_tellEnded]
+    all_goals try rw [mootOwed_eq]
+    all_goals first
+      | rfl
+      | (dsimp only [emit, owe]
+         rw [runs_tellEnded]
+         rw [show ∀ q, (rememberRunningAgent q t step claim).s.runs = q.s.runs from fun q => by
+           obtain ⟨_, h⟩ := rememberRunningAgent_eq q t step claim
+           rw [h]]
+         exact runEntries_put_other _ _ _ _ _ hx)
+
+theorem runEntries_enter_other (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) {id : String} (hne : t.id ≠ id) (p : Int64) (r : String)
+    (hget : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id = t.id ∧
+      (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at» = t.«at» ∧
+      (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).line = t.line) :
+    runEntries id p r (enter st t mb c reason ended).s.runs = runEntries id p r st.s.runs := by
+  let F := forgetRunningAgent st t.id
+  obtain ⟨_, hF⟩ := forgetRunningAgent_eq st t.id
+  have hR := runEntries_holdsStart F t mb c ended id p r
+  have hshape : EnterShape st (holdsStart F t mb c ended).2 t := by
+    unfold F
+    rw [hF]
+    exact holdsStart_shape _ _ _ _ _
+  have hindex := EnterShape.index hshape
+  have htask := WriteShape.getD hshape hget
+  unfold enter
+  dsimp only [Id.run, pure, bind]
+  generalize he : holdsStart F t mb c ended = result at hR hindex htask
+  have h : holdsStart (forgetRunningAgent st t.id) t mb c ended = result := he
+  rw [h]
+  obtain ⟨held, out⟩ := result
+  have hreads : runEntries id p r out.s.runs = runEntries id p r st.s.runs := by
+    exact hR.trans (by unfold F; rw [hF])
+  have hne' : (out.s.tasks.getD (taskIndex out.s.tasks t.id).1 default).id ≠ id := by
+    rw [hindex, htask.1]
+    exact hne
+  cases held <;> dsimp only
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    split
+    · rw [runs_tellEnded, runEntries_put_other _ _ _ _ _ hne']
+      exact hreads
+    · split
+      · rw [runs_tellEnded, runs_waitAgent]
+        repeat' split
+        all_goals rw [mootOwed_eq]
+        all_goals exact hreads
+      · exact (runEntries_enterReady_other _ _ _ _ _ _ _ _ _ _ hne' p r).trans hreads
+  · simp only [↓reduceIte]
+    obtain ⟨_, hremember⟩ := rememberHeldRetroAgent_eq out t.id
+    rw [hremember]
+    exact hreads
+
 /-- **What the close's `AgentAvailable` keeps of the state.** -/
 theorem agentAvailable_fields (s : State) (at_ : Core.Time) (g : Int64) :
     let out := (agentAvailable s at_ g none).1
