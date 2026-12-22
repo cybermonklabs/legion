@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // its subtests hold health probes to wall-clock bounds load could break: a held PingHealthWithin must fail between its 250 ms bound and one second, and the probe after it must answer within one second.
 func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
-	// Not parallel: subtests hold wall-clock probe bounds (250 ms and 1 s) that load could stretch.
 	const bound = 250 * time.Millisecond
 
 	t.Run("failure while healthRetirementAllowance retirements are in progress", func(t *testing.T) {

@@ -170,6 +170,7 @@ func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
 }
 
 func TestPublishWritesNoServerCommitAndKeepsTheColumns(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	dist := writeDist(t, map[string][]byte{"index.html": page("/assets/index-new.js", "new")})
@@ -197,6 +198,7 @@ func TestPublishWritesNoServerCommitAndKeepsTheColumns(t *testing.T) {
 }
 
 func TestPublishPassesTheOwnerLockProtocol(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	dist := writeDist(t, map[string][]byte{"index.html": page("/assets/index-new.js", "new")})
@@ -602,6 +604,7 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 }
 
 func TestPruneReadsTheLiveBuildsUnderTheRegistryLock(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	pool := storetest.Open(t).Pool
 	old := publishNumbered(t, pool, 0, 24*time.Hour, []byte("shared"))

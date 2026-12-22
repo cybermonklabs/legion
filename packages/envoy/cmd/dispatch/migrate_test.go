@@ -115,7 +115,7 @@ func requireNoReleaseDDL(t *testing.T, db *store.Store) {
 }
 
 func TestMigrateHelpExitsZeroAndOpensNoDatabase(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	db := openReleaseDB(t, dsn)
 	env := map[string]string{"DATABASE_URL": dsn, "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "invalid-secret"}
@@ -130,7 +130,7 @@ func TestMigrateHelpExitsZeroAndOpensNoDatabase(t *testing.T) {
 }
 
 func TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	env := map[string]string{"DATABASE_URL": dsn, "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "invalid-secret"}
 	releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
@@ -153,8 +153,8 @@ func migrateEmbeddedVersions(t *testing.T, db *store.Store) {
 	}
 }
 
+//nolint:paralleltest // its migrate wait --timeout 2s must exit 0 within those two seconds, a wall-clock bound load could make a correct product miss.
 func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
 	dsn := storetest.Empty(t)
 	env := migrateEnv(t, dsn)
 	id, err := hashReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
@@ -167,7 +167,7 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 }
 
 func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	db := storetest.Open(t)
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
@@ -198,7 +198,7 @@ const migrateOwnerless = `
 	alter table projects enable trigger projects_owner_from_default;`
 
 func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	for _, count := range []int{0, 2} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			db := storetest.Open(t)
@@ -219,7 +219,7 @@ func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
 }
 
 func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	db := storetest.Open(t)
 	dsn := releaseDSN(t, db.Pool.Config().ConnString(), "lock_timeout", "750ms")
 	env := migrateEnv(t, dsn)
@@ -261,8 +261,8 @@ func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string)
 		fmt.Sprintf(`create trigger refuse_migrate_write before %s on %s for each row %sexecute function refuse_migrate_write()`, verb, table, when))
 }
 
+//nolint:paralleltest // each row's migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name its undone pass, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
 func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
 	for _, pass := range releasePasses {
 		t.Run(pass.Name, func(t *testing.T) {
 			row, ok := undoneReleasePass[pass.Name]
@@ -285,8 +285,8 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name the missing assets, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
 func TestMigrateExitsNonZeroWhenThePublishFails(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	migrateRefuseWrite(t, db, "dashboard_builds", "insert", "")
@@ -331,7 +331,7 @@ func requireReleasedAssets(t *testing.T, db *store.Store, dist string) {
 }
 
 func TestMigratePublishesThisBuildsAssetsAndPrunesBeyondTheNewest(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	seedOldReleaseAssets(t, db)
@@ -349,8 +349,8 @@ func TestMigratePublishesThisBuildsAssetsAndPrunesBeyondTheNewest(t *testing.T) 
 	}
 }
 
+//nolint:paralleltest // its migrate wait --timeout 2s must exit 0 within those two seconds, a wall-clock bound load could make a correct product miss.
 func TestMigrateExitsNonZeroWhenThePruneFails(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	seedOldReleaseAssets(t, db)
@@ -370,7 +370,7 @@ func TestMigrateExitsNonZeroWhenThePruneFails(t *testing.T) {
 // step fails naming the recovery as written, so no pod of this build starts, and it leaves the
 // table as it is.
 func TestMigrateRefusesATextTreesARollbackLeftPlain(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	db := storetest.Open(t)
 	migrateSQL(t, db, `drop table public.text_trees`)
 	migrateSQL(t, db, `create table public.text_trees (
@@ -388,7 +388,7 @@ func TestMigrateRefusesATextTreesARollbackLeftPlain(t *testing.T) {
 // The step makes the partition of text_trees for this build's display-tree version, so its pods
 // find it attached when they first serve.
 func TestMigrateAttachesThisBuildsTextTreePartition(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	releaseResult(t, migrateEnv(t, dsn), 0, "", "migrate")
 	if version := pmdoc.DisplayTreeVersionNow(); !textTreePartitionOf(t, openReleaseDB(t, dsn), version) {
@@ -436,7 +436,7 @@ func seedReleaseFill(t *testing.T, db *store.Store, documents int) {
 }
 
 func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
-	// Not parallel: two processes use one database and the shared connection budget.
+	t.Parallel()
 	for _, seeded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("seeded=%t", seeded), func(t *testing.T) {
 			var db *store.Store
@@ -516,7 +516,7 @@ func holdReleaseAssetLock(t *testing.T, db *store.Store) func() {
 }
 
 func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	const documents = store.DocumentSearchFillBatch + 2
 	resumed := storetest.Open(t)
 	seedReleaseFill(t, resumed, documents)
@@ -600,8 +600,9 @@ const repairPlant = `
 // comments and restores the ask the close withdrew, and records this build's receipt. A second run
 // finds that receipt and repairs again: a process of an older build can close another such issue
 // after the first run, and a roll forward to this build must still repair it.
+//
+//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, a wall-clock bound load could make a correct product miss.
 func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	listRepairProject(t, db, env)
@@ -634,7 +635,7 @@ func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
 // migrate's run with exit 1, naming the pass, and records no receipt, so a step-on process of this
 // build is not ready on that run.
 func TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	listRepairProject(t, db, env)
@@ -658,7 +659,7 @@ func TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails(t *testing.T) {
 // open and writes nothing (parentStatusRepair.call's leaves), as migrate's run beside a step-on
 // process's once-ready repair does.
 func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
-	// Not parallel: two processes use one database and the shared connection budget.
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	// The decisions step's first phase takes the owner lock of REL-1, whose ask has no node, so a
@@ -729,8 +730,8 @@ func requireReleaseIssues(t *testing.T, db *store.Store, want map[string]string)
 	}
 }
 
+//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name the held assets, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
 func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
-	// Not parallel: two processes use one database and the shared connection budget.
 	dsn := storetest.Empty(t)
 	db := openReleaseDB(t, dsn)
 	env := migrateEnv(t, dsn)
@@ -760,8 +761,8 @@ func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // each row's migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name exactly its missing prerequisites, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
 func TestMigrateWaitTimesOutNamingEveryMissingPrerequisite(t *testing.T) {
-	// Not parallel: this process test uses the shared database connection budget.
 	t.Run("database unreachable", func(t *testing.T) {
 		dsn := "postgres://dispatch@" + testport.Refused(t) + "/dispatch?sslmode=disable"
 		releaseResult(t, migrateEnv(t, dsn), 1, "missing database", "migrate", "wait", "--timeout", "250ms")

@@ -17,9 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // each held probe must fail between its 250 ms bound and one second, and the probes after it must answer within one second while the failed connection stays held: wall-clock bounds load could break.
 func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
-	// Not parallel: each held round trip must fail at its short wall-clock bound, and the
-	// following probes must answer within one second while the failed connection stays held.
 	const bound = 250 * time.Millisecond
 	for _, probe := range []struct {
 		name string

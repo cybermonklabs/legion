@@ -187,9 +187,8 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	requireStartingRoutes(t, p)
 }
 
+//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, and /readyz must answer within requireReadyz's one second: wall-clock bounds load could make a correct product miss.
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
-	// Not parallel: its migrate wait --timeout releaseTestTimeout must exit 0 within 1500 ms, a
-	// wall-clock bound load could make a correct product miss.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	seedLegacyBootReviews(t, db, 1)
@@ -251,9 +250,8 @@ func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseI
 	waitReadyz(t, p)
 }
 
+//nolint:paralleltest // it samples /readyz through three real readiness poll periods (readinessPollPeriod), each read held to requireReadyz's one second; load could break that bound or hide an incorrect registry-only answer between reads.
 func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers(t *testing.T) {
-	// Not parallel: it samples the diagnostic through three real readiness poll periods;
-	// parallel load could hide an incorrect registry-only response between retries.
 	db := storetest.Open(t)
 	env := map[string]string{
 		"DISPATCH_WEB_DIST": t.TempDir(), "DISPATCH_MIGRATE_STEP": "on",
@@ -514,10 +512,8 @@ func TestAProcessRollsBackRegistrationWhenAnOlderPruneDeletesItsBuild(t *testing
 	}
 }
 
+//nolint:paralleltest // it holds steps to wall-clock bounds load could break: the /healthz client's 5 s timeout around the held bucket's two-second file-store probe, and requireReadyz's one second while that probe is held.
 func TestReadyzAnswersWithinASecondWhileTheFileStoreProbeIsHeld(t *testing.T) {
-	// Not parallel: it holds steps to wall-clock bounds load could break (the /healthz client's 5 s
-	// timeout around the held bucket's two-second file-store probe, and /readyz's one second while
-	// that probe is held).
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -602,9 +598,8 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 	requireReadyz(t, server.URL, time.Second)
 }
 
+//nolint:paralleltest // the held probe must end at /readyz's one-second health bound (readyzTimeout) inside requireReadyz's two seconds, and the next probe must answer within one second while the first probe's connection is still held: wall-clock bounds load could break.
 func TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld(t *testing.T) {
-	// Not parallel: the held probe must end at /readyz's one-second bound, and the next must
-	// answer within one second while the first probe's connection is still held.
 	gate := storetest.NewStatementGate()
 	database, link := storetest.LinkedStore(t, storetest.Open(t), gate)
 	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
@@ -633,9 +628,8 @@ func TestReadyzIsReadyOverADatabaseANewerBuildMigratedFurther(t *testing.T) {
 	requireServedAsset(t, p)
 }
 
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break: checkReadyzDatabaseLoss's 1200 ms for /readyz around the server's one-second health ping (readyzTimeout) while the database is black-holed.
 func TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (/readyz's 1200 ms around
-	// the server's one-second health ping while the database is black-holed).
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
@@ -664,11 +658,8 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
+//nolint:paralleltest // it orders its scan-counter reads behind ten-second sleeps for Postgres's idle statistics flush (waitForPostgresStats), waits out three readiness poll periods in six seconds, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could delay a flush past its read or break that bound.
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
-	// Not parallel: it orders its scan-counter reads behind ten-second sleeps for Postgres's idle
-	// statistics flush, waits out three readiness poll periods in six seconds, and holds /readyz to
-	// 1200 ms around the server's one-second health ping while the database is black-holed; load
-	// could delay a flush past its read or break that bound.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
