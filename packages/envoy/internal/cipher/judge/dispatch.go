@@ -46,6 +46,25 @@ type Dispatch struct {
 	Commit string
 }
 
+type dispatchBearerFileError struct {
+	*ciphertoken.AccountTokenError
+}
+
+func (dispatchBearerFileError) Error() string {
+	return "BROKER_JUDGE_DISPATCH_TOKEN_FILE must name a readable file with a bearer token Dispatch admits for issue, spec and ask reads"
+}
+
+func (d Dispatch) readBearer() (string, error) {
+	token, err := d.Account.Read()
+	if err != nil {
+		var fileErr *ciphertoken.AccountTokenError
+		if errors.As(err, &fileErr) {
+			return "", dispatchBearerFileError{fileErr}
+		}
+	}
+	return token, err
+}
+
 // Issue is what the judge reads of one issue: enough to tell whether the reason's issue is open
 // and what it is about.
 type Issue struct {
@@ -67,7 +86,7 @@ type Issue struct {
 // deployment whose token cannot be read makes no call at all, and a token file that holds
 // nothing is that same refusal and never an empty bearer for Dispatch to turn down.
 func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
-	token, err := d.Account.Read()
+	token, err := d.readBearer()
 	if err != nil {
 		return Issue{}, err
 	}
@@ -111,7 +130,7 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 // token Account reads, decodes its assignee and nothing else, and answers ErrNoIssue and every
 // other failure as Issue does. A null assignee decodes as "".
 func (d Dispatch) Assignee(ctx context.Context, key string) (string, error) {
-	token, err := d.Account.Read()
+	token, err := d.readBearer()
 	if err != nil {
 		return "", err
 	}
@@ -168,7 +187,7 @@ type Ask struct {
 // It carries the token Account reads, asked for before the call, so a deployment whose token
 // cannot be read makes no call at all.
 func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
-	token, err := d.Account.Read()
+	token, err := d.readBearer()
 	if err != nil {
 		return Ask{}, err
 	}

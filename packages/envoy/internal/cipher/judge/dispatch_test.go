@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -197,13 +198,24 @@ func TestIssueRefusesAnUnreadableToken(t *testing.T) {
 			}
 		})
 	}
+	missingPath := filepath.Join(t.TempDir(), "absent")
 	missing := Dispatch{
 		BaseURL: stand.server.URL,
-		Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", filepath.Join(t.TempDir(), "absent")),
+		Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", missingPath),
 		HTTP:    stand.server.Client(),
 	}
-	if _, err := missing.Issue(t.Context(), testIssue); err == nil {
-		t.Error("Issue read an issue with no token file; want a refusal")
+	const hint = "BROKER_JUDGE_DISPATCH_TOKEN_FILE must name a readable file with a bearer token Dispatch admits for issue, spec and ask reads"
+	_, issueErr := missing.Issue(t.Context(), testIssue)
+	_, assigneeErr := missing.Assignee(t.Context(), testIssue)
+	_, askErr := missing.Ask(t.Context(), testAsk)
+	for _, row := range []struct {
+		name string
+		err  error
+	}{{"issue", issueErr}, {"assignee", assigneeErr}, {"ask", askErr}} {
+		if row.err == nil || !strings.Contains(row.err.Error(), hint) || strings.Contains(row.err.Error(), "ServiceAccount") ||
+			strings.Contains(row.err.Error(), missingPath) || !errors.Is(row.err, os.ErrNotExist) {
+			t.Errorf("%s with no token file: %v, want the judge's bearer guidance and a missing-file cause", row.name, row.err)
+		}
 	}
 	if calls := stand.got(); len(calls) != 0 {
 		t.Errorf("Dispatch got %d calls with no token to present; want none", len(calls))
