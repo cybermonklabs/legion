@@ -367,6 +367,24 @@ func (e *Engine) FactOpen(ctx context.Context) bool {
 	return ok
 }
 
+// coreTakeKey marks a context as the carrier of the workflow core's take of a merge GitHub already
+// made (TakesForCore).
+type coreTakeKey struct{}
+
+// TakesForCore is ctx marked as the carrier of the workflow core's take_merge: the core's step that
+// took the merge selected the tasks that take made ready in that same step, so the engine's write
+// of the take asks the core no selection of its own (enterVerifying), and the fact selects them
+// once.
+func (e *Engine) TakesForCore(ctx context.Context) context.Context {
+	return context.WithValue(ctx, coreTakeKey{}, true)
+}
+
+// takenForCore says whether ctx carries the workflow core's take_merge (TakesForCore).
+func takenForCore(ctx context.Context) bool {
+	taken, _ := ctx.Value(coreTakeKey{}).(bool)
+	return taken
+}
+
 // PutTaskStanding writes issue where its tasks put it once the core moved task, or held it for a
 // verifying or released it (putScope): the copy of its phase and hold, and, where that phase is
 // another than the copy names, the phase's Dispatch status, its write queued, and the run's mark, as

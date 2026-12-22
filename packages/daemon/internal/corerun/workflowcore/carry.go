@@ -450,8 +450,11 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 // forward, and the take of the merge, which stands the issue in verifying or closes it where its
 // close waits for nothing. The move Save left to it is the move into verifying at the merge. The
 // release of a task held before its merge beside the retro takes it through the rest of that
-// release (Engine.ReleaseHeldStep), whose start into merging takes the merge already made.
+// release (Engine.ReleaseHeldStep), whose start into merging takes the merge already made. Either
+// write runs as the core's take (Engine.TakesForCore): the step that took the merge selected the
+// tasks it made ready, so the engine's take selects none again.
 func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
+	ctx = c.flow.TakesForCore(ctx)
 	if s.release {
 		return c.flow.ReleaseHeldStep(ctx, tx, issue, s.owe.Step.Task, record.ObligationRef{}, 0, time.Time{})
 	}

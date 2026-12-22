@@ -164,6 +164,10 @@ type Engine interface {
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
 	SettleFact(ctx context.Context, tx pgx.Tx) error
+	// TakesForCore is ctx marked as the carrier of the core's take_merge: the step that took the
+	// merge selected the tasks it made ready, so the engine's write of the take selects none, and a
+	// fact selects them once.
+	TakesForCore(ctx context.Context) context.Context
 }
 
 // Core is the workflow core's adapter to the runner: it loads an issue's State from the daemon's
