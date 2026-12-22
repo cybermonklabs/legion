@@ -290,14 +290,17 @@ agent_descendant() {
 # last read whose every change it delivered, so an unchanged list costs no request of the rate
 # limit; it keeps those of the run's own project (head branch legion/<project>-…); and for each
 # change GitHub shows it reads that pull request whole and posts a `pull_request` delivery to the
-# run's own listener, signed with the run's own webhook secret: `opened` for one it has not seen,
-# `synchronize` for a new head, with `before` the head it last saw, `closed` once GitHub shows it
-# closed, merged or not, and `reopened`. A delivery's `pull_request` and `repository` are GitHub's
-# objects as its API answered them, and its sender is GitHub's `merged_by` of a merged pull request
-# and its `user` otherwise.
+# run's own listener, signed with the run's own webhook secret: `opened` for one it has not sent,
+# `reopened` for one open again, `synchronize` for an open one's new head, with `before` the head of
+# the last change it sent, and `closed` for any change of a closed one, merged or not, since GitHub
+# moves a closed pull request's head only through a reopen. A delivery's `pull_request` and
+# `repository` are GitHub's objects as its API answered them, and its sender is GitHub's `merged_by`
+# of a merged pull request and its `user` otherwise.
 # Each delivery is a line of $evidence/github-deliveries.log with the listener's answer; a read that
-# fails is a line of $evidence/github-relay-errors.log. A pull request's state is its state, head and
-# whether it merged, and each change is judged against the last state the relay sent the listener,
+# fails is a line of $evidence/github-relay-errors.log. The relay tracks whether each pull request
+# is open or closed, its head and whether it merged, as its whole read of the pull request answers
+# them: the list only says which to read, so one read is what a change is judged on, sent and
+# recorded as. Each change is judged against the last of those the relay sent the listener,
 # answered 2xx or not: a merge after an unmerged close is a `closed` of its own, and a reopen after
 # a close the listener took but did not answer 2xx is a `reopened`. A change whose read fails is
 # posted at a later poll that still shows it; one the listener does not answer 2xx is sent again
@@ -357,6 +360,9 @@ github_relay() {
           delivered=
           continue
         }
+        IFS=$'\t' read -r state head merged < <(jq -r '[.state, .head.sha, (.merged_at != null)] | @tsv' "$dir/pull.json")
+        key="$number"$'\t'"$state"$'\t'"$head"$'\t'"$merged"
+        [ -n "$posted" ] || [ "$seen" != "$key" ] || continue
         if [ -n "$posted" ] && [ "$(cut -f1-4 <<<"$posted")" = "$key" ]; then
           id=$(cut -f5 <<<"$posted") action=$(cut -f6 <<<"$posted") before=$(cut -f7 <<<"$posted")
         else
@@ -364,11 +370,10 @@ github_relay() {
           if [ -z "$prev" ]; then
             action=opened
             [ "$state" = open ] || action=closed
-          elif [ "$(cut -f2 <<<"$prev")" != "$state" ]; then
+          elif [ "$state" = closed ]; then
             action=closed
-            [ "$state" = open ] && action=reopened
-          elif [ "$state" = closed ] && [ "$(cut -f4 <<<"$prev")" != "$merged" ]; then
-            action=closed
+          elif [ "$(cut -f2 <<<"$prev")" != open ]; then
+            action=reopened
           else
             action=synchronize
           fi
