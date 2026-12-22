@@ -481,6 +481,8 @@ var lockChainRead = `select i.parent_key, i.closed_at is not null,
 const issueAuthorityParent = `coalesce(m.authority_parent, i.parent_key)`
 const issueWithManager = `issues i left join issue_managers m on m.issue_key = i.key`
 
+// Status authority stops at the first project boundary. A reopen also needs its physical
+// ancestors because it can reopen parents in other projects.
 var authorityLockChainRead = `select i.parent_key, i.closed_at is not null,
 	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + ` end,
 	` + refs.IssueAuthorityAncestorsTerm(issueAuthorityParent, "i.project_key") + `

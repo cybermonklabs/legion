@@ -67,15 +67,18 @@ func IssueAncestorsTerm(parent string) string {
 // IssueAuthorityAncestorsTerm includes the starting parent. Authority links can
 // cross physical subtrees: use the visited keys, not the physical depth limit.
 func IssueAuthorityAncestorsTerm(parent, project string) string {
+	// Bind the caller's expressions before the walk introduces its own table aliases.
+	seed := `select ` + parent + ` as parent_key`
 	startProject, stepProject := "", ""
 	if project != "" {
-		startProject = " and p.project_key = " + project
-		stepProject = " and n.project_key = " + project
+		seed += `, ` + project + ` as project_key`
+		startProject = ` and p.project_key = s.project_key`
+		stepProject = ` and n.project_key = (select project_key from authority_seed)`
 	}
-	return `(with recursive authority as (
+	return `(with recursive authority_seed as (` + seed + `), authority as (
 			select p.key, coalesce(m.authority_parent, p.parent_key) as next_key, array[p.key] as path, 1 as depth
-			from issues p left join issue_managers m on m.issue_key = p.key
-			where p.key = ` + parent + startProject + `
+			from authority_seed s join issues p on p.key = s.parent_key` + startProject + `
+			left join issue_managers m on m.issue_key = p.key
 			union all
 			select n.key, coalesce(m.authority_parent, n.parent_key), a.path || n.key, a.depth + 1
 			from authority a join issues n on n.key = a.next_key

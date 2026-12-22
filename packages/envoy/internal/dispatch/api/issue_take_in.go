@@ -144,7 +144,8 @@ func takeInDaemonRefusal(key string) error {
 	return errorf(apicode.TakeInNotPermitted, "only %s's proven project daemon can take it into a Legion tree", key)
 }
 
-// The owner locks cover closed descendants as well, since they can reopen without changing the subtree.
+// The dependency lock fixes the subtree. Owner locks keep its claims and role holders stable.
+// The locks include closed descendants because another request could reopen them.
 func (take issueTakeInWrite) decide(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, parent *string, oldChain, descendants, receivingChain []string) (*model.TakeInReceipt, error) {
 	if !writer.provesProjectDaemon(issue.Project) {
 		return nil, takeInDaemonRefusal(issue.Key)

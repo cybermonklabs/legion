@@ -15,7 +15,9 @@ const issueMoveRightsText = "An architect cannot detach or give away a Legion ch
 
 var issueMoveRefusal = apicode.Refusal{Condition: apicode.TreeMoveForbidden, Code: apicode.TreeMoveNotPermitted}
 
-// A foreign tree protects its children without granting architects cross-project rights.
+// Membership follows the authority chain even across a project boundary so a
+// foreign tree still protects its children. An architect role grants nothing
+// past the first boundary.
 var moveScopeSQL = issueAuthorityScopeChain + treeScopeResult("")
 
 func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, knownController bool) (controller bool, err error) {
