@@ -85,13 +85,12 @@ func reviewRoundsFixture(t *testing.T) (f *timelineFixture, bodies map[int]strin
 	return f, bodies
 }
 
-// reviewRoundsStore is a migrated store holding reviewRoundsFixture, and a second delivery of review
+// reviewRoundsStore is store, migrated, holding reviewRoundsFixture, and a second delivery of review
 // 600 (13:31, under another delivery id) sent after it, so the reader inserts it in a block of its
 // own; with no merge of events.pull_request_reviews, the two deliveries stay two rows of the table,
 // and the view alone folds them. Each test starts on a fresh database, so the merges stay stopped.
-func reviewRoundsStore(t *testing.T) (*telemetrytest.Store, map[int]string) {
+func reviewRoundsStore(t *testing.T, store *telemetrytest.Store) (*telemetrytest.Store, map[int]string) {
 	t.Helper()
-	store := migratedStore(t)
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events.pull_request_reviews"); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +117,7 @@ const roundsQuery = "SELECT round, repo, number, review_id, reviewer, state, hea
 // answer: the dismissal-only review counted, the two deliveries of 600 counted apart, the rounds
 // ordered by review id, and a cut footer read as none.
 func TestTheReviewRoundsOfAnIssue(t *testing.T) {
-	store, bodies := reviewRoundsStore(t)
+	store, bodies := reviewRoundsStore(t, migratedStore(t))
 	runes := func(id int) int { return utf8.RuneCountInString(bodies[id]) }
 	if runes(602) <= reviewBodyCap {
 		t.Fatalf("review 602's body is %d runes, want more than the GitHub lane's cap of %d on a review's body", runes(602), reviewBodyCap)
@@ -166,8 +165,12 @@ func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 // join over events.github_deliveries (its control), which a view of the raw deliveries would read.
 // ClickHouse filters the table by the join's keys as it reads: it reads the repository column of
 // every row, a byte a review, and the other columns only of the issue's own pull requests.
+// The store runs on 2 GiB (volumeClickHouseMemory): the fill, one insert into
+// events.github_deliveries, went past the 819 MiB cap of a 1 GiB server in CI (run 51155846925).
 func TestOneIssuesReviewRoundsReadItsOwnPullRequests(t *testing.T) {
-	store, _ := reviewRoundsStore(t)
+	options := telemetrytest.EnvOptions()
+	options.ClickHouseMemory = volumeClickHouseMemory
+	store, _ := reviewRoundsStore(t, migratedStoreWith(t, options))
 	admin := store.Client(telemetrytest.Admin)
 	if err := admin.Exec(t.Context(), `INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
 SELECT concat('github.r', toString(number)), toString(number), '', concat('theorem-labs/machcsl-riscv-proofs-', toString(number % 50)), 'review', 'submitted',
@@ -200,7 +203,7 @@ FROM numbers(200000)`); err != nil {
 // newer snapshot names acme/widgets as private PV's too, none again. legion_reader is refused the
 // view and the table themselves.
 func TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone(t *testing.T) {
-	store, _ := reviewRoundsStore(t)
+	store, _ := reviewRoundsStore(t, migratedStore(t))
 	const rounds = "SELECT count() FROM events.review_rounds_public WHERE project = 'TL' AND issue_key = 'TL-1'"
 	if got := store.Query(t, telemetrytest.Reader, rounds); got != "0" {
 		t.Errorf("legion_reader reads %s review rounds of TL-1 before TL is marked public, want none", got)
@@ -253,7 +256,7 @@ const reviewDeliveriesFill = "INSERT INTO events.pull_request_reviews (repositor
 // which wraps a negative count, the 1970 delivery in one insert and the 1969 one in a later insert,
 // its merge keeps the 1970 delivery.
 func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
-	store, _ := reviewRoundsStore(t)
+	store, _ := reviewRoundsStore(t, migratedStore(t))
 	for _, delivery := range []struct{ id, at string }{
 		{"d-602-dismissed-again", "2026-12-10T14:00:00Z"},
 		{"d-607-after-epoch", "1970-01-01T00:00:00.001Z"},
