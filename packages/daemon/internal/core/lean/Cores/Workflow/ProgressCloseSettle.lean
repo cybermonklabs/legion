@@ -388,17 +388,8 @@ theorem attesterCovered_false {s : State} {t : Task} (h : attesterCovered s t = 
 
 /-- An input of an attesting place is an input of the task's attestation. -/
 theorem attestedInputs_sub {s : State} {t : Task} {p : Int64} {id : String} (h : id ∈ attestedInputs s t p) :
-    id ∈ attestationTargets s.tasks t := by
-  unfold attestedInputs at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
-  · rename_i hbefore
-    have hi : implements t = true := (Bool.and_eq_true.mp hbefore).1
-    simpa [attestationTargets, hi] using List.mem_cons_of_mem t.id h
-  · exact h
+    id ∈ attestationTargets s.tasks t :=
+  attestedInputs_target_mem h
 
 /-- A failed check whose input passed at a recorded head is stale evidence, or a verdict other than a pass at the
 input's current head: where every pass records a read head (`PassReadHead`), a current pass fails no check

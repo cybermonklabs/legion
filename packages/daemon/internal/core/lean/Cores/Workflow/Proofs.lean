@@ -2501,8 +2501,8 @@ theorem emitAll_eq (st : Stepping) (es : List Effect) :
 
 theorem returnAttested_off {st : Stepping} {ti : Nat} {c : Handoff} (h : st.s.attests = false) :
     returnAttested st ti c = (false, st) := by
-  unfold returnAttested
-  simp only [h, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run_pure]
+  apply returnAttested_no_external_failure st ti c
+  exact Or.inl (by simp [failedInputs, attestedInputs, h])
 
 theorem returnTarget_wait (t : Task) (w : String) : returnTarget { t with wait := w } = returnTarget t := rfl
 
@@ -2537,6 +2537,22 @@ theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
   unfold returnWork
   rw [h]
   have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
+  simp only [Bool.false_eq_true, ↓reduceIte, putTask, returnPlace_eq, h0', leftFrom_leavesFor, LeavesFor_tasks] <;>
+    rfl
+
+theorem returnWork_back_from {st p : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
+    {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, p))
+    (h0 : targetOf (p.s.tasks.getD ti default) rt ≠ 0) :
+    let T := p.s.tasks.getD ti default
+    let n' := targetOf T rt
+    let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
+    returnWork st ti rt c reason n w =
+      (emit (enter { LeavesFor p T n' with s.tasks := p.s.tasks.set ti T₂ } T₂ true c reason n)
+        (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
+  dsimp only
+  unfold returnWork
+  rw [h]
+  have h0' : (targetOf (p.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
   simp only [Bool.false_eq_true, ↓reduceIte, putTask, returnPlace_eq, h0', leftFrom_leavesFor, LeavesFor_tasks] <;>
     rfl
 
@@ -8019,10 +8035,7 @@ theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
     HoldsInputs s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨-, -, k3, k4, -, -, katt⟩ := failBase_frame (t := t) hc ha
-  have hr : (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).1 = true := by
-    obtain ⟨hg, hfe⟩ := returnAttested_guards katt himp hin hf
-    unfold returnAttested
-    simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
+  have hr := returnAttested_nonimplementing (failBase s t r) (Case.index s r) (carried s t r) himp hf
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
@@ -8254,10 +8267,7 @@ again. This is LEGION's decision of 2026-12-16 11:25Z. -/
 theorem clause_emptyFailedAttest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hf : FailedAttest s t r) (he : EmptyFailedAttest s t r) :
     NormalReturnOutcome s t r (report s t r) := by
-  have hc : Case.current s r = true := hv.2
-  obtain ⟨-, -, -, -, -, -, katt⟩ := failBase_frame (t := t) hc ha
-  obtain ⟨himp, hin, hfailed⟩ := he
-  exact normalReturn_of_ret hv ha hnl hf ((returnAttested_answers _ _ _).2.2 katt himp hin hfailed)
+  exact normalReturn_of_ret hv ha hnl hf (returnAttested_no_external_failure _ _ _ (Or.inl he.2.2))
 end
 
 

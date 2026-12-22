@@ -865,22 +865,16 @@ theorem grows_waitVerifying (x : Stepping) (ti : Nat) : Grows x (waitVerifying x
 
 /-- `returnAttested` only adds effects. -/
 theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st (returnAttested st ti c).2 := by
-  unfold returnAttested
-  simp only [Id.run_pure, Id.run_bind]
-  split
-  · exact Grows.refl _
-  · split
-    · exact Grows.refl _
-    · split
-      -- while a task verifies the failed inputs are held, each hold adding no effect
-      · refine holdInputs_inv (Grows st) (fun x _ hx => hx.trans (grows_waitVerifying x _)) _ _ ?_
-        refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
-        intro id r hr
-        exact hr.trans (fr_tellInputHead _ _ _ _ _).2
-      · refine Grows.trans ?_ (grows_returnInputs _ _ _ _)
-        refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
-        intro id r hr
-        exact hr.trans (fr_tellInputHead _ _ _ _ _).2
+  refine returnAttested_inv (Grows st) (Grows.refl _) (fun _ => grows_waitAttestation st ti)
+    (fun _ _ _ _ _ h => h.trans (fr_tellInputHead _ _ _ _ _).2)
+    (fun x i h => h.trans (grows_waitVerifying x i)) ?_
+  intro q t row id h
+  by_cases hg : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
+      lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
+  · rw [returnInputStep_skipped q t row c id hg]
+    exact h
+  · rw [← returnInput_returnInputStep q t row c id (Bool.of_not_eq_true hg)]
+    exact h.trans (grows_returnInput _ _ _ _ _)
 
 /-- Where `returnAttested` returns failed inputs, the task waits for its attestation (running at its step on a plan
 that attests, implementing nothing, so carried) and its exemptions leave the list; the tells keep every field the
@@ -915,6 +909,24 @@ theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping}
       · refine returnInputs_keeps ?_ _ _ _
         exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
 
+theorem returnAttested_false_keeps {P : List (String × Int64)} {st : Stepping} {ti : Nat} {c : Handoff}
+    (h : Keeps P st) (hfalse : (returnAttested st ti c).1 = false) : Keeps P (returnAttested st ti c).2 := by
+  by_cases hf : failedFor st ti = []
+  · rw [returnAttested_no_external_failure st ti c (Or.inl hf)]
+    exact h
+  have he := returnAttested_of_failed st ti c hf
+  have ho : ownFailure st ti = true := by
+    rw [he] at hfalse
+    cases ownFailure st ti <;> simp_all
+  have hT : Keeps P (afterFailureTells st ti) := by
+    unfold afterFailureTells waitingAfterFailure failedTells
+    simp only [ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    exact forIn_invariant_mem _ _ _ (Keeps P) h fun _ _ _ hk => hk.fr (fr_tellInputHead _ _ _ _ _)
+  rw [he]
+  split
+  · exact holdInputs_inv (Keeps P) (fun _ i hk => waitVerifying_keeps hk i) _ _ hT
+  · exact returnInputs_keeps hT _ _ _
+
 /-- `returnAttested` keeps the invariant: where it returns nothing the stepping stands; where it returns the failed
 inputs, the task waits for its attestation, carried, so its exemptions leave the list. -/
 theorem returnAttested_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
@@ -924,7 +936,7 @@ theorem returnAttested_keeps {P Q : List (String × Int64)} {st : Stepping} (h :
     Keeps P (returnAttested st ti c).2 ∧ ((returnAttested st ti c).1 = true → Keeps Q (returnAttested st ti c).2) := by
   refine ⟨?_, returnAttested_true_keeps h hi hrun hstep hPQ c⟩
   cases hr : (returnAttested st ti c).1
-  · rw [returnAttested_false hr]; exact h
+  · exact returnAttested_false_keeps h hr
   · exact returnAttested_true_keeps h hi hrun hstep (fun x hx _ => hx) c hr
 
 /-! ## `returnWork` -/
@@ -973,11 +985,18 @@ theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
 theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Grows st (returnWork st ti returnTo carried reason ended worked) := by
   cases hr : (returnAttested st ti carried).1
-  · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
-    by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
-    · rw [returnWork_zero he h0]; exact Grows.refl _
-    · rw [returnWork_back he h0]
-      exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+  · let p := (returnAttested st ti carried).2
+    have he : returnAttested st ti carried = (false, p) := Prod.ext hr rfl
+    by_cases h0 : targetOf (p.s.tasks.getD ti default) returnTo = 0
+    · have e : returnWork st ti returnTo carried reason ended worked = p := by
+        unfold returnWork
+        rw [he]
+        simp [returnPlace_eq, h0]
+      rw [e]
+      exact grows_returnAttested st ti carried
+    · rw [returnWork_back_from he h0]
+      exact (grows_returnAttested st ti carried).trans
+        ((((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _))
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     split
@@ -998,15 +1017,23 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_returnWork st ti returnTo carried reason ended worked))
   have h : Keeps P st := Or.inr hI
-  have hc := (invAt_iff.mp hI).1
   cases hr : (returnAttested st ti carried).1
-  · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
-    have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
-    rw [returnWork_back he h0]
+  · let p := (returnAttested st ti carried).2
+    have he : returnAttested st ti carried = (false, p) := Prod.ext hr rfl
+    have hp := returnAttested_false_keeps h hr
+    have hrow : p.s.tasks.getD ti default = st.s.tasks.getD ti default := returnAttested_false_row hr
+    have hiP : ti < p.s.tasks.length := by
+      have ids := C5Reach.ids_returnAttested st ti carried (invAt_iff.mp hI).1.contract.nodup
+      have hlen := congrArg List.length ids
+      simp only [C5Reach.ids, List.length_map] at hlen
+      rwa [hlen]
+    rw [← hrow] at hT hto hPQ
+    have h0 : targetOf (p.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
+    rw [returnWork_back_from he h0]
     dsimp only
     refine emit_keeps ?_ _
-    have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
-    generalize hT0 : st.s.tasks.getD ti default = T at hT hto hPQ hTm ⊢
+    have hTm : p.s.tasks.getD ti default ∈ p.s.tasks := getD_mem hiP
+    generalize hT0 : p.s.tasks.getD ti default = T at hT hto hPQ hTm ⊢
     have htarget : (stepAt T (targetOf T returnTo)).2 = true := by
       unfold targetOf
       split
@@ -1016,10 +1043,10 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
         · exact hT.2
         · rename_i hne
           exact returnTarget_step hne
-    have hLv := leavesFor_keeps h T (targetOf T returnTo)
-    generalize hLdef : LeavesFor st T (targetOf T returnTo) = L at hLv ⊢
-    have hLt : L.s.tasks = st.s.tasks := by rw [← hLdef]; exact LeavesFor_tasks _ _ _
-    have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hi
+    have hLv := leavesFor_keeps hp T (targetOf T returnTo)
+    generalize hLdef : LeavesFor p T (targetOf T returnTo) = L at hLv ⊢
+    have hLt : L.s.tasks = p.s.tasks := by rw [← hLdef]; exact LeavesFor_tasks _ _ _
+    have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hiP
     have hTL : L.s.tasks.getD ti default = T := by rw [hLt]; exact hT0
     rw [← hLt]
     have hK1 : Keeps ((T.id, targetOf T returnTo) :: (T.id, T.«at») :: P)
@@ -1031,8 +1058,10 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
               pass := T.pass + 1 } } := by
       refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
         (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
-      · intro _
-        refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
+      · intro hIL
+        have hTLmem : T ∈ L.s.tasks := hLt ▸ hTm
+        refine ⟨?_, ?_, ?, ((invAt_iff.mp hIL).1.noHolds.2.2.2.2.1 T hTLmem).2.2.2⟩ <;>
+          (dsimp only; rw [hT.1]; decide)
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
       · intro _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩

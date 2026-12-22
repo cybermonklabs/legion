@@ -2674,33 +2674,25 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
     (hin : InputsReturn s e st)
     (hent : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)) :
     Ok s e A (returnAttested st ti c).2 := by
-  by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
-      (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested
-    simp only [Id.run_bind, Id.run_pure, hg, ↓reduceIte]
+  by_cases hf : failedFor st ti = []
+  · rw [returnAttested_no_external_failure st ti c (Or.inl hf)]
     exact h
-  by_cases hf : (failedFor st ti).length == 0
-  · unfold Workflow.returnAttested
-    simp only [Id.run_bind, Id.run_pure, hg, Bool.false_eq_true, ↓reduceIte]
-    simp only [failedFor] at hf
-    simp only [hf, ↓reduceIte]
-    exact h
-  have hg' := Bool.of_not_eq_true hg
-  simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
-  obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
-  have hf' : failedFor st ti ≠ [] := by
-    intro hn; rw [hn] at hf; exact hf rfl
-  have htells : Ok s e A (failedTells (Workflow.waitAttestation st ti) (st.s.tasks.getD ti default)
-      (toldFor st ti)) := by
-    unfold failedTells
-    exact forIn_inv (Ok s e A) (Ok.waitAttestation h hent) fun _ _ p hp => Ok.tellInputHead hp
+  have ha := (failedFor_ready hf).1
+  have hw : Ok s e A (waitingAfterFailure st ti) := by
+    unfold waitingAfterFailure
+    split
+    · exact Ok.waitAttestation h hent
+    · exact h
+  have htells : Ok s e A (afterFailureTells st ti) := by
+    unfold afterFailureTells failedTells
+    exact forIn_inv (Ok s e A) hw fun _ _ _ hp => Ok.tellInputHead hp
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
-  · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
-    exact holdInputs_inv (Ok s e A) (fun _ _ hp => Ok.waitVerifying hp) _ _ htells
-  · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
+  · rw [returnAttested_external_trace st ti c hf hv, returnInputTrace_loop]
     exact forIn_inv (Ok s e A) htells fun _ _ p hp =>
       Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩
+  · rw [returnAttested_of_failed st ti c hf]
+    simp only [hv, ↓reduceIte]
+    exact holdInputs_inv (Ok s e A) (fun _ _ hp => Ok.waitVerifying hp) _ _ htells
 
 /-- The task at `ti` of `st` returns, by the event, to the place a fail returns it to (`returnPlace`); the event
 would also move it on from its place (where an attester's failed inputs return, it waits there for its attestation). -/
@@ -2710,44 +2702,36 @@ def ReturnsTo (s : State) (e : Event) (st : Stepping) (ti : Nat) (rt : Int64) : 
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (returnPlace (st.s.tasks.getD ti default) rt) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)
 
-theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
-    (h : (returnAttested st ti c).1 = false) : (returnAttested st ti c).2 = st := by
-  revert h
-  unfold returnAttested
-  simp only [Id.run_bind, Id.run_pure]
-  split
-  · intro _; rfl
-  · split
-    · intro _; rfl
-    · intro h; simp at h
-
 theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : Ok s e A st) (hrt : ReturnsTo s e st ti rt) :
     Ok s e A (returnWork st ti rt c reason n w) := by
   have hin : InputsReturn s e st := fun hd => (hrt hd).1
   have hent : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) :=
     fun hd => (hrt hd).2.2.2
-  have hq := @returnAttested_false st ti c
+  have hq := Ok.returnAttested h hin hent
   cases hra : (Workflow.returnAttested st ti c).1
-  · have hq' := hq hra
+  · have hrow := returnAttested_false_row (c := c) hra
     ok_unfold [Workflow.returnWork]
-    try simp only [hra, hq', Bool.false_eq_true, ↓reduceIte]
+    try simp only [hra, Bool.false_eq_true, ↓reduceIte]
     repeat' ok_step2
     all_goals first
-      | exact h.lines
-      | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
+      | exact hq.lines
+      | exact C5Frames.linked_of_fields (C5Frames.linked_getD hq.lines _) rfl rfl
       | (unfold MergeEntered
          intro hd
          obtain ⟨-, -, hE, -⟩ := hrt hd
+         rw [C5Reach.leftFrom_tasks, hrow]
          exact hE)
       | (refine ⟨returnPlace (st.s.tasks.getD ti default) rt, by assumption, ?_⟩
-         exact (hrt (by assumption)).2.2.1)
+         simpa only [C5Reach.leftFrom_tasks, hrow] using (hrt (by assumption)).2.2.1)
       | (unfold StandsIn
          intro hd
          obtain ⟨-, hti, -, -⟩ := hrt hd
          try dsimp only
          try simp only [C5Reach.leftFrom_tasks]
-         exact ⟨ti, stands_put' hti rfl⟩)
+         have hi := C5Reach.ids_returnAttested st ti c hd
+         rw [← taskIndex_of_ids _ hi] at hti
+         exact ⟨ti, stands_put' (by simpa only [hrow] using hti) rfl⟩)
       | (exfalso; simp_all)
   · ok_unfold [Workflow.returnWork]
     try simp only [hra, ↓reduceIte, eq_self_iff_true, ite_true]
