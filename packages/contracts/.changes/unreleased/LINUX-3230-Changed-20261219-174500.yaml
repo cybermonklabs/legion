@@ -1,14 +1,16 @@
 kind: Changed
 body: |-
-  The document socket's close codes name the read version's new causes. `4425`
-  (`DOC_NEWER_CONTENT`) also refuses a page below the document's read version: the highest `since`
-  among the content shapes it holds, or its stored read floor. `4412` (`DOC_ADMISSION_REVOKED`)
-  also ends, before any peer hears the commit, a socket whose page reads below the required version
-  a room's commit raised, and a writable page whose frame reached the room after such a commit.
-  `4413` with `DOC_UPDATE_REFUSED` also refuses an update that introduces a content shape this
-  build reads but does not create into a document that holds none. `4503` (`DOC_BUSY`) has its
-  first sender: a page whose update introduces a content shape whose read floor could not be
-  stored first. The generated Go comments say the same.
+  The document socket's close codes name the creation hold's causes. `4413` with
+  `DOC_UPDATE_REFUSED` also refuses an update that introduces a content shape this build reads but
+  does not create into a document that holds none, and an update that gives a document its first
+  widened content while the creation hold holds it. `4503` (`DOC_BUSY`) has its first senders: a
+  page whose update introduces a content shape whose read floor could not be stored first, or
+  whose read of the creation hold failed, and a page whose part would wait for an earlier edit and
+  may hold a block other than a paragraph while creation is held. `4412`
+  (`DOC_ADMISSION_REVOKED`) also ends, at a re-check, a socket whose admission's word on creation
+  the hold no longer gives. `4409`'s comment says what the page does: on a close as outside the
+  schema it keeps its editor and reads the document again, and on the rebuilt close it drops its
+  copy. The generated Go comments say the same.
 time: 2026-12-19T17:45:00Z
 custom:
     Issue: LINUX-3230

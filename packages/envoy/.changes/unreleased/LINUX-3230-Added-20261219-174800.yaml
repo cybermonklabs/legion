@@ -1,19 +1,26 @@
 kind: Added
 body: |-
-  No page below a content shape's read version holds it or writes against it, on any process whose
-  room holds the write that introduces the shape. Each room keeps a required version, the highest
-  `since` among the blocks it holds, under the document's lock; the commit that raises it closes
-  every socket of the room below it with `4412`
-  before any peer hears that commit, and the room's apply check refuses a frame of a page admitted
-  below it, and refuses a content shape this build does not create into a document that holds none
-  (`4413`). The write that introduces a content shape stores the document's read floor first (the
-  apply check on the rooms pool within five seconds, a server write in its own transaction), and a
-  page whose floor write fails is closed with `4503` and sends its edit again. Admission on every
-  process closes a page below a content shape the document holds or below its stored read floor
-  with `4425` before any sync, and logs `dispatch: refuse a page below the document's read
-  version`. A page admitted before that write committed merges its edits as any page does until its
-  own process's room holds the write, so its deletion of the block the shape lands in, in that
-  window, deletes the shape with it.
+  A document socket's admission reads the creation hold beside the live fleet and sends the page
+  its word on creation right after Authenticated, in one write series with it: the stateless
+  message `dispatch.creation:` and the hold as the socket's person is shown it. Each process's
+  re-check closes with `4412`, every live window, each writable socket the fleet no longer admits
+  and each socket, writable or read-only, whose word the hold no longer gives, so an open page
+  learns of a change of the hold on its reconnect's admission. No write of the room trusts the
+  word: the room's apply check reads the hold for each frame that would give a document whose
+  landed content holds no widened content its first, on the rooms pool, and then stores the
+  document's read floor, both within five seconds. A hold refuses the frame with `4413`
+  (`DOC_UPDATE_REFUSED`), whose refusal payload is `{"items": …, "held": …}`, and a read that
+  fails, or a floor the store did not take, closes the page with `4503` (`DOC_BUSY`), nothing
+  stored, and the page sends the frame again. Before the room stores a page's part that waits for
+  an earlier edit and may hold a block other than a paragraph, it reads the hold and stores the
+  floor at this build's schema version, and keeps that read on the part's markers (migration
+  `20261221193300_guarded_part_reads`); while creation is held, or where the read or the floor
+  fails, the frame that would park the part is closed with `4503`. A part stored while creation
+  was allowed lands when its predecessor arrives, whatever the hold is then. A page admitted below
+  this build's schema version stays admitted read-only wherever a process of this build is live.
+  The test hooks `POST /api/v1/_test/schema-recheck/hold` and `/release` hold and release a
+  process's re-check, and `GET /api/v1/artifacts/_test/schema-rechecks` answers the ticks a hold
+  skipped.
 time: 2026-12-19T17:48:00Z
 custom:
     Issue: LINUX-3230

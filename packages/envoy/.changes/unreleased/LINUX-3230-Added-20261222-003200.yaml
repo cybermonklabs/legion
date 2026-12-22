@@ -1,0 +1,29 @@
+kind: Added
+body: |-
+  The creation hold: no writer gives a document whose landed content holds no widened content its
+  first, such as a list in a requirement, while a live server process reads below this build's
+  block schema version (the roll), while a Legion daemon that `legion_settings` names has no
+  recorded declaration of the daemon API contract entry `20261221072851_gate-blocks-from-dispatch`
+  or above, or one that no request renewed for more than two declaration periods of five minutes,
+  or while any of that cannot be read (`internal/dispatch/creationhold`). A document that already
+  holds widened content takes more. A request that a project's Legion daemon makes with its own
+  broker token records the contract its `Legion-Daemon-Contract` header declares, or none, in
+  `legion_daemon_declarations` (migration `20261221193100_legion_daemon_declarations`); no other
+  request changes a daemon's record. So a named daemon that is down for more than ten minutes, or
+  a `legion_settings` row naming a daemon that never runs, holds every project's first lists. A
+  server write the hold refuses, or whose read of it fails, answers `409 CREATION_HELD` with
+  `held`, which names each holding daemon with its cause to a caller that sees its project and
+  says only `hidden` to any other; `GET /api/v2/block-schema/creation` answers one read of the
+  hold in the same form. While the roll holds creation or the fleet cannot be read, a
+  whole-document replacement of a document that holds widened content or has a read floor is
+  refused the same way, and at any time so is a page's replacement of such a document that names
+  no precondition. A `409 DOC_SCHEMA` carries the answering build's `schema_version`. Dispatch
+  writes a JSON line to stderr at each change of a daemon's recorded declaration
+  (`dispatch-daemon-declaration/v1`) and each landing of a document's first widened content
+  (`dispatch-first-widened-content/v1`), and a request accepted as its project's daemon's carries
+  `daemon_session` and `daemon_contract` on its access line. The test hooks
+  `POST /api/v1/_test/creation-hold/fail` and `/age` fail one read of the hold and age a daemon's
+  record, and `DISPATCH_TEST_DECLARATION_PERIOD` shortens a test process's declaration period.
+time: 2026-12-22T00:32:00Z
+custom:
+    Issue: LINUX-3230

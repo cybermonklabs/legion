@@ -33,8 +33,16 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
-- A typed block's wider content rule (`content_versions`) is read from its own `since`, and no build creates it while its `creatable_since` is null.
-  Each document's read floor is stored before the first write that puts such content in it commits, and never falls.
+- A typed block's wider content rule (`content_versions`) is read from its own `since` and created from its own `creatable_since`, and no build creates it while that is null.
+  `requirement`, `plan_task`, `check` and `reading` hold `block+`, what a decision holds, read and created from block schema version 20; content past a type's own `paragraph+` is widened content.
+
+- A document's first widened content waits for the creation hold (`internal/dispatch/creationhold`), which every writer reads before it raises the document's read floor: the room's apply check for a page's frame, and a server write in its own transaction.
+  Its fleet term holds creation while a live server process reads below this build's block schema version, and its daemon term while a Legion daemon that `legion_settings` names has not declared the daemon API contract that reads lists (`gate-blocks-from-dispatch`), or no request of it renewed that declaration for more than two of its five-minute periods, so a named daemon that is down holds every project's first lists; a hold that cannot be read holds creation too.
+  A document that already holds widened content takes more, and no writer trusts what a page was told at its admission.
+  Each document's read floor is stored before the first write that puts such content in it commits, never falls, and is the storage guard's key.
+
+- The storage guard is the one exception to two builds serving one database: every migration leaves the release before it able to read and write the database, except that the database refuses a write to a document's stored rows from a connection whose declared schema version is below the document's read floor (migration `20261221193000_document_storage_guard`; `internal/dispatch/store/README.md`, "Rolling releases").
+  Every connection of a process declares its build's version (`store.WithSchemaVersion`), and the release before lists in typed blocks declares none, so it cannot change a document that holds or held widened content; the guard stays through a rollback.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

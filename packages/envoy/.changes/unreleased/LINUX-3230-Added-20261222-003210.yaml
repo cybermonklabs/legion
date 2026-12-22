@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  The storage guard: migration `20261221193000_document_storage_guard` makes the database refuse a
+  write to a document's stored rows (its history, snapshots, checkpoints and versions, and the
+  block rows, references and windows a build computes from reading it) from a connection whose
+  declared schema version is below the document's read floor, with SQLSTATE `DSG01`. Every
+  connection of `envoy-dispatch`, its subcommands, `dispatch-seed` and `dispatch-migrate`
+  declares the build's block schema version in the startup setting `dispatch.schema_version`
+  (`store.WithSchemaVersion`); a connection that declares none reads as 0. So the release before
+  cannot change a document that holds or held widened content, or whose read floor this release
+  stored: the guard is the one exception to the rule that a migration leaves the release before it
+  able to read and write the database, and it stays through a rollback, as
+  [Rolling back lists in typed blocks](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/sections/rolling-back-lists-in-typed-blocks.md)
+  says. Each statement the guard refuses a process of this release writes one
+  `dispatch-storage-guard-refused/v1` JSON line to stderr, naming the table. A data-only
+  `pg_restore` into a migrated database, or a `psql` repair of a floored document, declares the
+  version on its own command, for example with `PGOPTIONS='-c dispatch.schema_version=<n>'`, and
+  never through `DATABASE_URL`, a Dispatch process's environment or a tool of the earlier build.
+time: 2026-12-22T00:32:10Z
+custom:
+    Issue: LINUX-3230

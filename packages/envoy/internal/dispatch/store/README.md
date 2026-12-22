@@ -201,6 +201,22 @@ Ship the contraction no earlier than the following release, once no running buil
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
 
+**The storage guard is the one exception: it limits what the release before it may write.**
+Migration [`20261221193000_document_storage_guard`](migrations/20261221193000_document_storage_guard.up.sql) refuses an insert, update or delete of a document's stored rows from a connection whose declared schema version is below the document's read floor (`document_read_floors`), with SQLSTATE `DSG01` (`StorageGuardRefused`), naming the guarded table and no document; its header lists each guarded write and what it leaves out.
+A connection declares its version in a startup setting, `dispatch.schema_version` (`SchemaVersionSetting`), which `WithSchemaVersion` puts on the shared pool, so every pool `Open` makes, every connection opened from `Pool.Config` and the migration runner declare it too; a connection that declares none reads as 0.
+`cmd/dispatch` opens every store with this build's block schema version (`openStore`), and so do `dispatch-seed` and `dispatch-migrate`; `storetest` declares every version.
+The read floor is stored before the commit that gives a document its first widened content (a typed block's content past its own rule, such as a list in a requirement), and it never falls.
+So the release before, which declares none, cannot change a document that holds or held widened content, or whose read floor a later release stored, while every other document works there as the rule above asks.
+Like `20261115200014_owner_lock_legacy_gate`, the guard's migration ships no down script: the guard stays through a rollback ([Rolling back lists in typed blocks](../../../../../docs/rollbacks/sections/rolling-back-lists-in-typed-blocks.md#rolling-back-lists-in-typed-blocks)).
+`WithGuardLog` writes one `dispatch-storage-guard-refused/v1` line for each statement the guard refuses a process of this build (`WriteGuardRefusedLine`).
+
+**A tool that writes to the database outside a Dispatch process declares the version on its own command.**
+A data-only `pg_restore` into a migrated database, or a `psql` statement that repairs a document that has a read floor, writes rows the guard reads, and without a declaration the guard refuses its write partway.
+Such a tool declares the serving build's block schema version on its own command, for example `PGOPTIONS='-c dispatch.schema_version=<n>' pg_restore --data-only …`, where `<n>` is the `version` that `GET /api/v2/block-schema` answers.
+Only a tool that reads no document content declares the version, and never through `DATABASE_URL`, a Dispatch process's environment or a tool of the earlier build: that build's database driver reads `PGOPTIONS`, and a process of it started with the setting would pass the guard and could store a change to a document it cannot read.
+`session_replication_role = replica`, which runs no plain trigger, and `pg_restore --disable-triggers` skip the guard's triggers too, and are used under the same limits.
+A full restore creates the guard's triggers after it loads the data, so the guard does not meet it.
+
 The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a boot that would succeed against an idle database after `Recreate` stopped the old pods.
 The wait for a concurrent build or its leftover drop instead uses `pgmigrate.IndexBuildLockTimeout`, which allows for long-running serving queries such as those bounded by `api.SearchStatementBound`.

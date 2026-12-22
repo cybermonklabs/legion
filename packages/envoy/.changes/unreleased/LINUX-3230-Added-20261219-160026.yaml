@@ -1,22 +1,21 @@
 kind: Added
 body: |-
-  Dispatch reads a requirement, plan task, check or reading whose children follow `block+`, a list
-  among them, and creates none. Block schema version 20 gives each of the four types the entry
-  `"content_versions": {"block+": {"since": 20, "creatable_since": null}}` beside its own `content`,
-  `paragraph+`, which stays: a null `creatable_since` keeps the shape uncreatable at every schema
-  version, and an entry without `creatable_since` is refused rather than read as creatable. Every
-  server write of a document (markdown, the edits route's transforms, a tree written over a
-  document) refuses a write that brings such a block into a document that holds none, takes one
-  beside a block that holds it already, and creates and edits paragraph-only blocks as before.
-  Migration `20261221190000_graph_supertags_content_versions` writes the entries to the store's type
-  nodes and moves every block type to 20; it moves no element's `creatable_since`, so `plan_role`,
-  `check.ci_repo`, `check.branches`, `plan_task.size` and `plan_task.issue` stay created from 19,
-  and version 20 makes nothing creatable that 19 did not. A build of version 19 skips the entries
-  in the migrated store and goes on refusing a list in the four types, so the way back is the image
-  alone. `GET /api/v1/schema/blocks` and `GET /api/v2/block-schema` serve the entries. The display
-  tree version rises to 11, so the background fill reads each stored text again, and the block
-  index cuts a comment or message body that holds such a block at blank lines, as a build of
-  version 19 does.
+  A requirement, plan task, check or reading holds any block a decision holds, a list among them,
+  wherever a document is written or read. Block schema version 20 gives each of the four types the
+  entry `"content_versions": {"block+": {"since": 20, "creatable_since": 20}}` beside its own
+  `content`, `paragraph+`, which stays: a block that holds only paragraphs keeps its stored bytes,
+  and a document of such blocks keeps the version it needs a build to read. A `creatable_since`
+  that is null keeps a shape uncreatable at every schema version, and an entry without
+  `creatable_since` is refused rather than read as creatable. Every server write of a document
+  (markdown, the edits route's transforms, a move and an anchored insert among them, a tree
+  written over a document) takes such content, under the creation hold for a document's first.
+  Migrations `20261221190000_graph_supertags_content_versions` and
+  `20261221193200_content_versions_creatable` write the entries to the store's type nodes and
+  move every block type to 20. A build of version 19 skips the entries in the migrated store and
+  reads a document that holds such content as outside its schema. `GET /api/v1/schema/blocks`
+  and `GET /api/v2/block-schema` serve the entries. The display tree version rises to 11, so the
+  background fill reads each stored text again, and the block index cuts a comment or message
+  body that holds such a block at blank lines, as a build of version 19 does.
 time: 2026-12-19T16:00:26Z
 custom:
   Issue: LINUX-3230

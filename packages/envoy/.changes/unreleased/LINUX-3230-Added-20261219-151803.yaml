@@ -1,14 +1,16 @@
 kind: Added
 body: |-
   Migration `20261221190100_document_read_floors` creates `document_read_floors`, each document's
-  read floor: the lowest block schema version a page must read at to be served the document. The
-  document store reads it (`ReadFloor`, 0 for a document with none) and raises it on the rooms pool
-  (`RaiseReadFloor`) or in a write's own transaction (`RaiseReadFloorTx`), by an upsert that keeps
-  the greater version, so a floor never falls. The code rule `floorwriters` refuses a call, in a
-  non-test file of `internal/dispatch` or `cmd`, of a method that stores to a document's history
-  until its register says whether the call stores the floor first or why it needs none. The test hook
-  `POST /api/v1/artifacts/{id}/_test/hold-persistence` takes `{"duration": "0s"}` as the release
-  of the hold, which lets every append it keeps go on at once.
+  read floor: the highest block schema version among the content shapes a write has put in the
+  document, which the storage guard reads. The document store reads it (`ReadFloor`, 0 for a
+  document with none) and raises it on the rooms pool (`RaiseReadFloor`) or in a write's own
+  transaction (`RaiseReadFloorTx`), by an upsert that keeps the greater version, so a floor never
+  falls. The code rule `floorwriters` refuses a call, in a non-test file of `internal/dispatch` or
+  `cmd`, of a method that stores to a document's history until its register says whether the call
+  stores the floor first or why it needs none, and refuses a call of `RaiseReadFloorTx` that no
+  read of the creation hold (`creationhold.Read`) comes before in the same transaction. The test
+  hook `POST /api/v1/artifacts/{id}/_test/hold-persistence` takes `{"duration": "0s"}` as the
+  release of the hold, which lets every append it keeps go on at once.
 time: 2026-12-19T15:18:03Z
 custom:
     Issue: LINUX-3230

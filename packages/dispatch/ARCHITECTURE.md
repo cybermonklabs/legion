@@ -20,6 +20,14 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   Each row records the signed-in login and shows only to it; a row with no login, as an older build's tab writes, shows to whoever is signed in.
   The Inbox's line reads the store through `@legion/proof-editor/pending-store`, which loads no Yjs.
 
+- While the creation hold holds the creation of a document's first list in a requirement, a check, a plan task or a reading, the editor keeps what the person types as plain text, and the shell's status corner says what holds creation (`web/src/features/doc/CreationHoldLine.tsx`, `role="status"`): the roll, each holding Legion daemon of a project the person sees with its cause, or a daemon of a project the person cannot see.
+  The line shows from the editor's first decline until the page learns that creation is allowed or its editor closes, whatever the person types next, and follows each change of the hold the connection learns (`web/src/features/doc/creation-hold-line.ts`).
+  An edit the server refused because creation was held is kept with what held it: the refusal's notice, the kept-edits panel and the Inbox's listing show it under words that name the hold, say that the edit is not sent when the hold lifts and that the person makes the list again then (`heldEditWords`), never under the words that the document does not take the content.
+  Both sets of words are in `web/src/features/doc/creation-hold-words.ts`, which loads no component.
+
+- A close as outside the schema (`4409`) that is not the rebuilt close keeps the editor and its pending rows, offline, and reads the document again, at once and then on a schedule that never gives up, until a read admits it and the same connection reconnects (`web/src/features/doc/ProofDocument.tsx`); the rebuilt close drops the page's copy and reads again.
+  A `409 DOC_SCHEMA` offers the repair upload only where it carries the page's own `schema_version`: another build's answer may be content this build reads and that build cannot, which a replacement would delete.
+
 ## Modules
 
 Each concern goes through one module (paths under `web/src/`):

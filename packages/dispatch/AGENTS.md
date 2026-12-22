@@ -33,6 +33,8 @@ The repository's `docs/testing/` directory holds the unit test rules; `docs/test
 - `bun run lint` checks the editor-stack imports described in `ARCHITECTURE.md`.
   It refuses them under `web/src` except in `features/doc/editor.ts` (`biome.json` and `web/scripts/check-editor-imports.ts`).
 
+- The words the page says of the creation hold, the status corner's line (`features/doc/CreationHoldLine.tsx`) and the words over an edit the hold kept, come from `features/doc/creation-hold-words.ts` alone, which the browser rows read too: change them there.
+
 - Bumping a package that a file in the root `patches/` patches means redoing its patch: Bun skips a stale patch silently.
 
 - In a unit test, silence `console.error` only with `quietConsoleError()` (`__tests__/act-warnings.ts` says why): a row's own spy or replacement turns the act rule off.

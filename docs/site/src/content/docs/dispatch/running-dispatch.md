@@ -936,6 +936,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
 - **Every migration leaves the version before it able to read and write the database**
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
+  The storage guard is the one exception: the version before it cannot change a document that holds or held a list in a requirement, a check, a plan task or a reading, or whose read floor the newer version stored ([The storage guard](#the-storage-guard)).
 
 Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
@@ -1094,6 +1095,63 @@ earlier release that falls silent and serves again after the cutover answers no 
 A rollback to the earlier release runs migration
 `20261207062052_project_rank_orders_one_board_order`'s rollback script first, which puts every
 project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
+
+### The creation hold
+
+A requirement, a check, a plan task and a reading hold lists and every other block a decision holds, read and created from block schema version 20.
+A document's first such content waits for the creation hold: no writer gives a document whose content holds none its first while a live server process reads below this release's schema version (the roll), while a Legion daemon that a project's Legion setting names (`legion_settings`, `PUT /api/v2/projects/{key}/legion/daemon`) has not declared the daemon API contract that reads lists, or while either cannot be read.
+A document that already holds a list takes more at any time.
+[Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once), "Stored documents: the creation hold", has the whole rule.
+
+**The daemon term, its lease and its cost.**
+The contract is the one the daemon API contract entry `20261221072851_gate-blocks-from-dispatch` starts, the number main's order gives that entry (`creationhold.GateBlocksFromDispatch`).
+A daemon names its contract in the `Legion-Daemon-Contract` header of its own requests, and Dispatch records the latest number for each project's daemon (`legion_daemon_declarations`), from no other caller.
+A daemon at that contract repeats `GET /api/v1/whoami` every five minutes, paused or idle, and a declaration that no request renewed for more than two such periods, ten minutes, lapses.
+So a named daemon that is down for more than ten minutes holds every project's first lists until it is back, and the refusal names it.
+A `legion_settings` row that names a daemon that never runs holds every first list until someone removes the row.
+A daemon that `legion_settings` does not name is not counted.
+`GET /api/v2/block-schema/creation` answers whether creation is held now and why, naming each holding daemon of a project you see, and `select project, contract, declared_at, renewed_at from legion_daemon_declarations order by project;` reads the records.
+
+A write the hold refuses answers `409 CREATION_HELD`, retryable, and stores nothing.
+On the document page, the editor keeps what the person types as plain text, and the status corner says what holds lists; an edit the server refused for the hold is kept in the person's unsent edits, with words that name the hold and say that the edit is not sent once the hold lifts.
+
+**The log lines.**
+Dispatch writes three kinds of JSON line to stderr for the creation hold and the storage guard, as it writes the native cost receipts, whatever the log level.
+Each carries `time`, `level`, `msg`, `schema`, the form it is in, `revision`, the commit the image build stamped (or the build version of an unstamped build), and `at`, the event's time in UTC; none names a document.
+`packages/dispatch/e2e/acceptance/fixtures/creation-hold-lines.jsonl` holds one line of each kind, as the writers write it.
+
+- `msg` `dispatch_daemon_declaration`, `schema` `dispatch-daemon-declaration/v1`, `INFO`: each change of a daemon's recorded declaration, with `project`, and `old` and `new`, each a contract number or `none`.
+  A first record writes `old` `none`, and a renewal that changes no number writes no line.
+
+- `msg` `dispatch_first_widened_content`, `schema` `dispatch-first-widened-content/v1`, `INFO`: each landing of widened content into a document that held none, with the read of the hold that judged it: for a server write, timed as that read allowed it and written once its transaction commits; for a page's frame, timed when its process stores the room's update.
+  `writer` names what wrote it: the request's route as its access line names it, `server write`, `new document seed` or `rebuild` for a write no route made, `document socket` for a page's frame, and `guarded part` for a page's part that landed after it was stored.
+  `rows` lists each daemon that `legion_settings` named in that read, with `project`, `contract` (a number or `none`) and `lapsed`, and `declared` lists every recorded declaration that read saw, with `project` and `contract`.
+  A part stored while creation was allowed lands with the read that let it be stored: its line gives that read's rows and numbers and that read's time, when the part arrived, not the time it lands.
+
+- `msg` `dispatch_storage_guard_refused`, `schema` `dispatch-storage-guard-refused/v1`, `WARN`: each statement of a process of this release that the storage guard refused, with `table`, the guarded table ([Migrations](#migrations)).
+  A build before this release writes no such line: its refused writes fail with SQLSTATE `DSG01`.
+
+Each request that Dispatch accepts as its project's own daemon's, one whose broker token proves session `legion-daemon:<P>`, names project P and holds `legion-status`, also carries a daemon note on its access line (`msg="dispatch: request"`), after `read_shape`: `daemon_session`, that session, and `daemon_contract`, the number its header declared, or `none`.
+No other request's line carries them, and they never come from the line's `caller`, which can name a session that a request's body wrote.
+
+**A daemon moved back below that contract after lists exist.**
+Such a daemon builds a spec gate's basis from its own parse of the spec's Markdown and reads a typed block that holds a list as literal text, so it drops a requirement or a check that holds a list, silently.
+Lists exist once `document_read_floors` holds a row: a document gets its read floor before its first list commits.
+
+A daemon moved back below that contract after lists exist skips a person's approval: a root that holds requirements of its own, each holding a list, and whose other checks serve only its ancestor's requirements, passes as a view when its architect registers it on that ancestor's approval, so nobody is asked to approve the root's own requirements.
+
+- It refuses a child's check that serves an ancestor's requirement holding a list.
+
+- Its reparenting finds no requirement where every requirement holds a list.
+
+- A check of the root's own that holds a list drops out of its view: where every check holds one, the registration is refused, and otherwise the dropped check's `serves` are never checked.
+
+- A spec step registered with no basis writes an empty view fact over a real view's, or a false view fact for a root the skipped approval lets pass, so that spec's phase tasks lose, or wrongly gain, the sentences that say its Coverage line is no gap.
+
+Dispatch still accepts new lists in a document that already holds one, and holds only a document's first list again, so those effects grow while such a daemon runs.
+So no daemon is moved back below that contract once lists exist ([Moving a daemon back after lists](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/moving-a-daemon-back-after-lists.md)).
+No `legion_settings` row naming a daemon is removed while that daemon runs, or will run again, below that contract: Dispatch then stops counting it, and its misreads of the lists that follow are the same effects.
+[Rolling back lists in typed blocks](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/sections/rolling-back-lists-in-typed-blocks.md) says what a rollback of Dispatch keeps and freezes.
 
 ## HNSW heap freezing
 
@@ -1337,6 +1395,29 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 
 which widens the check as the cutover's own widening does, so the announcer's next pass makes the
 cutover again.
+
+### The storage guard
+
+The storage guard is the one exception to the rule that every migration leaves the version before it able to read and write the database (above).
+Migration `20261221193000_document_storage_guard` makes the database refuse a write to a document's stored rows (its history, snapshots, checkpoints, versions and the block index, references and windows a build computes from reading it) from a connection whose declared schema version is below the document's read floor, with SQLSTATE `DSG01`.
+A document gets a read floor before its first list in a requirement, a check, a plan task or a reading commits, and the floor never falls.
+Every connection of a server of this release, and of its `dispatch-seed` and `dispatch-migrate`, declares its version in the startup setting `dispatch.schema_version`; a version before this release declares none, which the guard reads as 0.
+So the version before this release cannot change a document that holds or held such content, or whose read floor this release stored, while every other document works there as before.
+The guard stays through a rollback, which freezes those documents until the roll forward ([Rolling back lists in typed blocks](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/sections/rolling-back-lists-in-typed-blocks.md)).
+
+A tool that writes to the database outside a server of this release meets the guard too.
+A data-only `pg_restore` into a migrated database, or a `psql` statement that repairs a document that has a read floor, declares the version on that tool's own command, for example with `PGOPTIONS` set for that one command:
+
+```sh
+PGOPTIONS='-c dispatch.schema_version=<n>' \
+  pg_restore --data-only --dbname '<the database URL>' <dump>
+```
+
+where `<n>` is the `version` that `GET /api/v2/block-schema` answers; without it, the guard refuses the tool's write partway.
+Only a tool that reads no document content declares the version, and never through `DATABASE_URL`, a Dispatch server's environment or a tool of the earlier version: that version's database driver reads `PGOPTIONS`, and a server of it started with the setting would pass the guard and could store a change to a document it cannot read.
+`session_replication_role = replica`, which runs none of the guard's triggers, and `pg_restore --disable-triggers` skip the guard too, and are used under the same limits.
+A full restore, data and schema together, creates the guard's triggers after it loads the data, so the guard does not meet it.
+An older server that writes to the migrated database (above) meets the guard on every such document.
 
 ## The HTTP API
 

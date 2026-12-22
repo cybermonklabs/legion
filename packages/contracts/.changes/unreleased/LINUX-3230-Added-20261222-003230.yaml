@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The creation hold's names: `DOCUMENT_CREATION_MESSAGE_PREFIX` (`dispatch.creation:`), the
+  stateless message a document socket's admission sends right after Authenticated; the hold's one
+  tagged form, `CreationHoldShown` (`allowed`, `unread`, or `held` with `roll`, `daemons` and
+  `hidden`), with `CreationHoldDaemon` and `CreationHoldCause` (`none`, `below`, `lapsed`); and
+  `GATE_BLOCKS_FROM_DISPATCH_CONTRACT`, the number main's order gives the daemon API contract entry
+  `20261221072851_gate-blocks-from-dispatch`, generated into Go as
+  `contracts.DocumentCreationMessagePrefix` and `contracts.GateBlocksFromDispatchContract`. A
+  refusal the hold makes carries `{"items", "held"}` after `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`
+  in place of the bare array, which every other refusal keeps. The OpenAPI documents declare
+  `GET /api/v2/block-schema/creation`, the `409 CREATION_HELD` conflict with its `held` on each
+  route that writes a document's content, the `schema_version` of a `409 DOC_SCHEMA`
+  (`DocSchemaError`), and the test hooks of the creation hold and the schema re-check.
+time: 2026-12-22T00:32:30Z
+custom:
+    Issue: LINUX-3230

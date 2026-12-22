@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  On the document page a person makes bullet (`- `), ordered (`1. `) and task (`- [ ] `) lists in
+  a requirement, a check, a plan task and a reading, as in a decision, with the same list
+  commands, Tab and Shift-Tab, and the issue page's editor boxes take them too. While the creation
+  hold holds a document's first list, the editor declines it and keeps every character typed or
+  pasted as plain text, and the status corner says what holds lists: the roll, or each holding
+  Legion daemon of a project the person sees, with its cause. An edit the server refused for the
+  hold is kept among the person's unsent edits, in the notice, the kept-edits panel and the
+  Inbox, under words that name the hold and say the edit is not sent when the hold lifts. The page
+  keeps its unsent edits in an IndexedDB database of its own, `dispatch-pending-rows`, and still
+  sends the rows the previous release's page left in `dispatch-pending-edits`. A close as outside
+  the schema from a server of another build keeps the editor offline and reads the document again
+  until a read admits it, and the page offers its repair upload only for a `409 DOC_SCHEMA` that
+  carries its own schema version.
+time: 2026-12-22T00:32:20Z
+custom:
+    Issue: LINUX-3230
