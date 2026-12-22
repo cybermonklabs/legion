@@ -275,7 +275,7 @@ func (c *planCase) ran(generation int64, hours float64, tasks ...[]string) {
 	}
 	daemon := model.Actor{Kind: "session", ID: "legion-daemon:" + c.project}
 	if err := pgx.BeginFunc(c.t.Context(), c.pool, func(tx pgx.Tx) error {
-		_, err := workflowstore.PutPlan(c.t.Context(), tx, write, daemon, c.hour(hours))
+		_, _, err := workflowstore.PutPlan(c.t.Context(), tx, write, daemon, c.hour(hours))
 		return err
 	}); err != nil {
 		c.t.Fatalf("write the plan of run %d of %s: %v", generation, c.key, err)
@@ -305,7 +305,7 @@ func (c *planCase) stepRan(role string, place int, from, to float64, returned bo
 		hours float64
 	}{{started, from}, {ended, to}} {
 		if err := pgx.BeginFunc(c.t.Context(), c.pool, func(tx pgx.Tx) error {
-			_, err := workflowstore.PutStep(c.t.Context(), tx, write.step, daemon, c.hour(write.hours))
+			_, _, err := workflowstore.PutStep(c.t.Context(), tx, write.step, daemon, c.hour(write.hours))
 			return err
 		}); err != nil {
 			c.t.Fatalf("write the run of the %s step of %s: %v", role, c.key, err)
