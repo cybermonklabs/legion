@@ -325,6 +325,7 @@ type bootConfig struct {
 	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).
 	// Nil, unset or blank, admits none.
 	ProjectRepositoryReaders []api.ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
