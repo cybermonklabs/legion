@@ -13,7 +13,7 @@ import (
 // events.issue_facts whole, so a reader gets the prover issues listed after its first line
 // (20261222055928_issue_facts_repair_bodies). A comment that names such a record past its start
 // keeps its first line, and a long first line keeps 200 characters, as before. The control is the
-// body's DEFAULT as 20261222010854_issue_timeline made it, which keeps the repair comment's first
+// body's DEFAULT as 20261222030000_issue_timeline made it, which keeps the repair comment's first
 // line alone: rows inserted under it lose the list.
 func TestIssueFactsKeepARepairCommentWhole(t *testing.T) {
 	store := migratedStore(t)
