@@ -196,6 +196,7 @@ bun_test(
 # The reference cases use separate session IDs on the target's private NATS service.
 bun_test(
     name = "bun_test_alone",
+    size = "large",
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
