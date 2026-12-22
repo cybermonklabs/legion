@@ -199,24 +199,13 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Biome's configuration: the root biome.json, the sleep rule's plugin that an override of it names
-# (Biome runs under no configuration whose plugin it cannot read), and .gitignore, which its
-# vcs.useIgnoreFile reads.
+# Root Biome configuration and its VCS ignore input.
 filegroup(
     name = "biome_config",
     srcs = [
         ".gitignore",
         "biome.json",
-        ":biome_sleep_plugin",
     ],
-    visibility = ["//visibility:public"],
-)
-
-# The sleep rule's Biome plugin, which an override of the root biome.json names, and one of each
-# nested configuration that runs the rule (packages/claude-envoy's and packages/test-fixtures').
-filegroup(
-    name = "biome_sleep_plugin",
-    srcs = [".github/biome/no-test-sleep.grit"],
     visibility = ["//visibility:public"],
 )
 
@@ -258,6 +247,21 @@ filegroup(
 filegroup(
     name = "files_docs_all",
     srcs = glob(["docs/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# Not .git: in a linked worktree it is a file naming the main repository's git directory (REPO.bazel
+# leaves out .git only where it is a directory, as in CI's clone), and a copy of the tree that holds
+# it, as bazel/bun/runner.sh makes for //:tree, would read and write the checkout's own repository:
+# its git_index `git init` reinitialized it and indexed the copy into the worktree's index
+# (INFRA-7852).
+# keep
+filegroup(
+    name = "all_files",
+    srcs = glob(
+        ["**"],
+        exclude = [".git"],
+    ),
     visibility = ["//visibility:public"],
 )
 

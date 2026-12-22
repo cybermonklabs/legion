@@ -7,14 +7,16 @@
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
 
-- The TypeScript sleep rule reports real-clock waits in `*.test.ts`, `*.test.tsx` and `*.e2e.ts` files:
+- Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the sleep rule's Bazel tests (the test `sleep_rule` of each package that holds such a file, which `packages/test-fixtures/sleep-rule/sleep_rule.bzl` declares, and `//packages/test-fixtures/sleep-rule:policy`) report each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
   `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
   The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
+  The comments of `packages/test-fixtures/sleep-rule/no-test-sleep.grit` give each form, and the headers of `check-package.ts` and `check-policy.ts` beside it give each check and each exit status.
 
   Move a timer of the code under test to Bun's fake clock.
   Wait for a fact with `until` or `settled`, or with `turnsUntil` under fake timers.
-  An exception requires a recorded reason of at least eight words: an outside process or server, or elapsed time that is itself under test.
-  New test files must replace reported sleeps; a removed exception cannot come back once the base no longer lists it.
+  A file that keeps a reported sleep needs an entry in `packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json` and a reason of at least eight words.
+  Only an outside process, an outside server or elapsed time that the test measures justifies an exception.
+  New test files replace reported sleeps, and a removed entry cannot come back once the base list omits it.
 
 - Under `jest.useFakeTimers()`, wait for a fact in real time while fake time stays still.
   For one fact, use `turnsUntil(what, done, { state, each, turn })` (`@legion/test-fixtures/fake-clock`), which takes no duration.

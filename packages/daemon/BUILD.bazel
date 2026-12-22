@@ -427,7 +427,6 @@ go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//packages/daemon/internal/leakguard:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/stream:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],

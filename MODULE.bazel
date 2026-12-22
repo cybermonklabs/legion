@@ -62,7 +62,7 @@ oci.pull(
 oci.pull(
     name = "ci_busybox",
     digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/busybox",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -74,7 +74,7 @@ oci.pull(
 oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/nats",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -88,7 +88,7 @@ oci.pull(
 oci.pull(
     name = "ci_clickhouse_server",
     digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/clickhouse/clickhouse-server",
     platforms = [
         "linux/amd64",
         "linux/arm64",
@@ -100,7 +100,7 @@ oci.pull(
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/nats",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -112,7 +112,7 @@ oci.pull(
 oci.pull(
     name = "ci_redpanda_connect",
     digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/redpandadata/connect",
     platforms = [
         "linux/amd64",
         "linux/arm64",
@@ -124,7 +124,7 @@ oci.pull(
 oci.pull(
     name = "ci_ubuntu_24_04",
     digest = "sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/ubuntu",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -865,7 +865,7 @@ deb_package(
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
 # clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
-# apply-order test pairs the head's.
+# apply-order test pairs the head's. The TypeScript sleep policy reads its base allowlist.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -878,6 +878,10 @@ change_base(
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
+change_base(
+    name = "sleep_rule_base",
+    paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
+)
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
 # tree, picked as the guard picks them and keyed on the change base (LEGION_BASE_SHA, REGISTRY_MODE,
 # REGISTRY_HEAD_SHA and CI_COMPARISON_KIND in Bazel's client environment), each built by a cached

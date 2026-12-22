@@ -366,8 +366,7 @@ The source of `src/directive-factories.ts` is its three files joined in the mani
 It fails, naming the copy, where the copy or one of its snapshots is missing, a snapshot is not the bytes whose sha256 the manifest pins, the record's header names another copy, source or revision than the manifest, or the diff of the copy is not the one its record holds, and then it says where the two part.
 It fails too where the manifest names no copy (`UNKNOWN: checked 0 copies`), or one copy twice.
 It formats both sides with the repository's own Biome (`node_modules/.bin/biome`) and the root `biome.json`, each as the copy's path, and diffs them with `git diff --no-index`: it fetches nothing and reads no installed package's source, so a patch of a dependency changes no source.
-That configuration loads `.github/biome/no-test-sleep.grit`, so a scratch tree that copies the configuration copies the plugin too.
-A test-arm64 leg of ci.yaml runs the same command as Bazel target `//packages/proof-editor:check_copies`.
+The same command runs in CI as Bazel target `//packages/proof-editor:check_copies`.
 
 After an edit of a copy, of a kind above, run `bun run check:copies --update` in `packages/proof-editor`: it rewrites the diff of each record whose copy changed, keeps the record's header lines, and refuses a record whose header does not match the manifest.
 The rewritten hunks are part of the change, for its review to read against the kinds above; a hunk of no kind above is a new kind, added to this page in the same change.
