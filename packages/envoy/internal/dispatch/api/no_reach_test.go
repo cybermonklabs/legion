@@ -1525,7 +1525,7 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // different set. They are pinned rather than derived, because a derivation from the same
 // statement would move with it.
 //
-// Three relations are not the fork point's, and two of them are artifact_deletions, the deleted
+// Four relations are not the fork point's, and two of them are artifact_deletions, the deleted
 // mark of a document (migration 20261210055750_artifact_deletions). In the comment read, where a
 // room holds the document, the read of its anchor block reads the stored head and the document's
 // count of deletes, its row's delete_count, in one statement
@@ -1537,13 +1537,16 @@ func olderBuildReadsTheGraph(t *testing.T) {
 //
 // GET /api/v1/artifacts/{id}/blocks also loads the artifact through loadArtifactDetails, whose
 // pipeline reads artifact_versions, artifact_reviews and the open approval asks' answer state in
-// graph_tuples; the recorder records a pipeline's statements one by one (TraceBatchStart).
+// graph_tuples; the recorder records a pipeline's statements one by one (TraceBatchStart). The
+// pipeline's read of artifact_versions also reads artifact_version_forms, the fourth (migration
+// 20261222010748_artifact_versions_text_form): a version's size falls back to the text length its
+// form row records (versionColumns, versions.SizeOf).
 // The block read also reads projects: the document check reads the project of the document its
 // path names and that project's visibility (withinSeenDocument, artifactProject), and what the
 // caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples", "projects"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_forms", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples", "projects"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

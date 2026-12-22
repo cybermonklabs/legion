@@ -55,7 +55,7 @@
 // with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
 // role starts each session there at store.RoleStatementTimeout
 // (testdb.WithRoleStatementTimeout), the default that migration
-// 20261221223000_role_statement_timeout gives the server's role in production's database, which a
+// 20261222063000_role_statement_timeout gives the server's role in production's database, which a
 // copy of a database does not keep. So each test runs under production's statement bound, and a
 // statement path that outlasts it fails the test as it would fail its caller. Open's template also
 // turns autovacuum off for two tables, embeddings and search_items, which each clone copies
@@ -1292,11 +1292,12 @@ func SetDefaultParallel() {
 // as its TestMain: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }. It is the default:
 // each other template is made by the first test that asks for it, which pays for it. MainEager
 // makes the filled templates before the tests too.
-func Main(m *testing.M) int { return Run(m.Run) }
+func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
-// Run is Main for a package whose tests also need another harness's Main, which runs m.Run
-// itself: run runs the package's tests through that Main, and Run does what Main does before and
-// after them. internal/dispatch/delivery shares one NATS server across its tests (testnats.Main):
+// Run is Main for a package whose tests also need another harness's Main, which runs the tests
+// itself, through testwait.Run: run runs the package's tests through that Main, and Run does what
+// Main does before and after them. internal/dispatch/delivery shares one NATS server across its
+// tests (testnats.Main):
 // func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
 //
 // Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
@@ -1372,13 +1373,15 @@ func RunProcesses(most, fewest int, run func(processes int) int, eager bool, fil
 // (Filled), as RunEager says. Such a package's TestMain is func TestMain(m *testing.M) {
 // os.Exit(storetest.MainEager(m, filled...)) }, where filled are the Filled its tests pass to
 // OpenFilled, or none.
-func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, filled...) }
+func MainEager(m *testing.M, filled ...Filled) int {
+	return RunEager(func() int { return testwait.Run(m) }, filled...)
+}
 
 // MainEagerFrom is MainEager with OpenFrom templates too: before the tests it resolves Open's
 // template, as Main does, then makes each of filled's and each of from's beside them, as
 // RunEagerFrom says.
 func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
-	return RunEagerFrom(m.Run, from, filled...)
+	return RunEagerFrom(func() int { return testwait.Run(m) }, from, filled...)
 }
 
 // RunEager is Run, but before run, once Open's template is resolved, it also makes each of
@@ -1415,7 +1418,9 @@ func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
 // RunEagerBuilt says. Such a package's TestMain is func TestMain(m *testing.M) {
 // os.Exit(storetest.MainEagerBuilt(m, built...)) }, where built are the Built its tests pass to
 // OpenBuilt.
-func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.Run, built...) }
+func MainEagerBuilt(m *testing.M, built ...Built) int {
+	return RunEagerBuilt(func() int { return testwait.Run(m) }, built...)
+}
 
 // RunEagerBuilt is RunEager for Built templates: before run, once Open's template is resolved, it
 // makes each of built's templates, in order, each once, through the entries OpenBuilt reads
