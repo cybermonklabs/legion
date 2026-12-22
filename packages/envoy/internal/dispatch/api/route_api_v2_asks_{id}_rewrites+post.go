@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?} as every ask read carries " +
 			"it: rewriting while the rewrite runs. One rewrite of an ask runs at a time: a request while one runs starts none " +
 			"(started false) and gets that run's result. The rewrite reads Dispatch's record, and is applied, or fails, once " +
-			"the model has answered and its side question, where one goes, is stored. Where the session that asked it is " +
+			"its side question, where one goes, is stored or known not to go. Where the session that asked it is " +
 			"live and its host advertises btw, Dispatch also sends it one " +
 			"side question, as a message on its own conversation, unless a run before still waits for the answer to one, " +
 			"which this run then waits for; an answer within 60 s refines the applied rewrite, while nothing has edited " +

@@ -28,7 +28,9 @@ import (
 // stopped, and a new request replaces it: twice a model call's bound (reviewer.DefaultTimeout, its
 // wait for the pacer included) and a minute more. A run is rewriting only until its first
 // rewrite is written or fails; its wait for the side question's answer, and its refine, come
-// after.
+// after. Its wait for the side question to be stored ends at the bound, and once its row is older
+// than the bound, by the database's clock as a read measures it, the run writes neither its
+// rewrite nor its failure (runAskRewrite), so what a read reported stands.
 func askRewriteBound() time.Duration {
 	return 2*reviewer.DefaultTimeout + time.Minute
 }

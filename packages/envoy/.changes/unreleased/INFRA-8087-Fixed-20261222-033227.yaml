@@ -12,8 +12,13 @@ body: |-
   goes, or the run joins one an earlier run left waiting, it does not wait at all. A run that must
   wait logs `dispatch: a rewrite waits for its side question before it writes its outcome` at
   INFO, with `ask` and `run`, right before it waits, and logs nothing when it does not wait. For a
-  run that applies its rewrite, the time from that line to its `ask.edited` is the wait plus the
-  apply's own write.
+  run that applies its rewrite, an operator reads the wait as the time from that line to the
+  stored time of its `ask.edited`: that time is when the apply's transaction began, so the span is
+  the wait plus the moment until that transaction starts. The wait ends at the run's bound
+  (`askRewriteBound`, five minutes), past which a read already reports the run failed, "the
+  rewrite did not finish": the run then logs `dispatch: a rewrite's side question was not stored
+  within the run's bound, so the run writes no outcome` at WARN, and no run writes its rewrite or
+  its failure once its row is older than the bound, so the failure a read reported stands.
 time: 2026-12-22T03:32:27Z
 custom:
     Issue: INFRA-8087

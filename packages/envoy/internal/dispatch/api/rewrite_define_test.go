@@ -1095,9 +1095,9 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 	rig.waitRewrite(id, model.RewriteRewritten)
 }
 
-// sideQuestionWaitLine is the start of the line a Rewrite run logs when it must wait for its side
-// question to settle before it writes its outcome.
-const sideQuestionWaitLine = `msg="dispatch: a rewrite waits for its side question`
+// sideQuestionWaitLine is the line a Rewrite run logs when it must wait for its side question to
+// settle before it writes its outcome.
+const sideQuestionWaitLine = `msg="dispatch: a rewrite waits for its side question before it writes its outcome"`
 
 // sideQuestionInsert is the first words of the statement that stores a side question's message
 // (createStoredMessage).
@@ -1113,7 +1113,7 @@ const sideQuestionInsert = "insert into messages (id, issue_key, author, body, t
 // a run that finds no question stored and asks one of its own. With nothing held the second press
 // races the run as a person's would. A run of an ask no session opened knows without a call that
 // no side question goes, so it settles before its model call and logs no wait line.
-func TestARewriteAppliesOnlyOnceItsSideQuestionIsSettled(t *testing.T) {
+func TestARewriteWritesItsOutcomeOnlyOnceItsSideQuestionIsSettled(t *testing.T) {
 	t.Parallel()
 	failing := modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Status: http.StatusBadRequest, Text: "the stand-in refuses this request"}}
 	// One option where the ask has two breaks what a rewrite keeps (reviewer.Preserve).
@@ -1133,9 +1133,7 @@ func TestARewriteAppliesOnlyOnceItsSideQuestionIsSettled(t *testing.T) {
 			logged, logger := serverLog()
 			rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: c.rules})
 			id := rig.ask(rewriteQuestion)
-			// Share mode holds each insert into messages and still lets a press read the table for
-			// a question that waits.
-			hold := holdGateRow(t, rig.database, "the messages table, in share mode", `lock table messages in share mode`)
+			hold := holdSideQuestionInserts(t, rig.database)
 			rig.rewrite(id)
 			first := rig.runRow(id).run
 			// A count of the backends behind the lock would take any statement queued there for the
@@ -1208,6 +1206,83 @@ func TestARewriteAppliesOnlyOnceItsSideQuestionIsSettled(t *testing.T) {
 	})
 }
 
+// holdSideQuestionInserts locks the messages table in share mode in a transaction the test holds
+// (beginGateHold): each insert into messages, a side question's among them, queues behind it,
+// while a press can still read the table for a question that waits.
+func holdSideQuestionInserts(t *testing.T, database *store.Store) gateHold {
+	t.Helper()
+	hold := beginGateHold(t, database, "the messages table, in share mode")
+	if _, err := hold.tx.Exec(context.Background(), `lock table messages in share mode`); err != nil {
+		t.Fatalf("lock the messages table in share mode: %v", err)
+	}
+	return hold
+}
+
+// A Rewrite run writes no outcome once it has outlived askRewriteBound, when a read already
+// reports it failed. The test holds the run's side question's insert (holdSideQuestionInserts),
+// makes the run's row older than the bound on the database's clock once the run waits, and then
+// releases the insert. Whether the model gave a rewrite or failed, the row stays rewriting with no
+// reason, no ask.edited or ask.rewrite_failed is appended, and a read still reports the run failed,
+// "the rewrite did not finish". Where the server's clock passes the bound too, the run's wait for
+// the question ends there: its record is logged before the insert is released.
+func TestARewriteWritesNoOutcomeOnceItHasOutlivedItsBound(t *testing.T) {
+	t.Parallel()
+	failing := modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Status: http.StatusBadRequest, Text: "the stand-in refuses this request"}}
+	for _, c := range []struct {
+		name     string
+		rules    []modeltest.Rule
+		waitEnds bool
+	}{
+		{name: "its rewrite made"},
+		{name: "its model failing", rules: []modeltest.Rule{failing}},
+		{name: "its wait reaching the bound", waitEnds: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := serverLog()
+			options := rewriteRigOptions{logger: logger, rules: c.rules}
+			var fake *clocktest.Fake
+			if c.waitEnds {
+				fake = clocktest.Held()
+				options.clock = fake
+			}
+			rig := newRewriteRigWith(t, []string{"btw", "steer"}, options)
+			id := rig.ask(rewriteQuestion)
+			hold := holdSideQuestionInserts(t, rig.database)
+			rig.rewrite(id)
+			run := rig.runRow(id).run
+			waitForStatementBehind(t, rig.database, hold.tx, sideQuestionInsert)
+			rig.awaitRunEndOrWait(logged, id, run)
+			if _, err := rig.database.Pool.Exec(context.Background(), `update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1`,
+				id, intervalOf(askRewriteBound())); err != nil {
+				t.Fatalf("move run %s's start back by the bound: %v", run, err)
+			}
+			if c.waitEnds {
+				fake.Advance(askRewriteBound())
+				awaitRunRecord(t, logged, run)
+			}
+			hold.release()
+			testwait.Until(t, "run "+run+"'s row to name its side question", func() (string, bool) {
+				question := deref(rig.runRow(id).questionMessage)
+				return question, question != ""
+			})
+			awaitRunRecord(t, logged, run)
+			if row := rig.runRow(id); row.run != run || row.state != model.RewriteRewriting || row.reason != nil {
+				t.Fatalf("the ask's row is run %s, %s with reason %q, want run %s still rewriting with none", row.run, row.state, deref(row.reason), run)
+			}
+			if edits := rig.edits(id); len(edits) != 0 {
+				t.Fatalf("the ask has %d ask.edited events, want none", len(edits))
+			}
+			if failed := countRows(t, rig.database, `select count(*) from events where type = 'ask.rewrite_failed' and payload->>'id' = $1`, id); failed != 0 {
+				t.Fatalf("the ask has %d ask.rewrite_failed events, want none", failed)
+			}
+			if read := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.State != model.RewriteFailed || read.Reason != askRewriteStopped {
+				t.Fatalf("alice reads the ask's rewrite as %+v, want it failed with %q", read, askRewriteStopped)
+			}
+		})
+	}
+}
+
 // awaitRunEndOrWait waits until the Rewrite run run of the ask id has written its outcome, its row
 // out of rewriting, or has logged in logged that it waits for its side question.
 func (rig *rewriteRig) awaitRunEndOrWait(logged *logBuffer, id, run string) {
@@ -1240,7 +1315,10 @@ func (rig *rewriteRig) sideQuestionMessages() int64 {
 // waits on a lock that holder's backend holds (pg_blocking_pids), each statement read with its
 // white space collapsed (collapsedSpace), since a statement's literal spans lines and indents. It
 // reads pg_stat_activity through the pool, a fresh view each time, and fails naming each session
-// it last saw queued behind holder and that session's statement.
+// it last saw queued behind holder and that session's statement. storetest.WaitForStatementBehind
+// matches a whole statement instead, which the test cannot name here: the side question's insert
+// is a literal in createStoredMessage, and the threadwrites lint reads a write's literal in its
+// enclosing function (lint/threadwrites), so the statement cannot move to a name both share.
 func waitForStatementBehind(t *testing.T, database *store.Store, holder pgx.Tx, prefix string) {
 	t.Helper()
 	want, blocker := collapsedSpace(prefix), holder.Conn().PgConn().PID()

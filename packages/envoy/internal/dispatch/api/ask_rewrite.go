@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,21 +42,18 @@ import (
 //   - Beside the model call, when a session opened the ask and the listener reads it live with a
 //     host that advertises btw, Dispatch sends it one side question as its own system actor: a
 //     message to that session, on its own conversation and not on the issue, whose text names the
-//     ask (createStoredMessage). Once that question can have gone out, the run writes its outcome,
-//     the applied rewrite or its failure, only after the question has settled: stored with the
-//     run's row naming it, or none going out. An answer within the side question's wait refines
-//     the applied rewrite with a second quiet ask.edited, while the ask still holds the run's
-//     rewrite; else the refine writes nothing and fails nothing. The message thread keeps the
-//     reply.
+//     ask (ask_rewrite_side_question.go). Once that question can have gone out, the run writes its
+//     outcome, the applied rewrite or its failure, only after the question has settled: stored
+//     with the run's row naming it, or none going out; a run that outlives askRewriteBound writes
+//     none. An answer within the side question's wait refines the applied rewrite with a second
+//     quiet ask.edited, while the ask still holds the run's rewrite; else the refine writes
+//     nothing and fails nothing. The message thread keeps the reply.
 //
 // The run emits ask.rewriting when it starts, then ask.edited or ask.rewrite_failed, all quiet:
 // no session gets them as a card, and the browser's live socket carries them.
 
 // rewriteRequestedRoute is the route a Rewrite request's writing_check_events row names.
 const rewriteRequestedRoute = "/api/v1/asks/{id}/rewrites"
-
-// sideQuestionPoll is how often a run looks for the asking session's answer to its side question.
-const sideQuestionPoll = 250 * time.Millisecond
 
 // reviewerActor is the actor Dispatch writes a Rewrite's side question, its applied edit and its
 // failure as, and sends a definition's side question from: Dispatch itself.
@@ -329,11 +325,13 @@ func intervalOf(d time.Duration) string {
 // Rewrite and Preserve on that record alone, while the asking session's side question goes out
 // beside the model call (askRewriteSideQuestion), and, once that question has settled, the
 // rewrite applied or the run failed with why; then, where the session answered within the side
-// question's wait, the refine (refineAskRewrite). Every way the first rewrite ends writes the run's
-// row and appends its quiet event, the row keeps every model call the run made, and the run logs
-// its record once it ends.
+// question's wait, the refine (refineAskRewrite). Every way the first rewrite ends within
+// askRewriteBound writes the run's row and appends its quiet event, and past it the run writes
+// neither, since a read already reports it failed. The row keeps every model call the run made,
+// and the run logs its record once it ends.
 func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
-	deadline := s.clock().Now().Add(sideQuestionWait)
+	began := s.clock().Now()
+	deadline := began.Add(sideQuestionWait)
 	var (
 		outcome = "failed"
 		calls   []reviewer.Call
@@ -385,7 +383,17 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	case <-settled:
 	default:
 		s.log().Info("dispatch: a rewrite waits for its side question before it writes its outcome", "ask", run.askID, "run", run.run)
-		<-settled
+		bound := s.clock().NewTimerAt(began.Add(askRewriteBound()))
+		select {
+		case <-settled:
+			bound.Stop()
+		case <-bound.C():
+			// Past its bound a read already reports the run failed, and an outcome written with no
+			// question named on its row would let a press ask a second one.
+			s.log().Warn("dispatch: a rewrite's side question was not stored within the run's bound, so the run writes no outcome",
+				"ask", run.askID, "run", run.run)
+			return
+		}
 	}
 	if reason, ended := rewriteTrouble(run.askID, rewritten, err); reason != "" {
 		outcome = ended
@@ -404,7 +412,8 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		s.failAskRewrite(ctx, run, reason)
 		return
 	case applied.at.IsZero():
-		// Another run took the row, and this one's rewrite is no longer the ask's to show.
+		// Another run took the row, or this one has outlived its bound and a read already reports it
+		// failed: either way its rewrite is no longer the ask's to show.
 		outcome = "not_applied"
 		return
 	}
@@ -538,134 +547,6 @@ func modelFailure(failed *reviewer.ModelError) string {
 	return string(failed.Fault)
 }
 
-// sideAnswer is the asking session's answer to a run's side question, the zero Answer where none
-// came, and the message that holds the question, "" where none was sent.
-type sideAnswer struct {
-	answer  reviewer.Answer
-	message string
-}
-
-// askRewriteSideQuestion asks the asking session the run's one side question where it takes one
-// now (sideQuestionSession: live, its host advertising btw), on a goroutine of its own, so the run
-// calls the model without waiting for the listener's answer or the session's: a session that is
-// not live would hold the run for the whole wait and answer nothing. The question goes as a
-// message from Dispatch to that session, kept on its own conversation, whose text names the ask
-// by its address, so the reference graph links the two; the session's reply is kept in the same
-// thread. A run that finds an earlier run's question still waiting (askRewriteRun.waiting), which
-// its row names from its start (startAskRewrite), sends none and waits for the answer to that one
-// until that question's wait ends. The lookup and the send run on ctx and the wait for the answer
-// on waiting, until deadline. It answers the channel its one sideAnswer comes on, the zero
-// sideAnswer where no question goes out, and the channel it closes once the question has settled:
-// stored, with the run's row naming it, or none going out. Where that is known without a call,
-// for a question the run joins and for a writer no side question can reach
-// (sideQuestionReachable), it closes that channel before it returns, so whether the run waits for
-// it never turns on when a goroutine runs. Only the listener's lookup and the send run on the
-// goroutine, which closes it at the message's commit, or once it knows no question is stored.
-func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) (<-chan sideAnswer, <-chan struct{}) {
-	answers, settled := make(chan sideAnswer, 1), make(chan struct{})
-	switch {
-	case run.waiting != nil:
-		close(settled)
-		s.detached.Go(func() { answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting) })
-		return answers, settled
-	case !s.sideQuestionReachable(subject.Writer):
-		close(settled)
-		answers <- sideAnswer{}
-		return answers, settled
-	}
-	settle := sync.OnceFunc(func() { close(settled) })
-	s.detached.Go(func() {
-		var asked *waitingSideQuestion
-		if s.sideQuestionSession(ctx, subject.Writer) {
-			asked = s.sendRewriteSideQuestion(ctx, run, subject, deadline, settle)
-		}
-		settle()
-		if asked == nil {
-			answers <- sideAnswer{}
-			return
-		}
-		answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *asked)
-	})
-	return answers, settled
-}
-
-// sendRewriteSideQuestion is askRewriteSideQuestion's goroutine where it asks: it sends the
-// question and returns it, nil where the run reads no answer to it (none was stored, or its send
-// failed after the commit). It calls stored once the transaction that stores the message has
-// committed, before the message's first delivery attempt goes out (createMessageInput.committed).
-// The run's row names the question in that transaction (createMessageInput.recordWith), so a press
-// that can find the question stored finds it waiting too (waitingAskRewriteQuestion) and asks no
-// second one.
-func (s *server) sendRewriteSideQuestion(ctx context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time, stored func()) *waitingSideQuestion {
-	question, err := reviewer.RewriteQuestion(s.askAddress(ctx, run.askID), subject.Text)
-	if err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
-		return nil
-	}
-	target, delivery := "session:"+subject.Writer, "btw"
-	input := createMessageInput{Body: question, Target: &target, Delivery: &delivery}
-	if _, err := validateCreateMessage(&input); err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
-		return nil
-	}
-	input.recordWith = func(b *store.WriteBatch, messageID string) {
-		b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, messageID)
-	}
-	input.committed = stored
-	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
-	if err != nil {
-		// A send that failed after the message's commit leaves the message stored with an attempt
-		// the delivery sweep sends, and the row naming it, so a later press within its wait joins
-		// it rather than asking again; this run reads no answer.
-		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
-		return nil
-	}
-	return &waitingSideQuestion{message: message.ID, question: question, deadline: deadline}
-}
-
-// awaitRewriteAnswer waits on waiting, until asked's wait ends, for writer's answer to asked.
-func (s *server) awaitRewriteAnswer(waiting context.Context, writer string, asked waitingSideQuestion) sideAnswer {
-	answer := reviewer.Answer{Question: asked.question, Text: s.awaitSideAnswer(waiting, asked.message, writer, asked.deadline)}
-	return sideAnswer{answer: answer, message: asked.message}
-}
-
-// awaitSideAnswer waits until deadline for session's reply to the message id, and answers its
-// body; "" where no reply came in time, where every delivery attempt failed, where the reply was
-// an error report, or where ctx ended, as it does once no run reads the answer.
-func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadline time.Time) string {
-	for {
-		var (
-			body   string
-			failed bool
-		)
-		err := s.deps.Store.Pool.QueryRow(ctx, `
-			select
-				coalesce((select body from messages
-					where in_reply_to = $1::uuid and author->>'kind' = 'session' and author->>'id' = $2
-					order by created_at, id limit 1), ''),
-				coalesce((select bool_and(state = 'failed') from message_deliveries where message_id = $1::uuid), false)`,
-			id, session).Scan(&body, &failed)
-		switch {
-		case err != nil && ctx.Err() != nil:
-			return ""
-		case err != nil:
-			slog.Warn("dispatch: read the answer to a side question", "message", id, "error", err)
-			return ""
-		case body != "":
-			return body
-		case failed:
-			return ""
-		}
-		wait := deadline.Sub(s.clock().Now())
-		if wait <= 0 {
-			return ""
-		}
-		if err := s.clock().Sleep(ctx, min(wait, sideQuestionPoll)); err != nil {
-			return ""
-		}
-	}
-}
-
 // askAddress is the ask's `dispatch://` address, under its issue or its project document
 // (refs.AskRef), or its bare id where no address names it.
 func (s *server) askAddress(ctx context.Context, id string) string {
@@ -691,21 +572,23 @@ type askRewriteWrite struct {
 	original model.TextWording
 }
 
-// askRewriteRunRow is the run's ask_rewrites row as a run's write reads it: the run that holds it
-// and its state.
+// askRewriteRunRow is the run's ask_rewrites row as a run's write reads it: the run that holds it,
+// its state, and, where writeRunRewrite reads it, whether the run is younger than askRewriteBound
+// by the database's clock, as a read measures it (askRewritesStatement).
 type askRewriteRunRow struct {
 	run, state string
+	fresh      bool
 }
 
 // applyAskRewrite writes rewrite into the ask as the run's first rewrite (writeRunRewrite). It
-// writes nothing, and answers no reason, where the run is no longer the ask's run in progress; it
-// writes nothing, and answers why, where the ask is no longer open or its wording is no longer
-// read, the wording the run read. The run's row becomes rewritten, with when its words were
-// stored.
+// writes nothing, and answers no reason, where the run is no longer the ask's run in progress, or
+// has outlived askRewriteBound, which a read already reports failed; it writes nothing, and
+// answers why, where the ask is no longer open or its wording is no longer read, the wording the
+// run read. The run's row becomes rewritten, with when its words were stored.
 func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
 	return s.writeRunRewrite(ctx, run, rewrite, record, func(ask model.Ask, row askRewriteRunRow) (bool, string) {
 		switch {
-		case row.run != run.run || row.state != model.RewriteRewriting:
+		case row.run != run.run || row.state != model.RewriteRewriting || !row.fresh:
 			return false, ""
 		case ask.State != "open":
 			return false, "the question was answered or closed while it was rewritten"
@@ -810,8 +693,8 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	// The run's row is read under the ask's owner's lock, which every writer of its run and its
 	// state holds first (startAskRewrite, writeAskRewriteFailure), so it takes no row lock.
 	var row askRewriteRunRow
-	if err := tx.QueryRow(ctx, `select run::text, state from ask_rewrites where ask_id = $1`, run.askID).Scan(
-		&row.run, &row.state); err != nil {
+	if err := tx.QueryRow(ctx, `select run::text, state, started_at > now() - $2::interval from ask_rewrites where ask_id = $1`,
+		run.askID, intervalOf(askRewriteBound())).Scan(&row.run, &row.state, &row.fresh); err != nil {
 		return askRewriteWrite{}, "", err
 	}
 	if write, reason := takes(ask, row); !write {
@@ -958,7 +841,8 @@ func (s *server) askRewriteRefusal(err error) string {
 
 // failAskRewrite ends the run as failed with reason, which the card shows as the failed rewrite's
 // tooltip: the run's row records it and a quiet ask.rewrite_failed carries the ask's rewrite as a
-// read now gives it. A run whose row another run took records nothing.
+// read now gives it. A run whose row another run took, or that has outlived askRewriteBound, which
+// a read already reports failed, records nothing.
 func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason string) {
 	if err := s.writeAskRewriteFailure(ctx, run, reason); err != nil {
 		slog.Warn("dispatch: record a failed rewrite", "ask", run.askID, "reason", reason, "error", err)
@@ -985,8 +869,8 @@ func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, 
 	)
 	err = tx.QueryRow(ctx, `
 		update ask_rewrites set state = 'failed', reason = $3, finished_at = now()
-		where ask_id = $1 and run = $2 and state = 'rewriting'
-		returning original, finished_at`, run.askID, run.run, reason).Scan(&original, &finishedAt)
+		where ask_id = $1 and run = $2 and state = 'rewriting' and started_at > now() - $4::interval
+		returning original, finished_at`, run.askID, run.run, reason, intervalOf(askRewriteBound())).Scan(&original, &finishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
