@@ -104,7 +104,8 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 - **A `todo` child that does not start** waits for the root's approval, its blockers or a free admission slot. Read the child's Legion record (`read_record`) for why it has not started, and the child in Dispatch for its status. Setting the child to `todo` again starts nothing.
 - **A child's architect that fails** is started again at each failure. Stop its task only for a cause that fails it at each start.
 - **The merge and the phase.** The issue moves to `verifying` once none of its pull requests, its task's own or one it links, is open. Your acceptance covers each open one at the head that the `Pull request:` line of the notice into `accepting` names. `pr-holds-close` and `pr-link-refused` each name a linked one and its way out. `pr-closed-others-open` names the closed one, the task's own or a linked one, and each one still open, and nothing moves.
-  When the task's own pull request merges into another issue's branch, including a join branch, Legion sends `pr-merged-into-base` without moving the phase or closing the child.
+  When the task's own pull request merges into a join branch or another issue's branch, Legion sends `pr-merged-into-base`.
+  The merge alone does not close the issue.
   Do not close an issue for a merge into a join branch; that merge puts the change on no base of the issue.
   For a merge into another issue's non-join branch, ask the controller with `escalate` to close the child in Dispatch.
   A parent with an open child waits in `awaiting_children`.
