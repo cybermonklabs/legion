@@ -27,6 +27,10 @@ CFG
 {
   # Historical base worktrees define only build:ci and test:ci. Bazel-diff runs queries there.
   echo "common:ci --color=no"
+  if [[ ${TESTED_SHA:-} =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'common --build_metadata=COMMIT_SHA=%s\n' "$TESTED_SHA"
+    echo "common --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion"
+  fi
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
   echo "common --downloader_config=$config"
   echo "common --jobs=64"
