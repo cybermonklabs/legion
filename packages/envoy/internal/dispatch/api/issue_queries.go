@@ -20,12 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle, over column, a
@@ -1346,7 +1347,7 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	for _, value := range values {
 		label := strings.TrimSpace(value)
 		units, _ := limit(strings.ToLower(label))
-		if length := itemblocks.Units16(label); length == 0 || (units > 0 && length > units) {
+		if length := text.Units16(label); length == 0 || (units > 0 && length > units) {
 			return nil, errorf(apicode.LabelsInput, "each label must be 1 to %d characters", units)
 		}
 		key := labelKey(label)
@@ -1869,6 +1870,16 @@ func appendActorJSON(out []byte, actor *model.Actor) []byte {
 			comma()
 			out = append(out, `"scopes":`...)
 			out = appendJSONStringSlice(out, a.Scopes)
+		}
+		if a.Agent != "" {
+			comma()
+			out = append(out, `"agent":`...)
+			out = appendJSONString(out, a.Agent)
+		}
+		if a.Run != "" {
+			comma()
+			out = append(out, `"run":`...)
+			out = appendJSONString(out, a.Run)
 		}
 		out = append(out, '}')
 	}
@@ -2758,7 +2769,7 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		       ` + refs.IssuePriorityColumns + `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
-		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedVerificationRole + `), ''),
+		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
 		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,

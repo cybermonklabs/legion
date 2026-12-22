@@ -77,7 +77,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policyrev",
-        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",

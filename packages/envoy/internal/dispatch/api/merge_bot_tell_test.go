@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -202,7 +203,7 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			if units := itemblocks.Units16(body); units > contracts.DispatchBlockUnits {
+			if units := text.Units16(body); units > contracts.DispatchBlockUnits {
 				t.Errorf("whole body = %d units; limit %d", units, contracts.DispatchBlockUnits)
 			}
 			if err := itemblocks.Check("body", body); err != nil {

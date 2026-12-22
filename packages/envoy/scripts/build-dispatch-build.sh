@@ -7,8 +7,8 @@
 # (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, `bun run
 # gen:go` and `bun --bun run build:web` (on Bun, as the image builds it, and stamped with the
 # commit, DISPATCH_BUILD=<sha>, so one commit builds the same web app wherever it runs). The server
-# is `go build -tags testhooks` of ./cmd/dispatch with `-X main.buildCommit`: the testhooks build
-# every launcher of a server for a test starts, which the image, a production build, is not.
+# is `go build -tags testhooks` of ./cmd/dispatch with `-X main.buildCommit`: the testhooks build,
+# which the image, a production build, is not.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto` unless the
 # caller sets GOTOOLCHAIN, so a commit that needs another Go toolchain gets it.

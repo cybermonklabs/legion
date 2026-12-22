@@ -6447,12 +6447,12 @@ func joinedReplaceText(service *Service, artifactID, markdown string, actor mode
 // joinedReplaceTextNaming is joinedReplaceText for a test that read the token itself: one
 // counting what a write reads, where this helper's own read would be one read more.
 func joinedReplaceTextNaming(service *Service, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
-	var canonical string
+	var stored Stored
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
-		canonical, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
+		stored, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 		return err
 	})
-	return canonical, err
+	return stored.Markdown, err
 }
 
 // ownTextUpload is an upload of a document's own text with a line added, beside a browser's copy
@@ -6819,26 +6819,6 @@ func TestTreeOfRefusesAnUnloadedDocument(t *testing.T) {
 	}
 }
 
-// A room evicted after settleRoom's generation check but before it reads the live document
-// (an Evict whose timer Stop misses the timer that already fired) must not make the settle
-// dereference a nil document and crash the server. The settle stops short, and since the
-// eviction moved the room's generation its retry arms nothing: the next write to the room settles
-// on its own.
-func TestSettleSurvivesEvictionBetweenWarmAndTreeRead(t *testing.T) {
-	t.Parallel()
-	service, artifactID := evictMidSettle(t)
-	// The next write settles on its own. The eviction left the document owing the settlement it
-	// cut short, and this write's reload of the room arms that owed settlement (onLoadDocument), so
-	// a settlement that reads the room before the write lands versions "after" first: the version
-	// that carries the write is the latest to come, whatever its number
-	// (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit holds that order).
-	editLiveTree(t, service, artifactID, replaceRun("after", "later"))
-	testwait.Until(t, `the document's latest version to read "later\n"`, func() (string, bool) {
-		markdown := latestVersionMarkdown(t, service, artifactID)
-		return markdown, markdown == "later\n"
-	})
-}
-
 // The settlement an eviction cut short is owed, and the next write's load of the room arms it
 // (onLoadDocument), the settle delay out: it can run before that write commits, which load made
 // happen at random (INFRA-3149). Here the write's commit is held until the owed settlement has
@@ -6925,7 +6905,7 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 // to arm its settlement again: the timer that ran it was its only arming. It stops short
 // (errRoomReplaced), and its retry warms the room again and settles the document. An eviction
 // moves the generation, so its settlement is not retried and the document is left to the reload
-// (TestSettleSurvivesEvictionBetweenWarmAndTreeRead).
+// (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit).
 func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

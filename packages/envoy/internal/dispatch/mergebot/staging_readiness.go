@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -120,12 +121,13 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 // required, the base ruleset's required checks, does not name Legion verification: that check
 // carries the gate once the ruleset requires it, and the bot then holds no gate of its own. Print
 // mode reads no design gate. A gate read that fails answers its error, as a failed results read
-// does.
+// does. Where the results name a stale head or a check whose `ci_repo` Dispatch cannot read, it
+// logs them, since the group's record keeps codes alone (LeftOutReason).
 func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string, required []string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
-	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !slices.Contains(required, LegionVerificationCheck) {
+	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !slices.Contains(required, checknames.LegionVerificationCheck) {
 		open, err := b.designGateReady(ctx, pr.Rank.IssueKey)
 		if err != nil {
 			return IssueResults{}, err
@@ -137,7 +139,18 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	return b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number, SnapshotChecksOf(pr))
+	results, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number, SnapshotChecksOf(pr))
+	if err == nil && (results.StaleHead != nil || len(results.UnreadableCIRepo) > 0) {
+		attrs := []any{"repo", repo, "number", pr.Number, "issue", pr.Rank.IssueKey, "head", head}
+		if results.StaleHead != nil {
+			attrs = append(attrs, "stored_head", results.StaleHead.Stored, "asked_head", results.StaleHead.Asked)
+		}
+		for _, check := range results.UnreadableCIRepo {
+			attrs = append(attrs, "unreadable_ci_repo", check.Check+"="+check.Value)
+		}
+		b.log().Warn("dispatch: merge bot: the issue's results fail checks no result can pass", attrs...)
+	}
+	return results, err
 }
 
 // designGateReady is whether issue's design gate reads open in the verdict its Legion daemon
