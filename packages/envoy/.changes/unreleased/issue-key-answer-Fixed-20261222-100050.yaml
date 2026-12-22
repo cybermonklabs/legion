@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A key that names no issue and a key of an issue of another repository now get
+  the same attribution and the same merge-window check text. A branch name or a
+  mention passes over both to the next issue of the pull request's own
+  repository. A `Dispatch:` trailer stops at both and gives the pull request no
+  issue; before, it went on past a key that names no issue. Where the merge bot
+  reads claims, both leave the pull request out with
+  `dispatch_claim_unknown_issue`. Only an issue's external link to the pull
+  request's URL gives it an issue of another repository.
