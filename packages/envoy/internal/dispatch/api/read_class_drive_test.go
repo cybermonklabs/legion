@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -669,14 +668,7 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 	world := newDriveWorld(t)
 	handler := world.rig.handler
 	private, missing := world.values["issue"], driveProject+"-999999"
-	const privateTitle = "The drive reads every row"
-	actor := daemonSessionOf(driveProject)
-	run, report := uuid.NewString(), uuid.NewString()
-	putStepOK(t, handler, private, run, implementerStart(actor))
-	putStepOK(t, handler, private, run, withFields(stepIdentity(actor), map[string]any{
-		"result": "failed", "ended_at": stepEnd, "model": "anthropic/claude-opus-5",
-		"session": "ses_private_route_census", "report": report,
-	}))
+	fixture := world.seedIssueCensus(t)
 	public := createInteractionIssue(t, handler, "OPEN", "Visible issue census control", "Public notes")
 	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+private, map[string]any{"parent": public.Key}, http.StatusOK)
 	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+private, map[string]any{"priority": 1}, http.StatusOK)
@@ -687,6 +679,7 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 		}, http.StatusCreated))
 	}
 	related := newRelated("Visible child of the private issue", private, []string{})
+	mapped := newRelated("Visible map card inheriting private priority", related.Key, []string{})
 	dependent := newRelated("Visible dependent of the private issue", public.Key, []string{private})
 	// Resolve the actor's access against the project's present policy, even for historical rows.
 	seedExec(t, world.raw, "hide census project from nonmembers", `update projects set owner='alice', visibility='private' where key=$1`, driveProject)
@@ -703,15 +696,16 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 			return world.rig.serve(broker.request(t, path))
 		}},
 	}
-	markers := []string{
-		privateTitle, report, "A remark on the drive.", "P's reply to the remark.", "A comment on the cut.",
-		"A remark its author corrected.", "The first version.", "The second version.", "Read every row",
-		"The issue page lists every open", "The server records a result against a check.",
-		"Which way does the drive go?", "Shall the session go on?", "Is the cut in the right place?",
-		"P's message to the session.", "The session's reply.", "A message its author corrected.", "handed on",
+	seenByOwner := make(map[string]bool, len(world.privateMarkers))
+	observeOwner := func(body string) {
+		for _, marker := range world.privateMarkers {
+			if strings.Contains(body, marker) {
+				seenByOwner[marker] = true
+			}
+		}
 	}
 	containsPrivateContent := func(body string) bool {
-		return slices.ContainsFunc(markers, func(marker string) bool { return strings.Contains(body, marker) })
+		return slices.ContainsFunc(world.privateMarkers, func(marker string) bool { return strings.Contains(body, marker) })
 	}
 	normalize := func(body, key string) string { return strings.ReplaceAll(body, key, "<issue>") }
 	keyed := 0
@@ -740,6 +734,11 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 				t.Fatalf("incorrect route targets: %s and %s", target, absent)
 			}
 			reads := [][2]string{{target, absent}}
+			if route.Pattern == "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}" {
+				// The normal drive reads version 2. Exercise the older private text too.
+				first := world.fill(t, "/api/v1/issues/$issue/artifacts/$notesSlug/versions/1")
+				reads = append(reads, [2]string{first, strings.Replace(first, "/issues/"+private, "/issues/"+missing, 1)})
+			}
 			if rowAnswersAsOf(route) {
 				reads = append(reads, [2]string{withAsOf(t, target, cut), withAsOf(t, absent, cut)})
 			}
@@ -747,9 +746,9 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 				owner := dispatchRequest(t, handler, http.MethodGet, pair[0], nil, "alice")
 				if owner.Code != cmp.Or(drive.status, http.StatusOK) {
 					t.Errorf("owner control for %s: %d %s", pair[0], owner.Code, owner.Body.String())
-				}
-				if strings.HasSuffix(route.Pattern, "/steps") && !strings.Contains(owner.Body.String(), report) {
-					t.Errorf("steps owner control did not show its report: %s", owner.Body.String())
+				} else {
+					observeOwner(owner.Body.String())
+					checkIssueCensusOwner(t, route.Pattern, owner, fixture)
 				}
 				for _, caller := range callers {
 					hidden, absentAnswer := caller.read(pair[0]), caller.read(pair[1])
@@ -758,15 +757,20 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 						t.Errorf("%s GET %s: hidden %d %.200s; missing %d %.200s",
 							caller.name, pair[0], hidden.Code, hidden.Body.String(), absentAnswer.Code, absentAnswer.Body.String())
 					}
-					for _, key := range []string{public.Key, related.Key, dependent.Key} {
-						relatedPath := strings.Replace(pair[0], "/issues/"+private, "/issues/"+key, 1)
-						if !sendsItsRow(route.Pattern, relatedPath) {
-							t.Errorf("related target %s does not match %s", relatedPath, route.Pattern)
-							continue
-						}
+				}
+				for _, key := range []string{public.Key, related.Key, dependent.Key} {
+					relatedPath := strings.Replace(pair[0], "/issues/"+private, "/issues/"+key, 1)
+					if !sendsItsRow(route.Pattern, relatedPath) {
+						t.Errorf("related target %s does not match %s", relatedPath, route.Pattern)
+						continue
+					}
+					// A private artifact slug, phase or message ID need not exist on a visible issue.
+					relatedOwner := dispatchRequest(t, handler, http.MethodGet, relatedPath, nil, "alice")
+					for _, caller := range callers {
 						answer := caller.read(relatedPath)
-						if answer.Code >= http.StatusInternalServerError || containsPrivateContent(answer.Body.String()) {
-							t.Errorf("%s related GET %s: %d %.200s", caller.name, relatedPath, answer.Code, answer.Body.String())
+						if relatedOwner.Code >= http.StatusInternalServerError || answer.Code != relatedOwner.Code || containsPrivateContent(answer.Body.String()) {
+							t.Errorf("%s related GET %s: %d %.200s; owner %d %.200s",
+								caller.name, relatedPath, answer.Code, answer.Body.String(), relatedOwner.Code, relatedOwner.Body.String())
 						}
 					}
 				}
@@ -777,6 +781,25 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 		t.Fatal("the route table contained no keyed issue reads")
 	}
 	t.Logf("drove %d keyed issue read rows", keyed)
+	linksPath := "/api/v2/issues/" + public.Key + "/references?relation=links"
+	ownerLinks := dispatchRequest(t, handler, http.MethodGet, linksPath, nil, "alice")
+	if ownerLinks.Code != http.StatusOK || !slices.ContainsFunc(decodeBody[page[referenceRowV2]](t, ownerLinks).Items,
+		func(row referenceRowV2) bool { return row.Node.ID == private && row.Name == driveIssueTitle }) {
+		t.Errorf("owner link control for %s: want the private issue title, got %d %s", linksPath, ownerLinks.Code, ownerLinks.Body.String())
+	} else {
+		observeOwner(ownerLinks.Body.String())
+	}
+	for _, caller := range callers {
+		got := caller.read(linksPath)
+		if got.Code != http.StatusOK || containsPrivateContent(got.Body.String()) {
+			t.Errorf("%s related GET %s = %d %.200s", caller.name, linksPath, got.Code, got.Body.String())
+		}
+	}
+	for _, marker := range world.privateMarkers {
+		if !seenByOwner[marker] {
+			t.Errorf("no successful owner probe returned the seeded marker %q", marker)
+		}
+	}
 	for _, prefix := range []string{"/api/v1/issues/resolve?ref=", "/api/v2/issues?ref="} {
 		probes := [][2]string{{prefix + private, prefix + missing}}
 		if strings.HasPrefix(prefix, "/api/v1/") {
@@ -803,42 +826,128 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 		"/api/v1/issues",
 		"/api/v2/issues",
 	} {
+		owner := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if owner.Code != http.StatusOK {
+			t.Errorf("owner control for %s: %d %.200s", path, owner.Code, owner.Body.String())
+		}
 		for _, caller := range callers {
 			got := caller.read(path)
-			if got.Code != http.StatusOK || containsPrivateContent(got.Body.String()) {
-				t.Errorf("%s related GET %s = %d %.200s", caller.name, path, got.Code, got.Body.String())
+			if got.Code != owner.Code || containsPrivateContent(got.Body.String()) {
+				t.Errorf("%s related GET %s = %d %.200s; owner %d", caller.name, path, got.Code, got.Body.String(), owner.Code)
 			}
 		}
 	}
-	for _, suffix := range []string{"/artifacts?include_deleted=x", "/artifacts/" + world.values["notesSlug"] + "/versions/0"} {
+	for _, path := range []string{
+		"/api/v1/issues/" + private + "/artifacts?include_deleted=x",
+		withAsOf(t, "/api/v1/issues/"+private+"/artifacts?include_deleted=x", cut),
+		"/api/v1/issues/" + private + "/artifacts/" + world.values["notesSlug"] + "/versions/0",
+	} {
+		absentPath := strings.Replace(path, "/issues/"+private, "/issues/"+missing, 1)
 		for _, caller := range callers {
-			hidden := caller.read("/api/v1/issues/" + private + suffix)
-			absent := caller.read("/api/v1/issues/" + missing + suffix)
+			hidden := caller.read(path)
+			absent := caller.read(absentPath)
 			if hidden.Code != http.StatusBadRequest || hidden.Code != absent.Code || hidden.Body.String() != absent.Body.String() {
 				t.Errorf("%s invalid artifact read %s: hidden %d %s; missing %d %s",
-					caller.name, suffix, hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+					caller.name, path, hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
 			}
 		}
 	}
-	for _, path := range []string{"/api/v1/issues/" + related.Key, "/api/v2/issues/" + related.Key,
-		withAsOf(t, "/api/v1/issues/"+related.Key, cut)} {
-		owner := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-		var fields struct {
-			Priority *int    `json:"resolved_priority"`
-			From     *string `json:"priority_from"`
+	type priorityFields struct {
+		Key      string  `json:"key"`
+		Priority *int    `json:"resolved_priority"`
+		From     *string `json:"priority_from"`
+	}
+	findChild := func(rows []priorityFields) priorityFields {
+		if i := slices.IndexFunc(rows, func(row priorityFields) bool { return row.Key == related.Key }); i >= 0 {
+			return rows[i]
 		}
-		if owner.Code != http.StatusOK || json.Unmarshal(owner.Body.Bytes(), &fields) != nil ||
-			fields.Priority == nil || *fields.Priority != 1 || fields.From == nil || *fields.From != private {
-			t.Errorf("owner inherited priority control for %s: %d %s", path, owner.Code, owner.Body.String())
-		}
-		for _, caller := range callers {
-			got := caller.read(path)
-			fields.Priority, fields.From = nil, nil
-			if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &fields) != nil ||
-				fields.Priority != nil || fields.From != nil {
-				t.Errorf("%s inherited priority leaked for %s: %d %s", caller.name, path, got.Code, got.Body.String())
+		return priorityFields{}
+	}
+	const v1List = "/api/v1/issues?project=OPEN"
+	detail := func(answer *httptest.ResponseRecorder) priorityFields { return decodeBody[priorityFields](t, answer) }
+	v1Rows := func(answer *httptest.ResponseRecorder) priorityFields {
+		return findChild(decodeBody[[]priorityFields](t, answer))
+	}
+	v2Rows := func(answer *httptest.ResponseRecorder) priorityFields {
+		return findChild(decodeBody[page[priorityFields]](t, answer).Items)
+	}
+	card := func(answer *httptest.ResponseRecorder) priorityFields {
+		drawn := issueMapCards(decodeBody[issueMapResponse](t, answer))[mapped.Key]
+		return priorityFields{Key: drawn.Key, Priority: drawn.ResolvedPriority, From: drawn.PriorityFrom}
+	}
+	for _, probe := range []struct {
+		path, key string
+		decode    func(*httptest.ResponseRecorder) priorityFields
+	}{
+		{"/api/v1/issues/" + related.Key, related.Key, detail},
+		{withAsOf(t, "/api/v1/issues/"+related.Key, cut), related.Key, detail},
+		{"/api/v2/issues/" + related.Key, related.Key, detail},
+		{v1List, related.Key, v1Rows},
+		{withAsOf(t, v1List, cut), related.Key, v1Rows},
+		{"/api/v2/issues?project=OPEN", related.Key, v2Rows},
+		{"/api/v1/issues/" + related.Key + "/map", mapped.Key, card},
+		{"/api/v2/issues/" + related.Key + "/map", mapped.Key, card},
+	} {
+		check := func(login string, answer *httptest.ResponseRecorder, owner bool) {
+			t.Helper()
+			if answer.Code != http.StatusOK {
+				t.Errorf("%s inherited priority control %s: %d %s", login, probe.path, answer.Code, answer.Body.String())
+				return
+			}
+			fields := probe.decode(answer)
+			if fields.Key != probe.key {
+				t.Errorf("%s control %s did not return %s", login, probe.path, probe.key)
+				return
+			}
+			if owner && (fields.Priority == nil || *fields.Priority != 1 || fields.From == nil || *fields.From != private) ||
+				!owner && (fields.Priority != nil || fields.From != nil) {
+				t.Errorf("%s inherited priority on %s: value=%v, source=%v", login, probe.path, fields.Priority, fields.From)
 			}
 		}
+		check("alice", dispatchRequest(t, handler, http.MethodGet, probe.path, nil, "alice"), true)
+		for _, caller := range callers {
+			check(caller.name, caller.read(probe.path), false)
+		}
+	}
+}
+
+func checkIssueCensusOwner(t *testing.T, pattern string, answer *httptest.ResponseRecorder, fixture issueCensusFixture) {
+	t.Helper()
+	hasReport := func(step model.StepRecord) bool {
+		return step.ID == fixture.stepID && step.Report != nil && *step.Report == fixture.report
+	}
+	taskHasReport := func(task model.StepTask) bool { return slices.ContainsFunc(task.Steps, hasReport) }
+	var found bool
+	var want string
+	switch pattern {
+	case "/api/v1/issues/{key}/steps":
+		found = slices.ContainsFunc(decodeBody[model.IssueSteps](t, answer).Tasks, taskHasReport)
+		want = fixture.report
+	case "/api/v2/issues/{key}/steps":
+		found = slices.ContainsFunc(decodeBody[page[model.StepRecord]](t, answer).Items, hasReport)
+		want = fixture.report
+	case "/api/v2/issues/{key}/step-tasks":
+		found = slices.ContainsFunc(decodeBody[page[model.StepTask]](t, answer).Items, taskHasReport)
+		want = fixture.report
+	case "/api/v1/issues/{key}/attestations", "/api/v2/issues/{key}/attestations":
+		// An attestation has a composite key rather than an id field. The step ID
+		// is the unique value this fixture gives its attestation.
+		found = slices.ContainsFunc(decodeBody[model.IssueAttestations](t, answer).Attestations,
+			func(record model.AttestationRecord) bool { return record.Step == fixture.attestationStep })
+		want = fixture.attestationStep
+	case "/api/v1/issues/{key}/constraints":
+		found = slices.ContainsFunc(decodeBody[issueConstraints](t, answer).Constraints,
+			func(record constraintRead) bool { return record.ID == fixture.constraintID })
+		want = fixture.constraintID
+	case "/api/v1/issues/{key}/proposed":
+		found = slices.ContainsFunc(decodeBody[issueProposed](t, answer).Nodes,
+			func(record proposedNode) bool { return record.Node.ID == fixture.proposedID })
+		want = fixture.proposedID
+	default:
+		return
+	}
+	if !found {
+		t.Errorf("owner control for %s lacks fixture value %q: %.300s", pattern, want, answer.Body.String())
 	}
 }
 

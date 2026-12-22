@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -81,6 +83,7 @@ type driveWorld struct {
 	// personal token holding read and person, and personalWriter P's holding person.
 	readOnly, writer, personalReadOnly, personalWriter string
 	values                                             map[string]string
+	privateMarkers                                     []string
 }
 
 // fill is target with every $name it names replaced by the world's value, failing for a name
@@ -346,9 +349,20 @@ func idOf(t *testing.T, what string, response *httptest.ResponseRecorder) string
 	return id
 }
 
+// privateMarker supplies a fixture value and records it for the private issue census.
+func (w *driveWorld) privateMarker(text string) string {
+	w.privateMarkers = append(w.privateMarkers, text)
+	return text
+}
+
+const (
+	driveIssueTitle        = "The drive reads every row"
+	driveRequirementMarker = "The issue page lists every open"
+)
+
 // driveSpec is the drive issue's spec: a requirement, a paragraph the anchors quote, and a task.
 const driveSpec = "# The drive\n\n" +
-	":::requirement{#r1}\nThe issue page lists every open ask.\n:::\n\n" +
+	":::requirement{#r1}\n" + driveRequirementMarker + " ask.\n:::\n\n" +
 	"A paragraph the anchors quote: before the cut, and after it.\n\n" +
 	"- [ ] A task of the spec\n"
 
@@ -380,8 +394,9 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// The drive issue, routed to S, with a child, and a finished issue with its plan and steps.
 	issue := decodeBody[model.Issue](t, w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": driveProject, "title": "The drive reads every row", "spec": driveSpec,
+		"project": driveProject, "title": w.privateMarker(driveIssueTitle), "spec": driveSpec,
 	}, http.StatusCreated))
+	w.privateMarker(driveRequirementMarker)
 	w.values["issue"] = issue.Key
 	w.values["issueRef"] = url.QueryEscape("dispatch://" + issue.Key)
 	w.values["spec"] = issue.PrimaryArtifactID
@@ -405,7 +420,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	putStepOK(t, w.rig.handler, issue.Key, uuid.NewString(), implementerStart(daemonActor))
 	w.values["phase"] = "planning"
 	handoff := w.asSession(t, driveSession, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/planning",
-		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
+		map[string]any{"body": `{"plan":"` + w.privateMarker("handed on") + `"}`}, http.StatusCreated)
 	w.values["handoff"] = idOf(t, "handoff", handoff)
 	if published := putRoleHoldersAs(t, w.rig.handler, issue.Key, map[string]any{
 		"holders": []issueRoleHolder{{Role: "implementer", Session: driveSession}}, "actor": daemonActor,
@@ -416,8 +431,8 @@ func (w *driveWorld) seed(t *testing.T) {
 	// Documents: notes in two versions, reviewed; the decisions; a project document; and a file in
 	// S's conversation.
 	owner := "/api/v1/issues/" + issue.Key
-	uploadDocument(t, w.rig.handler, owner, "notes.md", "# Notes\n\nThe first version.\n")
-	notes := uploadDocument(t, w.rig.handler, owner, "notes.md", "# Notes\n\nThe second version.\n")
+	uploadDocument(t, w.rig.handler, owner, "notes.md", "# Notes\n\n"+w.privateMarker("The first version.")+"\n")
+	notes := uploadDocument(t, w.rig.handler, owner, "notes.md", "# Notes\n\n"+w.privateMarker("The second version.")+"\n")
 	w.values["notes"] = notes.Artifact.ID
 	w.values["notesSlug"] = notes.Artifact.Slug
 	openApprovalAsk(t, w.rig.handler, notes.Artifact.ID)
@@ -425,7 +440,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	// A document whose block links into the spec, for the block-links read: links.md, since an
 	// issue takes no new decisions.md (409 DECISIONS_ARE_NODES).
 	links := uploadDocument(t, w.rig.handler, owner, "links.md",
-		"## Read every row\n\nShapes dispatch://"+issue.Key+"/spec#r1.\n")
+		"## "+w.privateMarker("Read every row")+"\n\nShapes dispatch://"+issue.Key+"/spec#r1.\n")
 	w.values["linksRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + links.Artifact.Slug)
 	guide := uploadDocument(t, w.rig.handler, "/api/v1/projects/"+driveProject, "guide.md", "# Guide\n\nHow the drive project works.\n")
 	w.values["guide"] = guide.Artifact.ID
@@ -455,20 +470,20 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// Comments: a remark, P's reply to it and a comment anchored on the spec. P's reply is what
 	// ties P to a node of the graph, so P's page (GET /api/v1/people/{login}/nodes) lists it.
-	remark := createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": "A remark on the drive."}, alice)
+	remark := createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": w.privateMarker("A remark on the drive.")}, alice)
 	w.values["comment"] = remark.ID
-	createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": "P's reply to the remark.", "in_reply_to": remark.ID}, ada)
+	createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": w.privateMarker("P's reply to the remark."), "in_reply_to": remark.ID}, ada)
 	createThreadComment(t, w.rig.handler, issue.Key, map[string]any{
-		"body": "A comment on the cut.", "anchor": map[string]any{"artifact": "spec", "quote": "before the cut"},
+		"body": w.privateMarker("A comment on the cut."), "anchor": map[string]any{"artifact": "spec", "quote": "before the cut"},
 	}, alice)
 
 	// Messages: P's message to S on the issue and S's reply; P's direct message to S.
 	message := createIssueMessage(t, w.rig.handler, issue.Key, map[string]any{
-		"body": "P's message to the session.", "target": "session:" + driveSession, "delivery": "btw",
+		"body": w.privateMarker("P's message to the session."), "target": "session:" + driveSession, "delivery": "btw",
 	}, ada)
 	w.values["message"] = message.ID
 	w.asSession(t, driveSession, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
-		map[string]any{"body": "The session's reply.", "in_reply_to": message.ID}, http.StatusCreated)
+		map[string]any{"body": w.privateMarker("The session's reply."), "in_reply_to": message.ID}, http.StatusCreated)
 	if direct := postAgentMessage(t, w.rig.handler, driveSession, map[string]any{"body": "P's direct note to the session.", "delivery": "btw"}, ada); direct.Code != http.StatusCreated {
 		t.Fatalf("P's direct message to S: status=%d body=%s", direct.Code, direct.Body.String())
 	}
@@ -476,10 +491,10 @@ func (w *driveWorld) seed(t *testing.T) {
 	// A comment and an issue message, each corrected once by its author, so the history row of
 	// each reads the one body the correction kept.
 	correctedComment := createThreadComment(t, w.rig.handler, issue.Key, map[string]any{"body": "A remark its author corrects."}, alice)
-	w.as(t, alice, http.MethodPatch, "/api/v1/comments/"+correctedComment.ID, map[string]any{"body": "A remark its author corrected."}, http.StatusOK)
+	w.as(t, alice, http.MethodPatch, "/api/v1/comments/"+correctedComment.ID, map[string]any{"body": w.privateMarker("A remark its author corrected.")}, http.StatusOK)
 	w.values["correctedComment"] = correctedComment.ID
 	correctedMessage := createIssueMessage(t, w.rig.handler, issue.Key, map[string]any{"body": "A message its author corrects."}, alice)
-	w.as(t, alice, http.MethodPatch, "/api/v1/messages/"+correctedMessage.ID, map[string]any{"body": "A message its author corrected."}, http.StatusOK)
+	w.as(t, alice, http.MethodPatch, "/api/v1/messages/"+correctedMessage.ID, map[string]any{"body": w.privateMarker("A message its author corrected.")}, http.StatusOK)
 	w.values["correctedMessage"] = correctedMessage.ID
 	for _, history := range []string{"/api/v1/comments/" + correctedComment.ID + "/history", "/api/v1/messages/" + correctedMessage.ID + "/history"} {
 		if kept := readPostHistory(t, w.rig.handler, history); len(kept.Entries) != 1 {
@@ -490,12 +505,12 @@ func (w *driveWorld) seed(t *testing.T) {
 	// Asks: one open on the issue, which waits on P; one S asked, which P answered; and one
 	// anchored on the spec.
 	w.as(t, alice, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Which way does the drive go?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
+		"question": w.privateMarker("Which way does the drive go?"), "options": []map[string]string{{"label": "North"}, {"label": "South"}},
 	}, http.StatusCreated)
-	answered := openAskAs(t, w.rig.handler, issue.Key, driveSession, "Shall the session go on?")
+	answered := openAskAs(t, w.rig.handler, issue.Key, driveSession, w.privateMarker("Shall the session go on?"))
 	w.values["followedAsk"] = answered
 	w.as(t, ada, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
-	w.values["ask"] = openAnchoredAsk(t, w.rig.handler, issue.Key, "spec", "after it", "Is the cut in the right place?")
+	w.values["ask"] = openAnchoredAsk(t, w.rig.handler, issue.Key, "spec", "after it", w.privateMarker("Is the cut in the right place?"))
 	// A definition of P's words in that ask, and its Define use, which the reader's words read. The
 	// rig sets no model group for Rewrite and Define, so the row is written as a Define writes it.
 	var definition string
@@ -538,7 +553,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	// default_branch check, each with a result. GitHub names, once they are recorded, the pull
 	// request whose head is the before_merge result's commit, merged into integration/x, which
 	// no row holds; and it answers which branches carry the other results' commits.
-	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
+	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" + w.privateMarker("The server records a result against a check.") + "\n:::\n\n" +
 		afterMergeAndDefaultChecks
 	uploadDocument(t, w.rig.handler, owner, "verification.md", verification)
 	for _, result := range []struct{ check, commit string }{
@@ -613,6 +628,40 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// The route roster S is on, stored by one read that needs it.
 	w.as(t, alice, http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
+}
+
+type issueCensusFixture struct {
+	stepID, report, attestationStep, constraintID, proposedID string
+}
+
+// seedIssueCensus adds the rows needed to prove the census reads populated answers.
+func (w *driveWorld) seedIssueCensus(t *testing.T) issueCensusFixture {
+	t.Helper()
+	issue := w.values["issue"]
+	path := "/api/v1/issues/" + issue
+	actor := daemonSessionOf(driveProject)
+	fixture := issueCensusFixture{
+		stepID:          uuid.NewString(),
+		report:          w.privateMarker(uuid.NewString()),
+		attestationStep: w.privateMarker(uuid.NewString()),
+	}
+	putStepOK(t, w.rig.handler, issue, fixture.stepID, implementerStart(actor))
+	putStepOK(t, w.rig.handler, issue, fixture.stepID, withFields(stepIdentity(actor), map[string]any{
+		"result": "failed", "ended_at": stepEnd, "model": "anthropic/claude-opus-5",
+		"session": "ses_private_route_census", "report": fixture.report,
+	}))
+	attestation := putAttestationAt(t, w.rig.handler, "/api/v1", issue, "1/a/c/1", attestationBody(actor, fixture.attestationStep, "pass"))
+	if attestation.Code != http.StatusOK {
+		t.Fatalf("seed census attestation: %d %s", attestation.Code, attestation.Body.String())
+	}
+	fixture.constraintID = w.privateMarker(idOf(t, "constraint", w.as(t, "alice", http.MethodPost, path+"/constraints",
+		map[string]any{"standard": "Census route answers must not expose private state.", "reference": "The private issue read contract."}, http.StatusCreated)))
+	lens := decodeBody[lensInvoked](t, w.as(t, "alice", http.MethodPost, path+"/lenses",
+		map[string]any{"on": "dispatch://" + issue + "/spec", "kind": "trade-off"}, http.StatusCreated))
+	w.as(t, "alice", http.MethodPost, path+nodePath(strings.TrimPrefix(lens.Address, "dispatch://"), "state"),
+		map[string]any{"state": graphstore.StateProposed}, http.StatusOK)
+	fixture.proposedID = w.privateMarker(lens.ID)
+	return fixture
 }
 
 // seedWrites writes the state the GETs that write read (getWriteDrives): the delivery settings and
