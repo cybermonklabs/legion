@@ -157,9 +157,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
-	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
-	if code != "" {
-		return st.refuse(409, code, words)
+	var lateFailed []string
+	if !current || lateReview {
+		lateFailed = lateFailureOfMain(s, t, row, entry, r)
+	}
+	var kept []Attestation
+	if len(lateFailed) == 0 {
+		var code, words string
+		kept, code, words = attestationOf(s, t, row, entry, r, current, lateReview)
+		if code != "" {
+			return st.refuse(409, code, words)
+		}
 	}
 	word, writer := handoffOf(reported)
 	takes := word != "" && writer == r.Role
@@ -181,6 +189,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Reviews = reviewHistory(s, t, row, r.Role)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
+	if len(lateFailed) != 0 {
+		row.Verdict = VerdictFail
+	}
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
 	row.ReportKey, row.MainFailureRecorded, row.MainFailureNoRun = "", false, false
@@ -188,7 +199,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
-	deferred := current && technicalReadOwed(s, t, row)
+	deferred := current && len(lateFailed) == 0 && technicalReadOwed(s, t, row)
 	if deferred {
 		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
 	}
@@ -197,7 +208,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st.closeOwed(func(o Owed) bool {
 		return o.Task == entry.Task && o.Place == entry.Place && o.Role == r.Role && o.Entry == entry.Entry
 	}, core.Advanced)
-	if current && s.Attests {
+	if len(lateFailed) != 0 {
+		st.recordNamedMergedDefects(t, row, lateFailed, r.Key)
+	} else if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
 	}
 	if !current {
@@ -205,11 +218,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.s.MergerOwed = false
 			st.mergerCompleted(r, entry)
 		}
-		if row.Record != "" {
-			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
-				Entry: entry.Entry, Record: row.Record}})
+		st.reportEndedStep(entry, row)
+		if len(lateFailed) == 0 {
+			st.settleAttestations()
 		}
-		st.settleAttestations()
 		return st.s, st.effects
 	}
 	if !takes {
@@ -220,11 +232,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if lateReview {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
-		if row.Record != "" {
-			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
-				Entry: entry.Entry, Record: row.Record}})
+		st.reportEndedStep(entry, row)
+		if len(lateFailed) == 0 {
+			st.settleAttestations()
 		}
-		st.settleAttestations()
 		return st.s, st.effects
 	}
 	// A later current report supersedes the earlier run's rejoin guard, not its report or defect.
@@ -282,6 +293,13 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	st.settleAttestations()
 	return st.s, st.effects
+}
+
+func (st *stepping) reportEndedStep(entry Run, row Row) {
+	if row.Record != "" {
+		st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: row.Role, Claim: row.Claim,
+			Entry: entry.Entry, Record: row.Record}})
+	}
 }
 
 // endingOf is what a move of t out of the step it stands at, stands, tells and writes: the
@@ -372,7 +390,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		// names only work on main is (recordMergedDefects), so no settle rejoins t for it.
 		row := rowAt(st.s.Rows, t.ID, t.At, worked.Role)
 		entry, ran := entryRun(st.s.Runs, t.ID, t.At, worked.Role)
-		st.recordDefect(t, t.ID, worked.Role, defectHead(carried.Head, t), carried.Summary, worked.Record, row.ReportKey, true)
+		st.recordDefect(t, t.At, t.ID, worked.Role, defectHead(carried.Head, t), carried.Summary, worked.Record, row.ReportKey, true)
 		row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
 		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
 		st.s.Rows = putRow(st.s.Rows, row)

@@ -494,9 +494,8 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site5_go_only_passed_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i")}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},
-		// Go only: the late review tells no input on main by its own pull request (the copy's
-		// Attest.lean tellLateReview): a, merged and never returned, is told nothing;
-		// b, returned and running again, is told.
+		// a's work is on main and gets a defect. b already went back and still gets the
+		// review report; the report itself sends no work back.
 		{name: "late_review_go_only_skips_merged_input", start: msLateTwo(),
 			event: NewReport(200, func() Report {
 				r := msReviewerReport("c", "c1", "rev-1")
@@ -506,7 +505,9 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task b: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
-				"evidence b<-c fail", "effect late_review to=ib task=b", "effect report_step"}},
+				"evidence b<-c fail", "effect record_defect", "effect late_review to=ib task=b", "effect report_step"},
+			also: msDefects(Defect{Task: "a", Role: Reviewer, Head: "c1", Why: "Step 1 (reviewer) of task c of L-7 failed task a, " +
+				"whose work is already on main, so no return can take it back. Its report (record rec-rev): review"})},
 		// Site (i), Go only: an implementer's completion while its own pull request
 		// is closed without merging is refused, with its reason, and records nothing; one with no pull request
 		// recorded is taken and held, moving nothing.

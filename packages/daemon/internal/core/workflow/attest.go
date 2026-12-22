@@ -352,15 +352,17 @@ func stepRole(t Task) string {
 // named tasks are on main: the marked row keeps the report's key, by which the runner ties the mark
 // to the defect it recorded for that report. No other row keeps a key.
 func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
-	named := namedFailed(st.s, t, row)
+	return st.recordNamedMergedDefects(t, row, namedFailed(st.s, t, row), r.Key)
+}
+
+func (st *stepping) recordNamedMergedDefects(t Task, row Row, named []string, key string) bool {
 	merged := onMainFailure(st.s, named)
-	key := ""
-	if merged {
-		key = r.Key
+	if !merged {
+		key = ""
 	}
 	for _, id := range named {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
-			st.recordDefect(t, id, r.Role, defectHead(r.Commit, input), row.Summary, row.Record, key, merged)
+			st.recordDefect(t, row.Place, id, row.Role, defectHead(row.Commit, input), row.Summary, row.Record, key, merged)
 		}
 	}
 	if merged {
@@ -374,15 +376,14 @@ func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
 	return merged
 }
 
-// recordDefect records the failed task and report with the source run of the finding: entry 0 and
-// NoRun where the step has no run, which the defect's words say. key is the report's key where the
-// failure names only work on main (allOnMain), else empty.
-func (st *stepping) recordDefect(t Task, failed, role, head, summary, record, key string, allOnMain bool) {
-	entry, ok := entryRun(st.s.Runs, t.ID, t.At, role)
+// recordDefect records the report with the source run of the finding: entry 0 and NoRun where
+// the step has no run. A linked defect prevents a later settle from treating the report as a return.
+func (st *stepping) recordDefect(t Task, place int64, failed, role, head, summary, record, key string, link bool) {
+	entry, ok := entryRun(st.s.Runs, t.ID, place, role)
 	st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: failed, Role: role, Head: head,
-		Why:        mergedDefectWords(st.s.Issue, t.ID, t.At, role, failed, summary, record, !ok),
-		SourceTask: t.ID, SourcePlace: t.At, SourceEntry: entry.Entry, SourceAttempt: t.JoinAttempt,
-		ReportKey: key, AllOnMain: allOnMain, NoRun: !ok}})
+		Why:        mergedDefectWords(st.s.Issue, t.ID, place, role, failed, summary, record, !ok),
+		SourceTask: t.ID, SourcePlace: place, SourceEntry: entry.Entry, SourceAttempt: t.JoinAttempt,
+		ReportKey: key, AllOnMain: link, NoRun: !ok}})
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's
@@ -795,6 +796,41 @@ func attestationReport(task string, inputs, failed []string, fails bool) ([]stri
 		return inputs, "", ""
 	}
 	return failed, "", ""
+}
+
+// lateFailureOfMain reads the inputs of the ended step, not the step the task now stands at.
+// Nothing from the old run can replace the task's current attestation evidence.
+func lateFailureOfMain(s State, t Task, row Row, entry Run, r Report) []string {
+	if entry.Task != t.ID || entry.Place != row.Place || entry.Claim != r.Claim ||
+		entry.Entry == 0 || r.Entry != entry.Entry || !isStepPlace(t, entry.Place) || !ranUnreported(row, entry, r.Claim) {
+		return nil
+	}
+	switch r.Role {
+	case Tester:
+		if r.Verdict != VerdictFail {
+			return nil
+		}
+	case Reviewer:
+		if len(r.FailedTasks) == 0 || row.Decision.State == DecisionApproved {
+			return nil
+		}
+	default:
+		return nil
+	}
+	inputs := attestedInputs(s, t, entry.Place)
+	failed, code, _ := attestationReport(t.ID, inputs, r.FailedTasks, true)
+	if code != "" {
+		return nil
+	}
+	if len(inputs) == 0 && onMain(t) {
+		return []string{t.ID}
+	}
+	for _, id := range failed {
+		if input, _ := taskOf(s.Tasks, id); onMain(input) {
+			return failed
+		}
+	}
+	return nil
 }
 
 // lateReviewReport says whether r is the first report of the reviewer's run of t whose request for

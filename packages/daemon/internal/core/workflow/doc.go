@@ -548,9 +548,13 @@
 //     route refuses it before the fact. A completion with no pull request known yet is taken and
 //     held (rule 17) until a pull request at the commit it reports moves T on. A failure that names
 //     work already on main is no refusal: it stands (rule 17, "To take a failure of work on main").
-//     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
-//     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its Verdict
-//     is fail, or r.Role is the reviewer and it named failed tasks or its row requested changes.
+//     A late test or review report that passed the run fences reads the ended step's inputs at
+//     that step's place, on its own run and entry. Where it fails at least one task on main,
+//     rule 17 records its defects without applying current attestation evidence.
+//     Otherwise, the inputs r attests are those of T's place where current, Attests and T is at
+//     a step place; where none, r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails
+//     says r fails them: its Verdict is fail, or r.Role is the reviewer and it named failed tasks
+//     or its row requested changes.
 //     failed is r.FailedTasks, each a distinct input, and the one input of a failure that names
 //     none. Refusals, each 409 and unspent, in this order: FAILED_TASKS_UNEXPECTED (failed tasks
 //     named where the step attests none), FAILED_TASKS_NEED_FAILURE (a pass names failed tasks),
@@ -576,14 +580,19 @@
 //     history credits a head it holds from before the history (Reviews, below). Applied gains
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
 //     and FailedTasks, Completed t, and the Rating and Reason where r ends the retro; MovedAt is t;
-//     and the wait of a task still owed for entry, the run r reports on, closes as advanced. Where
-//     current and Attests, the evidence rule 14c read is kept, each attestation replacing the
-//     step's own of no later attempt or entry, and where r.Read read a head, T's JoinedHead is
-//     r.Commit and its JoinedInputs the read's inputs, T's own left out. Not current, the merger's
-//     report at verifying while MergerOwed clears MergerOwed, Receipts gains (r.Claim, r.Commit,
-//     s.Generation, entry's Entry), and judge_close follows; a report of a run a move already ended
-//     writes that run's step record (report_step: entry's Task and Place, Role, row's Claim, entry's
-//     Entry, row's Record) where row names a Record; nothing moves. A late review (14b) sends the
+//     and the wait of a task still owed for entry, the run r reports on, closes as advanced.
+//     A late failure of work on main (14c) keeps the fail in the row, attaches the report to the
+//     ended run and emits record_defect for each named task on main. Where all named work is on
+//     main, the defect-backed mark keeps a later settle from rejoining because of this failure.
+//     A late review still tells the workers of any unmerged inputs its earlier rejection returned.
+//     Otherwise, where current and Attests, the evidence rule 14c read is kept, each attestation
+//     replacing the step's own of no later attempt or entry, and where r.Read read a head, T's
+//     JoinedHead is r.Commit and its JoinedInputs the read's inputs, T's own left out. Not
+//     current, the merger's report at verifying while MergerOwed clears MergerOwed, Receipts
+//     gains (r.Claim, r.Commit, s.Generation, entry's Entry), and judge_close follows; a report
+//     of a run a move already ended writes that run's step record (report_step: entry's Task
+//     and Place, Role, row's Claim, entry's Entry, row's Record) where row names a Record;
+//     nothing moves. A late review (14b) sends the
 //     review's report to the worker of the last implementing step of each input its evidence of r's
 //     entry failed whose own pull request did not merge to main (late_review; an input on main by
 //     its own pull request was never returned), then writes the
@@ -610,7 +619,7 @@
 //     ReviewedHead; for any other role, an r.Commit spelled as a head (forty lower-case hexadecimal
 //     characters) is filed in row's Reviews under entry's Claim and Entry, replacing that claim's,
 //     and becomes row's ReviewedHead.
-//     Last, whatever r moved, the attestations settle (below).
+//     Last, the attestations settle (below), except for a late failure of work on main.
 //
 // To move on: on an attesting plan the pass is first recorded (below), and a pass the merge's gate
 // holds moves and tells nothing. T leaves its place: every task still owed to T at that place is
