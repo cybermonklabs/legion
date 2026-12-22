@@ -3,14 +3,14 @@ import Cores.Acceptance.Settle.Common
 /-!
 # At a shut merge's gate the settle keeps every field the held move does not write
 
-doc.go:562-567: where `T`'s line merges and the place is its last step, "the merge's gate is read: where it is shut T
-waits for attestation and the move stops there"; doc.go:557-558, "a pass the merge's gate holds moves and tells
-nothing"; doc.go:573-574, before the gate is read each task whose attestation is complete is made done and the ancestry
-read is asked. `MovedStep`'s held clause states that move whole (`HeldMove`: the gate read, then `T` waits for
-attestation), and `SettleChain` starts with the rounds whole (`RoundsWrite`); both write within the rounds' frame
-(`RoundsFrame`: only the tasks, the told messages of an input's head, the last effect id and the running agents' cache
-change, the effects are numbered from the last one, and each is an ancestry read or an input head's passed message told
-once). The chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
+doc.go "To record a pass": where `T`'s line merges and the place is its last step, "the merge's gate is read: where it
+is shut T waits for attestation and the move stops there"; doc.go "To move on", "a pass the merge's gate holds moves and
+tells nothing"; doc.go "The merge's gate opens", before the gate is read each task whose attestation is complete is made
+done and the ancestry read is asked. `MovedStep`'s held clause states that move whole (`HeldMove`: the gate read, then
+`T` waits for attestation), and `SettleChain` starts with the rounds whole (`RoundsWrite`); both write within the
+rounds' frame (`RoundsFrame`: only the tasks, the told messages of an input's head, the last effect id and the running
+agents' cache change, the effects are numbered from the last one, and each is an ancestry read or an input head's passed
+message told once). The chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 
 `gateBase` is `gateCase` (m waits for attestation at its last step before its merge, its row completed; `o` is not
 done, so the gate is shut) with a read of `m`'s own head `h` standing, a core-owned held start of `o` (episode 3) and
@@ -22,10 +22,12 @@ reject it (`*_moves_rejected` through `settle_moves`' statement, `*_passes_rejec
 through `settle_passes`', by `Acceptance.Settle.Common`'s `SettleMovesFor` and `SettlePassesFor`, which
 `settleMovesFor_copy` and `settlePassesFor_copy` check are the registered statements word for word):
 
-- `heldOut`: `m` is put in the state held (doc.go:69, "held for another cause"), still waiting for attestation.
+- `heldOut`: `m` is put in the state held (doc.go "State", Tasks: "held for another cause"), still waiting for
+  attestation.
 - `doneOut`: `m` is made done at its last step, its merge never run and its gate shut.
-- `waiterOut`: the held start of `o` leaves `AgentWaiters` with no moot (doc.go:109-110).
-- `rowOut`: `m`'s completed row is erased, so its work no longer stands (doc.go:653) once the gate opens.
+- `waiterOut`: the held start of `o` leaves `AgentWaiters` with no moot (doc.go "State", AgentWaiters).
+- `rowOut`: `m`'s completed row is erased, so its work no longer stands (doc.go "To settle the attestations") once the
+  gate opens.
 - `allocOut`: the allocator goes back to 2, so the next effect takes id 3, the episode of the open start.
 - `ownerOut`: the issue's owner changes, so every later notice goes to another claim.
 - `attestsOut`: the plan stops attesting.
