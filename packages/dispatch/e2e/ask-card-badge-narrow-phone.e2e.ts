@@ -70,7 +70,10 @@ function readRow(hand: Hand): Promise<Reading> {
     const row = frame.querySelector("[data-ask-byline]") ?? frame.querySelector("[data-ask-card-end]");
     if (row === null) throw new Error("the card draws no top row");
     const box = row.getBoundingClientRect();
-    const card = row.closest("[data-ask-card]") ?? row.closest("[data-ask-body]");
+    // The decision shell owns its portaled header. The card's article is in the footer slot.
+    const card = frame.matches('[data-proof-block-type="ask"]')
+      ? frame
+      : (row.closest("[data-ask-card]") ?? row.closest("[data-ask-body]"));
     if (card === null) throw new Error("the top row stands in no card");
     const { left, right } = card.getBoundingClientRect();
     const outside: string[] = [];

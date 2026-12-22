@@ -266,7 +266,7 @@ function AskByline({
       ask={asker}
       label={
         <span
-          className={tooltips ? undefined : "min-w-0 [overflow-wrap:break-word]"}
+          className="min-w-0 [overflow-wrap:break-word]"
           data-ask-asker-name=""
           title={tooltips ? title : undefined}
         >
@@ -323,11 +323,14 @@ function AskByline({
       <span className="flex min-w-0 flex-wrap items-start gap-x-2" data-byline-line="">
         {/* On narrow cards the two-line provenance uses the full row, with status below it. */}
         <span
-          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto] @max-[20rem]/ask-body:basis-full @max-[20rem]/ask-body:grid-cols-1"}`}
+          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto] @max-[20rem]/ask-body:basis-full @max-[20rem]/ask-body:grid-cols-[minmax(0,1fr)]"}`}
           data-byline-provenance=""
         >
           {author.id === "" ? null : (
-            <span className="min-w-min font-medium [overflow-wrap:normal]" data-byline-name="">
+            <span
+              className="min-w-min font-medium [overflow-wrap:normal] @max-[20rem]/ask-body:min-w-0"
+              data-byline-name=""
+            >
               {named}
             </span>
           )}
