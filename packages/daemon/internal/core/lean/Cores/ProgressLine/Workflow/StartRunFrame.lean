@@ -317,6 +317,12 @@ theorem Rf.mootOwed {st : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} 
   ok_unfold [Workflow.mootOwed]
   repeat' rf_step
 
+theorem Rf.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Rf X G st) : Rf X G (leftFrom st t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact Rf.mootOwed h
+  · exact h
+
 theorem Rf.closeOwed {st : Stepping} {m : Owed → Bool} {outcome : String} (h : Rf X G st) :
     Rf X G (closeOwed st m outcome) := by
   ok_unfold [Workflow.closeOwed]
@@ -475,6 +481,11 @@ theorem Rf.passAttested {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (pas
   ok_unfold [Workflow.passAttested]
   repeat' rf_step
 
+theorem Rf.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Rf X G st) :
+    Rf X G (clearRejoinedRound st t place step) := by
+  rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+  exact h
+
 theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
@@ -523,6 +534,16 @@ theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G s
 theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (returnWork st ti rt c reason n w) := by
   ok_unfold [Workflow.returnWork]
+  repeat' rf_step
+
+theorem Rf.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Rf X G st) :
+    Rf X G (endHold st ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' rf_step
+
+theorem Rf.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} (h : Rf X G st) : Rf X G (applyOnMain st at' ti c n w head) := by
+  ok_unfold [Workflow.applyOnMain]
   repeat' rf_step
 
 theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
@@ -637,7 +658,7 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
-    · exact runsKept_same s
+    · exact runsKept_refuse h0
     · split
       · exact runsKept_refuse h0
       · exact runsKept_refuse h0
@@ -647,8 +668,7 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     rw [hw]; exact runsKept_refuse (Rf.spend h0)
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]; exact runsKept_refuse h0
-  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := t) h
-    rw [hw]; exact runsKept_refuse h0
+  · rw [report_superseded h.1 h.2]; exact runsKept_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact runsKept_refuse h0
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
@@ -661,6 +681,7 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     rw [hout]
     exact runsKept_of (Rf.settleAttestations hR.rf)
 
+set_option maxHeartbeats 2000000 in
 theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     RunsKept s (pullRequestEvent s t p) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
@@ -668,6 +689,12 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
   simp only [id_pure, id_run]
   repeat' split
   all_goals first
+    | (refine runsKept_of ?_
+       first
+         | ((with_reducible apply Rf.applyOnMain); exact h0)
+         | ((with_reducible apply Rf.endHold); exact h0)
+         | ((with_reducible apply Rf.moveOn); exact h0)
+         | ((with_reducible apply Rf.tellPullRequestAtAnotherHead); exact h0))
     | exact runsKept_same s
     | exact ⟨List.Sublist.refl _, rfl⟩
     | exact runsKept_of (Rf.moveOn h0)

@@ -184,6 +184,13 @@ theorem KeepsStarts.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Wi
     KeepsStarts a (mootOwed x m by_) :=
   h.trans (KeepsStarts.of_eq (by rw [mootOwed_eq]) (by rw [mootOwed_eq]) ⟨_, by rw [mootOwed_eq]⟩)
 
+theorem KeepsStarts.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : KeepsStarts a x) :
+    KeepsStarts a (leftFrom x t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact KeepsStarts.mootOwed h
+  · exact h
+
 theorem KeepsStarts.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Core.Outcome} (h : KeepsStarts a x) :
     KeepsStarts a (closeOwed x m outcome) :=
   h.trans (KeepsStarts.of_eq (by rw [closeOwed_eq]) (by rw [closeOwed_eq]) ⟨_, by rw [closeOwed_eq]⟩)
@@ -743,6 +750,11 @@ theorem KeepsStarts.passAttested {a x : Stepping} {ti : Nat} (h : KeepsStarts a 
   ok_unfold [Workflow.passAttested]
   repeat' keeps_step
 
+theorem KeepsStarts.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep}
+    (h : KeepsStarts a x) : KeepsStarts a (clearRejoinedRound x t place step) := by
+  rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+  exact h
+
 theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
@@ -871,14 +883,16 @@ theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
   dsimp only
   split
   · exact h
-  · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
+  · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
+      (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
 
 /-- The settle's return of a task: its entry, the rewrite of its owe's failed input, then the search for its start. -/
 theorem KeepsStarts.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsStarts a p) :
     KeepsStarts a (returnMoved p id why) := by
   unfold _root_.ProgressLine.Workflow.returnMoved
   dsimp only
-  exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
+  exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
+    (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
 
 /-- The settle's last pass. -/
 theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (returnLacking x) := by
@@ -933,6 +947,16 @@ theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
     KeepsStarts a (settleRound x ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
+  repeat' keeps_step
+
+theorem KeepsStarts.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsStarts a x) :
+    KeepsStarts a (endHold x ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' keeps_step
+
+theorem KeepsStarts.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} {head : String} (h : KeepsStarts a x) : KeepsStarts a (applyOnMain x at' ti c n w head) := by
+  ok_unfold [Workflow.applyOnMain]
   repeat' keeps_step
 
 /-! ## The events -/
@@ -1010,8 +1034,7 @@ theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (repor
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := t) h
-    rw [hw]
+  · rw [report_superseded h.1 h.2]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]

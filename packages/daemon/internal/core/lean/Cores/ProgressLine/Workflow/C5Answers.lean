@@ -117,18 +117,16 @@ def AwaitAgentHoldsStart (stepFn : State → Event → State × List Effect) : P
         (∀ x ∈ (stepFn s e).1.agentWaiters, x = w ∨ x ∈ s.agentWaiters)
 
 /-- C5 at an `AwaitAgent` whose step's agent is free (S2, the one-decider plan's row 2): the engine hands the core
-every start it makes, and where the start's task runs at the start's place without waiting for its attestation, its step
-there is the start's role, phase and claim, that step is no merge, no core-owned held start of that task, place and
-generation is still valid, no claim of its agent and no earlier waiter hold it (`startBusy` false), and the core owes
-no start of that task at that place and role on that claim, the step owes the start at once, as the release of its wait
-would owe it: one
+every start it makes, and where the start's task runs at the start's place, its step there is the start's role,
+phase and claim, that step is no merge, no core-owned held start of that task, place and generation is still valid,
+no claim of its agent and no earlier waiter hold it (`startBusy` false), and the core owes no start of that task at
+that place and role on that claim, the step owes the start at once, as the release of its wait would owe it: one
 `owe_task` of that task, place, role, claim and phase, carrying the start's move back, report, reason and failed
 input and marked `FromAgentWait`, and exactly one `Open`, that `owe_task`'s step obligation (kind `step`, its
 effect. It opens no wait: the held starts and tasks are the input's. -/
 def AwaitAgentOwesFreeStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent → C5Frames.DistinctTasks s →
-    ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place →
-      t.state = TaskRunning ∧ t.wait ≠ WaitAttestation →
+    ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place → t.state = TaskRunning →
       (stepAt t t.«at»).2 = true → (stepAt t t.«at»).1.role = e.agentStart.role →
       (stepAt t t.«at»).1.phase = e.agentStart.phase → claimOf s t t.«at» = e.agentStart.claim →
       (stepAt t t.«at»).1.phase ≠ Merging →
@@ -365,7 +363,7 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
 `enterReady_agent_owe` names what that entry emits — the moots of the tasks owed at that place and role, then the
 `owe_task` of the start and its step obligation. -/
 theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
-  intro s e he hd t ht hid hat ⟨hrun, hwait⟩ hok hrole hphase hclaim hmerge hfree hbusy howed
+  intro s e he hd t ht hid hat hrun hok hrole hphase hclaim hmerge hfree hbusy howed
   rw [step_awaitAgent_eq he]
   obtain ⟨n, hn, htn⟩ := List.getElem_of_mem ht
   have hgetD : s.tasks.getD n default = t := by
@@ -376,12 +374,11 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
     rw [hgetD, hid] at hx
     exact hx
   have hT : AwaitAgentRepeat.Takes s e.agentStart n (stepAt t t.«at»).1 := by
-    refine ⟨hti, ?_, ?_, ?_, hrole, hphase, ?_, ?_⟩
+    refine ⟨hti, ?_, ?_, ?_, hrole, hphase, ?_⟩
     · rw [hgetD, ← hat, ← hok]
     · rw [hgetD]; exact hat
     · rw [hgetD]; exact hrun
     · rw [hgetD, ← hat]; exact hclaim
-    · rw [hgetD]; exact hwait
   have hF : AwaitAgentRepeat.Free s e.agentStart n (stepAt t t.«at»).1 := by
     unfold AwaitAgentRepeat.Free
     rw [hgetD]

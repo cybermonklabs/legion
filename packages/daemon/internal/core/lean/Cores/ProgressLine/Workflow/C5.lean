@@ -2902,18 +2902,6 @@ theorem report_cases (s : State) (r : Report) :
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
       ⟨⟨hW, h5a, h5b, hsup⟩, hRL⟩))))))))
 
-theorem report_superseded_c5 {s : State} {t : Core.Time} {r : Report}
-    (h : OfTheWorker s r ∧
-      supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role
-        (Case.entry s r).entry > (Case.entry s r).entry) :
-    ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w := by
-  have hT := h.1.1
-  obtain ⟨f0, _, _, _⟩ := Fresh.bools hT.1.1
-  obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
-  have fwk := OfTheWorker.bool h.1
-  simp only [Case.worker] at fwk
-  navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, h.2]
-  exact ⟨_, rfl⟩
 
 /-! ## The effects of every step -/
 
@@ -3053,7 +3041,7 @@ theorem good_servesNoRun {t : Core.Time} {T : Task} {r : Report} (he : e.kind = 
   unfold servesNoRun
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run]
   split
-  · exact good_nil
+  · exact good_refuse (ok_init t he)
   · split
     · exact good_refuse (ok_init t he)
     · exact good_refuse (ok_init t he)
@@ -3087,8 +3075,7 @@ theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.
     rw [hw]; exact good_refuseSpent (ok_init _ he)
   · obtain ⟨w, hw⟩ := report_author (t := e.«at») h
     rw [hw]; exact good_refuse (ok_init _ he)
-  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := e.«at») h
-    rw [hw]; exact good_refuse (ok_init _ he)
+  · rw [report_superseded h.1 h.2]; exact good_refuse (ok_init _ he)
   · obtain ⟨code, w, hw⟩ := report_ahead (t := e.«at») h
     rw [hw]; exact good_refuse (ok_init _ he)
   · obtain ⟨w, hw⟩ := report_behind (t := e.«at») h
@@ -4147,8 +4134,8 @@ def RestartChangesNothing (stepFn : State → Event → State × List Effect) : 
 
 /-- C5 (a) for a report the step refuses without spending its key: sent again, it opens nothing. -/
 def RefusedAgainOpensNothing (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventReport → (stepFn s e).1.applied = s.applied →
-    ∀ f ∈ (stepFn (stepFn s e).1 e).2, f.kind ≠ EffectOpen
+  ∀ (s : State) (e : Event), e.kind = EventReport → (appliedOf s.applied e.report.key).2 = false →
+    (stepFn s e).1.applied = s.applied → ∀ f ∈ (stepFn (stepFn s e).1 e).2, f.kind ≠ EffectOpen
 
 /-- C5 for a settle before a start (`doc.go`, "A SettleStart at time t"): it emits only the run-end pass's effects,
 step moots by run end and `stopped` `end_step`s; it owes, opens and closes nothing. -/
@@ -4495,7 +4482,7 @@ theorem servesNoRun_shape {s : State} {t : Core.Time} {T : Task} {r : Report} :
   unfold servesNoRun
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run]
   split
-  · exact Or.inl rfl
+  · exact Or.inr ⟨_, _, rfl⟩
   · split
     · exact Or.inr ⟨_, _, rfl⟩
     · exact Or.inr ⟨_, _, rfl⟩
@@ -4545,11 +4532,11 @@ theorem runsFreeAt_same {s s' : State} {r : Report} (hs : SameBut s s') :
 
 /-- C5 (a) for a report refused without spending its key: the same report sent again opens nothing. -/
 theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
-  intro s e he hap
+  intro s e he hA hap
   rw [step_report_eq he] at hap ⊢
   rw [step_report_eq he]
   generalize e.«at» = t at hap ⊢
-  generalize e.report = r at hap ⊢
+  generalize e.report = r at hA hap ⊢
   rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h, report_invalidReturnTo h]
     exact noOpen_refuse
@@ -4570,21 +4557,23 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
       · rw [h2]; exact noOpen_refuse
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw] at hap
-    exact absurd hap (spent_ne h.1.2.1)
+    exact absurd hap (spent_ne hA)
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
     rw [hw] at hap
-    exact absurd hap (spent_ne h.1.1.2.1)
+    exact absurd hap (spent_ne hA)
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
     obtain ⟨w', hw'⟩ := report_author (t := t) (s := (refuse { s, effects := [], «at» := t } 409
       "HANDOFF_NOT_THE_STEPS_WORKER" w).1) (AnotherAuthor.same rfl h)
     rw [hw']
     exact noOpen_refuse
-  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := t) h
+  · let w := runSupersededWords s.issue r.role (Case.stands s r) (Case.entry s r).entry
+      (supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.entry s r).entry)
+    have hw := report_superseded (t := t) h.1 h.2
+    change report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w at hw
     rw [hw]
-    obtain ⟨w', hw'⟩ := report_superseded_c5 (t := t)
-      (s := (refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w).1) h
-    rw [hw']
+    rw [report_superseded (s := (refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w).1)
+      (t := t) h.1 h.2]
     exact noOpen_refuse
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]
