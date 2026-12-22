@@ -193,7 +193,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261219-064046 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261221-184018 pin, jj's at its
 # 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -205,7 +205,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # 47b1479f30b024a5d0e04f83d211bdd25ebe0515 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=15d1d8be6aafdcd2af81809f1675f0697c0bdfa033fb76cfb7ce0cbb9029d665
+ARG OMP_SHA256=f6192de181d2d9c23d833c2980d0c4151a0c318e0b8cedaef8db3413c9f7c138
 ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -934,7 +934,7 @@ RUN test -n "$LEGION_REVISION" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
-    && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
 # ------------------------------------------------------------------------------------------------
@@ -2163,7 +2163,8 @@ COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -s bun /usr/local/bin/bunx
 COPY --from=tools /opt/tools/jj /usr/local/bin/jj
 COPY --from=tools /opt/tools/watchman /usr/local/bin/watchman
-COPY --from=tools /opt/tools/gh /usr/local/bin/gh
+COPY --from=tools /opt/tools/gh /usr/local/libexec/gh-real
+COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /usr/local/bin/gh
 # gh's extensions, root's like the rest of /opt/legion, so no role changes the copy its siblings
 # run: gh-stack, the `gh stack` extension ARG GH_STACK_TOOL pins. gh reads an extension only from
 # its own data directory, which in a pod is under the issue's scratch, so the shim links each one
@@ -2558,11 +2559,10 @@ RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,
     set -eu; scratch="$(mktemp -d)"; \
     GOCACHE="$scratch" GO111MODULE=off go run /tmp/kubectl-image-check.go; \
     rm -rf "$scratch"
-# gh in a pod is `legion gh`, first on the image PATH, which runs the real gh at /usr/local/bin/gh
-# (LEGION_GH_PATH, which every agent container is told) with GH_CONFIG_DIR at the gh directory of
-# the repository the command names, or of its owner where the bundle holds the repository none:
-# packages/daemon/docker/gh, the same script a tmux pane's launcher directory holds
-# (packages/daemon/internal/runtime/workerbin).
+# Legion's gh remains first on PATH. LEGION_GH_PATH points it at /usr/local/bin/gh,
+# which also serves direct callers. That launcher hides the Git cache include
+# for gh and its children and runs the binary at /usr/local/libexec/gh-real.
+# Legion still selects GH_CONFIG_DIR for the repository or owner before it runs gh.
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 # git in a pod is Legion's wrapper, first on the image PATH. It changes a commit and a push,
 # and runs every other command unchanged with the real git at /usr/bin/git, for every role.
@@ -2939,6 +2939,10 @@ for directory, dirs, files in os.walk("/", followlinks=False, onerror=walk_error
                         refuse("Chrome archive at " + path)
 print(f"browser-free image assertion: OK; {entries} entries, {elfs} ELF files ({elf_bytes} bytes), {archives} ZIP archives; no Chrome payload or downloaded browser cache")
 PY
+RUN --network=none \
+    --mount=type=tmpfs,target=/etc/git-cache \
+    --mount=type=bind,source=packages/daemon/docker/gh-routing_test.sh,target=/tmp/gh-routing_test.sh \
+    bash /tmp/gh-routing_test.sh
 USER 1000:1000
 # The Kubernetes runtime sets every container's command explicitly
 # (packages/daemon/internal/runtime/sandbox/manifest.go, podkind.go): the init container runs
