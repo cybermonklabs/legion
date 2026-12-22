@@ -191,17 +191,14 @@ type lateAnswer struct {
 	lines  []loggedRecord
 }
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
+//nolint:paralleltest // fixtureenv.Live restores the script's environment outside Bazel, and the proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of restoring the runner's.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the script's environment outside Bazel, and the
-	// proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name
-	// LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of
-	// restoring the runner's.
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
