@@ -38,8 +38,9 @@ import (
 // statesCasesEnv names the cases a run makes; empty, it makes every one.
 const statesCasesEnv = "CHECK_STATES_E2E_CASES"
 
-// statesDispatchBinEnv names a prebuilt envoy-dispatch of this checkout for the run to start; unset,
-// the driver builds ./cmd/dispatch itself (testbuild.EnvoyBinary).
+// statesDispatchBinEnv names a prebuilt envoy-dispatch of this checkout for the run to start, the
+// test server (`go build -tags testhooks ./cmd/dispatch`); unset, the driver builds it itself
+// (testbuild.EnvoyBinary).
 const statesDispatchBinEnv = "CHECK_STATES_DISPATCH_BIN"
 
 // statesRecordLifetime is the age limit of the run's CI record bucket (makeCIBucket): a record
