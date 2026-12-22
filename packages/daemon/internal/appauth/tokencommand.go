@@ -50,8 +50,8 @@ const (
 	// read-only token (ReadToken), and empty otherwise.
 	TokenCommandReadOnly = "LEGION_GITHUB_READ_ONLY"
 	// TokenCommandRole names, in a token_command's environment, the role whose lease the daemon
-	// wants (LeaseRoleFor): a role of Legion's by its name, and a role the deployment or an
-	// issue's plan defines as implementer or architect by its type. It is empty for a call that is
+	// wants (LeaseRoleFor): a role of Legion's by its name, and a role an issue's plan defines as
+	// implementer or architect by its type. It is empty for a call that is
 	// no role's: a read lease (ReadToken), the release of every installation (InstalledOwners,
 	// AppLogin) and a write lease the daemon asks for itself (Token without leaseRoleOf).
 	TokenCommandRole = "LEGION_GITHUB_ROLE"

@@ -655,7 +655,15 @@ func (l *stallingLimits) Wait(ctx context.Context, _ string) (time.Duration, tim
 	}
 }
 
+func (l *stallingLimits) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return l.Wait(ctx, scope)
+}
+
 func (*stallingLimits) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (*stallingLimits) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }
 

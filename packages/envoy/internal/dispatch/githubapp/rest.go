@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/google/go-github/v93/github"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -57,6 +55,9 @@ type restAnswer struct {
 	header   http.Header
 	limited  *RateLimitError
 	complete bool
+	// primary is whether limited is the REST primary limit (githubrate.PrimaryLimit), which
+	// GitHub counts apart from GraphQL points (recordRESTLimit).
+	primary bool
 }
 
 // QuotaBodySnapshot reports whether the buffered bytes ended at a real EOF.
@@ -135,8 +136,12 @@ func (c *Client) buildREST() error {
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
-		if call != nil && call.bounded == nil && !call.pastHold {
-			if held := c.heldLimit(call.caller, call.scope); held != nil {
+		if call != nil && call.bounded == nil {
+			read := Limits.Wait
+			if call.pastHold {
+				read = Limits.SharedWait
+			}
+			if held := c.heldLimit(call.caller, call.scope, read); held != nil {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
@@ -176,7 +181,7 @@ func (c *Client) buildREST() error {
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
-			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, restLimitCause(call.answer))
+			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)
 		}
 		return response, err
 	})
@@ -280,7 +285,9 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	}
 	call.answer = answer
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		answer.limited = rateLimitAt(status, response.Header, data, c.limitNow())
+		var kind githubrate.LimitKind
+		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
+		answer.primary = kind == githubrate.PrimaryLimit
 	}
 }
 
@@ -358,11 +365,11 @@ func restEndpoint(method, path string) string {
 	return method + " " + strings.Join(parts, "/")
 }
 
-func (c *Client) heldLimit(ctx context.Context, scope string) *RateLimitError {
+func (c *Client) heldLimit(ctx context.Context, scope string, read limitRead) *RateLimitError {
 	if c.limits == nil || scope == "" {
 		return nil
 	}
-	wait, recorded, err := c.limitWait(ctx, scope)
+	wait, recorded, err := c.limitWait(ctx, scope, read)
 	if err != nil {
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
 	} else if wait > 0 {
@@ -397,28 +404,28 @@ func restResource(path string) string {
 	return githubrate.Core
 }
 
-func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError, cause ratelimit.Cause) {
+// recordRESTLimit records the limit a REST call met under scope. A primary limit is recorded as
+// one (Limits.RecordRESTPrimary), so it holds the scope's REST calls and not its GraphQL queries:
+// GitHub counts an installation's REST requests and its GraphQL points against separate primary
+// limits. A secondary limit, which GitHub shares between the two, holds both (Limits.Record).
+// Either is recorded with its cause (limitCause) and its hold reported (reportHold).
+func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError, primary bool) {
 	if c.limits == nil || scope == "" {
 		return
 	}
 	// A limit GitHub answered is recorded even after its caller's context ends.
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
-	recorded, err := c.limits.Record(record, scope, limited.Wait, cause)
+	write := c.limits.Record
+	if primary {
+		write = c.limits.RecordRESTPrimary
+	}
+	recorded, err := write(record, scope, limited.Wait, limitCause(!primary))
 	if err != nil {
 		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
 		return
 	}
 	c.reportHold(recorded, 0)
-}
-
-// restLimitCause is the cause of the limit GitHub answered a REST call with (answer), as
-// githubrate.ClassifyLimit reads it for the limit itself (rateLimitAt): its secondary limit where
-// GitHub words one, or answers 429, a Retry-After or a rate-limit message with requests remaining,
-// and its primary limit where no request remains.
-func restLimitCause(answer *restAnswer) ratelimit.Cause {
-	kind, _ := githubrate.ClassifyLimit(answer.status, answer.header, answer.body, time.Time{})
-	return limitCause(kind == githubrate.SecondaryLimit)
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {
