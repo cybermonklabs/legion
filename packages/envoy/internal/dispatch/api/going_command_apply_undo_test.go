@@ -221,6 +221,14 @@ func claimCommandRows(t *testing.T, client agentwire.Client, runID string, want 
 
 func applyCommandRows(t *testing.T, client agentwire.Client, runID string, want []int, refused ...agentwire.PlanRun) {
 	t.Helper()
+	run, _ := recordCommandRows(t, client, runID, want, refused...)
+	if err := client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recordCommandRows(t *testing.T, client agentwire.Client, runID string, want []int, refused ...agentwire.PlanRun) (*agentwire.ClaimedRun, int) {
+	t.Helper()
 	run, step := claimCommandRows(t, client, runID, want)
 	for i, row := range refused {
 		_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
@@ -243,9 +251,55 @@ func applyCommandRows(t *testing.T, client agentwire.Client, runID string, want 
 		}
 		step++
 	}
-	if err := client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone}); err != nil {
-		t.Fatal(err)
+	return run, step
+}
+
+func TestWorkerDraftAcceptsSavedCommittedWrite(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Draft timetable")
+	const title = "Published timetable"
+	path, client := w.propose(t, "Publish the ferry timetable", e4Rename(t, issue, title))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the rename while signed in", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, nextStep := recordCommandRows(t, client, plan.Run, []int{0})
+	e4IssueTitle(t, w.alice, issue, "", title)
+	applied := w.issues(t)
+
+	requireCommittedWrite := func() {
+		t.Helper()
+		var signedApproval, savedLanding bool
+		var landings, writes int
+		err := w.db.Pool.QueryRow(t.Context(), `select
+			exists(select from going_run_grants g join going_plans p on p.run_id = g.run_id
+				where g.run_id = $1::uuid and p.plan = $2 and g.login = $6 and g.kind = 'sign_in'
+					and p.approver_kind = 'sign_in' and p.approver_generation = g.generation),
+			exists(select from going_plan_landings l join going_run_steps s
+				on s.run_id = l.run_id and s.step = l.step
+				where l.run_id = $1::uuid and l.plan = $2 and l.row = 0 and l.step = $3
+					and l.call = 1 and l.effect is not null and s.kind = 'tool'
+					and s.body#>>'{call,tool}' = 'dispatch_issue_update'
+					and s.body#>>'{call,arguments,issue}' = $4 and s.body#>>'{call,arguments,title}' = $5),
+			(select count(*) from going_plan_landings where run_id = $1::uuid),
+			(select count(*) from events where issue_key = $4 and type = 'issue.updated'
+				and actor->>'id' = $6 and actor->'act'->>'run' = $1::text)`,
+			run.ID, plan.Number, nextStep-1, issue, title, commandWitnessAlice).
+			Scan(&signedApproval, &savedLanding, &landings, &writes)
+		if err != nil || !signedApproval || !savedLanding || landings != 1 || writes != 1 {
+			t.Fatalf("want one saved, committed write from the signed-in approval: signed=%t saved=%t landings=%d writes=%d err=%v",
+				signedApproval, savedLanding, landings, writes, err)
+		}
 	}
+	requireCommittedWrite()
+
+	draft, err := client.Frames(t.Context(), agentwire.FramesRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Frames: []agentwire.Frame{{Name: "call", Data: commandJSON(t, map[string]any{"step": nextStep, "kind": "model"})}},
+	})
+	if err != nil || draft.Sequence == 0 {
+		t.Errorf("append draft after saved committed write: sequence=%d err=%v", draft.Sequence, err)
+	}
+	requireCommittedWrite()
+	w.unchanged(t, applied)
 }
 
 func reverseCommand(handler http.Handler, path string) *httptest.ResponseRecorder {
