@@ -9,6 +9,7 @@ import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-
 /** The part of an artifact query its page's loading and failure states read. */
 interface ArtifactQueryState {
   error: unknown;
+  isFetching: boolean;
   isPending: boolean;
   refetch: () => unknown;
 }
@@ -92,5 +93,11 @@ export function ArtifactQueryStates({
   if (deleted !== undefined && isArtifactDeleted(query.error)) {
     return deleted;
   }
-  return <QueryError message={errorMessage} onRetry={() => void query.refetch()} />;
+  return (
+    <QueryError
+      message={errorMessage}
+      onRetry={() => void query.refetch()}
+      retrying={query.isFetching}
+    />
+  );
 }

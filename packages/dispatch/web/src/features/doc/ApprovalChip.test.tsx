@@ -18,14 +18,21 @@ import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, createArtifactReviewRequest, NetworkError } from "../../api/client";
+import {
+  ApiError,
+  api,
+  createArtifactReviewRequest,
+  NetworkError,
+  REQUEST_DEADLINE_MS,
+} from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
@@ -1132,6 +1139,205 @@ test("inside NoTooltips an approval that lands after the reader pressed the page
     view.unmount();
   }
 });
+
+/** The new issue page's two places for one document's Approve: the header's chip, and Details'
+ *  approval steps, which draw the chip of the document's step with its actions. */
+const NEW_PAGE_APPROVES = ["the header's chip", "Details' approval steps"] as const;
+
+/** `target` inside `NoTooltips`, in main, drawn as `host` draws it: the steps link each document
+ *  at the version its approval speaks for, so they are drawn under a router. */
+function onNewPage(target: Artifact, host: (typeof NEW_PAGE_APPROVES)[number]): ReactNode {
+  return (
+    <MemoryRouter>
+      <NoTooltips>
+        <main>
+          {host === "the header's chip" ? (
+            <ApprovalChip artifact={target} variant="header" />
+          ) : (
+            <ApprovalSteps
+              actions
+              entries={[{ document: target, label: "Spec", step: "spec" }]}
+              primaryArtifactId={target.id}
+              reasons
+              size="compact"
+              testId="issue-details-approval-steps"
+              versions={{ asks: [], issueKey: "CORE-1" }}
+            />
+          )}
+        </main>
+      </NoTooltips>
+    </MemoryRouter>
+  );
+}
+
+// An Approve that may have been made - stopped, with no verdict of Dispatch's - is the reader's as
+// one that landed is, while its press is: the chip keeps its watch, and the later read that draws
+// the approval, taking Approve away, gives the focus to the chip, as after a landing.
+test.each([...NEW_PAGE_APPROVES])(
+  "inside NoTooltips an Approve on %s that may have been made gives the focus to the chip once a later read draws it approved",
+  async (host) => {
+    const user = userEvent.setup();
+    const createArtifactReview = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const page = (approval: UncarriedApproval) => (
+      <QueryClientProvider client={queryClient}>
+        {onNewPage(artifact(approval), host)}
+      </QueryClientProvider>
+    );
+    const view = render(page({ latest_version: 3, state: "awaiting" }));
+    try {
+      const approve = screen.getByRole("button", { name: "Approve" });
+      act(() => approve.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
+      expect(approve).toHaveFocus();
+      view.rerender(page({ latest_version: 3, state: "approved", version: 3 }));
+      await afterFrameAndTasks();
+      expect(approve).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Approved v3" }));
+    } finally {
+      createArtifactReview.mockRestore();
+      view.unmount();
+    }
+  }
+);
+
+// The press of an Approve that may have been made is the reader's only up to its bound from the
+// write's end: a read that draws the approval after that bound takes Approve away as another
+// writer's update would. The chip's watch still holds, but no live press asks it for the loss.
+test("guard: inside NoTooltips an Approve that may have been made leaves the focus on the body when a read past its press's bound draws it approved", async () => {
+  jest.useFakeTimers();
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = (approval: UncarriedApproval) => (
+    <QueryClientProvider client={queryClient}>
+      {onNewPage(artifact(approval), "the header's chip")}
+    </QueryClientProvider>
+  );
+  const view = render(page({ latest_version: 3, state: "awaiting" }));
+  try {
+    const user = userOnFakeClock();
+    const approve = screen.getByRole("button", { name: "Approve" });
+    act(() => approve.focus());
+    await user.keyboard("{Enter}");
+    await tick(100);
+    expect(createArtifactReview).toHaveBeenCalledTimes(1);
+    expect(approve).not.toHaveAttribute("aria-disabled");
+    expect(approve).toHaveFocus();
+    await tick(SEND_DEADLINE_MS + REQUEST_DEADLINE_MS + 5_000, 5_000);
+    view.rerender(page({ latest_version: 3, state: "approved", version: 3 }));
+    await tick(100);
+    expect(approve).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+    realClock();
+  }
+});
+
+const changesRequested: ArtifactReview = {
+  actor: { id: "alice", kind: "user" },
+  artifact_id: "artifact-1",
+  ask_id: null,
+  carries_version: null,
+  content_sha256: null,
+  content_sha256_source: null,
+  created_at: "2026-09-11T00:00:00Z",
+  id: "review-1",
+  kind: "person",
+  reason: "Needs another pass",
+  state: "changes_requested",
+  version: 3,
+};
+
+/** Presses `action` on today's header from the keyboard - a change request with its reason, from
+ *  its dialog - and lets its review land past the write deadline, where its control's own hold
+ *  keeps the press live no longer. Approve's landing reads the document again, which takes Approve
+ *  away; a change request's closes its dialog and its host moves on, which takes the chip away. */
+async function reviewLandingLate(action: "Approve" | "Request changes") {
+  jest.useFakeTimers();
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
+  const save = Promise.withResolvers<ArtifactReview>();
+  const review = answerArtifactReviews().mockReturnValue(save.promise);
+  const read = spyOn(api, "getArtifact")
+    .mockResolvedValueOnce(awaiting)
+    .mockResolvedValue(approved);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Host(): ReactNode {
+    const [reviewed, setReviewed] = useState(false);
+    const { data } = useQuery({
+      queryFn: () => api.getArtifact(awaiting.id),
+      queryKey: ["artifact", awaiting.id],
+    });
+    return (
+      <main>
+        <button type="button">Back to documents</button>
+        {data === undefined || reviewed ? null : (
+          <ApprovalChip
+            artifact={data}
+            onReviewed={action === "Request changes" ? () => setReviewed(true) : undefined}
+            variant="header"
+          />
+        )}
+      </main>
+    );
+  }
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Host />
+    </QueryClientProvider>
+  );
+  try {
+    const user = userOnFakeClock();
+    await tick(100);
+    const pressed = screen.getByRole("button", { name: action });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    if (action === "Request changes") {
+      const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+      await user.type(dialog.getByLabelText("Reason"), "Needs another pass");
+      act(() => dialog.getByRole("button", { name: "Request changes" }).focus());
+      await user.keyboard("{Enter}");
+    }
+    await tick(100);
+    expect(review).toHaveBeenCalledTimes(1);
+    await tick(SEND_DEADLINE_MS + 40_000, 5_000);
+    await act(async () => save.resolve(action === "Approve" ? approvedReview : changesRequested));
+    await tick(100);
+    expect(pressed).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      screen.queryByRole("button", {
+        name: action === "Approve" ? "Request changes" : "Back to documents",
+      })
+    );
+  } finally {
+    save.resolve(changesRequested);
+    view.unmount();
+    stopFixup();
+    review.mockRestore();
+    read.mockRestore();
+    realClock();
+  }
+}
+
+// A review still out past the write deadline keeps its press the reader's while it is out: the
+// read Approve's late landing starts takes it away, and the focus goes to Request changes beside
+// it.
+test("Approve that lands past the write deadline hands the focus on once its write lands", () =>
+  reviewLandingLate("Approve"));
+
+// The change request's dialog, closing as its late review lands, gives the focus back by its own
+// return, with or without a live press: the host's control at the chip's place takes it.
+test("guard: Request changes that lands past the write deadline hands the focus on once its write lands", () =>
+  reviewLandingLate("Request changes"));
 
 // The control: after a form refusal the dialog still says so when its own request for changes is
 // refused. It sends a reason of its own, so it passes with the reason field empty or filled. A

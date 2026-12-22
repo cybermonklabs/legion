@@ -875,6 +875,7 @@ export function DeliveryPage(): ReactNode {
             <QueryError
               message={DELIVERY_TIMELINE_NOT_LOADED}
               onRetry={() => void query.refetch()}
+              retrying={query.isFetching}
             />
           ) : null}
 
@@ -882,6 +883,7 @@ export function DeliveryPage(): ReactNode {
             <QueryError
               message="Couldn't load the delivery measures."
               onRetry={() => void brushed.refetch()}
+              retrying={brushed.isFetching}
             />
           ) : (
             <MeasuresPanel data={measures} />

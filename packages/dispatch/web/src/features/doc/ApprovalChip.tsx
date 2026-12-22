@@ -11,7 +11,7 @@ import {
 } from "../../api/client";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
-import { useFocusLossOwner } from "../../components/focus-place";
+import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -62,6 +62,7 @@ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { pressStillReaders } from "../writes/write-store";
 import { stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
@@ -623,15 +624,19 @@ export function ApprovalChip({
   // its dialog moves no focus: its refusal is in the shell's write indicator, and inside
   // `NoTooltips` the dialog opened next shows its error, as it shows any refusal of a review left
   // over, until a submit or a close clears it. The review is forgotten whenever its write stops
-  // pending, landed or not; its watch then ends unless its successful review still owes the loss
-  // of the opener (`settledAction`). The review is state, not a ref, so the render the press makes
-  // reads the write pending, and a write that ends before its own pending render is drawn still
-  // ends it.
+  // pending, landed or not; its watch then ends unless the review still owes the loss of the
+  // opener (`settledAction`): one that landed, or one that may have been made while its press is
+  // still the reader's (`pressStillReaders`), whose landing a later read draws. The review is
+  // state, not a ref, so the render the press makes reads the write pending, and a write that ends
+  // before its own pending render is drawn still ends it.
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
   const sentWatch = useLeavingWatch();
+  /** The press the review sent was made under (`pressOfWrite`). */
+  const sentPress = useRef<WritePress>(null);
   /** Remembers `state` as the review sent, and starts its watch. */
   const sendWatched = (state: CreateArtifactReviewInput["state"]) => {
     setSentReview(state);
+    sentPress.current = pressOfWrite();
     sentWatch.start(
       true,
       (node, by) =>
@@ -675,7 +680,7 @@ export function ApprovalChip({
     const active = document.activeElement;
     settledAction.current =
       sentWatch.held() !== undefined &&
-      review.isSuccess &&
+      (review.isSuccess || pressStillReaders(sentPress.current)) &&
       !requestChangesOpen &&
       active instanceof HTMLButtonElement &&
       (active === approveButton.current || active === requestChangesButton.current)

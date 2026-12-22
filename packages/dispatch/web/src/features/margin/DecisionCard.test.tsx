@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
@@ -10,7 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
-import { settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -18,6 +18,7 @@ import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answe
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -38,6 +39,7 @@ import { editorAttributes } from "../doc/editor-attributes";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { DecisionCard, DecisionList } from "./DecisionCard";
@@ -865,6 +867,129 @@ for (const action of [
     }
   });
 }
+
+/** The margin's two cards of one decision at desktop width, inside its aside, with the decisions
+ *  read taken (`TwoCopies`'s `reread`) and each later read of them answered `reread`. */
+function marginDecisions(reread: Promise<IssueDecisions>) {
+  const restoreWidth = stubViewport(1280);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  client.setQueryData(["issue", "CORE-1"], {
+    artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "choices-md" }],
+    key: "CORE-1",
+  } as unknown as IssueDetails);
+  client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
+    decisions: [],
+    document: null,
+    entries: [item({}).decision],
+    open_questions: [],
+  });
+  const reads = spyOn(api, "getIssueDecisions").mockReturnValue(reread);
+  const text = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: words,
+    token: "token",
+    unsettled: false,
+    version: 1,
+  });
+  const view = renderPlain(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <aside>
+          <TwoCopies reread />
+        </aside>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const card = screen.getAllByRole("article", {
+    name: "Decision: Store notices in a table.",
+  })[0] as HTMLElement;
+  return {
+    controls: within(card),
+    restore: () => {
+      view.unmount();
+      client.clear();
+      reads.mockRestore();
+      text.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    },
+  };
+}
+
+/** The decisions read once the Keep is made: the decision kept by alice. */
+function keptDecisions(): IssueDecisions {
+  const kept: DecisionKeep = {
+    artifact_id: DOCUMENT_ID,
+    block_id: "d-1",
+    changed_version: 2,
+    kept_at: "2026-10-03T00:00:00Z",
+    kept_by: "alice",
+  };
+  return {
+    decisions: [],
+    document: null,
+    entries: [item({ kept, waiting_review: false }).decision],
+    open_questions: [],
+  };
+}
+
+// A Keep that may have been made - stopped, with no verdict of Dispatch's - reads the decisions
+// again as one that landed with no answer does. That read draws the Keep, which takes Keep away
+// while the press is still the reader's, and the focus goes to the decision's link, as after a
+// landing.
+test("a Keep that may have been made reads the decisions again and hands the focus on once that read lands", async () => {
+  const keep = spyOn(api, "keepDecision").mockRejectedValue(new SendStoppedError());
+  const page = marginDecisions(Promise.resolve(keptDecisions()));
+  try {
+    const pressed = page.controls.getByRole("button", { name: "Keep" });
+    act(() => pressed.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    expect(keep).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      page.controls.queryByRole("link", { name: "Store notices in a table." })
+    );
+    expect(pressed).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+    keep.mockRestore();
+  }
+});
+
+// A Change still out past the write deadline, where Send change's own hold keeps the press live
+// no longer, keeps its press the reader's while it is out: its late landing takes the form away,
+// and the focus goes to Change, as after a landing in time.
+test("a Send change that lands past the write deadline hands the focus on once its write lands", async () => {
+  jest.useFakeTimers();
+  const changed = Promise.withResolvers<Comment>();
+  const create = answerIssueComments().mockReturnValue(changed.promise);
+  const page = marginDecisions(new Promise(() => {}));
+  try {
+    const user = userOnFakeClock();
+    await user.click(page.controls.getByRole("button", { name: "Change" }));
+    await user.type(page.controls.getByLabelText("Your change"), "Use a queue there.");
+    const pressed = page.controls.getByRole("button", { name: "Send change" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await tick(100);
+    expect(create).toHaveBeenCalledTimes(1);
+    await tick(SEND_DEADLINE_MS + 40_000, 5_000);
+    expect(pressed).toHaveFocus();
+    await act(async () => changed.resolve({} as Comment));
+    await tick(100);
+    expect(document.activeElement).toBe(page.controls.queryByRole("button", { name: "Change" }));
+    expect(pressed).not.toBeInTheDocument();
+  } finally {
+    changed.resolve({} as Comment);
+    page.restore();
+    create.mockRestore();
+    realClock();
+  }
+});
 
 // A Keep that lands with no answer (`409 KEY_COMMITTED`) has every read asked again as it lands
 // (`write-store.ts`). Offline, TanStack pauses the decisions read that starts, and answers a

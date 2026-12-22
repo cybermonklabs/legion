@@ -532,6 +532,58 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
   }
 });
 
+// An unsubscribe that may have been made - stopped, with no verdict of Dispatch's - is read again
+// as one that landed is. That read finds the agent gone, which takes Unsubscribe away while the
+// press is still the reader's: the focus goes to Name version, as after a landing.
+test("an Unsubscribe that may have been made reads the subscribers again and hands the focus on once that read lands", async () => {
+  const stopFixup = emulateChromiumFocusFixup();
+  const page = await unsubscribing(async (subscribers) => {
+    subscribers.splice(0);
+    throw new SendStoppedError();
+  });
+  try {
+    act(() => page.confirm.focus());
+    await page.user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
+    expect(page.opener).not.toBeInTheDocument();
+  } finally {
+    stopFixup();
+    page.restore();
+  }
+});
+
+// The Retry of a refused unsubscribe goes at its press, and the shared hand-off walks the focus
+// back onto Unsubscribe, held while the unsubscribe is out again. The read its landing starts then
+// takes that Unsubscribe away too, and the press follows its walk-back landing: the focus goes on
+// to Name version, never to the page's body.
+test("the Retry of a refused Unsubscribe hands the focus on once the read its landing starts takes the agent away", async () => {
+  const stopFixup = emulateChromiumFocusFixup();
+  let refuse = true;
+  const page = await unsubscribing(async (subscribers) => {
+    if (refuse) {
+      throw new ApiError(403, { code: "FORBIDDEN", error: "not allowed to unsubscribe" });
+    }
+    subscribers.splice(0);
+  });
+  try {
+    act(() => page.confirm.focus());
+    await page.user.keyboard("{Enter}");
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    refuse = false;
+    act(() => retry.focus());
+    await page.user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
+    expect(page.opener).not.toBeInTheDocument();
+  } finally {
+    stopFixup();
+    page.restore();
+  }
+});
+
 /** A second document of the project, which the reader moves to from the first by a link. */
 const releaseNotes: Artifact = {
   ...artifact,

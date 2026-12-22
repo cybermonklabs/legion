@@ -2731,6 +2731,44 @@ test("Clear conversation, held while its write is out, keeps the focus, and a se
   }
 });
 
+// A Clear Dispatch made with no answer to give (`409 KEY_COMMITTED`) has every read asked again,
+// and the read of the viewer's agent state is what draws it: the conversation and Clear go then,
+// while the press is still the reader's, and the focus goes to the control after Clear's place,
+// the composer's issue picker.
+test("Clear conversation that lands with no answer hands the focus on once the read after it draws the Clear", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({
+    messages: [exchange("m1", "Only question", "2026-09-14T01:00:00Z")],
+  });
+  page.putAgentState.mockImplementation(async (session, input) => {
+    page.serveAgentState(session, {
+      cleared_before: input.cleared_before ?? undefined,
+      unread_replies: 0,
+    });
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+  });
+
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    const clear = await within(planner).findByRole("button", { name: "Clear conversation" });
+    const releaseReads = page.holdAgentStateReads();
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.putAgentState).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(clear).toHaveFocus();
+    await releaseReads();
+    await afterFrameAndTasks();
+    expect(clear).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(planner.querySelector("[data-agent-issue-picker]"));
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("Agents keeps exchanges with activity after the persisted cutoff and hides the rest", async () => {
   const user = userEvent.setup();
   const page = renderAgents({

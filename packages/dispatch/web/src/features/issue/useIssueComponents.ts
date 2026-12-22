@@ -20,7 +20,8 @@ export interface IssueComponentsWrite {
   pending: boolean;
   /** Whether `error` says a save the reader stopped rather than one Dispatch refused. */
   stopped: boolean;
-  /** Saves the attachment; resolves `true` once the server accepted it. */
+  /** Saves the attachment; resolves once the save and the reads after it have ended, `true` where
+   *  the server accepted it. */
   submit: (input: IssueComponentsInput) => Promise<boolean>;
 }
 
@@ -106,12 +107,15 @@ export function useIssueComponents(
         queryClient.setQueryData<ArchitectureTree>(treeKey, snapshot.tree);
       }
     },
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: treeKey });
-      // Every open issue, this one included: descendants inherit the change with no event of
-      // their own.
-      void queryClient.invalidateQueries({ queryKey: ["issue"] });
-    },
+    // Returned, so the press stays the reader's until both reads have drawn what the save did,
+    // whatever it ended with.
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: treeKey }),
+        // Every open issue, this one included: descendants inherit the change with no event of
+        // their own.
+        queryClient.invalidateQueries({ queryKey: ["issue"] }),
+      ]),
   });
   return {
     // A save the reader stopped may have been made, and nothing here makes it again: the next

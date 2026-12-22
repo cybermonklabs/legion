@@ -8,6 +8,7 @@ import type { DecisionEntry } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { endingLeftOpen } from "../writes/write-store";
 import {
   anchorQuote,
   applyDecisionKeep,
@@ -30,9 +31,9 @@ import { useChangeSend } from "./useChangeSend";
  * a decision the agent changed since is refused (`409 DECISION_CHANGED`) rather than agreed with.
  * An answered Keep is stored by `applyDecisionKeep`, so every card that reads the decisions from
  * that key settles with it, two copies of one decision among them. A Keep that landed with no
- * answer reads the decisions again, and Keep stays held through that read, one the network paused
- * included (`invalidateWaitingForPaused`), so it cannot be pressed again while the decision still
- * shows waiting.
+ * answer, or that ended leaving open whether it was made, reads the decisions again, and Keep
+ * stays held through that read, one the network paused included (`invalidateWaitingForPaused`),
+ * so it cannot be pressed again while the decision still shows waiting.
  *
  * Change is a comment of the issue anchored to the decision's words in the document its block
  * stands in (`changeCommentInput`), sent as `DecisionActions.tsx` sends it (`useChangeSend`, which
@@ -80,6 +81,11 @@ export function useDecisionWrites({
       }
       applyDecisionKeep(queryClient, decisionsKey, kept, decision);
     },
+    // A Keep that may have been made is drawn by the same read as one that landed with no answer.
+    onError: (error, _input, press) =>
+      endingLeftOpen({ refusal: error })
+        ? holdThroughRead(invalidateWaitingForPaused(queryClient, decisionsKey), press ?? null)
+        : undefined,
   });
   const send = useKeyedWrite({
     // Taken up only while the card draws the decision's controls (`DecisionCard`'s `acts`), so

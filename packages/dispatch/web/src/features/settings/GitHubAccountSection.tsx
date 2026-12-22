@@ -13,6 +13,7 @@ import { addressPath, copyAddress } from "../../lib/page-address";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { invalidateGitHubSnippets } from "../refs/github-snippets";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { endingLeftOpen } from "../writes/write-store";
 import { settingsSubmitButton } from "./classes";
 
 /** The sign-in address that returns the person to Settings once they have signed in again. */
@@ -46,6 +47,11 @@ export function GitHubAccountSection(): ReactNode {
       }
       replaceQueryData(queryClient, query.queryKey, () => status);
     },
+    // So does one that may have been made: the same read draws it.
+    onError: (error, _input, press) =>
+      endingLeftOpen({ refusal: error })
+        ? holdThroughRead(invalidateWaitingForPaused(queryClient, query.queryKey), press ?? null)
+        : undefined,
   });
   const status = account.data;
   return (

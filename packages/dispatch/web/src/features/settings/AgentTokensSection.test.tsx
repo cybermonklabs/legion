@@ -320,6 +320,56 @@ test("a token's row shows the scopes it holds, and each change sends the whole s
   }
 });
 
+// A scope change Dispatch made with no answer to give (`409 KEY_COMMITTED`) has every read asked
+// again, the token list among them: that read is part of the change's landing. Where it fails, the
+// list's error takes the place of the table, the box with it, while the press is still the
+// reader's, and the focus goes to that error's Retry, never to the page's body.
+test("a scope box whose change lands with no answer hands the focus to the list's Retry when the read after it fails", async () => {
+  const user = userEvent.setup();
+  const personOnly: AgentToken = { ...token, scopes: ["person"] };
+  const read = Promise.withResolvers<AgentToken[]>();
+  const listAgentTokens = spyOn(api, "listAgentTokens")
+    .mockResolvedValueOnce([personOnly])
+    .mockReturnValue(read.promise);
+  const changed = Promise.withResolvers<AgentToken>();
+  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockReturnValue(changed.promise);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        {/* The shell draws Settings inside main. */}
+        <main>
+          <AgentTokensSection />
+        </main>
+      </QueryClientProvider>
+    );
+    await screen.findByRole("cell", { name: "dsp_AbCdEf12…" });
+    const pressed = box("Approve and control credentials", "architect");
+    act(() => pressed.focus());
+    await user.keyboard(" ");
+    expect(setAgentTokenScopes).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      changed.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }))
+    );
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(pressed).toHaveFocus();
+    await act(async () => read.reject(new ApiError(503, { error: "the list read failed" })));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
+    expect(pressed).not.toBeInTheDocument();
+  } finally {
+    read.resolve([personOnly]);
+    stopFixup();
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    setAgentTokenScopes.mockRestore();
+  }
+});
+
 // A new token holds both scopes unless the reader clears one, and the mint sends the set the
 // boxes hold.
 test("the mint form starts with both scopes and sends the set the reader chose", async () => {

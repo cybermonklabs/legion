@@ -50,6 +50,9 @@ interface CommentsTabProps {
   arriving: boolean;
   artifactSlug: string;
   commentsError: boolean;
+  /** Whether the comments read is out: the Retry of its failure is held, and its press kept the
+   *  reader's, until that read ends (`QueryError`'s `retrying`). */
+  commentsFetching: boolean;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
   expandedThreadKey: string | undefined;
@@ -251,6 +254,7 @@ export function CommentsTab({
   arriving,
   artifactSlug,
   commentsError,
+  commentsFetching,
   commentsPending,
   decisions,
   expandedThreadKey,
@@ -335,6 +339,7 @@ export function CommentsTab({
           <QueryError
             message="Could not load this document's comments."
             onRetry={onRetryComments}
+            retrying={commentsFetching}
           />
         ) : (
           <>

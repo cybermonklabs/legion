@@ -28,6 +28,7 @@ import { thePageLeftItThere } from "../doc/readers-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ArchitecturePage } from "./ArchitecturePage";
 
@@ -583,6 +584,36 @@ test("a refused Refresh goes to the shell's pending writes, and the button is re
   }
 });
 
+// The tree read a landed Refresh starts is part of its landing: it is out while the press is
+// still the reader's, and where it fails, the page's error takes the place of the whole tree,
+// Refresh with it. The press hands the focus on to that error's Retry, never to the page's body.
+test("Refresh whose tree read fails hands the focus to the error's Retry", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "", { inMain: true });
+  const answer = Promise.withResolvers<never>();
+  const read = Promise.withResolvers<ArchitectureTree>();
+  pane.syncArchitectureSource.mockReturnValue(answer.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
+    pane.getArchitecture.mockReturnValue(read.promise);
+    act(() => refresh.focus());
+    await user.keyboard("{Enter}");
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(undefined as never));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
+    expect(screen.getByText("Could not load the architecture.")).toBeTruthy();
+  } finally {
+    read.resolve(fixture());
+    stopFixup();
+    pane.restore();
+  }
+});
+
 test("?component= naming a component the model no longer has says so above the roots instead of quietly showing them", async () => {
   const pane = renderPane(fixture(), "?component=legacy-ui");
   try {
@@ -839,12 +870,23 @@ test("a row whose write is in flight keeps its place in the list, and focus land
   }
 });
 
-test.each([
+/** The four presses of the side lists' writes: what each is called, the view and the tree's list
+ *  its row stands in, the row's issue, and the control pressed. */
+const ATTACHMENT_PRESSES = [
   ["Attach to…", "unassigned", "unassigned", "CORE-7", "Attach CORE-7 to components"],
   ["Save reason", "unassigned", "unassigned", "CORE-7", "Save reason"],
   ["Reconsider", "none", "not_architectural", "CORE-8", "Reconsider"],
   ["Re-attach to…", "retired", "retired_links", "CORE-2", "Re-attach CORE-2 to components"],
-] as const)("%s hands the focus on at its press", async (label, view, list, key, controlName) => {
+] as const;
+
+/** Presses `controlName` on the row of `key` from the keyboard, with a neighbour row after it in
+ *  every list, and ends the write as `ending` says: it lands, or it ends stopped, with no verdict
+ *  of Dispatch's. Either way the tree read after it lists the neighbour alone, which takes the row
+ *  away, and the focus goes to the neighbour's link, now at the row's place. */
+async function attachmentWriteHandsOn(
+  [label, view, list, key, controlName]: (typeof ATTACHMENT_PRESSES)[number],
+  ending: "lands" | "may have been made"
+) {
   const user = userEvent.setup();
   const neighbor = { key: "CORE-10", status: "backlog", title: "Other issue" } as const;
   const initial = fixture({
@@ -889,11 +931,21 @@ test.each([
     );
     expect(pressed).toHaveAttribute("aria-disabled", "true");
 
-    pane.getArchitecture.mockResolvedValue({
+    const moved = {
       ...initial,
       [list]: initial[list]?.filter((candidate) => candidate.key === neighbor.key),
-    });
-    await act(async () => answer.resolve({} as never));
+    };
+    if (ending === "lands") {
+      pane.getArchitecture.mockResolvedValue(moved);
+      await act(async () => answer.resolve({} as never));
+    } else {
+      // The tree read comes a frame and a task after the stopped write's end.
+      const read = Promise.withResolvers<ArchitectureTree>();
+      pane.getArchitecture.mockReturnValue(read.promise);
+      await act(async () => answer.reject(new SendStoppedError()));
+      await afterFrameAndTasks();
+      await act(async () => read.resolve(moved));
+    }
     await waitFor(() => expect(pressed).not.toBeInTheDocument());
     expect(document.activeElement).toBe(
       screen.getByRole("link", { name: "CORE-10 · Other issue" })
@@ -902,7 +954,17 @@ test.each([
     stopFixup();
     pane.restore();
   }
-});
+}
+
+for (const press of ATTACHMENT_PRESSES) {
+  test(`${press[0]} hands the focus on at its press`, () => attachmentWriteHandsOn(press, "lands"));
+
+  // A write that may have been made is the reader's as one that landed is: the tree read again
+  // after it, which comes later than the write's end and takes its row away while that write is
+  // still the row's, lands the focus on the row now at its place.
+  test(`${press[0]} that may have been made hands the focus on once the tree read again takes its row`, () =>
+    attachmentWriteHandsOn(press, "may have been made"));
+}
 
 // The write holds the focus on its trigger, and the reader then moves it to another row's
 // Attach, which a live update took away: the tree read again without that row. The focus on

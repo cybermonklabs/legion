@@ -10,6 +10,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
 import type { AuthenticatedUser } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { SendStoppedError } from "../writes/keyed-write";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 
 const alice: AuthenticatedUser = {
@@ -116,6 +117,31 @@ test("Disconnect GitHub answered KEY_COMMITTED hands the focus on once its re-re
     expect(pressed).not.toBeInTheDocument();
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Connect GitHub" }));
+  } finally {
+    page.done();
+    stopFocusFixup();
+    disconnect.mockRestore();
+  }
+});
+
+// A disconnect that may have been made - stopped, with no verdict of Dispatch's - is read again
+// as one that landed with no answer is: that read draws the account unlinked, which takes
+// Disconnect away while the press is still the reader's, and the focus goes to Connect GitHub.
+test("Disconnect GitHub that may have been made reads the account again and hands the focus on once that read lands", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const answer = Promise.withResolvers<GitHubAccountStatus>();
+  const disconnect = spyOn(api, "disconnectGitHubAccount").mockReturnValue(answer.promise);
+  const page = renderSection(Promise.resolve(unlinked));
+  try {
+    const pressed = await screen.findByRole("button", { name: "Disconnect GitHub" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    await act(async () => answer.reject(new SendStoppedError()));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Connect GitHub" }));
   } finally {
     page.done();
     stopFocusFixup();

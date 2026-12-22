@@ -177,16 +177,19 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   });
   // A rejected model comes back 200 with the reason in last_error; either way the tree's source
   // line settles from the refetch. A refusal of the request itself is the shell's to show, with
-  // every other write's (`PendingWritesIndicator`).
+  // every other write's (`PendingWritesIndicator`). The refetch is returned, so the press stays
+  // the reader's through it: a failed refetch that puts the page's error in place of Refresh is
+  // part of the Refresh's landing.
   const refresh = useKeyedWrite({
     label: (repo: string) => `Refresh of ${project}'s architecture source ${repo}`,
     method: "POST",
     write: (repo, bounds) => api.syncArchitectureSource(project, repo, bounds),
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ["architecture", project] });
-      // Its key prefixes the project's own list, so both refresh.
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
-    },
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
+        // Its key prefixes the project's own list, so both refresh.
+        queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+      ]),
   });
 
   if (tree.isPending) {
