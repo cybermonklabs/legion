@@ -134,7 +134,6 @@ def wrapper_contract_tests():
     _docker_tests()
     _shared_tests()
 
-
 def _memory_cap_tests():
     for name, services in [("capped_test", []), ("capped_service_test", ["postgres"])]:
         go_test(
@@ -150,7 +149,6 @@ def _memory_cap_tests():
         )
     go_test_part(name = "capped_part_test", of = "capped_service_test", args = _run("TestMemoryCap"), race_memory_limit_kb = 8388608)
     go_test_part(name = "uncapped_part_test", of = "capped_service_test", args = _run("TestNoMemoryCap"))
-
 
 def _docker_tests():
     docker_env = dict(_USER_ENV, WRAPPER_DOCKER_IMAGE = IMAGE_TAGS[_DOCKER_IMAGE])
@@ -198,7 +196,6 @@ def _docker_tests():
         shared = True,
         tags = ["requires-docker"],
     )
-
 
 def _shared_tests():
     for base, part, services, test in [
