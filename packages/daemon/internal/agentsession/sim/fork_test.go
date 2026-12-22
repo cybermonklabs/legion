@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -216,8 +218,12 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 	w.callModel = workModel
 	releaseChildEnd := make(chan struct{})
 	w.beforeInput = func(ctx context.Context, sid uuid.UUID, ev event.Event) error {
-		if sid != w.sid || ev.Kind != event.KindInput || bodyOf[event.Input](t, ev).Source != event.SourceChildEnd {
+		if sid != w.sid || ev.Kind != event.KindInput {
 			return nil
+		}
+		in, err := event.Decode[event.Input](ev.Body)
+		if err != nil || in.Source != event.SourceChildEnd {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -278,6 +284,18 @@ func runForkSchedule(t *testing.T, db *database, seed uint64, fault forkFault) {
 		// This saved boundary has no later user input at the moment of
 		// forking, but does have later tool calls.
 		forkPoint = parentWork.res.Seq
+	}
+	if fault.role == sourceRole && fault.kind == event.KindCancelApplied && fault.after {
+		// The task result exists at the head, but not at its model reply.
+		reply := w.waitEvent(w.sid, "reply that requested the task", func(ev event.Event) bool {
+			if ev.Kind != event.KindModelReply {
+				return false
+			}
+			return slices.ContainsFunc(bodyOf[event.ModelReply](t, ev).Items, func(it event.Item) bool {
+				return it.Type == event.ItemFunctionCall && it.Name == "task"
+			})
+		})
+		forkPoint = reply.Seq
 	}
 	fork := w.front.forkAt(w.sid, forkPoint, w.m.work)
 	w.join(forkRole, fork)
@@ -427,7 +445,8 @@ func assertForkWindow(t *testing.T, source []event.Event, cp event.Checkpoint, w
 	t.Helper()
 	var got, inputText []string
 	var wantCalls, gotCalls []event.Item
-	results := map[string]int{}
+	results := map[string][]event.Item{}
+	sourceResults := map[string]event.ToolResult{}
 	for _, seq := range want {
 		ev := source[seq-1]
 		switch ev.Kind {
@@ -443,6 +462,9 @@ func assertForkWindow(t *testing.T, source []event.Event, cp event.Checkpoint, w
 					wantCalls = append(wantCalls, it)
 				}
 			}
+		case event.KindToolResult:
+			result := bodyOf[event.ToolResult](t, ev)
+			sourceResults[result.CallID] = result
 		}
 	}
 	for _, it := range slices.Concat(cp.WindowItems, cp.AfterItems) {
@@ -450,7 +472,7 @@ func assertForkWindow(t *testing.T, source []event.Event, cp event.Checkpoint, w
 		case event.ItemFunctionCall:
 			gotCalls = append(gotCalls, it)
 		case event.ItemFunctionCallOutput:
-			results[it.CallID]++
+			results[it.CallID] = append(results[it.CallID], it)
 		}
 		if it.Role == event.RoleUser && it.Type == event.ItemMessage {
 			for _, part := range it.Content {
@@ -465,8 +487,19 @@ func assertForkWindow(t *testing.T, source []event.Event, cp event.Checkpoint, w
 		t.Errorf("ForkReadsFixedPrefix: copied tool calls %+v, want %+v", gotCalls, wantCalls)
 	}
 	for _, call := range wantCalls {
-		if results[call.CallID] != 1 {
-			t.Errorf("ForkReadsFixedPrefix: copied call %q has %d results, want 1", call.CallID, results[call.CallID])
+		outputs := results[call.CallID]
+		if len(outputs) != 1 {
+			t.Errorf("ForkReadsFixedPrefix: copied call %q has %d results, want 1", call.CallID, len(outputs))
+			continue
+		}
+		result, finished := sourceResults[call.CallID]
+		if !finished {
+			result.Status = event.StatusMayHaveRun
+			result.Result = event.TextResult(fmt.Sprintf(reqctx.OpenCallText, cp.Fork.Seq, cp.Fork.Session), true)
+		}
+		wantOutput := modelcall.ResultItem(call.CallID, result.Status, result.Result)
+		if got := outputs[0]; got.Status != wantOutput.Status || !slices.Equal(got.Output, wantOutput.Output) {
+			t.Errorf("ForkReadsFixedPrefix: copied result for %q is %s %+v, want %s %+v", call.CallID, got.Status, got.Output, wantOutput.Status, wantOutput.Output)
 		}
 		delete(results, call.CallID)
 	}

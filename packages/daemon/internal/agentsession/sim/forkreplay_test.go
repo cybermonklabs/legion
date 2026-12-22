@@ -50,16 +50,17 @@ func TestForkReplay(t *testing.T) {
 		}
 	}
 	for _, witness := range []struct {
-		name, invariant string
-		samples         int
+		name, invariant, seed string
+		samples               int
 	}{
-		{"closeChild", "not(childClosedByRewind)", 1000},
-		{"child-end-copied", `not(P::newestCopies.exists(i => P::sources.get(i) == "child_end"))`, 3000},
-		{"start-refusal", `not(P::rewindQueue != Set() and P::callStatus == "planned" and P::leaseLive and P::runEpoch == P::leaseEpoch)`, 3000},
+		{"closeChild", "not(childClosedByRewind)", "0x7", 1000},
+		{"child-end-copied", `not(P::newestCopies.exists(i => P::sources.get(i) == "child_end"))`, "0x2", 3000},
+		{"start-refusal", `not(P::rewindQueue != Set() and P::callStatus == "planned" and P::leaseLive and P::runEpoch == P::leaseEpoch and not(P::cancelled))`, "0x1", 3000},
 	} {
 		if !t.Run(witness.name, func(t *testing.T) {
 			search := opts
 			search.Traces, search.Samples, search.Invariant = 1, witness.samples, witness.invariant
+			search.Seed = witness.seed
 			traces := q.Run(t, search)
 			if len(traces) != 1 {
 				t.Fatalf("want one witness trace, got %d", len(traces))
@@ -216,7 +217,7 @@ func replayForkTrace(t *testing.T, db *database, trace modelreplay.Trace, covere
 
 func (s forkState) probesStart() bool {
 	return len(set(s.value("rewindQueue"))) != 0 && s.text("callStatus") == "planned" &&
-		s.b("leaseLive") && s.n("runEpoch") == s.n("leaseEpoch")
+		s.b("leaseLive") && s.n("runEpoch") == s.n("leaseEpoch") && !s.b("cancelled")
 }
 
 func (r *forkReplay) write(sid uuid.UUID, epoch int64, ev event.Event) int64 {
@@ -409,6 +410,7 @@ type forkReplayLog struct {
 	epoch, unseen int64
 	want          event.Kind
 	result        chan error
+	failure       error
 	delivery      string
 	awaitClose    bool
 	deferred      []replayClose
@@ -435,6 +437,7 @@ func (l *forkReplayLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, e
 	l.want = ""
 	seq, err := l.Log.Write(ctx, sid, epoch, evs...)
 	if err == nil && isRewind(evs[0]) {
+		l.delivery = ""
 		cp, decodeErr := event.Decode[event.Checkpoint](evs[0].Body)
 		if decodeErr != nil {
 			err = decodeErr
@@ -456,6 +459,9 @@ func (l *forkReplayLog) AppendInput(ctx context.Context, sid uuid.UUID, actor ev
 		err = fmt.Errorf("RewindStopsChildren: close %q for %s has no matching committed checkpoint", close.DeliveryID, sid)
 	}
 	if err != nil {
+		if l.failure == nil {
+			l.failure = err
+		}
 		select {
 		case l.result <- err:
 		default:
@@ -480,7 +486,7 @@ func (l *forkReplayLog) AppendInput(ctx context.Context, sid uuid.UUID, actor ev
 	return seq, dup, err
 }
 
-func (r *forkReplay) drive(prev forkState, want event.Kind, unseen int64) error {
+func (r *forkReplay) drive(prev forkState, want event.Kind, unseen int64) (result error) {
 	l := &forkReplayLog{Log: r.db.log, parent: r.sid, child: r.child, epoch: prev.n("leaseEpoch") + 1, unseen: unseen, want: want, result: make(chan error, 1)}
 	cp, err := r.db.log.NewestRewind(r.ctx, r.sid)
 	if err != nil {
@@ -511,6 +517,7 @@ func (r *forkReplay) drive(prev forkState, want event.Kind, unseen int64) error 
 	defer func() {
 		cancel()
 		d.Wait()
+		result = errors.Join(result, l.failure)
 		for _, item := range l.deferred {
 			if !slices.ContainsFunc(r.closes, func(old replayClose) bool { return slices.Equal(old.event.Body, item.event.Body) }) {
 				r.closes = append(r.closes, item)

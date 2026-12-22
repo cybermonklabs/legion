@@ -268,7 +268,7 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace
 		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", installHint, out)
 	}
 	var exit *exec.ExitError
-	counterexample := opts.Invariant != "" && t.Context().Err() == nil &&
+	counterexample := opts.Invariant != "" &&
 		errors.As(err, &exit) && exit.ExitCode() == 1 && strings.Contains(string(out), "[violation]")
 	if err != nil && !counterexample {
 		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
