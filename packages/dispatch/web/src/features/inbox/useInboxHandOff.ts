@@ -86,7 +86,10 @@ export function useInboxHandOff({
   ownSendLeaving: (id: string) => boolean;
   paneRef: RefObject<HTMLElement | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: Pick<PaneSelection, "id" | "keepBegun" | "nextAfterSelected" | "retainedRow">;
+  paneSelection: Pick<
+    PaneSelection,
+    "id" | "keepBegun" | "nextAfterSelected" | "paneId" | "retainedRow"
+  >;
   reach: PhoneMore["reach"];
   /** Whether the Dismissed window still owns a focus request for a row, which it lands once it
    *  draws that row (`DismissedWindowHandle`'s `focusTarget`). A move of the focus meanwhile
@@ -140,7 +143,7 @@ export function useInboxHandOff({
       row !== undefined &&
       (target === "scroller" || row.kind === "thread")
     ) {
-      if (target === "scroller" && paneRef.current !== null && paneSelection.id === next) {
+      if (target === "scroller" && paneRef.current !== null && paneSelection.paneId === next) {
         return paneScroller() ?? inboxRef.current;
       }
       // The Inbox holds the focus only until the next item's pane is drawn (`readingHandOff`
@@ -265,7 +268,7 @@ export function useInboxHandOff({
       place.kind === "row"
         ? !place.container.isConnected
         : answerRecorded(place.id) ||
-          place.id !== paneSelection.id ||
+          place.id !== paneSelection.paneId ||
           place.container !== paneRef.current ||
           !byId.has(place.id);
     if (!gone) return false;
@@ -340,7 +343,7 @@ export function useInboxHandOff({
       clearReadingHandOff();
       return;
     }
-    if (paneSelection.id !== handoff.next) return;
+    if (paneSelection.paneId !== handoff.next) return;
     const pane = paneRef.current;
     if (pane === null) return;
     const canFinish = () =>
@@ -386,8 +389,8 @@ export function useInboxHandOff({
 
   const noteItemFocus = (event: FocusEvent) => {
     const element = event.target;
-    if (paneSelection.id !== undefined && paneRef.current?.contains(element)) {
-      const id = paneSelection.id;
+    if (paneSelection.paneId !== undefined && paneRef.current?.contains(element)) {
+      const id = paneSelection.paneId;
       // The list no longer holds a row the column keeps past it.
       const item = byId.get(id) ?? paneSelection.retainedRow(id);
       itemPlace.current = {
