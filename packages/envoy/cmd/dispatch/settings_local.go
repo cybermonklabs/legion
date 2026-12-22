@@ -126,6 +126,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 			Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
+			Description: "How long a test process's delivery reconcile leaves an open pull request of a fork's parent, which Dispatch learned from the fork's commit and no event reaches, after its last read before it reads it again, in place of the hour a deployment leaves it; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
 			Description: "How often a test process's maintenance sweep runs - the Idempotency-Keys and spent DPoP proofs past their windows, and the deliveries a process that died left owed - in place of the minute a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", Default: "the server's `autovacuum_freeze_max_age` minus 50000000", Required: "no",
