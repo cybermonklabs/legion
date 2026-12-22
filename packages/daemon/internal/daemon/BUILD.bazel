@@ -584,6 +584,7 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",

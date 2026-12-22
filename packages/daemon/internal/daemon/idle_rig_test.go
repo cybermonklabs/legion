@@ -197,6 +197,9 @@ type idleRigOptions struct {
 	// entrySweep is how often the daemon converges the phase entries with no fact arriving
 	// (overrides.entrySweep); zero is the daemon's minute.
 	entrySweep time.Duration
+	// podLoadSettle keeps the pod's start gate in use but omits the real session's memory
+	// settling delay for stand-in processes. Zero keeps the production delay.
+	podLoadSettle time.Duration
 	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
 	// pod's provisioning puts one (idleRigWorkspaces), which the pod's role processes read and push.
 	workspaces bool
@@ -890,6 +893,7 @@ func (r *idleWakeRig) boot() {
 		// timer a settle after its registration (supervise.PodStarts), so on it the second role of
 		// a pod would never start. The gate runs on the wall clock, as in a deployment.
 		podStartClock: supervise.RealClock{},
+		podLoadSettle: r.options.podLoadSettle,
 	}
 	if r.options.holdAPIPort {
 		o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)

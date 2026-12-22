@@ -798,7 +798,10 @@ func (m *projectMove) handDeletion(t *testing.T) {
 // release emptied; and a copy of the boot that starts a stopped claim on a new session.
 func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRigWith(t, idleRigOptions{holdAPIPort: true, Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true, configure: moveConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{
+		holdAPIPort: true, Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
+		configure: moveConfiguration, podLoadSettle: movePodLoadSettle,
+	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
 	)

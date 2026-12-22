@@ -28,6 +28,10 @@ import (
 // cost the run little.
 const moveBound = 20 * time.Second
 
+// The fake role processes do not load a saved session into memory. Keep the gate
+// and its registration handshake without spending 30 seconds per role on that load.
+const movePodLoadSettle = time.Millisecond
+
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 // moveOtherAccount is the Kubernetes service account the operator's pod runs on: another than the
@@ -76,6 +80,7 @@ func newProjectMove(t *testing.T) *projectMove {
 	implementer := []claim.Role{claim.RoleImplementer}
 	rig := newIdleRigWith(t, idleRigOptions{
 		holdAPIPort: true, Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
+		podLoadSettle: movePodLoadSettle,
 		// The pod update round over the older daemon's pod opens at a sweep, and a phase entry
 		// raised with no fact is converged at another; each is a minute apart in production.
 		orphanSweep: 2 * time.Second, entrySweep: 2 * time.Second,
