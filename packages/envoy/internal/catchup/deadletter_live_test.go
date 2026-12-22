@@ -1104,40 +1104,91 @@ func TestANoticeRefusedWhileItsGuardReadsItsSubjectAsEmptyIsSentAgain(t *testing
 	}
 }
 
+// longestNotice is a dead-letter record whose notice has every field but source_event_id at its
+// longest: a recipient session id of native.NativeSessionIDMaxBytes, a context id and a digest of
+// 64, a mailbox sequence at native.JSONSequenceMax, a reason of CatchupReasonMaxBytes, and an
+// origin subject of native.SubjectMaxBytes and a detail of CatchupDetailMaxBytes with a `<`, which
+// json.Marshal writes as a six-byte escape, at every byte. Its notice subject is a sender's direct
+// subject, notifications.agent.<project>.<sid>, the only subject catch-up sends a notice on, of
+// native.SubjectMaxBytes with a `<` at every byte of its last two tokens. shortfall is how many
+// bytes its envelope, at issued_at native.JSONSequenceMax with a source_event_id of 256 control
+// characters, falls short of CatchupDeadLetterNoticeEnvelopeMaxBytes, which counts a `<` at every
+// byte of the notice subject.
+func longestNotice(t *testing.T) (record listenerwire.CatchupDeadLetterRecord, shortfall int) {
+	t.Helper()
+	sid := strings.Repeat("s", native.NativeSessionIDMaxBytes)
+	ctx := strings.Repeat("c", 64)
+	mailbox, err := native.SessionMailboxSubject(sid, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := strings.Repeat("<", 10)
+	unescaped := len(contracts.AgentSubject(project, "")) - len(project)
+	return listenerwire.CatchupDeadLetterRecord{
+		RecipientSessionID: sid,
+		RecipientContextID: ctx,
+		MailboxStreamID:    strings.Repeat("m", native.StreamIDMaxBytes),
+		MailboxSubject:     mailbox,
+		MailboxSeq:         native.JSONSequenceMax,
+		PublicationDigest:  strings.Repeat("d", 64),
+		OriginSubject:      strings.Repeat("<", native.SubjectMaxBytes),
+		OriginProject:      "PROJECTKEY",
+		Reason:             strings.Repeat("r", listenerwire.CatchupReasonMaxBytes),
+		Detail:             strings.Repeat("<", listenerwire.CatchupDetailMaxBytes),
+		NoticeSubject:      contracts.AgentSubject(project, strings.Repeat("<", native.SubjectMaxBytes-unescaped-len(project))),
+		NoticeNonce:        strings.Repeat("f", 32),
+	}, 5 * unescaped
+}
+
 // A notice names its refused copy's event_id as its source_event_id where that id is at most
 // CatchupDeadLetterSourceEventIDMaxBytes of UTF-8, and the copy's publication digest where it is
-// longer, so every legal notice fits its envelope's maximum: a copy whose event_id is 256 bytes,
-// one whose event_id is 256 control characters, each of which json.Marshal writes as a six-byte
-// escape, and one whose event_id is 257 bytes each get a notice that lands, the first two naming
-// that id and the third the digest.
+// longer, so every legal notice fits its envelope's maximum: with every other field of the notice
+// at its longest (longestNotice, at issued_at native.JSONSequenceMax), a copy whose event_id is 256
+// bytes, one whose event_id is 256 control characters, each of which json.Marshal writes as a
+// six-byte escape, and one whose event_id is 257 bytes each get a notice that lands, each under its
+// own publication digest and nonce, the first two naming that id and the third the digest. Each
+// notice is sent as the intake sends a stored record's notice (PublishNoticeForTest), not through
+// the intake: the intake's recipient is the rig's session, and its notice subject names the copy's
+// project key, which holds no `<`, so no copy the rig stores reaches those bounds.
 func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
-	c := r.contextOf(1, rigSession, 0)
-	limit := listenerwire.CatchupDeadLetterSourceEventIDMaxBytes
-	for _, eventID := range []string{strings.Repeat("e", limit), strings.Repeat("\x01", limit), strings.Repeat("e", limit+1)} {
-		size := len(eventID)
-		var envelope listenerwire.Envelope
-		if err := json.Unmarshal(envelopeFrom(t, letterSender, "a refused message"), &envelope); err != nil {
-			t.Fatal(err)
+	var issuedAt atomic.Int64
+	a := r.start("a", 0, replicaConfig{now: func() time.Time {
+		if ms := issuedAt.Load(); ms != 0 {
+			return time.UnixMilli(ms)
 		}
-		envelope.EventID = eventID
-		body, err := json.Marshal(envelope)
+		return time.Now()
+	}})
+	longest, _ := longestNotice(t)
+	limit := listenerwire.CatchupDeadLetterSourceEventIDMaxBytes
+	for i, copied := range []struct{ what, eventID string }{
+		{"256 bytes", strings.Repeat("e", limit)},
+		{"256 control characters", strings.Repeat("\x01", limit)},
+		{"257 bytes", strings.Repeat("e", limit+1)},
+	} {
+		record := longest
+		record.PublicationDigest = strings.Repeat(string(rune('a'+i)), 64)
+		record.NoticeNonce = id.New()
+		issuedAt.Store(native.JSONSequenceMax)
+		held, err := catchup.PublishNoticeForTest(testwait.Context(t), a.service, record, copied.eventID)
+		issuedAt.Store(0)
+		if err != nil || !held {
+			t.Fatalf("the notice of the copy whose event_id is %s was answered %t, %v; want it sent and held", copied.what, held, err)
+		}
+		key, err := listenerwire.CatchupDeadLetterDedupeKey(record.RecipientSessionID, record.RecipientContextID, record.PublicationDigest)
 		if err != nil {
 			t.Fatal(err)
 		}
-		seq, digest := r.letterCopyOf(c.ctx, "", body)
-		recordSeq := c.deadLettered(refusal(seq))
-		letters := lettersOf(c.deadLetters(), digest)
-		if len(letters) != 1 || letters[0].seq != recordSeq {
-			t.Fatalf("the dead letters of the copy whose event_id is %d bytes are at %v, want one at the answered %d", size, letterSeqs(letters), recordSeq)
+		landed := r.notices(record.NoticeSubject, key)
+		if len(landed) != 1 || landed[0].msgID != record.NoticeNonce {
+			t.Fatalf("the notice of the copy whose event_id is %s landed as %d notices, want one under its record's nonce %s", copied.what, len(landed), record.NoticeNonce)
 		}
-		want := envelope.EventID
-		if size > listenerwire.CatchupDeadLetterSourceEventIDMaxBytes {
-			want = digest
+		want := copied.eventID
+		if len(copied.eventID) > limit {
+			want = record.PublicationDigest
 		}
-		if got := c.oneNotice("the notice", letterNotice, letters[0]).envelope.SourceEventID; got != want {
-			t.Errorf("the notice of the copy whose event_id is %d bytes names the source_event_id %q, want %q", size, got, want)
+		if got := landed[0].envelope.SourceEventID; got != want {
+			t.Errorf("the notice of the copy whose event_id is %s names the source_event_id %q, want %q", copied.what, got, want)
 		}
 	}
 }
@@ -1160,47 +1211,23 @@ func TestADeadLetterOrNoticeAboveItsMaximumIsRefusedBeforeItIsSent(t *testing.T)
 		return time.Now()
 	}})
 	c := r.contextOf(1, rigSession, 0)
-	sid := strings.Repeat("s", native.NativeSessionIDMaxBytes)
-	ctx := strings.Repeat("c", 64)
-	mailbox, err := native.SessionMailboxSubject(sid, ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	longest, shortfall := longestNotice(t)
 	quotes := strings.Repeat(`"`, native.SubjectMaxBytes)
-	record := listenerwire.CatchupDeadLetterRecord{
-		RecipientSessionID: sid,
-		RecipientContextID: ctx,
-		MailboxStreamID:    strings.Repeat("m", native.StreamIDMaxBytes),
-		MailboxSubject:     mailbox,
-		MailboxSeq:         native.JSONSequenceMax,
-		PublicationDigest:  strings.Repeat("d", 64),
-		OriginSubject:      quotes,
-		OriginProject:      "PROJECTKEY",
-		Reason:             strings.Repeat("r", listenerwire.CatchupReasonMaxBytes),
-		Detail:             strings.Repeat(`"`, listenerwire.CatchupDetailMaxBytes) + "x",
-		NoticeSubject:      quotes,
-		NoticeNonce:        strings.Repeat("f", 32),
-	}
+	record := longest
+	record.OriginSubject, record.NoticeSubject = quotes, quotes
+	record.Detail = strings.Repeat(`"`, listenerwire.CatchupDetailMaxBytes) + "x"
 	if seq, err := catchup.StoreDeadLetterForTest(testwait.Context(t), a.service, c.deadLetterSubject(), record); err == nil {
 		t.Errorf("a dead-letter record one byte above CatchupDeadLetterRecordMaxBytes was stored at %d, want it refused", seq)
 	}
 
 	angles := strings.Repeat("<", native.SubjectMaxBytes)
-	notice := record
-	notice.OriginSubject, notice.NoticeSubject = angles, angles
-	notice.Detail = strings.Repeat("<", listenerwire.CatchupDetailMaxBytes)
+	notice := longest
+	notice.NoticeSubject = angles
 	eventID := strings.Repeat("\x01", listenerwire.CatchupDeadLetterSourceEventIDMaxBytes)
-	key, err := listenerwire.CatchupDeadLetterDedupeKey(sid, ctx, notice.PublicationDigest)
+	key, err := listenerwire.CatchupDeadLetterDedupeKey(longest.RecipientSessionID, longest.RecipientContextID, longest.PublicationDigest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Catch-up sends a notice only on a sender's direct subject, notifications.agent.<project>.<sid>,
-	// so this topic takes that form, with a `<` at every byte of its last two tokens.
-	project := strings.Repeat("<", 10)
-	unescaped := len(contracts.AgentSubject(project, "")) - len(project)
-	shortfall := 5 * unescaped
-	longest := notice
-	longest.NoticeSubject = contracts.AgentSubject(project, strings.Repeat("<", native.SubjectMaxBytes-unescaped-len(project)))
 	issuedAt.Store(native.JSONSequenceMax)
 	held, err := catchup.PublishNoticeForTest(testwait.Context(t), a.service, longest, eventID)
 	issuedAt.Store(0)
