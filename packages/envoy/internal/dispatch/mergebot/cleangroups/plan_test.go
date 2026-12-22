@@ -27,6 +27,8 @@ type fakeGit struct {
 	baseFiles     map[string][]string // the base's files under each directory
 	rules         []fakeRule
 
+	missingAncestors map[string][]string
+
 	mu         sync.Mutex
 	treeMerges [][2]int
 	mergeBases map[string]string // the merge base of each merge, by "onto head"
@@ -155,10 +157,9 @@ func (f *fakeGit) Unique(_ context.Context, commit, base string) ([]string, erro
 	return out, nil
 }
 
-// Contains holds every fork point in every head's history, so a layer is measured from the head
-// below it.
+// Contains assumes ancestry except where a fixture lists a missing ancestor.
 func (f *fakeGit) Contains(_ context.Context, commit, ancestor string) (bool, error) {
-	return true, nil
+	return !slices.Contains(f.missingAncestors[commit], ancestor), nil
 }
 
 func (f *fakeGit) Commit(_ context.Context, parent, tree string, number int, head string) (string, error) {
@@ -558,7 +559,11 @@ func TestLandedHeadsAndBranchesAreNotWaitingOnOpenPullRequests(t *testing.T) {
 			{Number: 4, Head: "h4"},
 		},
 	}
-	git := &fakeGit{holds: map[int][]int{4: {2, 9}}, mergeBases: map[string]string{}}
+	git := &fakeGit{
+		holds:            map[int][]int{4: {2, 9}},
+		mergeBases:       map[string]string{},
+		missingAncestors: map[string][]string{"fork": {in.Landed[0].Commit, in.Landed[1].Commit}},
+	}
 	got, err := Plan(t.Context(), git, in, Options{})
 	if err != nil {
 		t.Fatal(err)

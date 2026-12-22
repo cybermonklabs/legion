@@ -505,16 +505,12 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 	if err != nil || p.stackRefusal[i] != nil {
 		return Merge{}, err
 	}
-	if bf != "" {
-		behind, err := p.landedAfterFork(ctx, i, bf)
-		if err != nil {
-			return Merge{}, err
-		}
-		if behind != 0 {
-			p.refuseLandedStack(i, behind, fmt.Sprintf("merged a state of the base from before #%d's squash", behind))
-			return Merge{}, nil
-		}
-		return p.foldSyntheticStack(ctx, i, bf, fork)
+	start, err := p.landedStackStart(ctx, i, mainFork, bf)
+	if err != nil || p.stackRefusal[i] != nil {
+		return Merge{}, err
+	}
+	if start != "" {
+		return p.foldActiveStack(ctx, i, start, fork)
 	}
 	olderBase := ""
 	if j := p.baseOf[i]; j >= 0 && fork != lower.Head {
@@ -669,23 +665,44 @@ nextHead:
 	return tips, nil
 }
 
-// Check every landed lower before pruning stack ancestors. If the candidate merged only part
-// of a landed stack, folding the missing layers could mistake their changes for its own.
-func (p *planner) landedAfterFork(ctx context.Context, i int, fork string) (int, error) {
+// A represented lower must not be folded again: its squash may have been reverted.
+// Where only part of the landed stack is represented, the candidate must update first.
+func (p *planner) landedStackStart(ctx context.Context, i int, mainFork, chainFork string) (string, error) {
+	start, represented := chainFork, chainFork != ""
+	if start == "" {
+		start = mainFork
+	}
+	missing := 0
 nextHead:
 	for _, lower := range p.landedBelow[i] {
 		for _, record := range p.landedByHead[lower.Head] {
-			holds, err := p.git.Contains(ctx, fork, record.Commit)
+			holds, err := p.git.Contains(ctx, start, record.Commit)
 			if err != nil {
-				return 0, fmt.Errorf("check #%d's synthetic fork for #%d's squash: %w", p.cands[i].Number, record.Number, err)
+				return "", fmt.Errorf("check #%d's fork for #%d's squash: %w", p.cands[i].Number, record.Number, err)
 			}
 			if holds {
+				represented = true
+				if missing != 0 {
+					break nextHead
+				}
 				continue nextHead
 			}
 		}
-		return lower.Number, nil
+		if missing == 0 {
+			missing = lower.Number
+		}
+		if represented {
+			break
+		}
 	}
-	return 0, nil
+	if !represented {
+		return "", nil
+	}
+	if missing != 0 {
+		p.refuseLandedStack(i, missing, fmt.Sprintf("merged a state of the base from before #%d's squash", missing))
+		return "", nil
+	}
+	return start, nil
 }
 
 func (p *planner) refuseOlderActive(i int, lower Landed, why string) {
@@ -721,7 +738,7 @@ func (p *planner) olderActiveBase(ctx context.Context, i, j int, older Landed) (
 	return points[0], nil
 }
 
-func (p *planner) foldSyntheticStack(ctx context.Context, i int, fork, branchFork string) (Merge, error) {
+func (p *planner) foldActiveStack(ctx context.Context, i int, fork, branchFork string) (Merge, error) {
 	lowers := p.stackAnc[i].members()
 	slices.SortFunc(lowers, func(a, b int) int {
 		return cmp.Or(cmp.Compare(p.depth[a], p.depth[b]), cmp.Compare(p.cands[a].Number, p.cands[b].Number))
@@ -756,7 +773,7 @@ func (p *planner) foldSyntheticStack(ctx context.Context, i int, fork, branchFor
 		}
 		holds, err := p.git.Contains(ctx, fork, tip.Head)
 		if err != nil {
-			return Merge{}, fmt.Errorf("check #%d's synthetic fork against lower layer #%d: %w", c.Number, tip.Number, err)
+			return Merge{}, fmt.Errorf("check #%d's fork against lower layer #%d: %w", c.Number, tip.Number, err)
 		}
 		if holds {
 			continue

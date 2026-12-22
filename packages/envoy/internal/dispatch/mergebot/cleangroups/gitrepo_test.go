@@ -952,6 +952,13 @@ func TestASharedForkBetweenTwoLandedStackLayersRequiresTheCurrentBase(t *testing
 	if s := statusOf(t, got, 5); s.Class != ClassWaits || !slices.Equal(s.Members, []int{4}) {
 		t.Errorf("status %+v, want #5 to wait for the refused layer #4", s)
 	}
+	in.Main = s1
+	got, err = Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNeedsCurrentBase(t, got, 4, 2, s3)
+	in.Main = main
 	in.Candidates = in.Candidates[:1]
 	in.Candidates[0].Head = r.commit(map[string]*string{"f": new("first\n"), "own": new("approved\n")}, s3, upper)
 	got, err = Plan(t.Context(), git, in, Options{})
@@ -1002,6 +1009,58 @@ func TestAnySquashOfTheSameApprovedHeadCanRepresentItInTheSharedFork(t *testing.
 				if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
 					t.Errorf("%s: got %q, want %q", file, content, want)
 				}
+			}
+		})
+	}
+}
+
+func TestAnUpperLayerKeepsItsRestorationAfterMainRevertedALandedLower(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("main\n")})
+	lower := r.commit(map[string]*string{"f": new("lower\n")}, root)
+	squash := r.squash(lower, root)
+	undo := r.commit(map[string]*string{"f": new("main\n"), "audit": new("reverted\n")}, lower)
+	main := r.squash(undo, squash)
+	synthetic := r.commit(map[string]*string{"z": new("keep\n")}, main)
+	active := r.commit(map[string]*string{"middle": new("active\n")}, lower)
+	landed := []Landed{{Number: 1, Head: lower, HeadBranch: "lower", Commit: squash}, {Number: 8, Head: undo, Commit: main}}
+	git := openRepo(t, r)
+
+	for _, test := range []struct {
+		name  string
+		base  string
+		mixed bool
+	}{
+		{"default", main, false},
+		{"synthetic", synthetic, false},
+		{"default with an active lower", main, true},
+		{"synthetic with an active lower", synthetic, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			parent, branch := lower, "lower"
+			additions := map[string]*string{"f": new("lower\n"), "own": new("approved\n")}
+			var candidates []Candidate
+			wantMembers := []int{3}
+			if test.mixed {
+				parent, branch = active, "middle"
+				candidates = append(candidates, Candidate{Number: 2, Head: active, BaseBranch: "lower", HeadBranch: branch})
+				additions["middle"] = new("active\n")
+				wantMembers = []int{2, 3}
+			}
+			adopted := r.commit(map[string]*string{"f": new("main\n"), "audit": new("reverted\n")}, parent, main)
+			upper := r.commit(map[string]*string{"f": new("lower\n"), "own": new("approved\n")}, adopted)
+			candidates = append(candidates, Candidate{Number: 3, Head: upper, BaseBranch: branch})
+			got, err := Plan(t.Context(), git, Input{Main: main, Base: test.base, DefaultBranch: "main", Landed: landed, Candidates: candidates}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, wantMembers) {
+				t.Fatalf("rounds %v, want %v", roundMembers(got), wantMembers)
+			}
+			want := r.git(nil, "", "rev-parse", r.commit(additions, test.base)+"^{tree}")
+			if got.Chain.Tree != want {
+				t.Errorf("tree %s (f=%q), want %s with the upper's restoration", got.Chain.Tree, r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"), want)
 			}
 		})
 	}

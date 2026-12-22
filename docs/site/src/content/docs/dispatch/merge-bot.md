@@ -800,8 +800,9 @@ go run ./cmd/merge-groups --repo <clone> --main <default-branch-tip> \
 ```
 
 If the base contains several planned chains, include their links in landing order.
-When a candidate has already merged an earlier chain head, the planner can measure its change
-from that shared commit. It leaves the candidate out in these cases:
+The planner does not reapply a landed lower layer if its recorded squash is already in the
+candidate's shared fork with the chain or default branch, even if a later commit reverted it.
+It leaves the candidate out in these cases:
 
 - The candidate shares a commit with the chain from before the squash of a landed lower layer,
   or it has a landed lower layer but no single shared fork at or after its fork from `--main`.
