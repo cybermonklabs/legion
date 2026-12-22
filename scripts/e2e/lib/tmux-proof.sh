@@ -100,8 +100,8 @@ cleanup() {
   # Teardown is best effort except for the process sweep: other failing commands warn without
   # changing the checks' status, while an unread sweep makes a passed run fail.
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
-  # No scratch key or link to an App credential may outlive the script.
-  rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/dispatch-home/.local/share/dispatch/app.json"
+  # Remove the run's key copies before anything slower can hang or be ended by a second signal.
+  rm -f "$work/agent-model-key" "$work/agent-key-header"
   rm -rf "$work/model-gateway-key" "$work/app-key" || true
   stop_tree "$watcher_pid"
   stop_tree "$relay_pid"

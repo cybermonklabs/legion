@@ -13,7 +13,14 @@ type Run = {
   filed: string[];
   claimed: string[];
 };
-type Issue = { key: string; parent: string | null; status: string; children: Issue[] | null };
+type Issue = {
+  key: string;
+  parent: string | null;
+  status: string;
+  children: Issue[] | null;
+  created_by?: { id: string };
+  plan_artifact_id?: string;
+};
 type StepRecord = {
   id: string;
   issue: string;
@@ -44,18 +51,27 @@ type IssueEvent = {
   issue_key: string;
   type: string;
   created_at: string;
+  actor?: { id: string };
   payload?: { taken_in?: Receipt; status?: string; changed?: string[] };
 };
 type DaemonIssue = {
   tree: string;
-  closeWait?: { openChildren?: { key: string }[] } | null;
-  tasks: { id: string }[];
+  phase?: string;
+  closeWait?: {
+    beneath?: { key: string }[];
+    openChildren?: { key: string }[];
+    production?: { merge?: string };
+    unread?: { cause?: string };
+  } | null;
+  tasks: { id: string; state?: string }[];
 };
 type CheckResult = {
   id: string;
   issue_key: string;
   verdict: string;
   created_at: string;
+  role?: string;
+  commit_sha?: string;
   commit_stands?: { answer: string };
 };
 type CheckBlock = {
@@ -64,7 +80,15 @@ type CheckBlock = {
   results: CheckResult[];
   pass_stands?: { answer: string; results?: string[]; subjects?: { results?: string[] }[] };
 };
-type Pull = { number: number; merged: boolean; head: string; base: string; commits?: string[] };
+type Pull = {
+  number: number;
+  head_sha?: string;
+  merged: boolean;
+  head: string;
+  base: string;
+  commits?: string[];
+  merge_commit_sha?: string;
+};
 
 type CaptureReader = {
   read: <T>(name: string, shape?: "object" | "array") => T;
@@ -302,6 +326,8 @@ function ownership(capture: Capture): string {
   const previous = architectSessions(capture, "before", adopted);
   requireEvidence(previous.length > 0, `${adopted} had no architect session before takeover`);
   type Claim = { issue: string; role: string; state: string; session: string };
+  const operationId = receiptEvents(capture, "end")[0]?.receipt.operation;
+  requireEvidence(isText(operationId), "the takeover receipt has no operation ID");
   const { claims } = capture.read<{ claims: Claim[] }>("end/claims.json");
   requireEvidence(Array.isArray(claims), "end/claims.json has no claim list");
   for (const claim of claims) {
@@ -312,18 +338,28 @@ function ownership(capture: Capture): string {
       `old architect ${claim.session} retains a ${claim.state} claim of ${adopted}`
     );
   }
-  type Call = { session: string; issue_of_claim: string; op: string; result: string };
+  type Call = {
+    session: string;
+    arguments?: { issue?: string; operation?: string };
+    op: string;
+    result: string;
+  };
   const calls = capture.read<Call[]>("end/operations.json", "array");
-  const refusal =
-    /\b(?:refus\w*|reject\w*|denied|error|fail(?:ed|ure)?|cannot|can't|not authorized|not allowed|not acknowledged|forbidden|unauthorized|invalid)\b|^\s*no\b/i;
-  const accepted = calls.find(
-    (call) =>
-      call.op === "acknowledge_takeover" &&
-      call.issue_of_claim === adopted &&
-      previous.includes(call.session) &&
-      isText(call.result) &&
-      !refusal.test(call.result)
-  );
+  const accepted = calls.find((call) => {
+    if (
+      call.op !== "acknowledge_takeover" ||
+      call.arguments?.issue !== adopted ||
+      call.arguments.operation !== operationId ||
+      !previous.includes(call.session)
+    )
+      return false;
+    try {
+      const answer = JSON.parse(call.result);
+      return answer?.state === "acknowledged" && answer.operation === operationId;
+    } catch {
+      return false;
+    }
+  });
   requireEvidence(
     accepted,
     `end/operations.json has no accepted acknowledgment from an old architect of ${adopted}`
@@ -364,6 +400,25 @@ function noCopy(capture: Capture): string {
   return `${adopted} is the only issue with its title and the only filed issue with its tasks`;
 }
 
+// An open Dispatch step records its worker token before it has a handoff's session.
+// The operator's claim read supplies the live session at that checkpoint.
+function workerSession(capture: Capture, snapshot: Snapshot, step: StepRecord): string {
+  if (isText(step.session)) return step.session;
+  requireEvidence(step.ended_at === null, `ended step ${step.id} has no session`);
+  const { claims } = capture.read<{ claims: { token: string; issue: string; session: string }[] }>(
+    `${snapshot}/claims.json`
+  );
+  requireEvidence(Array.isArray(claims), `${snapshot}/claims.json has no claim list`);
+  const claim = claims.find(
+    (candidate) => candidate.token === step.agent && candidate.issue === step.issue
+  );
+  requireEvidence(
+    isText(claim?.session),
+    `open step ${step.id} has no registered worker session at ${snapshot}`
+  );
+  return claim.session;
+}
+
 function attemptsRetained(capture: Capture): string {
   const before = records(capture, "before");
   const end = records(capture, "end");
@@ -393,7 +448,7 @@ function attemptsRetained(capture: Capture): string {
         earlier.task === kept.task &&
         earlier.step === kept.step &&
         earlier.kind === kept.kind &&
-        earlier.session === kept.session &&
+        workerSession(capture, "before", earlier) === workerSession(capture, "end", kept) &&
         earlier.attempt === kept.attempt &&
         earlier.generation === kept.generation,
       `step ${earlier.id} was not retained with the same task, step, kind, session, attempt and generation`
@@ -475,9 +530,8 @@ function whoRanIt(capture: Capture): string {
         const kept = byId.get(step.id);
         requireEvidence(
           isText(step.agent) &&
-            isText(step.session) &&
             kept?.agent === step.agent &&
-            kept.session === step.session,
+            workerSession(capture, "end", kept) === workerSession(capture, "before", step),
           `step ${step.id} did not keep its agent and session through takeover`
         );
       }
@@ -626,7 +680,13 @@ function statusChanges(capture: Capture, key: string) {
       event.issue_key === key && isText(status),
       `end/${key}/events.json has a status event without the issue or status`
     );
-    return [{ status, time: timestamp(event.created_at, `status change of ${key}`) }];
+    return [
+      {
+        status,
+        actor: event.actor?.id,
+        time: timestamp(event.created_at, `status change of ${key}`),
+      },
+    ];
   });
 }
 
@@ -663,7 +723,7 @@ function enclosingWaited(capture: Capture): string {
   return `${enclosing} first closed after ${adopted} closed and after all ${count} passing result(s)`;
 }
 
-function views(capture: Capture): string {
+function views(capture: Capture, snapshot: "transition" | "end" = "transition"): string {
   const { adopted, enclosing } = capture.run;
   const child = issue(capture, "end", adopted);
   const parent = issue(capture, "end", enclosing);
@@ -677,25 +737,28 @@ function views(capture: Capture): string {
     childView && isText(child.status) && childView.status === child.status,
     `${enclosing}'s end view does not show ${adopted} with status ${child.status}`
   );
-  const issues = daemonIssues(capture, "transition");
+  const issues = daemonIssues(capture, snapshot);
   const parentState = issues[enclosing];
   const childState = issues[adopted];
   requireEvidence(
     parentState && childState,
-    `transition/state.json must list both ${enclosing} and ${adopted}`
+    `${snapshot}/state.json must list both ${enclosing} and ${adopted}`
   );
-  const waitsFor = (parentState.closeWait?.openChildren ?? []).some(
-    (child) => child?.key === adopted
-  );
+  const waitsFor = [
+    ...(parentState.closeWait?.beneath ?? []),
+    ...(parentState.closeWait?.openChildren ?? []),
+  ].some((child) => child?.key === adopted);
   requireEvidence(
-    waitsFor || childState.tree === enclosing,
-    `transition/state.json: neither ${enclosing}'s close wait nor ${adopted}'s tree names the other`
+    capture.run.operation === "subset"
+      ? childState.tree === adopted
+      : waitsFor || childState.tree === enclosing,
+    `${snapshot}/state.json: ${adopted} is not in its expected tree`
   );
-  sameTasks(issueTasks(capture, "end", adopted), childState, `transition/state.json: ${adopted}`);
-  return `Dispatch shows the parent and child on both issues, and the transition state agrees on the work`;
+  sameTasks(issueTasks(capture, "end", adopted), childState, `${snapshot}/state.json: ${adopted}`);
+  return `Dispatch shows the parent and child on both issues, and the ${snapshot} state agrees on the work`;
 }
 
-function sourceOpen(capture: Capture): string {
+function sourceOpen(capture: Capture, closed = true): string {
   const { adopted, claimed } = capture.run;
   const end = records(capture, "end");
   let latest: bigint | undefined;
@@ -724,10 +787,124 @@ function sourceOpen(capture: Capture): string {
   );
   requireEvidence(later, "no unclaimed step ended after the claimed work");
   requireEvidence(
-    issue(capture, "end", adopted).status === "done",
-    `${adopted} is not done at end`
+    (issue(capture, "end", adopted).status === "done") === closed,
+    `${adopted} is ${closed ? "still open" : "already done"} at end`
   );
   return `${adopted} was ${prior.status} when the claimed work ended, before task ${later.task} ended its step`;
+}
+
+function childRelease(capture: Capture): string {
+  const { adopted, enclosing } = capture.run;
+  const before = issue(capture, "before", adopted);
+  const planned = issue(capture, "transition", adopted);
+  requireEvidence(
+    before.status === "triage" &&
+      !before.plan_artifact_id &&
+      !issueTasks(capture, "before", adopted).length,
+    `${adopted} was not unplanned in triage before take-in`
+  );
+  const state = daemonIssues(capture, "transition")[adopted];
+  requireEvidence(
+    planned.parent === enclosing &&
+      planned.status === "triage" &&
+      isText(planned.plan_artifact_id) &&
+      state?.tree === enclosing &&
+      state.tasks?.length === 1 &&
+      state.tasks[0].id === "readers" &&
+      state.tasks[0].state === "waiting",
+    `${adopted} did not hold its registered, unstarted readers task in triage under ${enclosing}`
+  );
+  const { session, response } = capture.read<{ session: string; response: string }>(
+    "transition/child-release-refusal.json"
+  );
+  const receipt = receiptEvents(capture, "end")[0];
+  requireEvidence(
+    receipt &&
+      session === receipt.receipt.session &&
+      isText(response) &&
+      response.includes(
+        `method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/${adopted} `
+      ) &&
+      response.includes(`caller=${session} `) &&
+      response.includes("status=403 ") &&
+      response.endsWith("credential=shared-token"),
+    "no shared-token 403 records the taking architect's direct child status write"
+  );
+  const refusedAt = timestamp(/^time=(\S+)/.exec(response)?.[1], "architect refusal");
+  const released = statusChanges(capture, adopted).filter((change) => change.status === "todo");
+  const person = before.created_by?.id;
+  requireEvidence(
+    isText(person) &&
+      released.length === 1 &&
+      released[0].actor === person &&
+      timestamp(receipt.event.created_at, "take-in receipt") < refusedAt &&
+      refusedAt < released[0].time,
+    "the person who filed the issue did not release it once, after the architect's refused write"
+  );
+  return `${adopted} stayed in triage with its own plan until ${person} released it after ${session}'s refusal`;
+}
+
+function repositoryUnreadable(capture: Capture): string {
+  const { adopted, enclosing } = capture.run;
+  requireEvidence(
+    [adopted, enclosing].every(
+      (key) =>
+        isText(issue(capture, "end", key).status) &&
+        issue(capture, "end", key).status !== "done" &&
+        statusChanges(capture, key).every((change) => change.status !== "done")
+    ),
+    "an issue closed before its verification stood"
+  );
+  const state = daemonIssues(capture, "end")[adopted];
+  const merge = state?.closeWait?.production?.merge;
+  const unread = state?.closeWait?.unread?.cause;
+  requireEvidence(
+    state?.phase === "verifying" && isText(merge) && isText(unread),
+    `${adopted} did not reach an unread verification wait at a recorded merge`
+  );
+  const branch = `legion/${adopted}`;
+  const pull = capture
+    .read<Pull[]>("end/pulls.json", "array")
+    .find(
+      (pull) =>
+        pull.merged &&
+        pull.base === "main" &&
+        pull.merge_commit_sha === merge &&
+        (pull.head === branch || pull.head?.startsWith(`${branch}.`))
+    );
+  requireEvidence(
+    pull && isText(pull.head_sha),
+    `${adopted}'s verification wait names no recorded GitHub merge`
+  );
+  const checkIds =
+    capture.run.operation === "take-in"
+      ? ["third-reader-named"]
+      : ["rule-13-numbered", "third-reader-named"];
+  const checks = adoptedChecks(capture);
+  for (const id of checkIds) {
+    requireEvidence(
+      checks.some(
+        (check) =>
+          check.block_id === id &&
+          check.results.some(
+            (result) =>
+              result.issue_key === adopted &&
+              result.role === "tester" &&
+              result.verdict === "pass" &&
+              result.commit_sha === pull.head_sha
+          )
+      ),
+      `${adopted} has no tester pass for ${id} on the head ${pull.head_sha} that merged`
+    );
+  }
+  requireEvidence(
+    unread.startsWith(
+      `the read has a check whose basis does not count for recorded merge commit ${merge}.`
+    ) &&
+      checkIds.every((check) => unread.split("\n").includes(`- ${check}: repository_unreadable`)),
+    `${adopted} does not wait on repository reads for its fixture checks at ${merge}`
+  );
+  return `${adopted} merged at ${merge} with ${checkIds.length} tester pass(es); Dispatch reports repository_unreadable, so neither issue can close here`;
 }
 
 function dropClaims(capture: Capture): void {
@@ -815,20 +992,44 @@ function applyControl(capture: Capture, control: Control): void {
   }
 }
 
-const commonChecks = [
+const transitionChecks = [
   ["operation-receipt", operationReceipt],
   ["ownership", ownership],
   ["no-copy", noCopy],
+] as const;
+const executionChecks = [
   ["attempts-retained", attemptsRetained],
   ["executes-once", executesOnce],
   ["who-ran-it", whoRanIt],
   ["merged", merged],
+] as const;
+const commonChecks = [
+  ...transitionChecks,
+  ...executionChecks,
   ["verified", verified],
   ["enclosing-waited", enclosingWaited],
   ["views", views],
 ] as const;
 
-function judge(capture: Capture, control?: Control): number {
+function checksFor(
+  operation: Operation,
+  rehearsal: boolean
+): readonly (readonly [string, (capture: Capture) => string])[] {
+  if (!rehearsal)
+    return operation === "subset" ? [...commonChecks, ["source-open", sourceOpen]] : commonChecks;
+  return [
+    ...transitionChecks,
+    ...(operation === "take-in" ? [["child-release", childRelease] as const] : []),
+    ...executionChecks,
+    ["views", views],
+    ...(operation === "subset"
+      ? [["source-open", (capture: Capture) => sourceOpen(capture, false)] as const]
+      : []),
+    ["repository-unreadable", repositoryUnreadable],
+  ];
+}
+
+function judge(capture: Capture, rehearsal: boolean, control?: Control): number {
   let controlApplied = true;
   if (control) {
     try {
@@ -840,10 +1041,7 @@ function judge(capture: Capture, control?: Control): number {
       controlApplied = false;
     }
   }
-  const checks =
-    capture.run.operation === "subset"
-      ? [...commonChecks, ["source-open", sourceOpen] as const]
-      : commonChecks;
+  const checks = checksFor(capture.run.operation, rehearsal);
   const failed: string[] = [];
   for (const [name, check] of checks) {
     console.log(`== ${name}`);
@@ -864,11 +1062,15 @@ if (import.meta.main) {
   try {
     const { values } = parseArgs({
       args: process.argv.slice(2),
-      options: { capture: { type: "string" }, control: { type: "string" } },
+      options: {
+        capture: { type: "string" },
+        control: { type: "string" },
+        rehearsal: { type: "boolean" },
+      },
     });
     requireEvidence(
       isText(values.capture),
-      "usage: workflow-production-judge.ts --capture DIR [--control missing-claim|new-attempt|unrelated-pass]"
+      "usage: workflow-production-judge.ts --capture DIR [--rehearsal] [--control missing-claim|new-attempt|unrelated-pass]"
     );
     const { control } = values;
     requireEvidence(
@@ -879,7 +1081,12 @@ if (import.meta.main) {
       `unknown control: ${JSON.stringify(control)}`
     );
     const reader = openCapture(values.capture);
-    process.exitCode = judge({ ...reader, run: readRun(reader) }, control);
+    const run = readRun(reader);
+    requireEvidence(
+      !values.rehearsal || control !== "unrelated-pass",
+      "this control needs the full staging capture"
+    );
+    process.exitCode = judge({ ...reader, run }, values.rehearsal ?? false, control);
   } catch (error) {
     console.error(`judge: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;

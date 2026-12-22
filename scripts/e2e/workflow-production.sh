@@ -17,9 +17,9 @@
 # changes at the commit before its fix: INFRA-8905's defects 395 and 328 (cybermonklabs/legion#11590)
 # and INFRA-3149's cache-superseded defect (#10972). The person seeds that copy under
 # cases/<project>/ of the smoke repository before it files the run's issues.
-# The run captures Dispatch's, the daemon's and GitHub's records before the operation, once its
-# Dispatch receipt is in, and at the end, then runs the judge's three controls, each of which must
-# fail at its own check, and then the judge itself (workflow-production-judge.ts).
+# The run captures Dispatch's, the daemon's and GitHub's records before the operation, at its
+# receipt, and at the known rehearsal stop. The judge's controls and verdict cover that prefix;
+# the final staging run checks issue close.
 # --controls runs, instead, the release's own composed-workflows controls of the identity,
 # unplanned-takeover, handover and subset cases, each of which must fail at its own assertion.
 #
@@ -37,6 +37,8 @@ role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
 . "$(dirname "$0")/lib/tmux-deployment.sh"
 drop_role_environment
+# Scratch Dispatch must not inherit an App that can act outside the test repository.
+unset DISPATCH_APP_CLIENT_ID DISPATCH_APP_PEM_B64 DISPATCH_GITHUB_API_BASE
 
 usage() {
   printf '%s\n' 'usage: workflow-production.sh --operation take-in|takeover|subset' \
@@ -79,7 +81,7 @@ deployment_tag="legion-e2ewp"
 deployment_label="the workflow production proof (scripts/e2e/workflow-production.sh), $operation"
 pg_container="legion-e2ewp-pg-$$"
 nats_container="legion-e2ewp-nats-$$"
-proof_name="workflow production $operation"
+proof_name="workflow production $operation rehearsal"
 release_variable=WORKFLOW_PRODUCTION_RELEASE_TREE
 # The run's issues: the enclosing issue, whose architect takes the work in, the adopted issue,
 # whose work it takes, and every issue the person filed, in order.
@@ -88,34 +90,6 @@ issue_adopted=
 filed=()
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-proof.sh
 . "$root/scripts/e2e/lib/tmux-proof.sh"
-
-# Give only the scratch Dispatch its own App configuration, using Dispatch's native app.json
-# location. A link does not copy the operator's key into the retained scratch files or evidence.
-install_dispatch_app() {
-  local app_config=${WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG:-}
-  local app_dir="$work/dispatch-home/.local/share/dispatch"
-  # Dispatch otherwise prefers inherited App settings. In particular, no operator's API base
-  # may receive a GitHub App assertion.
-  unset DISPATCH_APP_CLIENT_ID DISPATCH_APP_PEM_B64 DISPATCH_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME DISPATCH_GITHUB_API_BASE
-  [ -n "$app_config" ] || {
-    note "WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG is unset; scratch Dispatch cannot verify a merge against GitHub"
-    return
-  }
-  app_config=$(realpath -e -- "$app_config") || fail "WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG did not resolve to a file"
-  if [[ ! -f "$app_config" || ! -O "$app_config" || ! $(stat -c %a -- "$app_config") =~ ^[46]00$ ]] ||
-    ! jq -e '(.clientId | type == "string" and length > 0) and (.pem | type == "string" and length > 0)' "$app_config" >/dev/null 2>&1; then
-    fail "WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG must name an owner-only app.json with a client ID and PEM"
-  fi
-  (umask 077 && mkdir -p "$app_dir" && ln -s -- "$app_config" "$app_dir/app.json")
-}
-
-check_dispatch_app() {
-  [ -n "${WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG:-}" ] || return 0
-  begin dispatch-github
-  dispatch_get "github/app-installation/$repo" | jq -e '.installed == true' >/dev/null ||
-    fail "scratch Dispatch cannot read its GitHub App installation on the smoke repository"
-  pass
-}
 
 # ---- the existing cases --------------------------------------------------------------------------
 # Each file a run's work changes, at the commit before the fix of its case, as `COMMIT:PATH`.
@@ -378,19 +352,30 @@ run_pulls() {
       '. + {commits: $commits}' <<<"$(pull "$number")"
   done | jq -s -c .
 }
+project_issues() {
+  dispatch_get "issues?project=$project&limit=200" |
+    jq -e 'select((.issues | type) == "array" and .total == (.issues | length)) | .issues'
+}
 # capture LABEL keeps, under capture/LABEL, every record the judge reads, as each source answers now.
 capture() {
   local dir=$evidence/capture/$1 key sessions='{}'
   mkdir -p "$dir"
   date -u +%FT%T.%6NZ >"$dir/at.txt"
-  read_to "$dir/issues.json" dispatch_get "issues?project=$project&limit=200"
+  read_to "$dir/issues.json" project_issues
   read_to "$dir/state.json" daemon_state
-  read_to "$dir/claims.json" claims_list
+  if [ "$1" = before ] && [ "$operation" != take-in ]; then
+    mkdir -p "$dir/$issue_adopted"
+    until_true 3600 "the open steps of $issue_adopted to have registered worker sessions" capture_open_steps "$dir"
+  else
+    read_to "$dir/claims.json" claims_list
+  fi
   for key in "${filed[@]}"; do
     mkdir -p "$dir/$key"
     read_to "$dir/$key/issue.json" dispatch_get "issues/$key"
     read_to "$dir/$key/events.json" dispatch_events "$key"
-    read_to "$dir/$key/steps.json" dispatch_steps "$key"
+    if [ "$1" != before ] || [ "$operation" = take-in ] || [ "$key" != "$issue_adopted" ]; then
+      read_to "$dir/$key/steps.json" dispatch_steps "$key"
+    fi
     read_to "$dir/$key/results.json" dispatch_get "issues/$key/results"
     read_to "$dir/$key/attestations.json" dispatch_get "issues/$key/attestations"
     read_to "$dir/$key/role-holders.json" dispatch_get "issues/$key/role-holders"
@@ -414,9 +399,17 @@ write_run() {
 receipt_in() {
   dispatch_events "$issue_adopted" | jq -e --arg kind "$1" 'any(.[]; .payload.taken_in.kind? == $kind)' >/dev/null || rest
 }
-# step_open ISSUE: a step of ISSUE's plan runs now, in Dispatch's records.
-step_open() {
-  dispatch_steps "$1" | jq -e 'any(.tasks[].steps[]; .kind == "step" and .started_at != null and .ended_at == null)' >/dev/null || rest
+# Read steps first, then claims: an open Dispatch record can precede its worker's registration.
+# Keep the exact pair that passed this check rather than re-reading either side.
+capture_open_steps() {
+  local dir=$1 steps="$1/$issue_adopted/steps.json"
+  dispatch_steps "$issue_adopted" >"$steps" || { rest; return 1; }
+  claims_list >"$dir/claims.json" || { rest; return 1; }
+  jq -e --slurpfile claims "$dir/claims.json" '
+    [.tasks[].steps[] | select(.kind == "step" and .started_at != null and .ended_at == null)] as $open
+    | ($open | length > 0) and all($open[]; . as $step
+        | any($claims[0].claims[]; .token == $step.agent and .issue == $step.issue
+            and (.session | type == "string" and length > 0)))' "$steps" >/dev/null || rest
 }
 # waiting_subset_task ISSUE VAR sets VAR to the unstarted defect task and its selected
 # plan version while its shared implementer runs the other defect task. Both orders are legal.
@@ -443,32 +436,70 @@ await_subset_claim() {
   capture transition
   : >"$work/subset-claimed"
 }
-await_receipt() {
-  until_true 3600 "the $1 receipt on $issue_adopted" receipt_in "$1"
+adopted_tree_in_state() {
+  record "$issue_adopted" | jq -e --arg tree "$issue_enclosing" '.tree == $tree' >/dev/null || rest
+}
+await_takeover() {
+  until_true 3600 "the takeover receipt on $issue_adopted" receipt_in takeover
+  until_true 300 "$issue_adopted to move to tree $issue_enclosing" adopted_tree_in_state
   capture transition
 }
-await_done() {
-  until_true 7200 "$issue_enclosing to stand done" issue_done "$issue_enclosing"
+# Dispatch logs the architect's direct PATCH separately from the daemon's release_children call.
+take_in_release_refusal() {
+  local sessions session response
+  sessions=$(architect_sessions "$issue_enclosing") || { rest; return 1; }
+  while IFS= read -r session; do
+    [ -n "$session" ] || continue
+    response=$(grep -F "method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/$issue_adopted " "$evidence/logs/dispatch.log" |
+      grep -F "caller=$session " | grep -F 'status=403 ' | grep -F 'credential=shared-token') || continue
+    jq -cn --arg session "$session" --arg response "${response%%$'\n'*}" '{session: $session, response: $response}'
+    return
+  done <<<"$sessions"
+  rest
 }
-# judged runs the judge on the run's capture, once per control and then itself: each control must
-# fail at its own check, and the judge must pass.
+release_taken_in() {
+  until_true 1800 "Dispatch to refuse the managing architect's shared-token child release" take_in_release_refusal
+  capture transition
+  take_in_release_refusal >"$evidence/capture/transition/child-release-refusal.json" ||
+    fail "the architect's shared-token refusal could not be captured"
+  jq -e --arg parent "$issue_enclosing" '
+    .parent == $parent and .status == "triage" and (.plan_artifact_id | strings | length > 0)
+  ' "$evidence/capture/transition/$issue_adopted/issue.json" >/dev/null ||
+    fail "$issue_adopted is not a planned child in triage"
+  jq -e --arg child "$issue_adopted" --arg parent "$issue_enclosing" '
+    .issues[$child] | .tree == $parent and (.tasks | map({id, state})) == [{id: "readers", state: "waiting"}]
+  ' "$evidence/capture/transition/state.json" >/dev/null ||
+    fail "the daemon did not accept the unstarted readers task on $issue_adopted"
+  person issue-update --issue "$issue_adopted" --status todo >/dev/null ||
+    fail "the person could not release $issue_adopted"
+  note "released by the person: the architect's own release under tmux waits for the per-pane identity PR"
+}
+close_read_unavailable() {
+  record "$issue_adopted" | jq -e '
+    .phase == "verifying" and (.closeWait.unread.cause // "" | contains("repository_unreadable"))' >/dev/null || rest
+}
+await_close_stop() {
+  until_true 7200 "$issue_adopted to reach merge verification without a Dispatch App" close_read_unavailable
+  note "stop: repository_unreadable; staging verifies the recorded merge and the issue close"
+}
+# Check the prefix controls before the rehearsal verdict. The unrelated standing pass control
+# needs a repository basis and runs with the full judge in staging.
 judged() {
   local control want out
-  for control in missing-claim new-attempt unrelated-pass; do
+  for control in missing-claim new-attempt; do
     case "$control:$operation" in
     missing-claim:*) want='operation-receipt' ;;
     new-attempt:take-in) want='executes-once' ;;
     new-attempt:takeover) want='attempts-retained' ;;
     new-attempt:subset) want='who-ran-it' ;;
-    unrelated-pass:*) want='verified' ;;
     esac
-    out=$(bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" --control "$control" 2>&1 | keep judge "control-$control.txt") && {
+    out=$(bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" --rehearsal --control "$control" 2>&1 | keep judge "control-$control.txt") && {
       fail "the judge passed the $control control, which must fail at $want"
     }
     grep -q "^FAIL $want:" <<<"$out" || fail "the $control control did not fail at $want: $(tail -n 1 <<<"$out")"
     note "control $control failed at $want, as it must"
   done
-  out=$(bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" 2>&1 | keep judge judge.txt) ||
+  out=$(bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" --rehearsal 2>&1 | keep judge judge.txt) ||
     fail "the judge: $(grep '^FAIL ' <<<"$out" | tr '\n' ' ')"
   note "the judge: $(tail -n 1 <<<"$out")"
 }
@@ -539,8 +570,9 @@ take_in_operation() {
   start_issue "$issue_enclosing"
   note "the person moved $issue_enclosing to todo and labelled it legion"
   pass
-  scenario taken-in -- await_receipt take_in
-  scenario enclosing-done taken-in -- await_done
+  scenario taken-in -- until_true 3600 "the take-in receipt on $issue_adopted" receipt_in take_in
+  scenario child-release taken-in -- release_taken_in
+  scenario repository-unreadable child-release -- await_close_stop
 }
 
 takeover_operation() {
@@ -555,7 +587,6 @@ takeover_operation() {
   note "$issue_adopted, the work to be taken over, is in todo with the legion label"
   pass
   begin before
-  until_true 3600 "$issue_adopted's plan to be in force with a step running" step_open "$issue_adopted"
   capture before
   pass
   begin enclosing
@@ -567,8 +598,8 @@ takeover_operation() {
   write_run
   start_issue "$issue_enclosing"
   pass
-  scenario taken-over -- await_receipt takeover
-  scenario enclosing-done taken-over -- await_done
+  scenario taken-over -- await_takeover
+  scenario repository-unreadable taken-over -- await_close_stop
 }
 
 subset_operation() {
@@ -600,7 +631,7 @@ subset_operation() {
   tell_architect "$issue_enclosing" "Task $task of $issue_adopted, a child of your issue, is ready and waits for its agent. Claim it now with the legion tool's claim_tasks (issue $issue_adopted, tasks [$task])."
   pass
   scenario claimed -- await_subset_claim "$block"
-  scenario enclosing-done claimed -- await_done
+  scenario repository-unreadable claimed -- await_close_stop
 }
 
 # ---- the composed-workflows controls -------------------------------------------------------------------
@@ -652,21 +683,17 @@ fi
 
 cases_dir="cases/$project"
 proof_prerequisites
-install_dispatch_app
 begin cases
 seed_case
 pass
 proof_rig
-check_dispatch_app
 mint_person_token
 case "$operation" in
 take-in) take_in_operation ;;
 takeover) takeover_operation ;;
 subset) subset_operation ;;
 esac
-begin end
-capture end
-pass
-scenario judged -- judged
+scenario end repository-unreadable -- capture end
+scenario judged end -- judged
 scenario every-launch-endpoint-checked -- every_launch_endpoint_checked
 proof_verdict

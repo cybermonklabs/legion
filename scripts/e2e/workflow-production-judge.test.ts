@@ -115,7 +115,7 @@ function capture(operation: Operation, omit?: string): string {
         closeWait: takeover ? null : { openChildren: [{ key: adopted, status: "in_progress" }] },
       },
       [adopted]: {
-        tree: enclosing,
+        tree: subset ? adopted : enclosing,
         tasks: [{ id: "readers" }, { id: "writers" }],
       },
     },
@@ -145,9 +145,9 @@ function capture(operation: Operation, omit?: string): string {
       ? [
           {
             op: "acknowledge_takeover",
-            issue_of_claim: adopted,
+            arguments: { issue: adopted, operation: "op-example" },
             session: "source-architect",
-            result: "acknowledged takeover",
+            result: JSON.stringify({ operation: "op-example", state: "acknowledged" }),
           },
         ]
       : [],
@@ -240,6 +240,167 @@ for (const [operation, attemptCheck] of [
   });
 }
 
+test("the rehearsal stops only on the repository_unreadable wait for its actual merge", () => {
+  const directory = capture("takeover");
+  const close = {
+    tree: enclosing,
+    phase: "verifying",
+    tasks: [{ id: "readers" }, { id: "writers" }],
+    closeWait: {
+      production: { merge: "merge-1" },
+      unread: {
+        cause:
+          "the read has a check whose basis does not count for recorded merge commit merge-1. Dispatch said:\n- rule-13-numbered: repository_unreadable\n- third-reader-named: repository_unreadable",
+      },
+    },
+  };
+  put(directory, "end/state.json", { issues: { [adopted]: close } });
+  put(directory, `end/${adopted}/issue.json`, {
+    key: adopted,
+    parent: enclosing,
+    status: "testing",
+  });
+  put(directory, `end/${enclosing}/issue.json`, {
+    key: enclosing,
+    status: "in_progress",
+    children: [{ key: adopted, status: "testing" }],
+  });
+  put(directory, `end/${adopted}/events.json`, [
+    {
+      issue_key: adopted,
+      type: "issue.updated",
+      created_at: at(3),
+      payload: {
+        taken_in: {
+          kind: "takeover",
+          operation: "op-example",
+          session: "parent-architect",
+          tree: enclosing,
+          issues: [adopted],
+        },
+      },
+    },
+  ]);
+  put(directory, `end/${enclosing}/events.json`, []);
+  put(directory, "end/pulls.json", [
+    {
+      number: 21,
+      base: "main",
+      head: `legion/${adopted}.writers`,
+      merged: true,
+      head_sha: "tested-head",
+      merge_commit_sha: "merge-1",
+    },
+  ]);
+  put(directory, `end/${adopted}/results.json`, {
+    issue: adopted,
+    checks: ["rule-13-numbered", "third-reader-named"].map((id) => ({
+      block_id: id,
+      issue_key: adopted,
+      results: [{ issue_key: adopted, role: "tester", verdict: "pass", commit_sha: "tested-head" }],
+    })),
+  });
+  const passed = runJudge(directory, "--rehearsal");
+  expect(passed.status).toBe(0);
+  expect(passed.stdout).toContain("ok repository-unreadable");
+  expect(passed.stdout).not.toContain("ok verified");
+  close.closeWait.production.merge = "unrelated-merge";
+  put(directory, "end/state.json", { issues: { [adopted]: close } });
+  const wrongMerge = runJudge(directory, "--rehearsal");
+  expect(wrongMerge.status).toBe(1);
+  expect(wrongMerge.stdout).toContain("FAIL repository-unreadable:");
+});
+
+test("take-in rehearsal proves the architect was refused and the person released the planned child", () => {
+  const directory = capture("take-in");
+  put(directory, `before/${adopted}/issue.json`, {
+    key: adopted,
+    parent: null,
+    status: "triage",
+    created_by: { id: "fixture-person" },
+  });
+  put(directory, `transition/${adopted}/issue.json`, {
+    key: adopted,
+    parent: enclosing,
+    status: "triage",
+    plan_artifact_id: "child-plan",
+  });
+  put(directory, "transition/state.json", {
+    issues: { [adopted]: { tree: enclosing, tasks: [{ id: "readers", state: "waiting" }] } },
+  });
+  const response = `time=${at(4)} method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/${adopted} caller=parent-architect status=403 credential=shared-token`;
+  put(directory, "transition/child-release-refusal.json", {
+    session: "parent-architect",
+    response,
+  });
+  const receipt = {
+    type: "issue.updated",
+    issue_key: adopted,
+    created_at: at(3),
+    payload: {
+      taken_in: {
+        kind: "take_in",
+        operation: "op-example",
+        session: "parent-architect",
+        tree: enclosing,
+      },
+    },
+  };
+  const release = {
+    type: "issue.updated",
+    issue_key: adopted,
+    created_at: at(5),
+    actor: { id: "fixture-person" },
+    payload: { changed: ["status"], status: "todo" },
+  };
+  put(directory, `end/${adopted}/events.json`, [receipt, release]);
+  expect(runJudge(directory, "--rehearsal").stdout).toContain("ok child-release");
+  put(directory, `end/${adopted}/events.json`, [
+    receipt,
+    { ...release, actor: { id: "other-session" } },
+  ]);
+  const otherActor = runJudge(directory, "--rehearsal");
+  expect(otherActor.status).toBe(1);
+  expect(otherActor.stdout).toContain("FAIL child-release:");
+});
+
+test("takeover reads an open step's session from the claim before comparing it to the end", () => {
+  const directory = capture("takeover");
+  put(directory, `before/${adopted}/steps.json`, {
+    issue: adopted,
+    tasks: [
+      {
+        task: "readers",
+        steps: [
+          {
+            id: "step-reader",
+            issue: adopted,
+            task: "readers",
+            step: 1,
+            kind: "step",
+            role: "implementer",
+            attempt: 1,
+            generation: 7,
+            agent: "legion-source-worker",
+            session: "",
+            started_at: at(2),
+            ended_at: null,
+            result: "",
+          },
+        ],
+      },
+    ],
+  });
+  put(directory, "before/claims.json", {
+    claims: [{ issue: adopted, token: "legion-source-worker", session: "source-worker" }],
+  });
+  expect(runJudge(directory).status).toBe(0);
+  put(directory, "before/claims.json", {
+    claims: [{ issue: adopted, token: "legion-source-worker", session: "replacement-worker" }],
+  });
+  expect(runJudge(directory).stdout).toContain("FAIL attempts-retained:");
+});
+
 test("a missing end/pulls.json fails merged and names the missing file", () => {
   const run = runJudge(capture("take-in", "end/pulls.json"));
   expect(run.stdout).toContain("FAIL merged: missing end/pulls.json");
@@ -300,7 +461,7 @@ test("a takeover acknowledgment that refuses the operation fails ownership", () 
   put(directory, "end/operations.json", [
     {
       op: "acknowledge_takeover",
-      issue_of_claim: adopted,
+      arguments: { issue: adopted, operation: "op-example" },
       session: "source-architect",
       result: "Refused: the old architect cannot transfer the issue.",
     },
