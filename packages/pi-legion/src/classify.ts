@@ -11,8 +11,8 @@ export type LegionSessionKind =
       tree: string;
       issue: string;
       /**
-       * The type of the step of a deployment or plan role (`LEGION_ROLE_TYPE`), which its name
-       * cannot say.
+       * The type of the step of a custom role of the issue's plan (`LEGION_ROLE_TYPE`),
+       * which its name cannot say.
        */
       type?: string;
     }

@@ -2043,7 +2043,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Update: &UpdateStalled{Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Reasons: "the exchange identity changed",
 				Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-implementer", Role: claim.RoleImplementer, State: "suspended"}}}},
 		{Kind: PodWaitHeldNotice, Role: claim.RoleImplementer,
-			Reason: "implementer of LEGION-208 cannot start. The pod pod-uid of LEGION-208 was made before the deployment defined implementer."},
+			Reason: "implementer of LEGION-208 cannot start. The pod pod-uid of LEGION-208 was made before the issue's plan named implementer."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
 		{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
