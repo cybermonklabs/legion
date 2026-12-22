@@ -957,7 +957,8 @@
 // merges, decides the attestation and the completion an input holds, not readiness. The ready
 // tasks are each task WaitingForNeeds whose needs are done, in task key order; a task with no
 // needs qualifies. No first start begins while a task of the issue verifies, nor, for a pass or a
-// completion, on an issue at done (readyHeld).
+// completion, on an issue at done, nor, for a completion, on an issue still admitted at its
+// generation (OwnState admitted: no task of it started; the gate's opening starts them) (readyHeld).
 //
 // Ready of another generation, or while readyHeld, changes nothing. Otherwise each ready task, in
 // task key order, gets one start_ready: stop where its first step is lost, else prepare; the first

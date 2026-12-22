@@ -328,11 +328,16 @@ func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
 //     stands at its testing step. The loader reads the merge in the state before the event too (the
 //     engine records it first), so the step reads m's own pull request open before the event
 //     (beforeMerge), NeedsDone(c) holds after it, and the event selects c.
+//   - before the gate: the same merge while m and c both still wait at no act on an issue still
+//     admitted at its generation (OwnState "admitted": no task of it started) selects nothing; the
+//     gate's opening starts its tasks (readyHeld). Its control is the same state with the issue's
+//     work started (OwnState ""), whose merge selects c and m.
 //
 // Each case has a control: an asked selection (EventReady) on the same state selects the task, so a
-// selection is there to see. The fault it catches is a trigger that reads only passed, done or a
-// change of on-main between the loader's two states: m's gate wait and its merge event then select
-// nothing, and t or c waits for a later step.
+// selection is there to see. The faults it catches: a trigger that reads only passed, done or a
+// change of on-main between the loader's two states (m's gate wait and its merge event then select
+// nothing, and t or c waits for a later step), and a merge before the gate's opening that starts
+// the plan's tasks while the issue stands admitted.
 func TestAStepThatLetsAWaitingTasksNeedSelectsIt(t *testing.T) {
 	t.Parallel()
 	attester := Task{ID: "t", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"m"}, AttestationTargets: []string{"m"},
@@ -394,6 +399,26 @@ func TestAStepThatLetsAWaitingTasksNeedSelectsIt(t *testing.T) {
 		if got := readyOps(effects); !slices.Equal(got, []string{"prepare:c"}) {
 			t.Fatalf("m's own pull request merged to main at its testing step selected %v, want [prepare:c]; m stands at %d, state %s",
 				got, taskIn(t, next, "m").At, taskIn(t, next, "m").State)
+		}
+	})
+	beforeGate := func(own string) State {
+		s := merged()
+		s.OwnState, s.Runs = own, nil
+		s.Tasks[0].At, s.Tasks[0].WaitingForNeeds = 0, true
+		return s
+	}
+	t.Run("before the gate control: a merge once the work started selects the waiting tasks", func(t *testing.T) {
+		t.Parallel()
+		event := NewPullRequest(200, PullRequestEvent{Task: "m", PullRequest: PullRequest{State: PullRequestMerged, Head: "m1", Number: 12, Task: "m"}})
+		if _, effects := Step(beforeGate(""), event); !slices.Equal(readyOps(effects), []string{"prepare:c", "prepare:m"}) {
+			t.Fatalf("m's own merge with the issue's work started selected %v, want [prepare:c prepare:m]", readyOps(effects))
+		}
+	})
+	t.Run("before the gate: a merge while the issue is still admitted selects nothing", func(t *testing.T) {
+		t.Parallel()
+		event := NewPullRequest(200, PullRequestEvent{Task: "m", PullRequest: PullRequest{State: PullRequestMerged, Head: "m1", Number: 12, Task: "m"}})
+		if _, effects := Step(beforeGate(ownStateAdmitted), event); len(readyOps(effects)) != 0 {
+			t.Fatalf("m's own merge before the gate's opening selected %v, want nothing while the issue stands admitted", readyOps(effects))
 		}
 	})
 }

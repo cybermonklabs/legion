@@ -107,8 +107,9 @@ type State struct {
 
 	// AwaitingPerson says the issue's root waits on a person before its first step
 	// (record.Issue.Awaiting), and OwnState is the issue's own state (record.Issue.OwnState: "",
-	// verifying or done): the two own states of the issue no task row holds, which the issue's
-	// standing reads over its tasks' (issueStanding, the engine's derivedStanding).
+	// admitted, verifying or done): the own states of the issue no task row holds, which the issue's
+	// standing reads over its tasks' (issueStanding, the engine's derivedStanding). Admitted is an
+	// issue whose generation's tasks have not started, which the gate's opening starts (readyHeld).
 	AwaitingPerson bool
 	OwnState       string
 	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the

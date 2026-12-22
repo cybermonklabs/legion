@@ -136,8 +136,9 @@ func waitOwner(s State) Task {
 // (State.AwaitingPerson), an own state no task row holds.
 const AwaitingPerson Phase = "awaiting_person"
 
-// The issue's own states (State.OwnState) its standing reads.
+// The issue's own states (State.OwnState) its standing and its ready selection read.
 const (
+	ownStateAdmitted  = "admitted"
 	ownStateVerifying = "verifying"
 	ownStateDone      = "done"
 )

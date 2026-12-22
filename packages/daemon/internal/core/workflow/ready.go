@@ -196,10 +196,13 @@ func RestartWaits(needs []string) bool {
 }
 
 // readyHeld says whether no first start may begin for source: while a task of the issue verifies,
-// a task started would run at the generation whose work ended; and a move past a task's last step
-// starts nothing on an issue that left the workflow at done.
+// a task started would run at the generation whose work ended; a move past a task's last step
+// starts nothing on an issue that left the workflow at done; and a step of the core starts nothing
+// on an issue still admitted at its generation (its tasks have not started: the gate's opening
+// starts them), as a merge of a task's own pull request before that gate would otherwise.
 func readyHeld(s State, source ReadySource) bool {
-	return aTaskVerifies(s.Tasks) || s.OwnState == ownStateDone && (source == ReadyPass || source == ReadyCompletion)
+	return aTaskVerifies(s.Tasks) || s.OwnState == ownStateDone && (source == ReadyPass || source == ReadyCompletion) ||
+		s.OwnState == ownStateAdmitted && source == ReadyCompletion
 }
 
 // ready selects the tasks r's trigger made ready, on the state of r's generation.
