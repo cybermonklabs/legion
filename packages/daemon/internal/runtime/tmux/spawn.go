@@ -788,6 +788,15 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	if identity != nil {
 		r.keepPaneSession(spec.Claim, loc.Incarnation, identity.registration, false)
+		// openPane published the watch before the renewal was kept, so a sweep that found the pane
+		// gone in between let it go (untrack) with no renewal yet to end: end it now. A sweep after
+		// this point ends it itself.
+		r.trackedMu.Lock()
+		_, watched := r.tracked[loc.Incarnation]
+		r.trackedMu.Unlock()
+		if !watched {
+			r.endPaneSession(spec.Claim, loc.Incarnation)
+		}
 	}
 	return loc, nil
 }

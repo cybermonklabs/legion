@@ -35,16 +35,18 @@ func (r *Runtime) untrack(loc runtime.Locator) {
 // longer names is let go. A sweep reads the daemon's claims before it reconciles, so one that read
 // them just before a claim's Release adopts the pane that Release let go; the next sweep, which no
 // longer names the retired claim, lets it go again and reaps it. The panes this runtime opened stay
-// watched until they are stopped or found gone.
+// watched until they are stopped or found gone. An adopted pane let go ends the registration at the
+// secrets broker the runtime keeps for it, where it keeps one (endPaneSession), as untrack does.
 func (r *Runtime) adoptExactly(located []runtime.Locator) {
 	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
 	named := map[string]bool{}
 	for _, loc := range located {
 		named[loc.Incarnation] = true
 	}
+	var dropped []runtime.Locator
 	for incarnation, entry := range r.tracked {
 		if entry.issue == "" && !named[incarnation] {
+			dropped = append(dropped, entry.locator)
 			delete(r.tracked, incarnation)
 		}
 	}
@@ -55,6 +57,10 @@ func (r *Runtime) adoptExactly(located []runtime.Locator) {
 		}
 		entry.locator = loc
 		r.tracked[loc.Incarnation] = &entry
+	}
+	r.trackedMu.Unlock()
+	for _, loc := range dropped {
+		r.endPaneSession(loc.Claim, loc.Incarnation)
 	}
 }
 
