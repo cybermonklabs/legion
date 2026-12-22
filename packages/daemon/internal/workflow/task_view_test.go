@@ -28,12 +28,30 @@ type planTask struct {
 	steps  []string
 	agents []claim.Agent
 	needs  []string
-	// attests is the task's attests list. A step attests another task only where its task lists it
-	// (R24), so where attests is nil a task with no step of the type implementation lists its needs,
-	// and its testers and reviewers attest the work they join; an empty list attests nothing.
-	attests []string
-	state   record.TaskState
-	place   record.TaskPlace
+	// attests is the task's attests list (attestsList). noAttests writes no list, as a plan whose
+	// later versions name none stores.
+	attests   []string
+	noAttests bool
+	state     record.TaskState
+	place     record.TaskPlace
+}
+
+// attestsList is the attests list the fixture writes for task. A step attests another task only
+// where its task lists it (R24), so where attests is nil and noAttests unset, a task whose written
+// steps hold no step of the type implementation lists its needs, and its testers and reviewers
+// attest the work they join.
+func (task planTask) attestsList() []string {
+	if task.attests != nil || task.noAttests || len(task.steps) == 0 {
+		return task.attests
+	}
+	roles := plan.BuiltinRoles()
+	if slices.ContainsFunc(task.steps, func(word string) bool {
+		role, _, _ := stepWord(word)
+		return roles[role].Type == plan.TypeImplementation
+	}) {
+		return nil
+	}
+	return task.needs
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
@@ -48,15 +66,8 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var rows []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range tasks {
-		attests := task.attests
-		if attests == nil && len(task.steps) > 0 && !slices.ContainsFunc(task.steps, func(word string) bool {
-			role, _, _ := stepWord(word)
-			return roles[role].Type == plan.TypeImplementation
-		}) {
-			attests = task.needs
-		}
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, Attests: attests, State: task.state, Place: task.place})
+			Needs: task.needs, Attests: task.attestsList(), State: task.state, Place: task.place})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
