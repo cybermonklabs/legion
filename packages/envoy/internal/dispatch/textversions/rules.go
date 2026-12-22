@@ -151,6 +151,8 @@ var unchangingTypes = map[string]string{
 	"deploy.written":                            "a deploy is not an issue, comment, message or ask",
 	"merge_bot.group_recorded":                  "a merge bot group is not an issue, comment, message or ask",
 	"merge_window.stack_lending_changed":        "the merge window's stack lending is not an issue, comment, message or ask",
+	"plan.recorded":                             "a plan record is not an issue, comment, message or ask",
+	"step.recorded":                             "a step record is not an issue, comment, message or ask",
 	"project.created":                           "a project is not an issue, comment, message or ask",
 	"project.updated":                           "a project is not an issue, comment, message or ask",
 	"project.access_changed":                    "a project's access is not an issue, comment, message or ask",
