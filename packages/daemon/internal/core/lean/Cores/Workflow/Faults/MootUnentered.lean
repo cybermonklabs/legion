@@ -375,20 +375,14 @@ theorem inert_not_joined (task : String) : ¬ C5Frames.JoinedByEvent inertState 
   · exact absurd hk (by decide)
   · exact inert_not_moved hm
 
-/-- No decision of `readEnd` enters `a`, and an input return enters it only at 0, its last implementation. -/
-theorem inert_not_entered (place : Int64) (hp : place ≠ 0) :
-    ¬ C5Frames.EnteredByEvent inertState readEnd "a" place := by
-  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, hT | hI | ⟨hm, -⟩⟩)
+/-- No decision of `readEnd` moves a task, so it enters none. -/
+theorem inert_not_entered (place : Int64) : ¬ C5Frames.EnteredByEvent inertState readEnd "a" place := by
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, hm, -⟩)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
-  · rcases hT with ⟨t, ht, -, ⟨⟨hs, -⟩, -⟩ | ⟨⟨t', ht', hs, -⟩, -⟩⟩
-    · rw [inert_none_stands t ht] at hs; exact absurd hs (by decide)
-    · rw [inert_none_stands t' ht'] at hs; exact absurd hs (by decide)
-  · obtain ⟨-, input, hin, -, hpl⟩ := hI
-    exact hp (hpl.trans ((by decide +kernel : ∀ t ∈ inertState.tasks, lastImplementation t = 0) input hin))
   · exact inert_not_moved hm
 
 /-- The planted moot is no `MootOK`: its only cause is the join, which `readEnd` does not answer for. -/
@@ -414,7 +408,7 @@ theorem inert_moot_refused :
     · exact inert_not_joined _ hj
     · exact hno g hg (Or.inr hk)
     · exact (by decide : ∀ t ∈ inertState.tasks, t.pullState ≠ PullRequestMerged) t ht hb
-    · exact inert_not_entered _ (by decide) (hen (by unfold C5Frames.DistinctTasks; decide))
+    · exact inert_not_entered _ (hen (by unfold C5Frames.DistinctTasks; decide))
     · exact absurd h1 (by decide)
     · exact absurd h1 (by decide)
   · exact absurd hk (by decide)
@@ -463,19 +457,21 @@ theorem old_enters_untested : oldTestingEntry planState "a" 3 ∧ (3 : Int64) �
 theorem untested_none_stands : ∀ t ∈ planState.tasks, (standingTester planState t).2.2 = false := by
   decide +kernel
 
-/-- No tester's report of `a` stands and the plan does not attest, so `readEnd` enters `a` nowhere. -/
+theorem untested_not_moved : ¬ C5Frames.TestingMoved planState readEnd := by
+  rintro ⟨t, ht, ⟨⟨hs, -⟩, -⟩, -⟩
+  have hs' : (standingTester planState t).2.2 = true := hs
+  rw [untested_none_stands t ht] at hs'
+  exact absurd hs' (by decide)
+
+/-- No tester's report of `a` stands, so no decision of `readEnd` moves a task and it enters `a` nowhere. -/
 theorem untested_not_entered (place : Int64) : ¬ C5Frames.EnteredByEvent planState readEnd "a" place := by
-  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, hT | ⟨ha, -⟩ | ⟨-, ha, -⟩⟩)
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, hm, -⟩)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
-  · rcases hT with ⟨t, ht, -, ⟨⟨hs, -⟩, -⟩ | ⟨⟨t', ht', hs, -⟩, -⟩⟩
-    · rw [untested_none_stands t ht] at hs; exact absurd hs (by decide)
-    · rw [untested_none_stands t' ht'] at hs; exact absurd hs (by decide)
-  · exact absurd ha (by decide)
-  · exact absurd ha (by decide)
+  · exact untested_not_moved hm
 
 /-- The planted moot is no `MootOK`: its only cause is a move off `a`'s place, which `readEnd` does not make. -/
 theorem untested_moot_refused :
@@ -604,6 +600,220 @@ theorem refutes_earlier : ¬ MootOnlyAtWithdrawal returnsEarlier := fun h => by
   rw [returnsEarlier_planted] at hok
   exact earlier_moot_refused hok
 
+/-! ## The testing decision's entries, which need a move
+
+At `8fcc39fd`, `C5Frames.EnteredByEvent` let a `testing` event enter a task where its tester's report stood, at any
+place a decision could take it to, though the check states held it (`prevTestingEntry`), and enter an input at its
+last implementation where the plan attests, though no decision moved a task (`prevInputReturnEntry`). Each plant below
+moots an owed step, no longer wanted, by a move that event's arm (`prevTestingEntered`) accepted; `MootOnlyAtWithdrawal`
+refutes each, since the event moves no task (`C5Frames.TestingMoved`). -/
+
+/-- `C5Frames.TestingEntry` at `8fcc39fd`: the task's tester's report stands and it waits on nothing else, at any place
+the decision could take it to, or a returned input at its last implementation where some report stands. -/
+def prevTestingEntry (s : State) (task : String) (place : Int64) : Prop :=
+  ∃ t ∈ s.tasks, t.id = task ∧
+    (C5Frames.TestingDecides s t ∧ C5Frames.TestingTarget s t t.«at» place ∨
+      (∃ u ∈ s.tasks, C5Frames.TestingDecides s u) ∧ s.attests = true ∧ (stepAt t (lastImplementation t)).2 = true ∧
+        (stepAt t (lastImplementation t)).1.phase = Testing ∧ C5Frames.TestingTarget s t (lastImplementation t) place)
+
+/-- `C5Frames.InputReturnEntry` at `8fcc39fd`. -/
+def prevInputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
+  s.attests = true ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
+
+/-- The `testing` arm of `C5Frames.EnteredByEvent` at `8fcc39fd`: the decisions' entries and the input returns asked
+no move of a decision. -/
+def prevTestingEntered (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
+  e.kind = EventTesting ∧ (prevTestingEntry s task place ∨ prevInputReturnEntry s task place ∨
+    C5Frames.TestingMoved s e ∧ C5Frames.WaitingAttestationPlaceCandidate s task place)
+
+/-! ### A move off a testing step whose check states are held below the fence -/
+
+def fenceOwed : Owed := owedAt 1 Tester "t"
+
+def fenceTask : Task :=
+  { (default : Task) with id := "a", line := [testStep], «at» := 1, state := TaskRunning,
+                          pullState := PullRequestOpen, pullHead := "h9", pullRepo := "o/r", pullNumber := 7 }
+
+def fenceRun : Run := { (default : Run) with task := "a", place := 1, role := Tester, claim := "t", entry := 1 }
+
+/-- The tester's report of `a`, taken at 100 on record `rec`, serial 3, tested head `h1`, no verdict. -/
+def fenceRow : Row :=
+  { (default : Row) with task := "a", place := 1, role := Tester, claim := "t", record := "rec", completed := 100,
+                         serial := 3, serialKnown := true, testedHead := "h1" }
+
+/-- The states at `h1`, held below the fence, all passing. -/
+def belowFenceStates : TestedStates :=
+  { task := "a", repo := "o/r", head := "h1", fenceReached := false, setKnown := true, checks := ["unit"],
+    states := [{ check := "unit", state := "yes", reason := "", ciCase := "", ended := true }] }
+
+/-- The run of `Witnesses.Testing.belowFence`, owed `a`'s testing step: `a`'s report waits, and the states at its
+tested head are held below the fence, so its decision holds it in testing. -/
+def fenceState : State :=
+  { (default : State) with
+    issue := "L-7", generation := 2, tasks := [fenceTask], runs := [fenceRun], rows := [fenceRow],
+    tested := [belowFenceStates], owed := [fenceOwed], lastEffect := 9 }
+
+/-- The end of the read of the wait of `a`'s report. -/
+def fenceEvent : Event := NewTesting 300 CauseHeadUnread (testingWaitOf fenceTask fenceRow fenceRun "h1")
+
+/-- The plant: at `fenceEvent` on `fenceState` it moots `a`'s owed testing step as no longer wanted, as if the
+decision moved `a` on. -/
+def leavesBelowFence (s : State) (e : Event) : State × List Effect :=
+  if s = fenceState ∧ e = fenceEvent then ({ s with owed := [] }, [stepMoot fenceOwed Core.NoLongerWanted])
+  else Workflow.step s e
+
+theorem leavesBelowFence_planted :
+    leavesBelowFence fenceState fenceEvent = ({ fenceState with owed := [] }, [stepMoot fenceOwed Core.NoLongerWanted]) := by
+  simp only [leavesBelowFence, and_self, ↓reduceIte]
+
+/-- The copy moots nothing at the event: the decision holds `a` in testing. -/
+theorem fence_copy : ∀ f ∈ (Workflow.step fenceState fenceEvent).2, f.kind ≠ EffectMoot := by
+  decide +kernel
+
+/-- The leave cause the earlier arm accepted: `a`'s report stands, and the place after its own is one a decision
+could take it to. -/
+theorem prev_enters_fence : prevTestingEntered fenceState fenceEvent "a" 2 ∧ (2 : Int64) ≠ fenceOwed.place :=
+  ⟨⟨rfl, Or.inl ⟨_, List.mem_singleton_self _, rfl, Or.inl ⟨⟨by decide +kernel, rfl⟩, Or.inl (by decide)⟩⟩⟩,
+    by decide⟩
+
+/-- Below the fence the decision waits for the fence (`testingMoveOf`). -/
+theorem fence_waits : ∀ t ∈ fenceState.tasks,
+    (testingMoveOf fenceState t (standingTester fenceState t).1 (standingTester fenceState t).1.testedHead).waitsFor ≠
+      "" := by
+  decide +kernel
+
+/-- So no decision of the event moves a task. -/
+theorem fence_not_moved : ¬ C5Frames.TestingMoved fenceState fenceEvent := by
+  rintro ⟨t, ht, ⟨-, -, hw, -⟩, -⟩
+  exact fence_waits t ht hw
+
+theorem fence_not_entered (place : Int64) : ¬ C5Frames.EnteredByEvent fenceState fenceEvent "a" place := by
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, hm, -⟩)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact fence_not_moved hm
+
+/-- The planted moot is no `MootOK`: its only cause is a move off `a`'s place, which the event does not make. -/
+theorem fence_moot_refused :
+    ¬ MootOK fenceState fenceEvent [stepMoot fenceOwed Core.NoLongerWanted] (stepMoot fenceOwed Core.NoLongerWanted) := by
+  rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩)
+  · have ho' : o = fenceOwed := by
+      have hs : fenceState.owed = [fenceOwed] := rfl
+      rcases ho with ho | ⟨g, hg, hk, -⟩
+      · rw [hs] at ho; exact List.mem_singleton.mp ho
+      · rw [List.mem_singleton] at hg; subst hg; rcases hk with hk | hk <;> exact absurd hk (by decide)
+    subst ho'
+    rcases hc with ⟨h1, -⟩ | ⟨h1, -⟩ | ⟨-, hl⟩
+    · exact absurd h1 (by decide)
+    · exact absurd h1 (by decide)
+    · obtain ⟨p, -, hen⟩ := hl (by unfold C5Frames.DistinctTasks; decide)
+      exact fence_not_entered p hen
+  · exact absurd hk (by decide)
+
+/-- `leavesBelowFence` does not meet `MootOnlyAtWithdrawal`, though the earlier arm accepted its moot
+(`prev_enters_fence`). -/
+theorem refutes_fence : ¬ MootOnlyAtWithdrawal leavesBelowFence := fun h => by
+  have hf : stepMoot fenceOwed Core.NoLongerWanted ∈ (leavesBelowFence fenceState fenceEvent).2 := by
+    rw [leavesBelowFence_planted]; simp
+  have hok := (h fenceState fenceEvent _ hf rfl).2
+  simp only [leavesBelowFence_planted] at hok
+  exact fence_moot_refused hok
+
+/-! ### An input return at a `testing` event that moves no task -/
+
+def implStep : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }
+
+def staleInputOwed : Owed := owedAt 2 Tester "t"
+
+/-- Task `a` at its testing step, 2, owed there, its implementation at 1; the plan attests. No tester has reported, so
+no report stands and no decision of `readEnd` moves a task. -/
+def staleState : State :=
+  { at_ 2 with
+    attests := true
+    tasks := [{ (default : Task) with id := "a", «at» := 2, state := TaskRunning, line := [implStep, testStep] }]
+    runs := [run 1 Implementer "i" 1, run 2 Tester "t" 1]
+    owed := [staleInputOwed]
+    lastEffect := 9 }
+
+def oweImplementing : Effect :=
+  { (default : Effect) with
+    kind := EffectOweTask
+    owe := { (default : Owe) with task := "a", place := 1, role := Implementer } }
+
+/-- The plant: at `readEnd` on `staleState` it moots `a`'s owed testing step as no longer wanted beside an owe of its
+implementation, as if a failed attestation returned `a`, an input, to its last implementation. -/
+def returnsStale (s : State) (e : Event) : State × List Effect :=
+  if s = staleState ∧ e = readEnd then
+    ({ s with owed := [] }, [stepMoot staleInputOwed Core.NoLongerWanted, oweImplementing])
+  else Workflow.step s e
+
+theorem returnsStale_planted :
+    returnsStale staleState readEnd =
+      ({ staleState with owed := [] }, [stepMoot staleInputOwed Core.NoLongerWanted, oweImplementing]) := by
+  simp only [returnsStale, and_self, ↓reduceIte]
+
+/-- The copy moots nothing at the event. -/
+theorem stale_copy : ∀ f ∈ (Workflow.step staleState readEnd).2, f.kind ≠ EffectMoot := by
+  decide +kernel
+
+/-- The leave cause the earlier arm accepted: an input return of `a` to its last implementation, 1, where the plan
+attests. -/
+theorem prev_returns_stale : prevTestingEntered staleState readEnd "a" 1 ∧ (1 : Int64) ≠ staleInputOwed.place :=
+  ⟨⟨rfl, Or.inr (Or.inl ⟨rfl, _, List.mem_singleton_self _, rfl, by decide +kernel⟩)⟩, by decide⟩
+
+theorem stale_none_stands : ∀ t ∈ staleState.tasks, (standingTester staleState t).2.2 = false := by
+  decide +kernel
+
+theorem stale_not_moved : ¬ C5Frames.TestingMoved staleState readEnd := by
+  rintro ⟨t, ht, ⟨⟨hs, -⟩, -⟩, -⟩
+  have hs' : (standingTester staleState t).2.2 = true := hs
+  rw [stale_none_stands t ht] at hs'
+  exact absurd hs' (by decide)
+
+theorem stale_not_entered (place : Int64) : ¬ C5Frames.EnteredByEvent staleState readEnd "a" place := by
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, hm, -⟩)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact stale_not_moved hm
+
+/-- The planted moot is no `MootOK`: its only cause is a move off `a`'s place, which the event does not make. -/
+theorem stale_moot_refused :
+    ¬ MootOK staleState readEnd [stepMoot staleInputOwed Core.NoLongerWanted, oweImplementing]
+      (stepMoot staleInputOwed Core.NoLongerWanted) := by
+  rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩)
+  · have hoe : o.effect = staleInputOwed.effect := (congrArg Core.Moot.episode hm).symm
+    have ho' : o = staleInputOwed := by
+      have hs : staleState.owed = [staleInputOwed] := rfl
+      rcases ho with ho | ⟨g, hg, hk, -, hid, -⟩
+      · rw [hs] at ho; exact List.mem_singleton.mp ho
+      · have hids : ∀ g ∈ [stepMoot staleInputOwed Core.NoLongerWanted, oweImplementing],
+            (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry) → g.id ≠ staleInputOwed.effect := by
+          decide
+        exact absurd (hid.trans hoe) (hids g hg hk)
+    subst ho'
+    rcases hc with ⟨h1, -⟩ | ⟨h1, -⟩ | ⟨-, hl⟩
+    · exact absurd h1 (by decide)
+    · exact absurd h1 (by decide)
+    · obtain ⟨p, -, hen⟩ := hl (by unfold C5Frames.DistinctTasks; decide)
+      exact stale_not_entered p hen
+  · exact absurd hk (by decide)
+
+/-- `returnsStale` does not meet `MootOnlyAtWithdrawal`, though the earlier arm accepted its moot
+(`prev_returns_stale`). -/
+theorem refutes_stale : ¬ MootOnlyAtWithdrawal returnsStale := fun h => by
+  have hf : stepMoot staleInputOwed Core.NoLongerWanted ∈ (returnsStale staleState readEnd).2 := by
+    rw [returnsStale_planted]; simp
+  have hok := (h staleState readEnd _ hf rfl).2
+  simp only [returnsStale_planted] at hok
+  exact stale_moot_refused hok
+
 /--
 info: 'Workflow.Faults.MootUnentered.refutes_inert_join' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -616,5 +826,13 @@ info: 'Workflow.Faults.MootUnentered.refutes_untested' depends on axioms: [prope
 info: 'Workflow.Faults.MootUnentered.refutes_earlier' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms refutes_earlier
+/--
+info: 'Workflow.Faults.MootUnentered.refutes_fence' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_fence
+/--
+info: 'Workflow.Faults.MootUnentered.refutes_stale' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_stale
 
 end Workflow.Faults.MootUnentered

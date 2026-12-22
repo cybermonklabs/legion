@@ -187,25 +187,12 @@ def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop 
 def TestingDecides (s : State) (t : Task) : Prop :=
   (standingTester s t).2.2 = true ∧ t.wait = ""
 
-/-- Some task's testing decision can move it (`TestingDecides`). -/
-def TestingStands (s : State) : Prop := ∃ t ∈ s.tasks, TestingDecides s t
-
 /-- The places the testing decision moves a task `t` that stands at `p` to: the place after `p`, or back
 (`returnPlace`) to a place a test record names where the walk takes it from `p` (`namedReturn`), to its return
 target from `p`, or to `p` again. -/
 def TestingTarget (s : State) (t : Task) (p place : Int64) : Prop :=
   place = p + 1 ∨ 0 < place ∧ returnRefusal s.issue t p Testing place = "" ∨
     place = returnTarget { t with «at» := p } ∨ place = p
-
-/-- The testing decision (`decideTesting`, at the `testing` event) moves a task whose decision can move it, from the
-place it stands at, to a place `TestingTarget` names. Within one event, a decision can also find a task that an
-earlier decision's failed attestation returned, as an input, to its last implementation, where its line has a step of
-testing there; the decision then moves it from there. -/
-def TestingEntry (s : State) (task : String) (place : Int64) : Prop :=
-  ∃ t ∈ s.tasks, t.id = task ∧
-    (TestingDecides s t ∧ TestingTarget s t t.«at» place ∨
-      TestingStands s ∧ s.attests = true ∧ (stepAt t (lastImplementation t)).2 = true ∧
-        (stepAt t (lastImplementation t)).1.phase = Testing ∧ TestingTarget s t (lastImplementation t) place)
 
 /-- The testing decision of `t` in the stepping `st` moves it (`decideTesting`): its decision can move it
 (`TestingDecides`), its report names a tested head, and the check states at that head leave no check waited for and
@@ -228,14 +215,41 @@ the tasks waiting for theirs and can rejoin a task, only where a decision moved 
 def TestingMoved (s : State) (e : Event) : Prop :=
   ∃ t ∈ s.tasks, TestingMovesAt { s, effects := [], «at» := e.«at» } t ∧ TestingWaitIs e.testing s t
 
+/-- The testing decision of `t` at the `testing` event `e` moves it, as `TestingMovesAt` reads it, and the event's
+wait names its report (`TestingWaitIs`). It does not ask that a fail send back more than work already on main
+(`failedOnMain`): that reads the other tasks, which an earlier decision of the same event writes. -/
+def TestingDecidesAt (s : State) (e : Event) (t : Task) : Prop :=
+  TestingDecides s t ∧ (standingTester s t).1.testedHead ≠ "" ∧
+    (testingMoveOf s t (standingTester s t).1 (standingTester s t).1.testedHead).waitsFor = "" ∧
+    TestingWaitIs e.testing s t
+
+/-- The places the testing decision moves `t` to: the place after its own, and, where a check fails at the tested
+head, back to the place the test record names (`returnPlace` of `namedReturn`), which `returnWork` takes. -/
+def TestingMoveTarget (s : State) (t : Task) (place : Int64) : Prop :=
+  place = t.«at» + 1 ∨
+    (testingMoveOf s t (standingTester s t).1 (standingTester s t).1.testedHead).failing ≠ [] ∧
+      place = returnPlace t (namedReturn s.issue t (standingTester s t).1)
+
+/-- The testing decision of the `testing` event `e` moves a task the decision moves (`TestingDecidesAt`), from the
+place it stands at, to its move's target (`TestingMoveTarget`). Within one event, a decision can also find a task
+that an earlier decision's failed attestation returned, as an input, to its last implementation, where its line has a
+step of testing there, and the plan attests; the decision then moves it from there. -/
+def TestingEntry (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
+  ∃ t ∈ s.tasks, t.id = task ∧
+    (TestingDecidesAt s e t ∧ TestingMoveTarget s t place ∨
+      s.attests = true ∧ (stepAt t (lastImplementation t)).2 = true ∧
+        (stepAt t (lastImplementation t)).1.phase = Testing ∧ TestingTarget s t (lastImplementation t) place)
+
 /-- A failed attestation can return an input to its last implementation, and so can a `Settle` a passed task whose own
 head's read lacks an input, or that it cannot read, no run of it at its place standing in the current generation
 (`returnLacking`, LEGION's decisions of 2026-12-16 22:36Z and 2026-12-17 06:33Z): any task of the input there, where
-the plan attests. It reads no failed attestation and no read, so it is exact only together with the report
-statement `ValidReportAdvancesRule` (`Proofs.lean`), which states which inputs a taken report returns, and at a
-`Settle` the settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes the whole answer. -/
+the plan attests. `lastImplementation` reads 0 where the line implements nothing, and 0 is no place: the copy
+returns no input there (`returnInputStep`, `returnLacking`). It reads no failed attestation and no read, so it is
+exact only together with the report statement `ValidReportAdvancesRule` (`Proofs.lean`), which states which inputs a
+taken report returns, and at a `Settle` the settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes the
+whole answer. -/
 def InputReturnEntry (s : State) (task : String) (place : Int64) : Prop :=
-  s.attests = true ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input
+  s.attests = true ∧ ∃ input ∈ s.tasks, input.id = task ∧ place = lastImplementation input ∧ place ≠ 0
 
 /-- An agent-available fact or a start's work point starts a held start at its place. -/
 def StartEntry (s : State) (task : String) (place : Int64) : Prop :=
@@ -263,9 +277,9 @@ report's own moves and returns, its returned inputs and the tasks its settle mov
 event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
 `AwaitAgent` hands over; a
 `Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
-whose own head's read lacks an input; and the `testing` event's decisions (`TestingEntry`), the inputs a decision
-returns, and, where a decision moved a task (`TestingMoved`), its settle's moves of the tasks waiting for their
-attestation. -/
+whose own head's read lacks an input; and, where a decision of the `testing` event moved a task (`TestingMoved`;
+`testingDecisions` moves, returns and settles nothing otherwise), the event's decisions (`TestingEntry`), the inputs a
+decision returns, and its settle's moves of the tasks waiting for their attestation. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
@@ -275,8 +289,8 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place) ∨
-    e.kind = EventTesting ∧ (TestingEntry s task place ∨ InputReturnEntry s task place ∨
-      TestingMoved s e ∧ WaitingAttestationPlaceCandidate s task place)
+    e.kind = EventTesting ∧ TestingMoved s e ∧ (TestingEntry s e task place ∨ InputReturnEntry s task place ∨
+      WaitingAttestationPlaceCandidate s task place)
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report, a `Settle`, or a `testing` event whose decision moved a task

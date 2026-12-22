@@ -694,14 +694,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.C5": [
-        "Cores.Workflow.AgentWaitRules",
-        "Cores.Workflow.C5Frames",
-        "Cores.Workflow.C5Reach",
-        "Cores.Workflow.EntryZeroRuns",
-        "Cores.Workflow.ProgressReportFrame",
-        "Cores.Workflow.PullRequestMergeWitness",
-        "Cores.Workflow.Rows.InputsOf",
-        "Cores.Workflow.SettleWaits",
+        "Cores.Workflow.C5Testing",
     ],
     "Cores.Workflow.C5Answers": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -731,6 +724,16 @@ MODULES = {
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.C5Settle",
+    ],
+    "Cores.Workflow.C5Testing": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.C5Reach",
+        "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.ProgressReportFrame",
+        "Cores.Workflow.PullRequestMergeWitness",
+        "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.SettleWaits",
     ],
     "Cores.Workflow.CaseRules": [
         "Cores.Workflow.SupersedingRules",
