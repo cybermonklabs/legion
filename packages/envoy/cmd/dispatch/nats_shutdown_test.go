@@ -57,8 +57,8 @@ func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.Con
 	return client
 }
 
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	for _, name := range []string{"publisher", "agent-stream"} {
 		t.Run(name, func(t *testing.T) {
 			testnats.RequireSocketQueues(t)
@@ -108,8 +108,8 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	_, url := testnats.Start(t)
 	subscriber := testnats.Connect(t, url)
 	defer subscriber.Close()
@@ -186,8 +186,8 @@ func isolatePublisherCloseBuffer(t *testing.T, conn *natsgo.Conn) {
 	bw.Set(writer)
 }
 
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)
 	makeCIStateBucket(t, url)
@@ -232,8 +232,9 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 }
 
 // Taking the watcher's mutex can wait before End reaches its context-aware consumer delete.
+//
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	release, entered := make(chan struct{}), make(chan struct{})
 	defer close(release)
 	var logged logtest.Buffer
@@ -255,8 +256,8 @@ func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	entered := make(chan struct{})
