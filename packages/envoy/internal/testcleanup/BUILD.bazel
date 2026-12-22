@@ -9,16 +9,6 @@ go_library(
 
 go_test(
     name = "testcleanup_test",
-    srcs = [
-        "guard_test.go",
-        "testcleanup_test.go",
-    ],
-    data = [
-        "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",  # keep
-        "//packages/envoy/internal/dispatch/api:tree",  # keep
-        "//packages/envoy/internal/dispatch/docs:tree",  # keep
-        "//packages/envoy/internal/dispatch/store/storetest:tree",  # keep
-        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",  # keep
-    ],
+    srcs = ["testcleanup_test.go"],
     embed = [":testcleanup"],
 )

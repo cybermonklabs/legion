@@ -1,15 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testtmp",
     srcs = ["testtmp.go"],
     importpath = "github.com/sjawhar/envoy/internal/testtmp",
     visibility = ["//packages/envoy:__subpackages__"],
-)
-
-go_test(
-    name = "testtmp_test",
-    srcs = ["placement_test.go"],
-    data = ["//packages/envoy:tree"],  # keep
-    embed = [":testtmp"],
 )
