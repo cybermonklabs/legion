@@ -46,9 +46,6 @@ type restCall struct {
 	answer   *restAnswer // An answer go-github does not pass to its destination.
 	readErr  error
 	terminal bool
-	// replayed says the answer is a kept 200 the conditional reads gave for GitHub's 304, whose
-	// Link is the kept one (conditionalRoundTrip, replayedPage).
-	replayed bool
 }
 
 type restAnswer struct {
@@ -98,11 +95,9 @@ func (c *Client) buildREST() error {
 	// request the client hands to the network; the request observer and the native receipts, which
 	// each record an answer when its headers arrive, before any body read; the limit classifier and
 	// the body bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
-	// (restAnswer.Bytes); the conditional reads (conditionalRoundTrip), so every layer under them
-	// sees GitHub's own answer, a 304 as a 304; then, in shared, the attempt record, the shared
-	// hold and the App's mark (githubrate.WithApp). Requests without a REST call (GraphQL and
-	// artifact storage) share the access line's count, the observer, the receipts and the counter,
-	// and read their own answers.
+	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold and the App's mark
+	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
+	// access line's count, the observer, the receipts and the counter, and read their own answers.
 	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	if c.rate != nil {
 		network = c.rate.ReceiptTransport(network)
@@ -141,7 +136,7 @@ func (c *Client) buildREST() error {
 			// API origin must not inherit App attribution after its credential is removed.
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
+		response, err := counted.RoundTrip(req.WithContext(bounded))
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))

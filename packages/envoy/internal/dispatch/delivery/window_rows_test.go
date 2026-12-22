@@ -853,7 +853,7 @@ func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, rand
 		if err := UpsertRun(ctx, pool, run); err != nil {
 			t.Fatalf("seed run %d: %v", run.RunID, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, waitingRepo, run.RunID, nil, runJobs[i], ListedAfterEnd(nil)); err != nil {
+		if err := UpsertRunJobs(ctx, pool, waitingRepo, run.RunID, nil, runJobs[i], true); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.RunID, err)
 		}
 	}

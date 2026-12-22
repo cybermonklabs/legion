@@ -177,9 +177,8 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // revision and episode; a request gone since the listing, answered by the other process or
 // withdrawn, costs no read and no answer; and while the watch does not follow its bucket, V0 is the
 // request as listed. The answer reads the head from GitHub whole -- every page of its check runs
-// and its check suites, and of its commit statuses where the token holds Commit statuses, each
-// page conditional on its last answer's ETag, so a page GitHub has not changed is answered from
-// the client's kept answer (readWhole) -- writes what it read by the record's own rules (record),
+// and its check suites, and of its commit statuses where the token holds Commit statuses
+// (readWhole) -- writes what it read by the record's own rules (record),
 // and then writes V0's revision as the record's VerifiedRev (cistore.Writer.MarkVerified). V0 is
 // read before the GitHub read and is never read again after it, whatever the request's key holds
 // by then, so an answer reaches only requests written before the read began. A read that fails, a
@@ -985,11 +984,9 @@ func (p namedPullRead) fields() []any {
 		"pull_state", p.state, "pull_head_sha", p.sha}
 }
 
-// readNamedPull reuses the whole read's installation token, scope, counter and pacing: a pass's
-// pause (pace), or the verify loop's next start (paceVerify).
-// No ETag or SHA-wide pull-request listing can supply currentness evidence, so the read is made
-// outside the client's conditional reads (githubapp.Unconditional). Only a 200 with every
-// required field is usable; every refusal, missing field or mismatched number is an error.
+// readNamedPull reuses the whole read's installation token, scope, counter and pacing.
+// No ETag or SHA-wide pull-request listing can supply currentness evidence. Only a 200 with
+// every required field is usable; every refusal, missing field or mismatched number is an error.
 func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts) (evidence namedPullRead, at *stop, err error) {
 	if err := ctx.Err(); err != nil {
 		return evidence, nil, err
@@ -1007,7 +1004,7 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	}
 	path := githubapp.RepoPath(pull.owner, pull.repo) + "/pulls/" + pull.number
 	c.restRequests++
-	body, status, header, err := r.GitHub.Read(githubapp.Unconditional(ctx), pull.token, path)
+	body, status, header, err := r.GitHub.Read(ctx, pull.token, path)
 	evidence.readAt, evidence.status = r.clock(), status
 	if at := r.stopAt(err, pull.scope); at != nil {
 		return evidence, at, nil

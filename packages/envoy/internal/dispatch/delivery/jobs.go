@@ -220,12 +220,9 @@ func (j *JobIntake) schedule(key runKey, production Production) {
 }
 
 // fire ends a run's burst and reads its jobs once a read slot is free (reads). An event that
-// arrives during the read starts the next burst. Two reads of one run may overlap: the one that
-// lands last writes each job it lists finished, whichever GitHub answered first, and no read
-// replaces a finished job with an unfinished one (UpsertRunJobs). A read that changes the jobs
-// after their final listing leaves them no longer matching that listing's digest, so the reconcile
-// lists the run again (ListRunIDsSkippingJobs). The read's deadline, the intake's message timeout
-// (intakeTuning.messageTimeout) on its clock, starts once it has its slot.
+// arrives during the read starts the next burst; two reads of one run that overlap are safe, since
+// a read never undoes a later one (UpsertRunJobs). The read's deadline, the intake's message
+// timeout (intakeTuning.messageTimeout) on its clock, starts once it has its slot.
 func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	j.mu.Lock()
 	if j.pending[key] != run {
@@ -245,13 +242,11 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	j.read(ctx, key, run.production)
 }
 
-// read lists the run's jobs from GitHub and stores that listing as one made while the run ran
-// (ListedWhileRunning), so it records no final-listing proof: a job event does not show the run
-// ended, and GitHub creates a job's dependants a moment after that job ends, so a listing made in
-// that gap shows every listed job finished while the run still has jobs to create. The run's
-// end (Intake) and the reconcile read its final jobs. A job event names no attempt, so the listing
-// is written as of the attempt the run's row names as it begins: a listing that lands after a
-// write of another attempt stores nothing (UpsertRunJobs).
+// read lists the run's jobs from GitHub and stores that listing. It marks the run's jobs complete
+// only when the same listing shows every job finished, so a listing taken before the run ended
+// never marks the run complete because another consumer recorded its end meanwhile. A job event
+// names no attempt, so the listing is written as of the attempt the run's row names as it begins:
+// a listing that lands after a write of another attempt stores nothing (UpsertRunJobs).
 func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
@@ -269,7 +264,7 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 		return
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
-	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, ListedWhileRunning()); err != nil {
+	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, JobsComplete(jobs)); err != nil {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 	}
 }

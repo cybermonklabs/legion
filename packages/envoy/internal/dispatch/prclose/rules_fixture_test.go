@@ -613,19 +613,12 @@ func (f *rulesGitHub) serveEvents(w http.ResponseWriter, r *http.Request, number
 	}
 	events := f.events[number]
 	last := max(1, (len(events)+perPage-1)/perPage)
-	if page < 1 {
+	if page < 1 || page > last {
 		githubtest.Unexpected(f.t, w, r)
 		return
 	}
 	link := func(rel string, target int) string {
 		return fmt.Sprintf(`<%s?per_page=%d&page=%d>; rel="%s"`, githubtest.URL(r, r.URL.Path), perPage, target, rel)
-	}
-	if page > last {
-		// GitHub answers a page past the last 200 with no events, its Link naming the last page
-		// as prev and last, and the first as first. A reader asks for it after a full last page.
-		w.Header().Set("Link", strings.Join([]string{link("prev", last), link("last", last), link("first", 1)}, ", "))
-		encodeFixture(f.t, w, []rulesEvent{})
-		return
 	}
 	var links []string
 	if page < last {

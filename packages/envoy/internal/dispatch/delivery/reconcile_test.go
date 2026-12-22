@@ -476,8 +476,12 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	if jobsCalls.Load() != 1 {
 		t.Fatalf("jobs endpoint called %d times, want 1", jobsCalls.Load())
 	}
-	if !runJobsUnfetchable(t, ctx, pool, "acme/widgets", 901) {
-		t.Fatal("the run carries no jobs-unfetchable mark after a permanent 404, want one")
+	unfetchable, err := RunJobsUnfetchable(ctx, pool, "acme/widgets", 901)
+	if err != nil {
+		t.Fatalf("RunJobsUnfetchable after first pass: %v", err)
+	}
+	if !unfetchable {
+		t.Fatal("RunJobsUnfetchable = false after a permanent 404, want true")
 	}
 
 	// A second pass must skip the jobs listing entirely: the run is already marked unfetchable.
@@ -490,11 +494,15 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	// UpsertRunJobs call, intake.go's own write path) clears the mark.
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 901, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 901, Name: "build", StartedAt: ptrTime("2024-01-01T02:00:00Z"), CompletedAt: ptrTime("2024-01-01T02:05:00Z")},
-	}, ListedAfterEnd(nil)); err != nil {
+	}, true); err != nil {
 		t.Fatalf("UpsertRunJobs (simulating a live webhook retry): %v", err)
 	}
-	if runJobsUnfetchable(t, ctx, pool, "acme/widgets", 901) {
-		t.Fatal("the run still carries its jobs-unfetchable mark after a successful UpsertRunJobs, want none")
+	unfetchable, err = RunJobsUnfetchable(ctx, pool, "acme/widgets", 901)
+	if err != nil {
+		t.Fatalf("RunJobsUnfetchable after recovery: %v", err)
+	}
+	if unfetchable {
+		t.Fatal("RunJobsUnfetchable = true after a successful UpsertRunJobs, want false")
 	}
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 901)
 	if err != nil {
@@ -503,16 +511,6 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	if len(jobs) != 1 || jobs[0].Name != "build" {
 		t.Fatalf("jobs = %+v, want one job named build once the listing recovers", jobs)
 	}
-}
-
-// runJobsUnfetchable reads whether repo's run runID carries a MarkRunJobsUnfetchable mark.
-func runJobsUnfetchable(t *testing.T, ctx context.Context, pool *store.Pool, repo string, runID int64) bool {
-	t.Helper()
-	var unfetchable bool
-	if err := pool.QueryRow(ctx, `select jobs_unfetchable_at is not null from delivery_runs where repo = $1 and run_id = $2`, repo, runID).Scan(&unfetchable); err != nil {
-		t.Fatalf("read the jobs-unfetchable mark of run %d of %s: %v", runID, repo, err)
-	}
-	return unfetchable
 }
 
 // TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConcurrency proves the
@@ -645,7 +643,7 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
 	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/deploy.yml", DeliveryRunKindDeploy, Production{}, until, nil)
+	err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/deploy.yml", DeliveryRunKindDeploy, Production{}, until)
 	if err == nil {
 		t.Fatal("reconcileWorkflow: err = nil, want the second run's rate limit to fail the pass")
 	}

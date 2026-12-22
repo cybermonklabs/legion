@@ -63,12 +63,8 @@ func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo stri
 	return comment, nil
 }
 
-// ListIssueCommentsSince reads every page of comments GitHub lists since the given time, oldest
-// first, following GitHub's next-page links, each page conditional on the answer the client kept
-// for it (ConditionalReads). The caller supplies an ordinary installation read token. A 304 is
-// read as the kept page with the Link kept with it, and a full page of comments (numberedPerPage)
-// whose comments have not changed can since have gained a page after it, so after such a replayed
-// page the walk reads the page after it whatever its Link says (walkPages).
+// ListIssueCommentsSince reads every page of comments GitHub lists since the given time.
+// The caller supplies an ordinary installation read token.
 func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo string, number int, since time.Time) ([]IssueComment, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -76,8 +72,7 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 	path := issueCommentsPath(owner, repo, number) + "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339))
 	options := restOptions{scope: c.TokenScope(token)}
 	var comments []IssueComment
-	var items int
-	err := c.walkPages(path, pageWalk{perPage: numberedPerPage, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
+	err := c.walkPages(path, pageWalk{perPage: 100}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, options, nil)
 		if err != nil {
 			return nil, false, err
@@ -90,7 +85,6 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 			return nil, false, fmt.Errorf("decode issue comments: %w", ShownErr(err))
 		}
 		comments = append(comments, page...)
-		items = len(page)
 		return response, false, nil
 	})
 	if err != nil {

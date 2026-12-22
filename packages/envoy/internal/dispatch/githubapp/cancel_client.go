@@ -152,12 +152,10 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 // path-escaped), with owner/repo's read token: GitHub's complete answer within the client's
 // response limit of 1 MiB, past which it is a *ResponseTooLargeError. A non-empty etag is sent as
 // If-None-Match, so GitHub answers 304 with no body where nothing changed, at no cost to the rate
-// limit. The read is never conditional on an answer the client kept (Unconditional), whatever etag
-// it passes. A path outside that repository, or with an empty, `.` or `..` segment, is refused and
-// sends nothing.
-// Every status is the caller's to read, as Client.Read's is: a limit GitHub answers is recorded
-// under the installation's scope, and a 401, or a 403 that is no rate limit, drops the token
-// (refused).
+// limit. A path outside that repository, or with an empty, `.` or `..` segment, is refused and
+// sends nothing. Every status is the caller's to read, as Client.Read's is: a limit GitHub answers
+// is recorded under the installation's scope, and a 401, or a 403 that is no rate limit, drops the
+// token (refused).
 func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
@@ -165,7 +163,7 @@ func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string)
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return nil, 0, nil, err
 	}
-	body, status, header, _, err := c.read(Unconditional(ctx), owner, repo, c.client.base+path, etag)
+	body, status, header, _, err := c.read(ctx, owner, repo, c.client.base+path, etag)
 	return body, status, header, err
 }
 
@@ -190,15 +188,11 @@ func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag strin
 // Each attempt resolves its token inside retry's context, so a retry can mint a fresh
 // token and observes those calls too. A nil retry sends each page once.
 // Returning true from visit stops before following or validating another page's link,
-// so a caller can split a creation window after its first page reports too many runs. Each page
-// is read unconditionally (Unconditional): the cancel lists runs created in a window that ends at
-// its pass's own moment, so no later read sends the same URL, and a kept answer to it would only
-// push out answers of the process's other clients that do repeat (ConditionalReads).
+// so a caller can split a creation window after its first page reports too many runs.
 func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path string, perPage int, retry PageRetry, visit func([]byte, int) (bool, error)) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
-	ctx = Unconditional(ctx)
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return err
 	}

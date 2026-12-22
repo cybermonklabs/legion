@@ -272,20 +272,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
-		// The answer carries the ETag of its body, as GitHub's does, so a read the client made
-		// conditional would send it and be answered 304.
-		digest := sha256.Sum256([]byte(body))
-		etag := `"` + hex.EncodeToString(digest[:8]) + `"`
-		f.mu.Lock()
-		f.etags[r.URL.RequestURI()] = etag
-		f.mu.Unlock()
-		w.Header().Set("ETag", etag)
 		w.Header().Set("Content-Type", "application/json")
-		if r.Header.Get("If-None-Match") == etag {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		_, _ = fmt.Fprint(w, body)
+		fmt.Fprint(w, body)
 	})
 	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

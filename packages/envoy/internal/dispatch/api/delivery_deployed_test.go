@@ -62,7 +62,7 @@ func seedAttributedHistory(t *testing.T, ctx context.Context, pool *store.Pool) 
 		}
 		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []delivery.DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: run.id, Name: "release / release", StartedAt: new(run.created), CompletedAt: new(run.done), Conclusion: &jobSuccess,
-		}}, delivery.ListedAfterEnd(nil)); err != nil {
+		}}, true); err != nil {
 			t.Fatalf("seed the jobs of run %d: %v", run.id, err)
 		}
 	}

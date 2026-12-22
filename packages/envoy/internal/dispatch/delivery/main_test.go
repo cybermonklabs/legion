@@ -17,11 +17,10 @@ import (
 // shortens (decodeEnvelope), t.Setenv, the process's goroutines, a select on
 // a short time.After or a quiet window close to what it waits for, a measurement of the machine's
 // speed, or a read of Postgres's whole-server views. Each test that stays serial says why in a
-// `//nolint:paralleltest` directive above the function. No parallel test reads the default
-// logger: an intake's own timers, hooks and logger are its tuning (tuningFor, captureIntakeLogs),
-// which no other test's intake reads, the duty leases and holds an intake takes write to that
-// logger too, and a NATS client's logger is the one the test gives it (bus.WithLogger,
-// captureTestLogs).
+// `//nolint:paralleltest` directive above the function. No test reads the default logger: an
+// intake's own timers, hooks and logger are its tuning (tuningFor, captureIntakeLogs), which no
+// other test's intake reads, the duty leases and holds an intake takes write to that logger too,
+// and a NATS client's logger is the one the test gives it (bus.WithLogger, captureTestLogs).
 // Each parallel test has a database of its own (storetest.Open's clone) and a JetStream account of
 // its own (testnats.URL). The number is the one measured fastest, with the fewest leaves over 1 s:
 // a build-cluster Job at 65fe1e56b957 (one node, 4 CPUs for the tests, envoy-go-race leg 4's

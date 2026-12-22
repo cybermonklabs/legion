@@ -8724,7 +8724,7 @@ func TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses(t *testing.T) {
 	if err := delivery.UpsertRunJobs(ctx, pair.database.Pool, "acme/deploy", misconfiguredRun, nil, []delivery.DeliveryRunJob{{
 		Repo: "acme/deploy", RunID: misconfiguredRun, Name: "prod-apply / prod-apply",
 		Conclusion: new(delivery.DeliveryJobConclusionSuccess), CompletedAt: new(start.Add(10 * time.Minute)),
-	}}, delivery.ListedAfterEnd(nil)); err != nil {
+	}}, true); err != nil {
 		t.Fatalf("seed the run's job: %v", err)
 	}
 	pair.start(t, nil)
