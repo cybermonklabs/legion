@@ -35,9 +35,9 @@ changes no other task's live start (`owes_merge_keeps`).
 That is the guarantee's limit on this core: it says nothing of a merger's agent. Kernel-checked in `MergerHandOff`, a
 merger agent is owed two starts at once, of two merges of one plan under one merger claim (`two_starts_owed`), and a
 merger's start is owed while a non-merge start of the same agent is live (`owed_beside_live_start`). Plan validation
-does not stop either: it counts the merging tasks of a plan (`manyMerges`, `plan/validate.go:836-840`), a rule the
+does not stop either: it counts the merging tasks of a plan (`manyMerges`, `plan/validate.go:860-864`), a rule the
 several-merges work lifts, and lets a plan name one agent for a merge and for another step (`AgentOf`,
-`plan/validate.go:826`). p-several-merges (#6115) strengthens the guarantee: there a merge reserves its merger's agent.
+`plan/validate.go:850`). p-several-merges (#6115) strengthens the guarantee: there a merge reserves its merger's agent.
 
 `snapshot_without_y_breaks` is the case the contract excludes, kernel-checked: y is owed its start, the snapshot
 leaves y out, and the copy owes w a start under the same agent too.
@@ -233,7 +233,7 @@ theorem find?_put {l : List AgentOccupant} {v : AgentOccupant} {p : AgentOccupan
       apply hp
       have := byTask_eq.1 heq
       rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at this
-    rw [List.set_eq_take_append_cons_drop, ite_eq_left hi]
+    rw [List.set_eq_take_append_cons_drop, if_pos hi]
     conv => rhs; rw [← List.take_append_drop i l, List.drop_eq_getElem_cons hi]
     rw [List.find?_append, List.find?_append, List.find?_cons, List.find?_cons, hv, hli]
 
@@ -399,12 +399,12 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
   · rename_i hg
     have hg' : (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
       simpa [hm'] using hg
-    rw [ite_eq_left hg']
+    rw [if_pos hg']
     exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
   · rename_i hg
     have hg' : ¬ (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
       simpa [hm'] using hg
-    rw [ite_eq_right hg']
+    rw [if_neg hg']
     exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
 
 /-- The free answer's state at a merge: a merge reserves no agent, so the running agents are the input's
@@ -436,10 +436,10 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
     · rw [List.mem_singleton] at h
       exact absurd (congrArg Owed.task h) hne
   unfold AwaitAgentRepeat.owes
-  cases htk : takesMergeNow s (s.tasks.getD ti default)
-  · have ht : (step.phase == Merging && takesMergeNow ({ s, effects := [], «at» := at_ } : Stepping).s t) =
+  cases htk : takesMergeAtMove s (s.tasks.getD ti default)
+  · have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
         false := by
-      show (step.phase == Merging && takesMergeNow s (s.tasks.getD ti default)) = false
+      show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = false
       rw [htk, Bool.and_false]
     cases hb : ((s.tasks.getD ti default).pullState == PullRequestMerged &&
         (s.tasks.getD ti default).pullMergedIntoIssueBase)
@@ -464,9 +464,9 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
         start.report start.reason default start.failed ht hmb, tellEnded_spec]
       exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho _ => (List.mem_filter.1 ho).1⟩
   · -- the merge already made taken (row 5's rule)
-    have ht : (step.phase == Merging && takesMergeNow ({ s, effects := [], «at» := at_ } : Stepping).s t) =
+    have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
         true := by
-      show (step.phase == Merging && takesMergeNow s (s.tasks.getD ti default)) = true
+      show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = true
       rw [htk, hm']; rfl
     rw [enterReady_agent_take { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
       start.reason default start.failed ht, takeMerge_eq, tellEnded_spec]
@@ -487,7 +487,7 @@ theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i 
   · exfalso
     have hR : RunsUnder s t.id i := by
       unfold RunsUnder
-      rw [ite_eq_left hk]
+      rw [if_pos hk]
       exact ⟨b, hb, hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
     have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, hm, ho, Or.inl hR⟩
     rw [(agentBusyUnder_iff s t step claim i).1 hB] at hf
@@ -955,7 +955,7 @@ Tasks `a` and `b` of one issue stand at their merge, place 6, under the one merg
 both as running steps. Each merger start handed is owed at once, since a merge reserves no agent: two starts of `m`
 owed together, as Go's `agentBusy` answers (`core/workflow/step.go:465`). Neither reserves an agent, so
 `handoff_keeps_one_live_start` covers both hand-offs (`two_starts_by_theorem`), with no premise on the start's phase
-and no contract that a plan merges one task (`plan/validate.go:836-840`, which the several-merges work lifts). In the
+and no contract that a plan merges one task (`plan/validate.go:860-864`, which the several-merges work lifts). In the
 same way a merger's start is owed while another task's non-merge start of the merger's agent is live
 (`owed_beside_live_start`). Both are the states p-several-merges's busy rule for a merge answers otherwise. -/
 
@@ -995,7 +995,7 @@ theorem two_starts_by_theorem : OneLiveStartPerAgent (step (step twoMerges handA
   (handoff_keeps_one_live_start (step twoMerges handA).1 handB rfl h.2.2.2.2.1 hA.1 hA.2.1).2.2
 
 /-- The merge step and the implementer step of one line name the one planned agent `x`, which plan validation allows
-(`AgentOf`, `plan/validate.go:826`). -/
+(`AgentOf`, `plan/validate.go:850`). -/
 def lineX : List LineStep :=
   [Witness.stepOf Planning Planner "p", { Witness.stepOf Implementing Implementer "i" true with agent := "x" },
    Witness.stepOf Testing Tester "t", Witness.stepOf Reviewing Reviewer "v", Witness.stepOf Retro Implementer "i",

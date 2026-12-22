@@ -91,6 +91,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
   A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
+  Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
+  The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
@@ -104,6 +106,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
   A testing or review run keeps the heads of the pull requests it was given at launch (`record.Run.AttestationPulls`), so a later push cannot change the head Legion attests for a linked pull request in Dispatch.
   The attester's own pull request and an attested input's are attested at the heads the workflow core checked the verdict at, and a later fail also reaches every pull request an earlier verdict of its task, attester and place reached (`task_attestations.publication_pulls`), while a pass or a read names only the pull requests its run read.
+  An attestation identifies the step run whose work the workflow judged, and a repository rename republishes each affected pull request's last verdict in the rename transaction.
 
 - The workflow reads a review verdict only from the completion of the claim running that review step. The completion binds `approve` or `changes` to the commit the reviewer read.
   `submit_review` publishes findings as a GitHub comment review. In `review_on_github: approve` it also lets the reviewer satisfy a required repository approval separately. Neither submission decides the workflow.
@@ -151,9 +154,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
-  Each adoption provisions the task's working copy again, so a checkout an interruption cut short finishes before the step runs.
+  The daemon's delivery of a task changes no working copy.
+  The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
+  Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
-  jj holds one lock of the clone through each walk of a tree, so the daemon runs one adoption, or one start at the branch, per clone at a time: the issue's clone on a pod runtime, the repository's clone on the tmux runtime; a task that waits for it is charged nothing and is sent when that adoption ends.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
@@ -209,7 +213,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`.
 `docker/worker.Dockerfile` builds the worker image, `ghcr.io/cybermonklabs/legion-worker` (`.github/workflows/worker-image.yaml`).
-Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes.md`).
+Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start
 

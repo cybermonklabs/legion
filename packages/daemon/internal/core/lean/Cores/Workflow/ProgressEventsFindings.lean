@@ -146,6 +146,7 @@ theorem apart_no_progress (reaches : Notice → Prop) :
   | rerunReport hm _ => exact absurd (hph.symm.trans hm.2.1) (by decide)
   | rerunHeld _ hm => exact absurd (hph.symm.trans hm.2.1) (by decide)
   | rerunSettle hm _ => exact absurd (hph.symm.trans hm.2.1) (by decide)
+  | replacement _ hm _ => exact absurd (hph.symm.trans hm) (by decide)
 
 /-- **The `OwesApart` split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`; the SHARED row
 "Re-admission carrying open runs (OwesApart)"): `apart0` meets the statement's premises (`InvL`, `Kept`: no evidence),

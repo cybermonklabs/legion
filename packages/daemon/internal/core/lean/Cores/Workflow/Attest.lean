@@ -31,16 +31,13 @@ def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
 def EffectReadInputs : EffectKind := "read_attestations"
 def EffectJoin : EffectKind := "join"
+def EffectReadForward : EffectKind := "read_forward"
 
 def ToldInputHead : String := "attestation-input-told"
 /-- The kind of the told record of a review whose failure is main's (`Review.lean`, `rejectionReturnsWork`). -/
 def ToldFailureOnMain : String := "attestation-failure-on-main"
 /-- The kind of the told record of a linked pull request's rejection that no own decision names a task for. -/
 def ToldLinkedUndecided : String := "linked-rejection-undecided"
-/-- The kind of the told record of a request for changes that names no failed input of a round that reads other than
-one input (`Review.lean`, `tellClarification`; the engine's processed kind of `clarifyAttestationFailure` at 3e5132c7,
-`workflow/attestation.go:649-667`). -/
-def ToldFailureClarification : String := "attestation-failure-clarification"
 
 def MergeForward.asked (m : MergeForward) : String :=
   if m.role == "" then Implementer else m.role
@@ -275,7 +272,16 @@ def passNamesFailedWords : String := "a passing report cannot name failedTasks. 
 def failedNeedRejectionWords : String := "an approval cannot report failed implementation inputs; nothing was recorded"
 def attestationWaitingWords : String := "This step waits for its inputs or its gate. Nothing was recorded."
 def inputRunningWords : String := "An implementation input has not passed at a recorded head. Nothing was recorded."
-def staleReadWords : String := "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
+def staleReadWords : String :=
+  "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " ++
+  "Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " ++
+  "If you still owe the step, use the current head of its task branch. " ++
+  "If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " ++
+  "To retry the same completion, resend its original `report` unchanged if it had one. " ++
+  "For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " ++
+  "If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " ++
+  "Then call `legion` with `op: handoff_complete`. " ++
+  "This lets the daemon check ancestry for the current entry, attempt and submitted head."
 def rejoinReason : String :=
   "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 
@@ -423,15 +429,28 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
     return (inputs, "", "")
   return (failed, "", "")
 
-/-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
-`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
-else `pass`. -/
-def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
-  let inputs := attestedInputs s t t.«at»
+/-- An earlier report uses its own run's step ID. If that run is unknown, the ID is empty. -/
+def attestationStepID (s : State) (entry : Run) (r : Report) : String :=
+  if r.entry <= 0 || r.entry >= entry.entry then entry.stepID
+  else
+    let matchesRun := fun (run : Run) =>
+      run.task == entry.task && run.place == entry.place && run.role == r.role && r.claim != "" &&
+        run.claim == r.claim && run.entry == r.entry
+    if matchesRun s.attestationRun then s.attestationRun.stepID
+    else
+      match s.runs.find? matchesRun with
+      | some run => run.stepID
+      | none => ""
+
+/-- One row per input the step attests, at the standing entry and join attempt, with the reporting step ID.
+Each row records the report's commit: `fail` for a failed input, else `read` for a reviewer's approval, else `pass`. -/
+def attestationsKeptAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64) (stepID : String) :
+    List Attestation := Id.run do
+  let inputs := attestedInputs s t place
   let fails := r.verdict == VerdictFail ||
     r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
   let failed := (attestationReport t.id inputs r.failedTasks fails).1
-  let expected := (completionInputs s t t.«at»).1
+  let expected := (completionInputs s t place).1
   let mut kept : List Attestation := []
   for id in inputs do
     let mut verdict := VerdictPass
@@ -439,10 +458,14 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
       verdict := VerdictRead
     if failed.contains id then
       verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, stepID := entry.stepID,
+    kept := kept ++ [{ task := id, attester := t.id, position := place, entry := entry.entry, stepID,
                        attempt := t.joinAttempt, sourceHead := headOf expected id, readHead := r.commit,
                        verdict, report := r.record }]
   return kept
+
+def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report)
+    (stepID : String := entry.stepID) : List Attestation :=
+  attestationsKeptAt s t row entry r t.«at» stepID
 
 /-- Go's `onMainFailure`: the failure names at least one task (`failed`, the tasks `attestationReport` settles on: the
 tasks the report names, or the one input of a failure that names none) and every task it names is on main by its own
@@ -459,11 +482,9 @@ shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -
 def onMainFailure (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
-/-- The current report `r` would send `t` back: a test or step that fails, or, where `t` stands at its review, the
-reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
-def returnsTask (t : Task) (row : Row) (r : Report) : Bool :=
-  (standing t == Testing || standing t == StepPhase) && r.verdict == VerdictFail ||
-    standing t == Reviewing && row.decision.state == DecisionChangesRequested
+/-- The tests and configured steps return directly. A review handles rejection in its round. -/
+def returnsTask (t : Task) (_row : Row) (r : Report) : Bool :=
+  (standing t == Testing || standing t == StepPhase) && r.verdict == VerdictFail
 
 /-- `t`'s own pull request merged to main, and the current report `r` would send it back (`returnsTask`). LEGION's rule
 of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main, except to close it;
@@ -510,17 +531,17 @@ def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String 
 def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
   if pr.state == PullRequestClosed then closedPullRequestWords task pr else mergedAtAnotherHeadWords task commit pr
 
-def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
-    List Attestation × String × String := Id.run do
+def attestationOfAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64)
+    (current late : Bool) : List Attestation × String × String := Id.run do
   if current && ownOnMainFailure t row r then
     return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
   if current && implementsOnSettledPullRequest s t r then
     return ([], "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords t.id r.commit s.pullRequest)
-  if !current || !s.attests || !isStepPlace t t.«at» then
+  if !current || !s.attests || !isStepPlace t place then
     if r.failedTasks.length > 0 then
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
     return ([], "", "")
-  let inputs := attestedInputs s t t.«at»
+  let inputs := attestedInputs s t place
   let fails := r.verdict == VerdictFail ||
     r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
   let (failed, code, words) := attestationReport t.id inputs r.failedTasks fails
@@ -528,28 +549,31 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], code, words)
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
+  else if (r.role == Reviewer || place != t.«at») && fails && onMain t then
+    return ([], "", "")
   else if !late && onMainFailure s failed then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
-  else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
+  else if inputs.length == 0 && !(stepAt t place).1.implements || late then
     return ([], "", "")
   else if t.wait != "" then
     return ([], "ATTESTATION_WAITING", attestationWaitingWords)
-  let (expected, ready) := completionInputs s t t.«at»
+  let (expected, ready) := completionInputs s t place
   if !ready then
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  -- The read names the entry of the run the completion is of, as the route read it, not the entry the claim serves
-  -- (`r.entry`): a claim still on the entry before completes (Go `attestationOf`, `core/workflow/attest.go:631-635` at
-  -- CoreDeletions-2's 20f9ea3c; cf729ac2, INFRA-9239).
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry ||
+  if proved && (read.task != t.id || read.position != place || read.entry != entry.entry ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords)
   for «in» in expected do
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  return (attestationsKept s t row entry r, "", "")
+  let stepID := attestationStepID s entry r
+  return (attestationsKeptAt s t row entry r place stepID, "", "")
+
+def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
+    List Attestation × String × String := attestationOfAt s t row entry r t.«at» current late
 
 /-- doc.go rule 14b: the late review is judged on "the reviewer's run of T's place" and T's row of that place, so the
 run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first: LEGION chose this reading on
@@ -811,11 +835,38 @@ added, the read no longer stands, and the head is read again (`queueAttestationR
 def readStands (s : State) (t : Task) : Bool :=
   (readInputs s t).2 && ownHeadCovered t && t.readComparedKnown && t.readCompared == (readInputs s t).1
 
+/-- Go's `carriedTo`: a pass at `head` stands at the head `t`'s own pull request holds: `head` is that head, or only
+merges of main lead from `head` to it, whatever they change, as Dispatch answered the read of the pair (each pass, the
+owner's acceptance included, carries across a merge of main). The merge's gate reads it at `t`'s joined head
+(`passedHeadCurrent`), and the settle reads it at a review's approved head (`settleAttestations`, `Step.lean`). -/
+def carriedTo (t : Task) (head : String) : Bool :=
+  head == t.pullHead || head != "" && t.forward == ({ «from» := head, to := t.pullHead, carries := true } : Forward)
+
+/-- Go's `movedFrom`: a pass at `head` went stale: `t`'s own pull request is open at another head, and Dispatch answered
+the read of the pair that a commit other than a merge of main leads there (such a commit makes the pass stale, so its
+step runs again). -/
+def movedFrom (t : Task) (head : String) : Bool :=
+  t.pullState == PullRequestOpen && head != "" && head != t.pullHead &&
+    t.forward == ({ «from» := head, to := t.pullHead, carries := false } : Forward)
+
+/-- Go's `forwardDue`: a pass at `head` waits for the read of whether only merges of main lead from `head` to the head
+`t`'s open pull request holds: the pull request stands at another head, and no answer names that pair. -/
+def forwardDue (t : Task) (head : String) : Bool :=
+  t.pullState == PullRequestOpen && head != "" && head != t.pullHead &&
+    (t.forward.«from» != head || t.forward.to != t.pullHead)
+
+/-- Go's `readForward`: the read of whether only merges of main lead from `head` to the head `t`'s own pull request
+holds, asked once in a step. -/
+def readForward (st : Stepping) (t : Task) (head : String) : Stepping :=
+  let read : ReadForward := { task := t.id, «from» := head, to := t.pullHead }
+  if st.effects.any (fun e => e.kind == EffectReadForward && e.forward == read) then st
+  else (emit st { (default : Effect) with kind := EffectReadForward, forward := read }).2
+
 /-- Go's `passedHeadCurrent`: `t`'s final head, the head of its last own-step pass, is current: a read of it stands for
-the inputs `t` needs now (`readStands`), and its pull request, where it has one, stands at that head (main's
-`workflow/attestation.go:246-253` at 22fa0ba1). -/
+the inputs `t` needs now (`readStands`), and its pull request, where it has one, stands at that head or at a later head
+to which only merges of main lead from it (`carriedTo`). -/
 def passedHeadCurrent (s : State) (t : Task) : Bool :=
-  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && readStands s t
+  t.joinedHead != "" && (t.pullState == "" || carriedTo t t.joinedHead) && readStands s t
 
 /-- Go's `lackingInputs`, main's `lackingInputs` (`workflow/attestation.go:830-840` at 22fa0ba1): each input `t`'s read
 compares (`readInputs`) that its head does not contain, neither its joined head nor held under its key, in key order;
@@ -915,6 +966,12 @@ def finishAttested (st : Stepping) : Stepping :=
 def merges (t : Task) : Bool :=
   t.line.any fun step => step.phase == Merging
 
+/-- Go's `WaitsAtMergeGate`: `t` waits for attestation at its merge's gate: its line merges, its place is its last step
+with a place of its line after it, and its step waits for attestation. -/
+def waitsAtMergeGate (t : Task) : Bool :=
+  t.wait == WaitAttestation && merges t && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) &&
+    t.«at» < Int64.ofNat t.line.length
+
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
@@ -955,6 +1012,42 @@ It follows `returnAttested` in `attest.go`, whose copy is in `Step.lean`. -/
 def ownPull (t : Task) : PullRequest :=
   { (default : PullRequest) with state := t.pullState, head := t.pullHead, mergeForward := t.pullMergeForward }
 
+/-- Go's `stepHead`: the head a step's pass names, its row's commit or, at a review, the approved head; where neither
+names one, the head of the task's own pull request. -/
+def stepHead (t : Task) (step : LineStep) (row : Row) : String := Id.run do
+  let mut head := row.commit
+  if step.phase == Reviewing && row.decision.state == DecisionApproved then
+    head := row.decision.head
+  if head == "" && t.pullState != "" then
+    head := t.pullHead
+  return head
+
+/-- Go's `acceptedHead`: the head the owner's sign-off names, read as the engine's sign-off reads it: from the report of
+the step it accepts (the step before the acceptance, the engine's `acceptedRoleOn`), that row's commit or, at a review,
+the approved head, else the head of the task's own pull request; at an acceptance that is the task's first step, the
+pull request's head alone. The acceptance's own row, the sign-off (the loader's `signOffRows`), names no head. -/
+def acceptedHead (rows : List Row) (t : Task) : String :=
+  if 1 < t.«at» then
+    stepHead t (stepAt t (t.«at» - 1)).1 (rowAt rows t.id (t.«at» - 1) (stepAt t (t.«at» - 1)).1.role)
+  else if t.pullState != "" then t.pullHead
+  else ""
+
+/-- Go's `namedHead`: the head a pass names, `acceptedHead` at an acceptance, else `stepHead` of the step and its row. -/
+def namedHead (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
+  if step.phase == Accepting then acceptedHead rows t else stepHead t step row
+
+/-- Go's `passHead`: the head `passAttested` records of a pass, `namedHead`; and, last, at the owner's sign-off of a
+task that implements nothing (its acceptance, `Accepting`) where `namedHead` names none, what the task joined, its
+joined head: the head the end of its join recorded (the engine's `taskJoined`), its needs' merged work, or the base
+head its branch started at where the join merged nothing in (LEGION, 2026-12-20 04:37:26Z, INFRA-6532). So the order
+at the sign-off is the engine's: the accepted step's commit or approved head, else the pull request's head, else the
+joined head. A planner names no commit, and such a task has no pull request where its branch holds nothing its base
+lacks, so `namedHead` is empty there. The joined head never replaces a head `namedHead` names
+(`SignOffJoined.lean`, `Faults/SignOffJoinedReplaces.lean`). -/
+def passHead (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
+  if namedHead rows t step row == "" && step.phase == Accepting && !implements t then t.joinedHead
+  else namedHead rows t step row
+
 def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -964,11 +1057,7 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
     -- ProgressProof's control_flag_outlives_head).
     if implemented || !implements t then
@@ -996,7 +1085,7 @@ def firstAttesting (t : Task) : Int64 := Id.run do
     p := p + 1
   return 1
 
-/-- The subject of the round obligation the composed route keys on a round effect of task `task` of `issue`
-(`core/workflow/doc.go:305`: "kind round, subject issue/task/role/round"), the role the reviewer's. -/
-def roundSubject (issue task : String) : String := issue ++ "/" ++ task ++ "/" ++ Reviewer ++ "/round"
+/-- The obligation table keys a review round by issue, task and role. -/
+def roundSubject (issue task : String) : String := issue ++ "/" ++ task ++ "/" ++ Reviewer ++ "/" ++ ObligationRound
+
 end Workflow

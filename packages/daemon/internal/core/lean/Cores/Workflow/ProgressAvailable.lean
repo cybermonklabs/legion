@@ -184,17 +184,18 @@ def released (st : Stepping) (i : Nat) : Stepping :=
 /-- The hold's read of the released start (`Step.lean:761`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    default
+    default (heldW st i).start.reason
 
 /-- The release where a hold holds the start (`Step.lean:763-765`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
   rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
 
-/-- The release where nothing holds it: its entry from the wait (`Step.lean:766-767`). -/
+/-- The release where nothing holds it: its entry from the wait, with the held start's Fresh (`Step.lean:883-885`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
   enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
+    (heldW st i).start.fresh
 
 theorem grows_released (st : Stepping) (i : Nat) : ProgressEntry.Grows st (released st i) :=
   ((grows_emit st _).trans (grows_removeAgentWait _ i)).trans (grows_of_eq rfl rfl)
@@ -217,6 +218,28 @@ structure ReleaseFacts (st : Stepping) (i : Nat) : Prop where
     (heldT st i).state ≠ TaskAwaitingChildren ∧ (heldT st i).agentHeldByChildren = false
   alone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i
   noOccupant : ∀ o ∈ st.s.runningAgents, o.task ≠ (heldT st i).id
+  nonMerge : phaseAt (heldT st i) ≠ Merging
+
+private theorem heldPhase {s : State} {t : Task} {i : Nat}
+    (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks) (hM : NoMergeWaits s)
+    (h : HeldStart s t i) : phaseAt t ≠ Merging := by
+  obtain ⟨hi, hid, hplace, hg, he, hv, -⟩ := h
+  obtain ⟨k, hk, hkt⟩ := List.mem_iff_getElem.mp ht
+  have ht' : s.tasks.getD k default = t := (getD_of_lt hk).trans hkt
+  have hx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
+    rw [hid, ← ht']
+    exact C5Frames.taskIndex_nodup hN hk
+  rw [← staleWait_eq] at hv
+  unfold staleWait at hv
+  simp only [hg, ne_self_iff_false, ↓reduceIte, taskWithId_eq, hx, ht'] at hv
+  by_cases hkeep : KeepsWaitAt t (s.agentWaiters.getD i default).place
+  · by_cases hw : WantsWait s t (s.agentWaiters.getD i default)
+    · have hphase := (hw.2.2.2 he).2.2.2.2.2.2
+      unfold phaseAt
+      rw [← hplace, ← hphase]
+      exact hM _ (getD_mem hi)
+    · simp [hkeep, hw, Core.NoLongerWanted] at hv
+  · simp [hkeep, Core.EntrySuperseded] at hv
 
 /-- What the invariant and a release's guard say of the released task, where the held start is no stale step's
 (`rerunWaits`). Restated for S3 (old form: no `hrr`). -/
@@ -234,12 +257,15 @@ theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h :
   have halone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i := fun u hu he =>
     task_of_id hN hti' hu he
   refine ⟨hlt, hmem, hti', hid, hrun, hw, hat, by rw [hat]; exact hok, by rw [hat]; exact hcl,
-    h.2.1.2.2.2.2.1 _ hmem, halone, fun o ho he => ?_⟩
-  obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho
-  obtain rfl := halone u hu (hu'.trans he)
-  rcases hidle with ⟨hi, -⟩ | ⟨-, hj, -⟩
-  · exact absurd (hw.symm.trans hi.2) (by decide)
-  · exact absurd (hw.symm.trans hj) (by decide)
+    h.2.1.2.2.2.2.1 _ hmem, halone, ?_, ?_⟩
+  · intro o ho he
+    obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho
+    obtain rfl := halone u hu (hu'.trans he)
+    rcases hidle with ⟨hi, -⟩ | ⟨-, hj, -⟩
+    · exact absurd (hw.symm.trans hi.2) (by decide)
+    · exact absurd (hw.symm.trans hj) (by decide)
+  · obtain ⟨j, hj⟩ := Ledger.waits h.2.2.1 _ hmem hrun hw
+    exact heldPhase hN hmem (invAt_iff.mp h).1.contract.noMergeWaits hj
 
 theorem released_tasks (st : Stepping) (i : Nat) :
     (released st i).s.tasks = putTask st.s.tasks (heldIdx st i) (releasedT st i) := rfl
@@ -260,7 +286,7 @@ theorem heldHold_task {P : List (String × Int64)} {st : Stepping} {i : Nat} (h 
   have hget : (released st i).s.tasks.getD (heldIdx st i) default = releasedT st i := by
     rw [released_tasks]; exact getD_putTask_self hlt
   obtain ⟨h1, hF⟩ := fr_holdsStart (released st i) (releasedT st i) (heldW st i).start.movedBack
-    (heldW st i).start.report default h.2.1.2.1 h.2.1.2.2.1 h.2.1.2.2.2.1
+    (heldW st i).start.report default (reason := (heldW st i).start.reason) h.2.1.2.1 h.2.1.2.2.1 h.2.1.2.2.2.1
     (by rw [released_index h hlt, hget])
   refine ⟨h1, hF, ?_, ?_⟩
   · rw [view_getD hF.1.tasks, hget]
@@ -274,7 +300,9 @@ theorem releaseHeld_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
     (hh : (heldHold st i).1 = true) : ProgressEntry.Keeps P (releaseHeld st i) := by
   rcases hb with hb | hi
   · refine Or.inl (hb.grows ?_)
-    exact ((grows_released st i).trans (grows_holdsStart _ _ _ _ _)).trans (grows_rememberHeldRetroAgent _ _)
+    exact ((grows_released st i).trans
+      (grows_holdsStart _ _ _ _ _ (reason := (heldW st i).start.reason))).trans
+      (grows_rememberHeldRetroAgent _ _)
   · rw [(heldHold_task hi (releaseFacts hi hval hready hrr).lt).1] at hh
     exact absurd hh (by decide)
 
@@ -288,7 +316,7 @@ abbrev rerunStarted (st : Stepping) (i : Nat) : Stepping :=
                outcome := Core.Started } }).2 i
   { enterReady X { heldT st i with «at» := (heldW st i).place } (stepAt (heldT st i) (heldW st i).place).1
       (heldW st i).claim (heldW st i).start.movedBack (heldW st i).start.report (heldW st i).start.reason default true
-      (heldW st i).start.failed with s.tasks := X.s.tasks }
+      (heldW st i).start.failed (heldW st i).start.fresh with s.tasks := X.s.tasks }
 
 /-- **One start pass keeps the invariant** (`startPass`), given what a release keeps where nothing holds its start and
 what the start of a stale step's held start at its own place keeps: each held start it starts is a stale step's
@@ -353,8 +381,14 @@ theorem agentAvailable_keeps_of {P : List (String × Int64)} {s : State} {at_ : 
     keeps_forIn _ _ _ hb0 fun _ _ b hb => moot_pass_keeps b hb
   have hstart : ∀ (n : Nat) (x : Stepping), ProgressEntry.Keeps P x →
       ProgressEntry.Keeps P (startPasses g point n x) :=
-    StartPasses.startPasses_induct (P := fun y => ProgressEntry.Keeps P y) g point
-      (fun _ hy => startPass_keeps hfree hrerun hy)
+    fun n x hx => by
+      induction n generalizing x with
+      | zero => exact hx
+      | succ n ih =>
+        unfold startPasses
+        split
+        · exact ih (startPass_keeps hfree hrerun hx)
+        · exact startPass_keeps hfree hrerun hx
   unfold agentAvailable
   dsimp only [Id.run, pure, bind]
   split
@@ -379,7 +413,7 @@ theorem step_workPoint {s : State} {e : Event} (hk : e.kind = EventWorkPoint) :
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
       EventSettle, EventSettleStart, EventWorkPoint]
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
-      EventSettle, EventSettleStart, EventWorkPoint]
+      EventSettle, EventSettleStart, EventWorkPoint, EventSignOff, EventBackward, EventRetry, EventWorkerLost]
 
 /-- The release where nothing holds the start, of a held start that is no stale step's, keeps the invariant, for every
 list of starts still owed. Restated for S3 (old form: no `rerunWaits` premise; S3's stale steps' held starts take the
@@ -390,10 +424,7 @@ def ReleasesKeep : Prop :=
     rerunWaits (heldT st i) (heldW st i).place = false → (heldHold st i).1 = false →
     ProgressEntry.Keeps P (releaseFree st i)
 
-/-- The start of a stale step's held start at its own place (`rerunStarted`) keeps the invariant, for every list of
-starts still owed. Open since S3: its entry puts the task's occupant (`rememberRunningAgent`) while only the held start
-it starts is withdrawn, so `Occupants` needs that no other held start of the task's stale step stays, which no part of
-the invariant gives (the copy holds no "one held start per task"). -/
+/-- A stale-step release enters the held start at its own place, not at the task's merge. -/
 def RerunStartsKeep : Prop :=
   ∀ (P : List (String × Int64)) (st : Stepping) (i : Nat), ProgressEntry.Keeps P st →
     invalidAgentWait st.s (heldW st i) = "" → agentWaitReady st.s i = true →

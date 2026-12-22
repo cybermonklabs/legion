@@ -805,7 +805,7 @@ func TestARetryResumesReviewingWithoutTakingTheGitHubVerdict(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
 			first := reviewCompletion(t, pool, "LEGION-208", headOne, tc.verdict)
-			mustTake(t, "reviewer failure", apply("claim-failed", intake.ClaimFailed{Issue: first.Issue, Role: first.Role}))
+			heldByFailure(t, pool, engine, first.Issue, first.Role, first.Claim)
 			assertPhase(t, pool, phase.Held)
 			mustTake(t, "GitHub review during the hold", apply("held-review", intake.PullRequestReview{Repo: "sjawhar/legion",
 				Number: 42, State: tc.state, CommitID: headOne, HeadSHA: headOne, Author: testReviewApp,
@@ -818,6 +818,13 @@ func TestARetryResumesReviewingWithoutTakingTheGitHubVerdict(t *testing.T) {
 			}
 			mustTake(t, "retried reviewer's completion", apply("retried-review", reviewCompletion(t, pool, first.Issue, headOne, tc.verdict)))
 			assertPhase(t, pool, tc.want)
+			wantPasses := 0
+			if tc.verdict == "fail" {
+				wantPasses = 1
+			}
+			if passes := implementerPass(t, pool); passes != wantPasses {
+				t.Fatalf("the implementer's passes = %d, want %d: only the completion decided the round", passes, wantPasses)
+			}
 		})
 	}
 }
@@ -826,11 +833,12 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateUnread)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 	report := reviewCompletion(t, pool, "LEGION-208", headOne, "pass")
 	mustTake(t, "reviewer approves", apply("complete", report))
 	assertPhase(t, pool, phase.Reviewing)
-	mustTake(t, "reviewer fails during the merge-state wait", apply("claim-failed", intake.ClaimFailed{Issue: report.Issue, Role: report.Role}))
+	heldByFailure(t, pool, engine, report.Issue, report.Role, report.Claim)
 	assertPhase(t, pool, phase.Held)
 	mustTake(t, "merge state during the hold", apply("clean", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42,
 		HeadSHA: headOne, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean}))
@@ -841,6 +849,9 @@ func TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold(t *testing.T) {
 		if start.Role == claim.RoleReviewer {
 			t.Fatalf("retry restarted the reviewer despite the existing completion: %+v", start)
 		}
+	}
+	if passes := implementerPass(t, pool); passes != 0 {
+		t.Fatalf("the implementer's passes = %d, want none after a retry of an approved round", passes)
 	}
 }
 
@@ -867,13 +878,17 @@ func TestARetryOfAStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateBehind)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 	report := reviewCompletion(t, pool, "LEGION-208", headOne, "pass")
 	for i, fact := range []intake.Fact{
 		report,
-		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleReviewer},
 		intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},
 	} {
+		if i == 1 {
+			// Seed a stored failed-claim hold after the reviewer completes.
+			heldByFailure(t, pool, engine, "LEGION-208", claim.RoleReviewer, "")
+		}
 		if result := apply(fmt.Sprintf("stuck-%d", i), fact); result.Refusal != nil {
 			t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
 		}
@@ -916,9 +931,11 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 			if role != claim.RoleImplementer {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 			}
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			// Seed a stored failed-claim hold before applying the review facts.
+			heldByFailure(t, pool, engine, "LEGION-208", role, "")
 			for i, fact := range []intake.Fact{
-				intake.ClaimFailed{Issue: "LEGION-208", Role: role},
 				intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "lint", ID: 1}},
 					Generation: 1, Snapshot: "red-head", Failing: []string{"lint"}},
 				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision},

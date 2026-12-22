@@ -7,10 +7,12 @@ import Cores.Workflow.C5Reach
 LEGION's rule: nothing re-attests or returns an input while a task verifies; a task the guard holds records the verifying
 it waits for (`waitVerifying`). `settleAttestations_holds`: a wait for a verifying that the attestation settle leaves was
 there before it, or a task verifies once it is done. Each pass of the settle (`settlePass`) leaves such a wait only so
-(`settlePass_holds`) and keeps every verifying task, so the settle, that pass repeated, does too. A pass writes that wait
-only through `waitVerifying`, which a rejoin calls only where a task verifies; a move on writes the task's own wait, none,
-or the wait for its agent (`moveOn_wait`); and no pass of the settle writes a verifying task, so a task that verifies
-when a wait is written still verifies at the end (`SettleAttest.settleAttestations_verifying`, here step by step).
+(`settlePass_holds`) and keeps every verifying task, and each round's sign-off pass writes no such wait, so the settle,
+its round repeated, does too. A pass writes that wait only through `waitVerifying`, which a rejoin calls only where a
+task verifies; a move on writes the task's own wait, none, or the wait for its agent (`moveOn_wait`, and
+`moveOn_wait_any` for the sign-off's move of a task that waits for nothing); and no pass of the settle writes a
+verifying task, so a task that verifies when a wait is written still verifies at the end
+(`SettleAttest.settleAttestations_verifying`, here step by step).
 -/
 
 namespace Workflow.SettleHolds
@@ -82,9 +84,51 @@ theorem moveOn_wait (x : Stepping) (j : Nat) (c : Handoff) (e : Notice) (w : Ste
   · rw [SettleAttest.moveOn_held x j c e w hb hw, ((SettleFrame.passAttested_frame x j).2 hb hj).1]
     decide
 
+/-- A move on writes no wait for a verifying, whatever its task waited for: held at the merge's gate the task waits for
+its attestation; else as `moveOn_wait` reads it. The owner's sign-off moves a task that waits for nothing. -/
+theorem moveOn_wait_any (x : Stepping) (j : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    ((moveOn x j c e w).s.tasks.getD j default).wait ≠ WaitVerifying := by
+  cases hb : (passAttested x j).1
+  · have hP := C5Reach.passAttested_clears x j hb
+    have hlB : j < (passAttested x j).2.s.tasks.length := by
+      rw [(SettleFrame.passAttested_frame x j).1.1.length]; exact hj
+    have hM := SettleAttest.moveOn_moves x j c e w (s := x.s) (SettleAttest.passAttested_attests x j) hj hN hb
+    unfold SettleAttest.MovesFrom at hM
+    dsimp only at hM
+    obtain ⟨hdone, hent⟩ := hM
+    by_cases hend : ((passAttested x j).2.s.tasks.getD j default).«at» + 1 >
+        Int64.ofNat ((passAttested x j).2.s.tasks.getD j default).line.length
+    · rw [(hdone hend).1]
+      show (((passAttested x j).2.s.tasks.set j _).getD j default).wait ≠ WaitVerifying
+      rw [getD_set_self hlB]
+      show ((passAttested x j).2.s.tasks.getD j default).wait ≠ WaitVerifying
+      rw [hP]
+      decide
+    · rcases entry_wait (hent hend) hlB with h | h
+      · rw [h]
+        show ((passAttested x j).2.s.tasks.getD j default).wait ≠ WaitVerifying
+        rw [hP]
+        decide
+      · rw [h]
+        decide
+  · have hT : (moveOn x j c e w).s.tasks = (passAttested x j).2.s.tasks := by
+      unfold moveOn
+      dsimp only [Id.run, pure, bind]
+      generalize hq : passAttested x j = q at hb
+      obtain ⟨held, st1⟩ := q
+      dsimp only at hb ⊢
+      subst hb
+      simp only [↓reduceIte]
+      split
+      · rw [emit_eq]
+      · rfl
+    rw [hT, ((SettleFrame.passAttested_frame x j).2 hb hj).1]
+    decide
+
 /-- A rejoin of a task that implements leaves the stepping as it was. -/
-theorem rejoin_implements (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n default) = true) :
-    rejoinAttester x n = x := by
+theorem rejoin_implements (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n default) = true)
+    (c : Bool := false) : rejoinAttester x n c = x := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   generalize x.s.tasks.getD n default = T at hi ⊢
@@ -138,15 +182,15 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
     have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
       rw [← getD_id (hxI.1.2.2.1.trans hids.symm) n]
       exact taskIndex_nodup hxN hxl
-    have hrej : ∀ k, ((rejoinAttester x n).s.tasks.getD k default).wait = WaitVerifying →
-        (st.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies (rejoinAttester x n).s.tasks = true := by
-      intro k hk
-      have hF := (rejoin_frame x n).1
+    have hrej : ∀ c k, ((rejoinAttester x n c).s.tasks.getD k default).wait = WaitVerifying →
+        (st.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies (rejoinAttester x n c).s.tasks = true := by
+      intro c k hk
+      have hF := (rejoin_frame x n c).1
       cases hv : aTaskVerifies x.s.tasks
       · by_cases hkn : k = n
         · rw [hkn] at hk ⊢
-          have hsame : rejoinAttester x n = x → (st.s.tasks.getD n default).wait = WaitVerifying ∨
-              aTaskVerifies (rejoinAttester x n).s.tasks = true := fun he => by
+          have hsame : rejoinAttester x n c = x → (st.s.tasks.getD n default).wait = WaitVerifying ∨
+              aTaskVerifies (rejoinAttester x n c).s.tasks = true := fun he => by
             rw [he] at hk
             rcases hxQ n hk with h | h
             · exact Or.inl h
@@ -154,10 +198,10 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
           cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2
           · exact hsame (rejoin_noop x n hok)
           cases hi : implements (x.s.tasks.getD n default)
-          · obtain ⟨h1, -⟩ := rejoin_exact x n hxl hi hok hv
+          · obtain ⟨h1, -⟩ := rejoin_exact x n hxl hi hok hv c
             rw [h1] at hk
             exact absurd hk (by show WaitJoin ≠ WaitVerifying; decide)
-          · exact hsame (rejoin_implements x n hi)
+          · exact hsame (rejoin_implements x n hi c)
         · rcases hxQ k (waits_frame hF hkn hk) with h | h
           · exact Or.inl h
           · rw [hv] at h; exact absurd h (by decide)
@@ -169,14 +213,14 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
           unfold holdable
           rw [hnv, h1, h2]
           simp
-        rcases rejoin_of_verifying x n hv with e | e
+        rcases rejoin_of_verifying x n hv c with e | e
         · rw [e]; exact hnv
         · rw [e, waitVerifying_of_not_holdable x n (Or.inl hnh)]; exact hnv
     try dsimp only
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, rejoin_step hxI (fun _ _ _ _ => hW.2 n), hrej⟩
+    · exact ⟨_, rfl, rejoin_step hxI (fun _ _ _ _ => hW.2 n), hrej _⟩
     split
     · exact ⟨_, rfl, hxI.skip, hxQ⟩
     rename_i hB
@@ -205,8 +249,10 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hxI.skip, hxQ⟩
-      | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), hrej⟩
-      | with_reducible exact ⟨move_step hxI hS hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _), hmove _ _ _⟩
+      | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), hrej _⟩
+      | with_reducible exact ⟨move_step hxI hS hxl hxN hr hwt _ _ _ (moveEnding_task _ _ _ _ _), hmove _ _ _⟩
+      | exact ⟨(move_step hxI hS hxl hxN hr hwt _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hxI.len _ _,
+          by rw [acceptedMove_s]; exact hmove _ _ _⟩
 
 /-- A task verifies after a part of the settle where one did before it, where the part keeps the tasks' ids and leaves
 each verifying task as it was. -/
@@ -218,12 +264,14 @@ theorem verifies_kept {x y : Stepping} (hl : y.s.tasks.map (·.id) = x.s.tasks.m
 
 /-- **A wait for a verifying the attestation settle leaves** was there before it, or a task verifies once it is done
 (LEGION's rule): each pass leaves such a wait only so (`settlePass_holds`), and keeps every verifying task
-(`SettleAttest.settlePass_verifying`), so the settle, that pass repeated, does too. -/
+(`SettleAttest.settlePass_verifying`); each sign-off pass writes no such wait and moves only a running task, so it
+keeps every verifying task (`moveOn_wait_any`); so the settle, its round repeated, does too. -/
 theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
     (hw : ((settleAttestations st).s.tasks.getD j default).wait = WaitVerifying) :
     (st.s.tasks.getD j default).wait = WaitVerifying ∨ aTaskVerifies (settleAttestations st).s.tasks = true :=
-  SettleRepeat.settle_from (fun x => (x.s.tasks.map (·.id)).Nodup)
+  SettleRepeat.settle_from_of (fun x => (x.s.tasks.map (·.id)).Nodup)
     (fun x hx => by rw [(settled_pass x hx).2.2.1]; exact hx)
+    (fun x hx => by rw [SignOffRest.settleSignOffs_ids x hx]; exact hx)
     (fun a x => ∀ k, (x.s.tasks.getD k default).wait = WaitVerifying →
       (a.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies x.s.tasks = true)
     (fun a x hxN hR k hk => by
@@ -234,6 +282,23 @@ theorem settleAttestations_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).
         · exact Or.inl h
         · exact Or.inr (hP h)
       · exact Or.inr h)
+    (fun a x hxN hR => SignOffRest.settleSignOffs_signed
+      (fun b => ∀ k, (b.s.tasks.getD k default).wait = WaitVerifying →
+        (a.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies b.s.tasks = true)
+      (fun b ti t hb hlt hNb hcur hs k hk => by
+        have hrun : (b.s.tasks.getD ti default).state = TaskRunning := by
+          rw [hcur]; exact (atAcceptance_of_signedOff hs).1
+        rw [acceptedMove_s] at hk ⊢
+        by_cases hkn : k = ti
+        · rw [hkn] at hk
+          exact absurd hk (moveOn_wait_any b ti _ _ _ hlt hNb)
+        · rcases hb k (waits_frame (moveOn_frame b ti _ _ _ hlt hNb).1 hkn hk) with h | h
+          · exact Or.inl h
+          · right
+            refine verifies_frame (moveOn_frame b ti _ _ _ hlt hNb).1 h fun hnv => ?_
+            rw [hrun] at hnv
+            exact absurd hnv (by decide))
+      x hxN hR)
     st st hN (fun _ h => Or.inl h) j hw
 
 /-- info: 'Workflow.SettleHolds.moveOn_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/

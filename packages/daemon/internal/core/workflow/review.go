@@ -339,11 +339,7 @@ func roundStands(t Task) bool {
 	return t.Wait != WaitVerifying && (standing(t) == Reviewing || reviewRerun(t))
 }
 
-// roundHeld says whether t is held from its round's place: TaskHeld where, running there, its round
-// would stand (roundStands). The engine counted a hold from reviewing as standing there
-// (TaskScope.reviewRoundStands read standsAt, workflow/scope.go:158-161 at 3e5132c7), so a review
-// given during the hold decides the held round, and the release's retry settles it (roundAfter;
-// INFRA-6532 S3, commit B).
+// A held round can still receive pull request observations for when the task is released.
 func roundHeld(t Task) bool {
 	running := t
 	running.State = TaskRunning
@@ -411,7 +407,8 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 		row.Decision.State == DecisionApproved && row.Verdict == VerdictPass
 }
 
-// settleRound distinguishes a verdict the completion just recorded from a later pull request observation.
+// settleRound also runs on pull request observations, but only the completion that decided a
+// round can give it an explicit return target.
 func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carried Handoff, ended Notice, worked StepRecord, returnTo int64) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
@@ -438,6 +435,9 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 			st.clearReruns(ti)
 		}
 		st.returnWork(ti, returnTo, carried, r.body, ended, worked)
+		if heldInput(st.s, ti) {
+			st.waitVerifying(ti)
+		}
 	case roundApproved:
 		if !st.approveAttestation(t, row) {
 			st.roundOpens(ti, by)
@@ -454,6 +454,22 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 	default:
 		st.roundOpens(ti, by)
 	}
+}
+
+// heldInput says whether an input the step of the task at index ti failed at its entry and join
+// attempt (failedInputs) stands passed and waits for a verifying while a task verifies: the hold
+// returnInput puts on each input it would return then.
+func heldInput(s State, ti int) bool {
+	t := s.Tasks[ti]
+	step, ok := stepAt(t, t.At)
+	if !ok || !aTaskVerifies(s.Tasks) {
+		return false
+	}
+	entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
+	return slices.ContainsFunc(failedInputs(s, t, t.At, entry.Entry), func(id string) bool {
+		input, _ := taskOf(s.Tasks, id)
+		return input.State == TaskPassed && input.Wait == WaitVerifying
+	})
 }
 
 // Only a completion can open a round; other events settle the episode it opened.
@@ -913,10 +929,12 @@ func withoutDeferred(row Row) Row {
 	return row
 }
 
-// tellStuckMergeState tells the reviewer and the owner, once for each head and finding, of an
-// approval whose head GitHub will not merge from, and marks the decision it is stuck on told. by is
-// the notice's summary: the fact that caused it (S3; R27).
+// An owed merge-forward ask already tells the reviewer and owner why the conflicting head is held.
 func (st *stepping) tellStuckMergeState(t Task, row Row, r round, by string) {
+	if pr := st.s.PullRequest; r.other == 0 && by != byAnswer &&
+		reviewedConflictingHead(row, pr) && owedMergeForward(st.s, pr, Reviewing) {
+		return
+	}
 	d := row.Decision
 	if r.other > 0 {
 		d = st.s.Linked[r.other-1].Decision
@@ -1053,17 +1071,14 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 	return row, kept || row.ReviewedHead != "" || len(row.Reviews) != 0
 }
 
-// rejoinedRow is row, the row of the step a rejoin enters (rejoinAttester), as the rejoin leaves it:
-// as an entry leaves it (enteredRow), its completion and decision cleared and its claim and review
-// history kept, but for the completion's time and verdict, the report's two fields the settle's
-// rejoin of a waiting task reads (settleAttestations). The kept report so serves only as that rejoin's
-// trigger: no round reads it as a report on the new join, and no decision from before the rejoin
-// stays to decide that round. One decision stays: a person's approval on a row that holds only a
-// kept completion (unreported), which waited for a report on the join this rejoin replaces; it stays
-// held for the report of the new join.
-func rejoinedRow(row Row) Row {
+// A rejoined reviewer keeps the completion time and verdict only to settle the old wait.
+// An acceptance cannot keep its completion time, because its sign-off only serves the old visit.
+func rejoinedRow(row Row, p Phase) Row {
 	out := Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, Verdict: row.Verdict, Completed: row.Completed,
 		ReviewedHead: row.ReviewedHead, Reviews: row.Reviews}
+	if p == Accepting {
+		out.Completed = 0
+	}
 	return out
 }
 
@@ -1098,7 +1113,7 @@ func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
 			if !cloned {
 				rows, cloned = slices.Clone(st.s.Rows), true
 			}
-			rows[i] = rejoinedRow(row)
+			rows[i] = rejoinedRow(row, step.Phase)
 		}
 	}
 	st.s.Rows = rows

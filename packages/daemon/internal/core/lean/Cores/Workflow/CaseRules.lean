@@ -808,6 +808,36 @@ theorem current_rule (s : State) (t : Task) (r : Report) :
   rw [Bool.eq_iff_iff, decide_eq_true_iff, reportedPhase_rule, standing_rule, beq_iff_eq]
   rfl
 
+/-- The selected stale step's entry is raised if no held start or later owe replaces it. -/
+def ReviewEntryRaised (s : State) (t : Task) (place : Int64) (entry : Run) : Prop :=
+  (∀ w ∈ s.agentWaiters, ¬ (w.task = t.id ∧ w.place = place)) ∧
+    (∀ o ∈ s.owed, ¬ (o.task = t.id ∧ o.place = place ∧ o.role = entry.role ∧ o.entry > entry.entry))
+
+instance (s : State) (t : Task) (place : Int64) (entry : Run) : Decidable (ReviewEntryRaised s t place entry) := by
+  unfold ReviewEntryRaised
+  infer_instance
+
+theorem rerunEntryRaised_iff (s : State) (t : Task) (place : Int64) (entry : Run) :
+    rerunEntryRaised s t place entry = true ↔ ReviewEntryRaised s t place entry := by
+  simp only [rerunEntryRaised, ReviewEntryRaised, Bool.and_eq_true, Bool.not_eq_true',
+    Bool.eq_false_iff, List.any_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, not_exists, not_and]
+
+/-- A review of a stale step must name the pull request to which the merge is bound. -/
+def ReviewBasisBound (t : Task) (entry : Run) (pr : PullRequest) (rerun : Bool) : Prop :=
+  rerun = false ∨ t.mergePull = 0 ∨ entry.pullRequest = t.mergePull ∧ taskOwnsApproval t pr = true
+
+instance (t : Task) (entry : Run) (pr : PullRequest) (rerun : Bool) :
+    Decidable (ReviewBasisBound t entry pr rerun) := by
+  unfold ReviewBasisBound
+  infer_instance
+
+theorem reviewBasisBound_eq (t : Task) (entry : Run) (pr : PullRequest) (rerun : Bool) :
+    decide (ReviewBasisBound t entry pr rerun) =
+      (!rerun || t.mergePull == 0 || entry.pullRequest == t.mergePull && taskOwnsApproval t pr) := by
+  rw [Bool.eq_iff_iff, decide_eq_true_iff]
+  simp only [ReviewBasisBound, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq]
+  tauto
+
 /-! ## The place a report is of (doc.go rule 9a) -/
 
 /-- doc.go rule 9a: the place `p` of task `task`'s line is an active place of T: today T's own place on T's own line,

@@ -25,11 +25,12 @@ import (
 const (
 	pullRequestApprovalStamp      = 20261221053235
 	attestationPullsStamp         = 20261221103934
-	attestationBlockIdentityStamp = 20261221105704
+	attestationBlockIdentityStamp = 20261221211005
+	startFreshStamp               = 20261222023602
 )
 
-// Current record helpers need approval, rerun and attestation columns to seed the fixture.
-// Apply those migrations first without converting the legacy wait under test.
+// The fixture uses current record writers, so it needs their columns before the
+// deploy. Leave the legacy wait conversion unapplied so the deploy exercises it.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -45,7 +46,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyAgentWaitsMigration && migration.Version != pullRequestApprovalStamp &&
-			migration.Version != attestationPullsStamp && migration.Version != attestationBlockIdentityStamp {
+			migration.Version != attestationPullsStamp && migration.Version != attestationBlockIdentityStamp &&
+			migration.Version != startFreshStamp {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -13,9 +13,9 @@ import (
 )
 
 // attestationInput is the body PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
-// takes. Each fact names step, the attesting run's step record ID, and entry and attempt, its
-// entry and join attempt, zero or more. source_head is the attested task's head. read_head is the
-// head the step read, which is the pull request's head when repo and pull_request are given.
+// takes. step identifies the reporting run when known; entry is the standing entry and attempt
+// is the join attempt, both zero or more. source_head is the attested task's head. read_head is
+// the head the step read, which is the pull request's head when repo and pull_request are given.
 // The verdict is pass, fail or read. report (the completion's handoff) may be left out, null
 // or empty. Optional task_block_id and attester_block_id distinguish tasks that reuse a slug.
 // repo and pull_request must appear together and extend the key. Deploy Dispatch before the

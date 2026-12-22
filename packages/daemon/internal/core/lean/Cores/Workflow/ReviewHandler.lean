@@ -32,7 +32,7 @@ engine's refusal of a rejection whose task's own work is on main, below). `revie
 5. The settle (`settleReview`, `review.go:1737-1809`): a rejection is applied where `rejectedAttestation` says so
    (`workflow/attestation.go:480-544`, `review.go:1757-1762`), and returns the work (`transition`,
    `workflow/engine_transition.go:47-49`, its body `transitionReporting` `:56-354`); an approval attests
-   (`approveAttestation`, `attestation.go:157-203`) and moves on; a round stuck on the merge state writes its told
+   (`approveAttestation` in `workflow/attestation.go`) and moves on; a round stuck on the merge state writes its told
    marks and tells (`tellStuckMergeState`, `review.go:1830-1861`, `markStuckTold` `:1867-1877`); a round stuck
    undecided clears a deferral of another head (`clearDeferredReview`, `workflow/deferred_review.go:80-88`,
    `review.go:1784-1793`), and tells unless it is stuck as before (`:1800-1806`, `tellStuckReview`
@@ -93,7 +93,7 @@ its write marks the issue moved (`putPullRequest`, `workflow/pullrequest.go:139`
 each move of a task does (`arrive`, `engine_transition.go:459`): both set `movedAt`. A decision or refusal written on a
 linked pull request is no news (`classify/run.go:37-42` reads no decision) and marks nothing.
 
-Joins: plan validation refuses every join (`plan/validate_steps.go:138-149`), so the join cases of
+Joins: plan validation refuses every join (`plan/validate_steps.go:280-291`), so the join cases of
 `reviewRoundStands` and `reviewRoundOpen` (`joinsReview`, `scope.go:109-111`), of `reviewerRunsAt` (`scope.go:93-100`)
 and of the settle (`review.go:1743-1751`, `:1763-1765`, `:1772-1774`) are unreachable and the copy's lines hold none.
 

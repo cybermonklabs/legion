@@ -507,11 +507,11 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			}
 
 			// The same issue held again and written to todo again: the second release runs as the
-			// first did. The second todo is the daemon's own write whichever way the first
-			// arrived, because the in_progress the first release queued has not echoed back from
-			// Dispatch — the record still shows Dispatch at todo — and a route's own write is a
-			// status move whatever the record last saw Dispatch show.
-			apply("worker-failed-again", intake.ClaimFailed{Issue: root, Role: claim.RoleImplementer})
+			// first did. heldByFailure seeds the second hold. The daemon writes the second todo
+			// whichever way the first arrived: Dispatch has not echoed the queued in_progress,
+			// so the record still shows Dispatch at todo. A route's own write moves the status
+			// regardless of the last status it saw in Dispatch.
+			heldByFailure(t, pool, engine, root, claim.RoleImplementer, "")
 			if held := storedIssue(t, pool, root); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Implementing {
 				t.Fatalf("the root after its worker failed again = %#v, want it held from implementing", held)
 			}
@@ -537,11 +537,12 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	t.Run("an approving completion whose merge-state answer arrives during the hold", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		apply := applyFacts(t, pool, engine)
 		report := reviewCompletion(t, pool, root, headOne, "pass")
 		mustTake(t, "reviewer approval", apply("reviewer-completed", report))
 		assertPhase(t, pool, phase.Reviewing)
-		mustTake(t, "reviewer claim failure", apply("reviewer-failed", intake.ClaimFailed{Issue: root, Role: report.Role, Claim: report.Claim}))
+		heldByFailure(t, pool, engine, root, report.Role, report.Claim)
 		assertPhase(t, pool, phase.Held)
 
 		mustTake(t, "merge-state answer", apply("merge-state", intake.PullRequestMergeability{
@@ -663,8 +664,8 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		Author: testReviewApp, Body: "Name the rollback path.", Submitted: reviewerSubmitted(headOne)}
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: "root", Rank: "U", HandedOver: true}
-	// The claim's failure dates the hold at testEngine's fixed clock. A review recorded while
-	// held must not replace that timestamp.
+	// heldByFailure dates the hold at testEngine's fixed clock. A review recorded while held
+	// must not replace that timestamp.
 	wantHold := &record.Hold{From: phase.Reviewing, Since: new(time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))}
 	for _, tc := range []struct {
 		name      string
@@ -681,7 +682,7 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 			seedReview(t, pool, "green")
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 			seedReturnCounts(t, pool, root, before)
-			mustTake(t, "reviewer claim failure", apply("reviewer-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleReviewer}))
+			heldByFailure(t, pool, engine, root, claim.RoleReviewer, "")
 			held := storedIssue(t, pool, root)
 			if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, wantHold) {
 				t.Fatalf("the root after its reviewer failed stands in %s with hold %+v, want held with %+v", held.Phase, held.Hold, wantHold)
@@ -694,6 +695,9 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 			}
 			if tc.whileHeld {
 				lateChangesNothing(t, pool, deliver, "held-github-review", changesRequested)
+				if after := storedIssue(t, pool, root); !reflect.DeepEqual(after.Hold, wantHold) {
+					t.Fatalf("the GitHub review changed the hold to %+v, want %+v", after.Hold, wantHold)
+				}
 			}
 
 			mustTake(t, "todo releases the hold", apply("todo", todo))
