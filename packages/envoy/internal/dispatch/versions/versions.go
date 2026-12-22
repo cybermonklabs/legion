@@ -422,7 +422,7 @@ func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 // (20261222010748_artifact_versions_text_form), so a delete of the version rows alone would leave
 // their form rows.
 const DeleteVersionsOf = `
-	with gone as (delete from artifact_versions where artifact_id = $1 returning id)
+	with gone as (delete from artifact_versions returning id)
 	delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id`
 
 // Stored is one version row read through the accessor.
