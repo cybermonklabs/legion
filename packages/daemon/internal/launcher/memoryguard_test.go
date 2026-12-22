@@ -837,10 +837,14 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 // line carries after `--model`, and the loader takes such a model. It stays the role's, and a
 // session process like every direct child of the shim, for the naming of a kill.
 //
-// Each warm-up and every process under it are a set marked with that warm-up's pid. The
-// reviewer's shim can warm its clone and an adopted working copy at once, as two separate sets.
-// Agents, renewers and helpers carry no mark. A `codegraph` command started by the agent is the
-// role's work and carries no mark either.
+// Each warm-up and every process under it are a set marked with that warm-up's pid. A role's
+// `legion working-copy` starts the build of a task's working copy detached, `legion worker-shim
+// host warm-codegraph-pod-run <working copy>`, which is that command's child until it exits and
+// the role-init's after: it is a warm-up too, told by its words wherever it runs, and no session
+// process, since it is no child of the shim. The reviewer's shim's warm-up of its clone and a
+// build the reviewer's role-init took over are two separate sets. Agents, renewers, helpers and the
+// `legion working-copy` that starts a build carry no mark. A `codegraph` command started by the
+// agent is the role's work and carries no mark either.
 func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
@@ -853,7 +857,7 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = 730, 731, 732, 733, 734, 735
 		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode    = 736, 737, 738, 739
 		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = 740, 741, 742, 743
-		adoptedWarmUp, adoptedWarmUpGit                                      = 744, 745
+		copyBuild, copyBuildNode, copyBuildGit, workingCopy, startingBuild   = 744, 745, 746, 747, 748
 		checkerInit, checkerShim, checkerAgent                               = 750, 751, 752
 		checkerNamespace                                                     = "pid:[4026532300]"
 	)
@@ -875,9 +879,15 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
 		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, ns: reviewerNamespace, anon: guardGiB},
 		guardProcess{pid: warmUpShell, ppid: reviewerShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "init", "-i"}, ns: reviewerNamespace},
-		// The warm-up of a working copy the reviewer's shim adopted, beside the first.
-		guardProcess{pid: adoptedWarmUp, ppid: reviewerShim, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "index"}, ns: reviewerNamespace, anon: 300 * guardMiB},
-		guardProcess{pid: adoptedWarmUpGit, ppid: adoptedWarmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: reviewerNamespace},
+		// The build of a task's working copy, which the reviewer's `legion working-copy` started
+		// detached and which the reviewer's role-init took over once that command exited.
+		guardProcess{pid: copyBuild, ppid: reviewerInit, exe: exe, args: []string{exe, "worker-shim", "host", "warm-codegraph-pod-run", "/legion/workspaces/acme/widgets/legion-209.d"}, ns: reviewerNamespace},
+		guardProcess{pid: copyBuildNode, ppid: copyBuild, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "init", "-i"}, ns: reviewerNamespace, anon: 300 * guardMiB},
+		guardProcess{pid: copyBuildGit, ppid: copyBuildNode, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: reviewerNamespace},
+		// The tester's `legion working-copy`, a command of its agent's, with the build it started
+		// still its child.
+		guardProcess{pid: workingCopy, ppid: testerAgent, exe: exe, args: []string{"legion", "working-copy", "--branch", "legion/LEGION-209.e"}, ns: testerNamespace},
+		guardProcess{pid: startingBuild, ppid: workingCopy, exe: exe, args: []string{exe, "worker-shim", "host", "warm-codegraph-pod-run", "/legion/workspaces/acme/widgets/legion-209.e"}, ns: testerNamespace},
 		guardProcess{pid: checkerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "checker"}, ns: checkerNamespace},
 		guardProcess{pid: checkerShim, ppid: checkerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: checkerNamespace},
 		guardProcess{pid: checkerAgent, ppid: checkerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
@@ -899,8 +909,11 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		{agentCodegraphNode, memoryguard.Class{Role: "tester"}, "the agent's own node command on codegraph.js"},
 		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
 		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: warmUpShell}, "the warm-up, the codegraph script under its shell"},
-		{adoptedWarmUp, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: adoptedWarmUp}, "a second warm-up under the reviewer's shim, a set of its own"},
-		{adoptedWarmUpGit, memoryguard.Class{Role: "reviewer", WarmUp: adoptedWarmUp}, "a process the second warm-up started"},
+		{copyBuild, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "a task's working copy's build that the reviewer's role-init took over, a set of its own"},
+		{copyBuildNode, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "that build's codegraph"},
+		{copyBuildGit, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "a process that build's codegraph started"},
+		{workingCopy, memoryguard.Class{Role: "tester"}, "the tester's legion working-copy, which started a build"},
+		{startingBuild, memoryguard.Class{Role: "tester", WarmUp: startingBuild}, "a build still under the legion working-copy that started it"},
 		{checkerAgent, memoryguard.Class{Role: "checker", Protected: true, Session: true}, "Oh My Pi started on the model x/codegraph.js"},
 	} {
 		if got := classes[tc.pid]; got != tc.want {
