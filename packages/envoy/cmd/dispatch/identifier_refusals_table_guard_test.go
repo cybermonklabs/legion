@@ -2545,7 +2545,7 @@ func identifierRegistrationAgeBucket(age time.Duration) string {
 	return ">=1h"
 }
 
-// identifierOwnHolds is each hold a Dispatch process of W (6cece6d2), B (9021eea7) and H takes, by
+// identifierOwnHolds is each hold a Dispatch process of W (6cece6d2), B (da72fb0f) and H takes, by
 // name, with the TTL each renewal stamps its expires_at with, now() + TTL on the database's clock
 // (duty/hold.go renewHold). The events outbox's publisher (outbox/lease.go publisherHold,
 // publisherHoldOptions), the keyword fill (textversions/fill.go fillHoldName, run.go holdOptions)
@@ -2871,7 +2871,7 @@ func identifierHoldLogsHolder(name string) bool {
 // the process the window launched, nil where it is. An intake takes its hold under a holder of its
 // own (delivery/held_durable.go:305 at W, :324 at B and H) and logs the take without it (:550 at
 // W, :579 at B and H), as the CI record watch of B and H does (delivery/intakes.go:215,
-// ci_record_marks.go:311 and :324 at 9021eea7 and H), and takeHold (duty/hold.go:64 at W, :72 at
+// ci_record_marks.go:311 and :324 at da72fb0f and H), and takeHold (duty/hold.go:64 at W, :72 at
 // B and H) is the only writer of duty_holds that sets its holder. At B and H a take that compares
 // tokens (HoldOptions.CompareToken) also needs the row's token to be the take's, which decides
 // only whether the take writes the row, not what it writes: so the one taker the stack's
