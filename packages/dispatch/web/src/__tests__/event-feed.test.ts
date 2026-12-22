@@ -2404,6 +2404,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     "merge_bot.group_recorded",
     {
       group: "0193d6a0-0000-7000-8000-000000000001",
+      judgement: 12,
       members: [{ lower: 0, number: 30 }],
       mode: "print",
       pass_at: "2026-10-25T00:00:00Z",
@@ -2416,6 +2417,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     "merge_window.stack_lending_changed",
     {
       lending: [{ lender: 31, lower: 30, stack: 4, trunk: "main" }],
+      pass: 13,
       pass_at: "2026-10-25T00:00:00Z",
       repo: "acme/widgets",
     },

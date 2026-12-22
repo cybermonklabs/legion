@@ -47,18 +47,22 @@ func (s *Store) WithEvents(broker *events.Broker) *Store {
 // (events.Quiet).
 const GroupRecordedEventType = "merge_bot.group_recorded"
 
-// GroupRecordedPayload is a merge_bot.group_recorded's payload: the group's repository, id, pass
-// time and mode; each member by number with the member it is stacked on (0 for none); and each
-// pull request the group leaves out because it waits for a layer below it (LeftOutWaitsForLayer),
-// with that lower layer, Behind. Each group is the whole set at its pass, so a pull request that
-// waited in one group and waits in no later one stopped waiting at that group's pass.
+// GroupRecordedPayload is a merge_bot.group_recorded's payload: the group's repository, id,
+// judgement, pass time and mode; each member by number with the member it is stacked on (0 for
+// none); and each pull request the group leaves out because it waits for a layer below it
+// (LeftOutWaitsForLayer), with that lower layer, Behind. Each group is the whole set at its pass,
+// so a pull request that waited in one group and waits in no later one stopped waiting at that
+// group. Groups are in the order of their judgements, then their pass times (LastGroup's order),
+// and never of their pass times alone: two replicas' clocks can disagree, and two groups of one
+// time are two groups.
 type GroupRecordedPayload struct {
-	Repo    string                `json:"repo"`
-	Group   uuid.UUID             `json:"group"`
-	PassAt  time.Time             `json:"pass_at"`
-	Mode    string                `json:"mode"`
-	Members []GroupRecordedMember `json:"members"`
-	Waits   []GroupRecordedWait   `json:"waits"`
+	Repo      string                `json:"repo"`
+	Group     uuid.UUID             `json:"group"`
+	Judgement int64                 `json:"judgement"`
+	PassAt    time.Time             `json:"pass_at"`
+	Mode      string                `json:"mode"`
+	Members   []GroupRecordedMember `json:"members"`
+	Waits     []GroupRecordedWait   `json:"waits"`
 }
 
 // GroupRecordedMember is one member of a recorded group: its number, and the member it is stacked
@@ -77,7 +81,7 @@ type GroupRecordedWait struct {
 
 // groupRecordedPayloadOf is g as its merge_bot.group_recorded carries it.
 func groupRecordedPayloadOf(g mergebot.Group) GroupRecordedPayload {
-	payload := GroupRecordedPayload{Repo: g.Repo, Group: g.ID, PassAt: g.PassAt.UTC(), Mode: g.Mode,
+	payload := GroupRecordedPayload{Repo: g.Repo, Group: g.ID, Judgement: g.Judgement, PassAt: g.PassAt.UTC(), Mode: g.Mode,
 		Members: make([]GroupRecordedMember, len(g.Members)), Waits: []GroupRecordedWait{}}
 	for i, member := range g.Members {
 		payload.Members[i] = GroupRecordedMember{Number: member.Number, Lower: member.Lower}
