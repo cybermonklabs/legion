@@ -248,8 +248,8 @@ func unheardPodNoticeWords(issue string, notice record.Notice, architect claim.T
 		notice.Kind, architect, why, architect, issue, issue, notice.Reason)
 }
 
-// architectCannotTake is why held, the claim of a pod notice's owning architect as this daemon
-// supervises it, cannot take notice, a notice of issue's pod, until what the notice reports lifts,
+// architectCannotTake is why held, the claim of a pod notice's owning architect as heldClaim reads
+// it, cannot take notice, a notice of issue's pod, until what the notice reports lifts,
 // and "" where it can or where notice is no pod notice (podNotice). Two cases make it so, each only
 // for a claim of the notice's own pod (held.Issue is issue), which the owner walk names for a tree
 // root's own notices:
@@ -265,8 +265,8 @@ func unheardPodNoticeWords(issue string, notice record.Notice, architect claim.T
 //     in that turn.
 //
 // The row would wait for a session that cannot come, so its words go on the issue instead
-// (writeUnheardPodNotice, deliverNotice). The zero view, of a claim this daemon supervises none of,
-// is of no pod.
+// (writeUnheardPodNotice, deliverNotice). The zero view, of a claim this daemon neither supervises
+// nor stores, is of no pod.
 func architectCannotTake(held supervise.ClaimView, issue string, notice record.Notice) string {
 	if !podNotice(notice.Kind) || held.Issue != issue {
 		return ""

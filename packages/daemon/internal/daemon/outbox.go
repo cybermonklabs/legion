@@ -3086,7 +3086,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // errNoticeRowGone) is found gone in the tree's snapshot and finishes without a publish, and so
 // does a catch-up a newer one superseded (catchUpSuperseded, read against the
 // row's own issue as the snapshot holds it and its architect's claim as it runs now): the re-hold
-// reads the claim from memory and writes its copy outside ApplyFact's lock, so it can lose the
+// reads the claim (heldClaim) and writes its copy outside ApplyFact's lock, so it can lose the
 // race to a ready and commit an older copy after the fresh catch-up. A catch-up that publishes
 // records the telling and forgets the decisions it named (toldKept, settleTold), but for a kept
 // approval that the told standing alone withheld from a text published under its key before that
@@ -3348,7 +3348,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// wait for a session that cannot come, and the per-architect fence below would hold it behind
 	// that architect's other waiting rows too. It goes on the issue now, before any wake or publish
 	// (architectCannotTake, writeUnheardPodNotice).
-	if why := architectCannotTake(r.supervisedClaim(architect), row.Issue, payload); why != "" {
+	if why := architectCannotTake(held, row.Issue, payload); why != "" {
 		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, why); err != nil {
 			return err
 		}
@@ -3626,8 +3626,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 // gone, launch_uncertain among them, is on its way back or live. A later stop of the role that is
 // still open, or that ended cancelled, taken over or failed, changes nothing; a later stop that
 // ended `stopped` carries the debt itself, under its own pause and with its own pod-release
-// comparison. A claim this daemon does not supervise has the zero view, whose issue is empty, and
-// answers 0.
+// comparison. A claim this daemon neither supervises nor stores has the zero view (heldClaim),
+// whose issue is empty, and answers 0.
 func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view supervise.ClaimView) (int64, error) {
 	if row.HeldByPause == 0 || view.Issue == "" {
 		return 0, nil
@@ -3660,7 +3660,7 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 // turn, as a later release closes it, and when a released claim's issue can no longer be woken
 // (wakeableIssue), which is read only once its resume is open, so a row retried while no wake is
 // coming costs one read. It ends delivered when a publish reaches the session. A claim this daemon
-// does not supervise has the zero view and is owed nothing.
+// neither supervises nor stores has the zero view (heldClaim) and is owed nothing.
 func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView) (bool, error) {
 	if view.Issue == "" || (view.Gone() && !view.Released()) {
 		return false, nil
@@ -3924,10 +3924,9 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // the pause stopped, and the round brings back neither.
 //
 // An outbox row cannot be withdrawn, and the round it names can end while the row waits. So the
-// row reads the claim before it publishes, through the machine's view as every other read of a
-// claim here does (supervisedClaim), and finishes without a publish where the claim no longer
-// records the row's round: the round ended, another round replaced it, or this daemon no longer
-// supervises the claim. A role is never asked about a round that is not its own.
+// row reads the claim before it publishes (heldClaim), and finishes without a publish where the
+// claim no longer records the row's round: the round ended, another round replaced it, or this
+// daemon no longer supervises the claim. A role is never asked about a round that is not its own.
 //
 // The publish and the claim's ask mark are one step of the claim's machine
 // (supervise.Machine.PublishUpdateAsk), whose comment holds the order and why it neither loses an
