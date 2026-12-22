@@ -124,14 +124,19 @@ func agentWaitSubject(issue string, w AgentWaiter) string {
 
 // waitAgent holds start, the start of t's step at its place, on a wait for its busy agent from
 // since: the start's Claim, MovedBack, Report, Reason, Failed and Fresh, and that step's Role, Task,
-// Place and Phase. The task's earlier waits are withdrawn first (mootAgentTask).
-func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time) {
+// Place and Phase. The task's earlier waits are withdrawn first (mootAgentTask). If the wait is
+// the outcome of entering a merge, credit precedes the wait and the caller writes its retro after.
+func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time, entering bool) RetroBesideMerge {
 	st.mootAgentTask(t.ID, core.EntrySuperseded)
 	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
 		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, Fresh: start.Fresh}
 	a := agentOfStep(step, claim)
 	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned, ClaimAgent: a.claim}
+	var retro RetroBesideMerge
+	if entering && step.Phase == Merging {
+		retro = st.creditMergeStart(&t)
+	}
 	id := st.emit(Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: identity})
 	w := AgentWaiter{Generation: identity.Generation, Task: t.ID, Place: t.At, Role: step.Role, Claim: claim,
 		Agent: identity.Agent, ClaimAgent: identity.ClaimAgent, Since: identity.Since, Episode: id, Start: o}
@@ -143,6 +148,7 @@ func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
 		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.StartBound}})
+	return retro
 }
 
 func (st *stepping) setAgentWaitFailure(episode core.EffectID, failed FailedInput) {
@@ -267,7 +273,7 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 			continue
 		}
 		t = st.s.Tasks[ti]
-		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed, w.Start.Fresh)
+		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed, w.Start.Fresh, false)
 	}
 	return st.s, st.effects
 }
@@ -358,11 +364,11 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 		}) {
 			return s, nil
 		}
-		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed, start.Fresh)
+		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed, start.Fresh, false)
 		return st.s, st.effects
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	st.forgetRunningAgent(t.ID)
-	st.waitAgent(t, step, start, since)
+	st.waitAgent(t, step, start, since, false)
 	return st.s, st.effects
 }

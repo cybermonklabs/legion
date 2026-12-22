@@ -365,9 +365,10 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	// owing it at the place it just left.
 	t.Wait = ""
 	worked.Result, worked.ReturnedTo = ResultFailed, target
+	entering := target != t.At
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, true, carried, reason, ended)
+	st.enterFresh(t, true, carried, reason, ended, false, entering)
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
@@ -395,24 +396,16 @@ func returnPlace(t Task, returnTo int64) int64 {
 // the start, so no settle reads it as this visit's (SignedOff). It clears every row of that key, as
 // rejoinedRow's round does, so it reads no order of the rows.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
-	st.enterFresh(t, movedBack, carried, reason, ended, false)
+	st.enterFresh(t, movedBack, carried, reason, ended, false, true)
 }
 
 // enterFresh is enter whose start is fresh where fresh (Owe.Fresh): the retry of a step no run has
 // entered owes the step's start as enter does, in a session of its own where the retry asks for one
 // (retryJudge). Every move enters with fresh false.
-func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
+func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh, entering bool) {
 	st.forgetRunningAgent(t.ID)
 	if step := t.Line[t.At-1]; step.Phase == Accepting {
-		cloned := false
-		for i, row := range st.s.Rows {
-			if row.Task == t.ID && row.Place == t.At && row.Role == step.Role && row.Completed != 0 {
-				if !cloned {
-					st.s.Rows, cloned = slices.Clone(st.s.Rows), true
-				}
-				st.s.Rows[i].Completed = 0
-			}
-		}
+		st.clearAcceptance(t.ID, t.At, step.Role)
 	}
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
@@ -434,17 +427,18 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Fresh: fresh}, st.at)
+		retro := st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Fresh: fresh}, st.at, entering)
 		st.tellEnded(ended)
+		st.openEntryRetro(retro)
 		return
 	}
-	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, fresh)
+	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, fresh, entering)
 }
 
 // enterReady raises the entry only after the start's holds and agent wait have cleared. fresh is the
 // Fresh of the held start a release owes (agentAvailable, awaitAgent): a start held fresh is owed
 // fresh; every move's own entry passes false.
-func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput, fresh bool) {
+func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput, fresh, entering bool) {
 	if !fromAgent {
 		st.mootAgentTask(t.ID, core.EntrySuperseded)
 	}
@@ -460,12 +454,15 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		}
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
+	if entering && step.Phase == Merging && takesMergeAtMove(st.s, t) {
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
-	if step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
+	if entering && step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
+		_, retro := st.enterMerge(&t, false)
+		st.keepEntryRetro(t, retro)
 		st.tellEnded(ended)
+		st.openEntryRetro(retro)
 		return
 	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
@@ -473,10 +470,16 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 	if step.Role == Reviewer {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
+	var retro RetroBesideMerge
+	if entering && step.Phase == Merging {
+		retro = st.creditMergeStart(&t)
+		st.keepEntryRetro(t, retro)
+	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
 		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
+	st.openEntryRetro(retro)
 	if step.Phase == Merging && onMainByOwnPullRequest(t) {
 		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 	}
@@ -484,7 +487,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 
 // EffectTellCloseHolds has the runner tell the owner what holds the close of a merge already made
 // as the issue's own, at the move into merging that owes the merger for it (the engine's
-// closeMerged at startMove): each link of the issue's set that holds the close and no notice named
+// closeMerged after entry): each link of the issue's set that holds the close and no notice named
 // yet (tellHolds), or nothing while this process's boot has not taken the links.
 const EffectTellCloseHolds EffectKind = "tell_close_holds"
 
@@ -590,6 +593,7 @@ func takesMergeAtMove(s State, t Task) bool {
 // with its other tasks; the take that leaves no other task unfinished (lastToFinish) stands t in
 // verifying, the issue's final phase.
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
+	_, retro := st.enterMerge(&t, false)
 	st.s.MergerOwed = slices.DeleteFunc(slices.Clone(st.s.MergerOwed), func(d MergerDebt) bool { return d.Task == t.ID })
 	if len(st.s.MergerOwed) == 0 {
 		st.s.MergerOwed = nil
@@ -604,6 +608,7 @@ func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice)
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.tellEnded(ended)
+	st.openEntryRetro(retro)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
 		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 }

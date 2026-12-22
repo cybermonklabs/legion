@@ -27,6 +27,7 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 		return st.refuse(409, code, words)
 	}
 	t := s.Tasks[ti]
+	st.keepSignOff(t)
 	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at))
 	st.settleAttestations()
 	return st.s, st.effects

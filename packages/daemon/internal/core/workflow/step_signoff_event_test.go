@@ -22,6 +22,7 @@ func accepting() State {
 func signedMoved() State {
 	return with(accepting(), func(s *State) {
 		s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
+		s.SignOffs = []SignOffMark{{Task: "a", Place: 3, Generation: s.Generation, SignedAt: 300}}
 		s.Tasks[0].At = 4
 		s.Runs = append(s.Runs, run(4, Implementer, cImplementer, 1))
 		s.Owed = []Owed{{Effect: 5, Claim: cImplementer, Task: "a", Place: 4, Role: Implementer, Entry: 1}}
@@ -88,6 +89,7 @@ func TestStepSignOffEvent(t *testing.T) {
 			steps: []step{{NewSignOff(300, ""), with(accepting(), func(s *State) {
 				s.Lingers = true
 				s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
+				s.SignOffs = []SignOffMark{{Task: "a", Place: 3, Generation: s.Generation, SignedAt: 300}}
 			}), nil}},
 		},
 	} {
@@ -259,6 +261,7 @@ func TestStepSignOffEventMoves(t *testing.T) {
 	signed := Row{Task: "a", Place: 3, Role: Architect, Completed: 300}
 	moved := with(attesting, func(s *State) {
 		s.Rows = append(s.Rows, signed)
+		s.SignOffs = []SignOffMark{{Task: "a", Place: 3, Generation: s.Generation, SignedAt: 300}}
 		s.Tasks[0].At, s.Tasks[0].Wait = 4, ""
 		s.Runs = append(s.Runs, run(4, Implementer, cImplementer, 1))
 		s.Owed = []Owed{{Effect: 5, Claim: cImplementer, Task: "a", Place: 4, Role: Implementer, Entry: 1}}
@@ -281,6 +284,7 @@ func TestStepSignOffEventMoves(t *testing.T) {
 	held := with(attesting, func(s *State) { s.Tasks[0].Line = signOffLine() })
 	heldSigned := with(held, func(s *State) {
 		s.Rows = append(s.Rows, signed)
+		s.SignOffs = []SignOffMark{{Task: "a", Place: 3, Generation: s.Generation, SignedAt: 300}}
 		s.LastEffect = 5
 	})
 	heldEffects := []Effect{{ID: 5, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 3}}}

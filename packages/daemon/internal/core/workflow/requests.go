@@ -459,7 +459,7 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 		step, _ := stepAt(t, t.At)
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 		st.forgetRunningAgent(t.ID)
-		st.waitAgent(t, step, r.start, r.since)
+		st.waitAgent(t, step, r.start, r.since, false)
 	case restartReowe:
 		st.keepLost(r.lost)
 		st.owe(EffectOweEntry, r.owe)
@@ -472,7 +472,7 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeRestartsStopped, Task: r.owe.Task, Place: r.owe.Place,
 			Role: r.owe.Role, Phase: r.owe.Phase, Why: restartsStoppedWords(s.Issue, r.owe, r.limit)}})
 	case restartEnter:
-		st.enterFresh(taskAtIndex(s.Tasks, r.ti), false, Handoff{}, r.reason, Notice{}, r.fresh)
+		st.enterFresh(taskAtIndex(s.Tasks, r.ti), false, Handoff{}, r.reason, Notice{}, r.fresh, false)
 	case restartAwaitChildren:
 		t := taskAtIndex(s.Tasks, r.ti)
 		step := t.Line[t.At-1]
