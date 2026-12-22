@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/e2e/traffic.ts b/packages/dispatch/e2e/traffic.ts
+index 15553591a9b65..8e8c407aa5b76 100644
+--- a/packages/dispatch/e2e/traffic.ts
++++ b/packages/dispatch/e2e/traffic.ts
+@@ -314,7 +314,8 @@ export async function expectQueriesSettled(
+     .poll(
+       async (): Promise<LoadActivity | null> => {
+         const activity = await activityAfterFrames(page);
+-        return activity === null ? null : { ...activity, inFlight: traffic.inFlight() };
++        // Planted fault (e2e/planted-faults/b6): the notifications not yet told are not read.
++        return activity === null ? null : { ...activity, inFlight: traffic.inFlight(), scheduled: 0 };
+       },
+       {
+         message:

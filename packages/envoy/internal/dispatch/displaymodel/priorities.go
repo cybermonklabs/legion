@@ -65,7 +65,17 @@ type Priorities struct {
 // PriorityRow is one priority as the priorities page draws it: the priority itself and the work
 // that advances it, which is counted over the issues of the projects the request named, or over
 // every project when it named none.
+//
+// DescriptionReferences is each reference the description cites, for a caller that sent
+// `Dispatch-Trees: 1`: one member per distinct reference, in the order the description first
+// cites it, each what GET /api/v1/reference-targets answers for it, so the page draws each
+// reference's title - an issue's status mark and key, a post's citation, a document's name - from
+// the first frame that draws the description, with no read of its own. A reference past the first
+// batch of the batched read the listing's descriptions cite is left out, and every one where the
+// listing could not read them, and the page reads those itself. It is on the listing's row and
+// not on Priority, since a write's answer carries no read of the graph.
 type PriorityRow struct {
 	Priority
-	Work model.PriorityWork `json:"work"`
+	Work                  model.PriorityWork `json:"work"`
+	DescriptionReferences []ReferenceTarget  `json:"description_references,omitempty" description:"Each reference description cites, for a caller that sent Dispatch-Trees: 1: one member per distinct reference, in the order the description first cites it, each as GET /api/v1/reference-targets answers it (its ref as the description writes it, or dispatch://<KEY> for an issue key written bare). A reference written in code, a party (a person, a session or a role) and an external URL are left out, and so is each reference past the first 256 distinct ones the listing's descriptions cite. Absent for a description that cites none, and on every row when the references could not be read."`
 }
