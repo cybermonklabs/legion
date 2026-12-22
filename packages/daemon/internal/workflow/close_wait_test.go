@@ -813,6 +813,33 @@ func TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying(t *testing.T) {
 	}
 }
 
+func TestBootSchedulesAnExistingCloseWaitOnce(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	seedAt(t, rig.pool, record.Issue{
+		Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Generation: waitGeneration, Status: "testing", DispatchStatus: "testing", Rank: "U",
+	}, phase.Verifying)
+	seedTreeLifecycle(t, rig.pool, waitRoot)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, waitRoot,
+			record.Merge{Number: waitRootNumber, Repo: waitRepo, Base: "main", SHA: waitRootMerge, Head: headOne, MergedAt: waitMergedAt})
+		return err
+	})
+	if got := rig.issue(waitRoot).Merge; got.SHA != waitRootMerge || !got.MergedAt.Equal(waitMergedAt) {
+		t.Fatalf("the existing wait has merge %+v, want %s at %s", got, waitRootMerge, waitMergedAt)
+	}
+
+	for _, boot := range []int64{1, 2} {
+		rig.fact(intake.DaemonBooted{Boot: boot})
+		rig.stands(waitRoot, phase.Verifying, "testing")
+		rows := issueOutboxOf(t, rig.pool, waitRoot, "close_wait_overdue")
+		if len(rows) != 1 || !rows[0].nextAt.Equal(waitMergedAt.Add(24*time.Hour)) {
+			t.Fatalf("boot %d queued %+v, want one timer due 24 hours after the recorded merge", boot, rows)
+		}
+	}
+}
+
 // No role's statement closes the issue: in verifying with a check without a result, a sign-off, a
 // merger's completion and a production pass reported on no open check leave it there.
 func TestNoRoleStatementClosesTheIssue(t *testing.T) {

@@ -68,7 +68,7 @@ func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *
 // rule a linked pull request of any branch is the issue's by), or where its base is another
 // issue's branch (OtherIssueBase), a merge that is no merge of the issue; each of these is logged
 // with its reason, and the snapshot stays as it stands.
-// It queues nothing: the close read that carried the fact reads the checks right after it.
+// The close read that carried the fact reads the checks right after it.
 func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.MergeSnapshotRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation || issue.Merge.Complete() {
@@ -123,5 +123,6 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 	}
 	e.logOnCommit(ctx, "workflow: an incomplete merge snapshot is completed from GitHub's answer for its pull request", "issue", issue.Key,
 		"pullRequest", merge.Number, "head", merge.Head, "mergeCommit", merge.SHA, "base", merge.Base, "repo", merge.Repo)
-	return intake.Result{}, nil
+	issue.Merge = merge
+	return intake.Result{}, e.scheduleCloseWaitOverdue(ctx, tx, *issue)
 }

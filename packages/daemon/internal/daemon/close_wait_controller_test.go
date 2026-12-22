@@ -53,7 +53,7 @@ func (p closeWaitPods) ReleaseIssue(ctx context.Context, issue, pod string, auth
 	return released, err
 }
 
-func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
+func TestAMergedIssueWaitsForItsCheckUntilTheOverdueNotice(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name       string
@@ -485,4 +485,18 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		t.Fatalf("after day 3: %s's due outbox rows did not finish within %s", m, stepRecordsWait)
 	}
 	silent("after day 3")
+
+	// The stepped workflow clock did not run the durable timer on the outbox's wall clock.
+	// Let the timer run now, with the same missing check still recorded.
+	bringDue(m, string(record.OutboxKindCloseWaitOverdue))
+	testwait.Eventually(t, "the daemon to queue the overdue notice", func() bool {
+		return len(writtenNotices(t, pool, m, record.CloseWaitOverdueNotice)) == 1
+	})
+	got := writtenNotices(t, pool, m, "")[noticeMark:]
+	if len(got) != 1 || got[0].Kind != record.CloseWaitOverdueNotice || got[0].Role != claim.RoleArchitect {
+		t.Fatalf("after the timer ran, got %+v, want one notice to the owning architect", got)
+	}
+	if _, controller, _, _ := queuedFor(); controller != controllerMark {
+		t.Fatalf("the timer queued a controller notice for %s", m)
+	}
 }

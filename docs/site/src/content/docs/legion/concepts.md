@@ -1035,9 +1035,8 @@ What the close waits for is in the issue's document `close-wait.md`, and in `leg
 Legion writes the document again whole at each change of the wait, and posts no message for such
 a change.
 The document's versions are the history, and its last version says that the issue closed and when.
-On its ordinary tick the project controller reads `close_waits` and the check's evidence in Dispatch.
-If the issue merged more than 24 hours ago and an agreed check has no pass, the controller puts the issue and the check in its daily view, and has an agent run the check or asks a person in Dispatch.
-The daemon sends no notice for this wait.
+If an agreed check still has no pass 24 hours after the merge, Legion sends one notice to the issue's architect.
+The notice lists the merge and each check that is still waiting for a pass.
 The daemon still tells the architect about other terms that hold the close, such as a changed check that needs a person's approval.
 While an agreed check has no pass, that notice does not name the production check, open or closed, and names a production fail only as the reason that fail recorded.
 

@@ -2380,6 +2380,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindDesignGatesPublish:       false,
 		record.OutboxKindRoleHoldersPublish:       false,
 		record.OutboxKindCloseWaitPublish:         false,
+		record.OutboxKindCloseWaitOverdue:         false,
 		// A core outage opens or closes the project's outage item on Dispatch, addressed to no role.
 		record.OutboxKindCoreOutage: false,
 		// A core point applies an obligation's point in the workflow core, addressed to no role.

@@ -343,13 +343,11 @@ const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 // written).
 const OwnerStepNotice NoticeKind = "owner-step"
 
-// CloseWaitStandingNotice is the owning architect's daily notice of the terms that hold the close
-// of its issue in verifying, which workflow's tellEachStanding writes (validNoticeKinds says when
-// it is written). An agreed check without a pass is not one of them: the controller reads that
-// wait from close_waits. While such a check stands the notice names no production check either,
-// and a production fail only as the reason its fail recorded. The daemon's delivery publishes it
-// only while the issue is in verifying.
+// CloseWaitStandingNotice covers terms other than an agreed check without a pass.
+// While such a check stands, a production failure is named only by its recorded defect.
 const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
+
+const CloseWaitOverdueNotice NoticeKind = "close-wait-overdue"
 
 // CloseWaitNoResultNotice is the owning architect's notice that checks of its issue have no
 // result, which workflow's closeNoResultAtRead writes after a production check closed

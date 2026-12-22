@@ -106,6 +106,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Generation == 0 {
 			return fmt.Errorf("a publish of the close's wait names the generation whose wait it writes")
 		}
+	case CloseWaitOverdue:
+		if value.Issue == "" || value.Issue != issue || value.Merge == "" || value.MergedAt.IsZero() {
+			return fmt.Errorf("an overdue close wait names its issue, merge commit and merge time")
+		}
 	case MergeRead:
 		return validMergeRead(issue, value)
 	case IssueSuspend:

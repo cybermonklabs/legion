@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -161,4 +165,39 @@ func (r *outbox) closeWaitFailed(row record.OutboxRow, err error) error {
 	r.log.Error(closeWaitRefused, "row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code,
 		"error", storetext.FarSideError(err.Error()))
 	return nil
+}
+
+func (r *outbox) closeWaitOverdue(ctx context.Context, row record.OutboxRow, bound record.CloseWaitOverdue) error {
+	return store.TransactScoped(ctx, r.pool, "check for an overdue close wait", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil || issue == nil || issue.Phase != phase.Verifying || issue.Merge.SHA != bound.Merge || len(issue.CloseWait) == 0 {
+			return err
+		}
+		var wait record.StoredWait
+		if err := json.Unmarshal(issue.CloseWait, &wait); err != nil {
+			return fmt.Errorf("read the stored wait of %s: %w", issue.Key, err)
+		}
+		if len(wait.Checks) == 0 {
+			return nil
+		}
+		// The outbox finishes the timer in a separate transaction. A retried timer must not queue
+		// another notice if the first enqueue committed.
+		fresh, err := r.records.MarkProcessed(ctx, tx, "outbox", bound.Key())
+		if err != nil || !fresh {
+			return err
+		}
+		var reason strings.Builder
+		fmt.Fprintf(&reason, "%s still waits for these checks 24 hours after merge %s:", issue.Key, bound.Merge)
+		for _, check := range wait.Checks {
+			fmt.Fprintf(&reason, "\n- %s: answer %s, reason %s, since %s.", check.ID, check.Answer, check.Reason, check.Since.UTC().Format(time.RFC3339))
+		}
+		reason.WriteString("\nRead the evidence for each check in close-wait.md.")
+		notice, err := record.NewOutboxRow(issue.Key, record.Notice{
+			Kind: record.CloseWaitOverdueNotice, Role: claim.RoleArchitect, Reason: reason.String(),
+		}, r.now().UTC())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, notice)
+	})
 }

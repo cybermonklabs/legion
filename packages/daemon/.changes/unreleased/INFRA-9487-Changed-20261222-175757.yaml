@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  When an agreed check still has no pass 24 hours after a merge, Legion tells the issue's architect once instead of assigning the wait to the controller.
+time: 2026-12-22T17:57:57Z
+custom:
+  Issue: INFRA-9487

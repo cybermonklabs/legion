@@ -52,6 +52,7 @@ go_library(
         "outbox.go",
         "outbox_agent_message.go",
         "outbox_cap_prompt.go",
+        "outbox_close_wait_overdue.go",
         "outbox_core_outage.go",
         "outbox_core_point.go",
         "outbox_dispatch.go",

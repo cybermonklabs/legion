@@ -631,16 +631,22 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	// The list is read in this transaction just above, and the loop writes only the merge columns of
 	// the issue it reaches and the never-merged confirmation, which record.Issue does not hold, so
 	// each listed copy is the issue as it stands: no read again is needed.
+	// Boot also schedules waits that already stood when the timer was not yet deployed.
 	for i := range issues {
 		issue := &issues[i]
-		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
+		if issue.Phase != phase.Verifying {
 			continue
 		}
-		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-		if err != nil {
-			return err
+		if !issue.Merge.Complete() {
+			pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if err := e.completeSnapshotFromRow(ctx, tx, issue, pr); err != nil {
+				return err
+			}
 		}
-		if err := e.completeSnapshotFromRow(ctx, tx, issue, pr); err != nil {
+		if err := e.scheduleCloseWaitOverdue(ctx, tx, *issue); err != nil {
 			return err
 		}
 	}

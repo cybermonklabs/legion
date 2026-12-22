@@ -1703,6 +1703,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.closeRead(ctx, row)
 	case record.CloseWaitPublish:
 		return r.closeWaitPublish(ctx, row, value)
+	case record.CloseWaitOverdue:
+		return r.closeWaitOverdue(ctx, row, value)
 	case record.MergeRead:
 		return r.mergeRead(ctx, row, value)
 	case record.ForwardMergeRead:

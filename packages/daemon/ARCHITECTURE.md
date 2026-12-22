@@ -133,6 +133,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The read and GitHub's delivery apply the same merge fact.
   The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
 
+- The deadline for a post-merge check depends on the recorded merge time, not on a controller tick or a design gate.
+  The daemon reads the issue's wait at that deadline and queues at most one notice per merge for the architect who owns it.
+
 ### The pure cores and their runner
 
 - `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so each rule a core holds is a function of its state and event, tested and compared as one.

@@ -655,7 +655,19 @@ func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue waits in verifying for the checks of its goal", "issue", issue.Key, "tree", issue.Tree,
 		"pullRequest", prName(issue.Merge.Repo, issue.Merge.Number), "applied", triggeringMerge, "beneath", view.wait.Beneath)
-	return nil
+	return e.scheduleCloseWaitOverdue(ctx, tx, issue)
+}
+
+func (e *Engine) scheduleCloseWaitOverdue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if issue.Phase != phase.Verifying || issue.Merge.SHA == "" || issue.Merge.MergedAt.IsZero() {
+		return nil
+	}
+	bound := record.CloseWaitOverdue{Issue: issue.Key, Merge: issue.Merge.SHA, MergedAt: issue.Merge.MergedAt}
+	fresh, err := e.store.MarkProcessed(ctx, tx, "outbox-scheduled", bound.Key())
+	if err != nil || !fresh {
+		return err
+	}
+	return e.enqueueAt(ctx, tx, issue.Key, bound, bound.MergedAt.Add(record.CloseWaitOverdueAfter))
 }
 
 // bulleted is items one to a line, each after a dash, so a notice that names many items keeps each
@@ -1654,9 +1666,9 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 
 // tellEachStanding tells the owning architect of each live issue of the project in verifying, once
 // each UTC day at the first controller tick of the day, each term that holds its close
-// (close-wait-standing, architectStandingTerms). A wait that only an agreed check's result ends is
-// not told: the controller reads it from close_waits. An issue with no other term is not told, and
-// a term that stands no more is not named.
+// (close-wait-standing, architectStandingTerms). Agreed checks without a pass have a separate,
+// per-merge deadline.
+// A term that stands no more is not named.
 func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
 	now := e.now()
 	for _, live := range issues {
@@ -1711,7 +1723,7 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 }
 
 // architectStandingTerms is each term of stored that the daily notice names. While an agreed check
-// has no pass the controller owns the wait (close_waits), so no production term is named; a
+// has no pass, the overdue notice covers it. No production term is named here;
 // production fail is still named, as the reason its fail recorded (stored.Defects, productionFail).
 // Every production term is named once the agreed checks pass.
 func architectStandingTerms(stored record.StoredWait) []string {
