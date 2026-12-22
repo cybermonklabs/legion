@@ -23,7 +23,10 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback was refused by the sign-in issuer\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "auth-params-missing-code": {
     "status": 400,
@@ -42,7 +45,10 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: the sign-in issuer's answer could not be used\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "auth-signin-record-failed": {
     "status": 500,
@@ -276,7 +282,10 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub installation token could not be minted\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "github-upstream-too-large": {
     "status": 502,

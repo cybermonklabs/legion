@@ -27,7 +27,11 @@
         "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 6997
+    }
   },
   "v1/authentication": {
     "status": 401,
@@ -48,7 +52,10 @@
       ]
     },
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v1/broker-declared": {
     "status": 403,
@@ -59,7 +66,10 @@
       ]
     },
     "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v1/broker-gateway-html": {
     "status": 502,
@@ -70,7 +80,10 @@
       ]
     },
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v1/broker-undeclared": {
     "status": 409,
@@ -81,7 +94,10 @@
       ]
     },
     "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v1/drain-replaces-refusal": {
     "status": 413,
@@ -204,7 +220,11 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 6997
+    }
   },
   "v1/spec-form": {
     "status": 409,
@@ -312,14 +332,20 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#decide_on_broker_page\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v2/broker-undeclared": {
     "status": 502,
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_secrets_refusal_undeclared\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v2/decode": {
     "status": 400,
@@ -357,6 +383,12 @@
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#id_ambiguous\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\",\"candidates\":[{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000001\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000001\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 1?\"},{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000002\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000002\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 2?\"}],\"code\":\"ID_AMBIGUOUS\",\"error\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\"}\n"
   },
+  "v2/infra979/as-of-not-served": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AS_OF_NOT_SERVED\",\"error\":\"as_of: GET /api/v2/delivery/measures holds no history; it answers the present only\"}\n"
+  },
   "v2/infra979/delivery-measures": {
     "status": 404,
     "content_type": "application/json",
@@ -387,6 +419,30 @@
     "headers": {},
     "body": "{\"code\":\"DELIVERY_NOT_CONFIGURED\",\"error\":\"delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery\"}\n"
   },
+  "v2/infra979/drain-replaces-refusal": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
+  },
+  "v2/infra979/going-run-not-found": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GOING_REQUEST_NOT_FOUND\",\"error\":\"no answer run of that id is yours to read\"}\n"
+  },
+  "v2/infra979/invalid-json": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
+  },
+  "v2/infra979/json-content-type": {
+    "status": 415,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"JSON_CONTENT_TYPE\",\"error\":\"JSON mutations require Content-Type application/json\"}\n"
+  },
   "v2/infra979/legion-board": {
     "status": 404,
     "content_type": "application/json",
@@ -410,6 +466,64 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"LEGION_SETTING_INPUT\",\"error\":\"state_url must be an absolute http(s) URL with a host and no path\"}\n"
+  },
+  "v2/infra979/login-changed": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"LOGIN_CHANGED\",\"error\":\"this write was pressed by \\\"bob\\\" and its request is not signed in as them: nothing ran; it goes only as the person who pressed it\"}\n"
+  },
+  "v2/infra979/no-identity": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+  },
+  "v2/infra979/nul-in-body": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NUL_CHARACTER\",\"error\":\"deploy_repo holds a NUL character (U+0000) at character 2, which Dispatch cannot store\"}\n"
+  },
+  "v2/infra979/nul-in-query": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"NUL_CHARACTER\",\"error\":\"query parameter search holds a NUL character (U+0000) at character 1, which Dispatch cannot store\"}\n"
+  },
+  "v2/infra979/project-scope-deployment": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"PROJECT_SCOPE_DEPLOYMENT\",\"error\":\"this request's credential names project BRK, and PUT /api/v2/settings/delivery belongs to the deployment rather than to a project\"}\n"
+  },
+  "v2/infra979/request-too-large": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
+  },
+  "v2/infra979/results-only-token": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n",
+    "message_change": {
+      "kind": "limited-token message",
+      "pull_request": 6997
+    }
+  },
+  "v2/infra979/sign-in-required": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"SIGN_IN_REQUIRED\",\"error\":\"this request's credential acts for service example-fleet and no person, so there is nobody to record this write under; run `agent-secrets login` on this machine and try again\"}\n"
+  },
+  "v2/infra979/token-unknown": {
+    "status": 401,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"UNAUTHORIZED\",\"error\":\"invalid bearer token\"}\n"
   },
   "v2/issue-changed": {
     "status": 409,
@@ -488,7 +602,10 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"the document test hook failed\"}\n",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v2/test-hook-stream-unavailable": {
     "status": 503,
@@ -507,6 +624,9 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock\"}",
-    "r2": true
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   }
 }

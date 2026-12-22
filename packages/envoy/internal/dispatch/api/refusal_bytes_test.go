@@ -33,12 +33,31 @@ var updateRefusalGoldens = flag.Bool("updateRefusalGoldens", false, "rewrite tes
 var refusalFixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 type apiRefusalBytes struct {
-	Status      int         `json:"status"`
-	ContentType string      `json:"content_type"`
-	Headers     http.Header `json:"headers"`
-	Body        string      `json:"body"`
-	R2          bool        `json:"r2,omitempty"`
+	Status        int           `json:"status"`
+	ContentType   string        `json:"content_type"`
+	Headers       http.Header   `json:"headers"`
+	Body          string        `json:"body"`
+	MessageChange messageChange `json:"message_change,omitzero"`
 }
+
+// messageChange is why a refusal that keeps its code and status answers another message than the
+// base did: the kind of change, and the pull request that made it.
+type messageChange struct {
+	Kind        string `json:"kind"`
+	PullRequest int    `json:"pull_request"`
+}
+
+// The changes a refusal that otherwise keeps its bytes may make to its message.
+var (
+	// upstreamTextReplaced is a fixed message for the code in place of the text of an upstream
+	// error, which can carry a credential.
+	upstreamTextReplaced = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 11667}
+	// limitedTokenRoutesNamed is a limited token's refusal naming the caller-introspection routes
+	// among the routes the token may call.
+	limitedTokenRoutesNamed = messageChange{Kind: "limited-token message", PullRequest: 6997}
+)
+
+var knownMessageChanges = []messageChange{upstreamTextReplaced, limitedTokenRoutesNamed}
 
 type apiRefusalRows map[string]apiRefusalBytes
 
@@ -53,10 +72,13 @@ func captureAPIRefusal(response *httptest.ResponseRecorder) apiRefusalBytes {
 	return apiRefusalBytes{Status: response.Code, ContentType: header.Get("Content-Type"), Headers: kept, Body: response.Body.String()}
 }
 
-func (rows apiRefusalRows) record(t *testing.T, name, code string, status int, response *httptest.ResponseRecorder, r2 bool) {
+func (rows apiRefusalRows) record(t *testing.T, name, code string, status int, response *httptest.ResponseRecorder, change *messageChange) {
 	t.Helper()
 	if _, exists := rows[name]; exists {
 		t.Fatalf("duplicate refusal row %q", name)
+	}
+	if change != nil && !slices.Contains(knownMessageChanges, *change) {
+		t.Errorf("%s: its message change %+v is none of the known changes %+v", name, *change, knownMessageChanges)
 	}
 	var body errorBody
 	if code != "" {
@@ -69,7 +91,9 @@ func (rows apiRefusalRows) record(t *testing.T, name, code string, status int, r
 		t.Errorf("%s: got %d %s, want %d %s", name, response.Code, response.Body.String(), status, code)
 	}
 	row := captureAPIRefusal(response)
-	row.R2 = r2
+	if change != nil {
+		row.MessageChange = *change
+	}
 	rows[name] = row
 }
 
@@ -102,6 +126,7 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	apiDocumentRefusalRows(t, rows, handler, served)
 	apiBrokerRefusalRows(t, rows)
 	apiLimitedTokenRefusalRows(t, rows)
+	apiINFRA979LayerRefusalRows(t, rows, handler)
 	apiINFRA979RefusalRows(t, rows, handler, database)
 	apiTestHookRefusalRows(t, rows)
 	apiV2ProblemRefusalRows(t, rows, handler, database, served)
@@ -320,14 +345,14 @@ func requireRefusalSetup(t *testing.T, response *httptest.ResponseRecorder, stat
 
 func apiBasicRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler) {
 	t.Helper()
-	rows.record(t, "v1/plain", "NOT_FOUND", 404, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/NOPE-1", nil, "alice"), false)
-	rows.record(t, "v1/authentication", "NO_IDENTITY", 401, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/NOPE-1", nil, ""), false)
-	rows.record(t, "v2/plain", "ISSUE_NOT_FOUND", 404, dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/NOPE-1", nil, "alice"), false)
-	rows.record(t, "v2/query-key-unknown", "QUERY_KEY_UNKNOWN", 400, dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/NOPE-1?unknown=1", nil, "alice"), false)
+	rows.record(t, "v1/plain", "NOT_FOUND", 404, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/NOPE-1", nil, "alice"), nil)
+	rows.record(t, "v1/authentication", "NO_IDENTITY", 401, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/NOPE-1", nil, ""), nil)
+	rows.record(t, "v2/plain", "ISSUE_NOT_FOUND", 404, dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/NOPE-1", nil, "alice"), nil)
+	rows.record(t, "v2/query-key-unknown", "QUERY_KEY_UNKNOWN", 400, dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/NOPE-1?unknown=1", nil, "alice"), nil)
 	decoded := httptest.NewRequest(http.MethodPost, "/api/v2/issues", strings.NewReader("{"))
 	decoded.Header.Set("X-Dispatch-User", "alice")
 	decoded.Header.Set("Content-Type", "application/json")
-	rows.record(t, "v2/decode", "INVALID_JSON", 400, serveRefusalRequest(handler, decoded), false)
+	rows.record(t, "v2/decode", "INVALID_JSON", 400, serveRefusalRequest(handler, decoded), nil)
 
 	// A mismatched login answers before the handler reads the request body. The drain
 	// keeps the inner 409 for a small body but replaces it for an over-limit body.
@@ -339,7 +364,7 @@ func apiBasicRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 		return serveRefusalRequest(handler, request)
 	}
 	requireRefusalSetup(t, drain(512), http.StatusConflict)
-	rows.record(t, "v1/drain-replaces-refusal", "REQUEST_TOO_LARGE", 413, drain(maxJSONRequestBytes+1), false)
+	rows.record(t, "v1/drain-replaces-refusal", "REQUEST_TOO_LARGE", 413, drain(maxJSONRequestBytes+1), nil)
 }
 
 func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store) {
@@ -359,7 +384,7 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 		t.Fatalf("first keyed answer: got %d bytes, want %d", first.Body.Len(), keyedAnswerKept+1)
 	}
 	again := large()
-	rows.record(t, "v1/answer-not-kept-2xx", "ANSWER_NOT_KEPT", 201, again, false)
+	rows.record(t, "v1/answer-not-kept-2xx", "ANSWER_NOT_KEPT", 201, again, nil)
 	if !replayed(again) || rig.runs.Load() != 1 {
 		t.Fatal("the oversized keyed answer was not replayed as its original status")
 	}
@@ -373,7 +398,7 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	if !replayed(again) || first.Body.String() != again.Body.String() {
 		t.Fatal("the keyed refusal did not replay the first refusal's bytes")
 	}
-	rows.record(t, "v1/kept-refusal-replayed", "INVALID_ISSUE", 400, again, false)
+	rows.record(t, "v1/kept-refusal-replayed", "INVALID_ISSUE", 400, again, nil)
 
 	// Seed a status-only refusal after a step committed. A stored 2xx with
 	// recovery would replay as a successful status change instead.
@@ -391,7 +416,7 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 		`update request_keys set response = null, committed_at = $1 where login = 'alice' and idempotency_key = $2`,
 		refusalFixtureTime, key)
 	response := keyedRequest(t, handler, http.MethodPost, target, body, "alice", key)
-	rows.record(t, "v1/status-change-answer-not-kept", "ANSWER_NOT_KEPT", 409, response, false)
+	rows.record(t, "v1/status-change-answer-not-kept", "ANSWER_NOT_KEPT", 409, response, nil)
 	if refused := decodeBody[statusChangeRefusal](t, response); !replayed(response) || !reflect.DeepEqual(refused.Changed, point.Changed) {
 		t.Fatalf("status-only keyed answer omitted its recovery entry: %s", response.Body.String())
 	}
@@ -403,33 +428,33 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	rule := ruleRig{handler: handler, database: database}
 	parent := rule.file(t, "Refusal parent", "in_progress", "")
 	_ = rule.file(t, "Open child in the same project", "in_progress", parent)
-	rows.record(t, "v1/parent-status-conflict", "PARENT_STATUS_CONFLICT", 409, rule.send(t, patchOf(parent, map[string]any{"status": "done"})), false)
+	rows.record(t, "v1/parent-status-conflict", "PARENT_STATUS_CONFLICT", 409, rule.send(t, patchOf(parent, map[string]any{"status": "done"})), nil)
 	statusPath := "/api/v1/issues/" + parent + "/status-change"
-	rows.record(t, "v1/status-change-conflict", "PARENT_STATUS_CONFLICT", 409, rule.send(t, statusChangeOf(parent, map[string]any{"status": "done"})), false)
-	rows.record(t, "v1/status-change-refusal", "STATUS_CHANGE_INPUT", 400, rule.send(t, statusChangeOf(parent, map[string]any{})), false)
-	rows.record(t, "v1/status-change-layer-refusal", "NO_IDENTITY", 401, dispatchRequest(t, handler, http.MethodPost, statusPath, map[string]any{"status": "done"}, ""), false)
+	rows.record(t, "v1/status-change-conflict", "PARENT_STATUS_CONFLICT", 409, rule.send(t, statusChangeOf(parent, map[string]any{"status": "done"})), nil)
+	rows.record(t, "v1/status-change-refusal", "STATUS_CHANGE_INPUT", 400, rule.send(t, statusChangeOf(parent, map[string]any{})), nil)
+	rows.record(t, "v1/status-change-layer-refusal", "NO_IDENTITY", 401, dispatchRequest(t, handler, http.MethodPost, statusPath, map[string]any{"status": "done"}, ""), nil)
 
 	foreignParent := rule.file(t, "Parent of a foreign child", "in_progress", "")
 	createTestProject(t, handler, "SIDE")
 	foreignChild := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SIDE", "title": "Open child in another project"}, "alice")).Key
 	seedExec(t, database, "a foreign child", `update issues set parent_key = $1 where key = $2`, foreignParent, foreignChild)
-	rows.record(t, "v1/foreign-child-open", "FOREIGN_CHILD_OPEN", 409, rule.send(t, patchOf(foreignParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true})), false)
+	rows.record(t, "v1/foreign-child-open", "FOREIGN_CHILD_OPEN", 409, rule.send(t, patchOf(foreignParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true})), nil)
 
 	for i := 1; i <= 2; i++ {
 		seedAsk(t, database, parent, chosenID("a0000002", i), fmt.Sprintf("Which path %d?", i))
 	}
-	rows.record(t, "v1/id-prefix-candidates", contracts.IDAmbiguous, 409, dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/a0000002", nil, "alice"), false)
+	rows.record(t, "v1/id-prefix-candidates", contracts.IDAmbiguous, 409, dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/a0000002", nil, "alice"), nil)
 
 	duplicate := map[string]any{"project": "GOLD", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe}
 	requireRefusalSetup(t, createIssueRequest(t, handler, duplicate), http.StatusCreated)
-	rows.record(t, "v1/issue-duplicate", "POSSIBLE_DUPLICATE", 409, createIssueRequest(t, handler, duplicate), false)
+	rows.record(t, "v1/issue-duplicate", "POSSIBLE_DUPLICATE", 409, createIssueRequest(t, handler, duplicate), nil)
 
 	statePath := "/api/v1/me/issues/" + parent + "/state"
 	requireRefusalSetup(t, dispatchRequest(t, handler, http.MethodPut, statePath, map[string]any{"seq": 1, "dismissed": []string{"kept"}}, "alice"), http.StatusOK)
-	rows.record(t, "v1/user-state-stale", "STATE_STALE", 409, dispatchRequest(t, handler, http.MethodPut, statePath, map[string]any{"seq": 1, "dismissed": []string{"stale"}}, "alice"), false)
+	rows.record(t, "v1/user-state-stale", "STATE_STALE", 409, dispatchRequest(t, handler, http.MethodPut, statePath, map[string]any{"seq": 1, "dismissed": []string{"stale"}}, "alice"), nil)
 	markPath := "/api/v2/me/marks/issue/" + parent
 	requireRefusalSetup(t, dispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": true}, "alice"), http.StatusOK)
-	rows.record(t, "v2/mark-stale", "STATE_STALE", 409, dispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": false}, "alice"), false)
+	rows.record(t, "v2/mark-stale", "STATE_STALE", 409, dispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": false}, "alice"), nil)
 
 	live := &liveRegistry{}
 	live.set("session-one", "session-two")
@@ -437,7 +462,7 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	seedExec(t, claimDB, "an existing claim at a fixed time", `update issues set claimed_by = '{"kind":"session","id":"session-one"}', claimed_at = $1 where key = $2`, refusalFixtureTime, parent)
 	rows.record(t, "v1/issue-claimed", "ISSUE_CLAIMED", 409, bearerRequest(t, claimHandler, http.MethodPost, "/api/v1/issues/"+parent+"/claim", map[string]any{
 		"actor": claimActorBody("session-two", "Second agent"),
-	}), false)
+	}), nil)
 }
 
 // lostRefusalEdit supplies the result of a concurrent edit at the document-service
@@ -467,15 +492,15 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 	body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "Changed."}}, "actor": sessionActor()}
 	stale := maps.Clone(body)
 	stale["precondition"] = map[string]string{"document": "sha256:" + strings.Repeat("0", 64)}
-	rows.record(t, "v1/edit-precondition", "PRECONDITION_FAILED", 409, sessionRequest(t, handler, http.MethodPost, path, stale), false)
+	rows.record(t, "v1/edit-precondition", "PRECONDITION_FAILED", 409, sessionRequest(t, handler, http.MethodPost, path, stale), nil)
 	ambiguous := maps.Clone(body)
 	ambiguous["ops"] = []map[string]any{{"op": "replace", "find": "Shared line.", "with": "Changed."}}
-	rows.record(t, "v1/ambiguous-target", "TARGET_AMBIGUOUS", 409, sessionRequest(t, handler, http.MethodPost, path, ambiguous), false)
+	rows.record(t, "v1/ambiguous-target", "TARGET_AMBIGUOUS", 409, sessionRequest(t, handler, http.MethodPost, path, ambiguous), nil)
 	original := served.deps.Docs
 	served.deps.Docs = lostRefusalEdit{original}
 	response := sessionRequest(t, handler, http.MethodPost, path, body)
 	served.deps.Docs = original
-	rows.record(t, "v1/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, response, false)
+	rows.record(t, "v1/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, response, nil)
 
 	form := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", clock: clocktest.New(refusalFixtureTime)})
 	// The refusal exposes the artifact ID. Seed the named version under a fixed
@@ -491,7 +516,7 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 		id, idPrefixAuthor)
 	fault := formFaults[0]
 	seedExec(t, form.database, "a broken version of the spec", `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, $2)`, id, fault.document(fault.broken))
-	rows.record(t, "v1/spec-form", "SPEC_FORM", 409, reviewFormVersion(t, form.handler, id, 1, "approved"), false)
+	rows.record(t, "v1/spec-form", "SPEC_FORM", 409, reviewFormVersion(t, form.handler, id, 1, "approved"), nil)
 }
 
 func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
@@ -517,7 +542,7 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		if calls := broker.calls(); len(calls) != 1 {
 			t.Fatalf("%s: got %v broker calls, want one", row.name, calls)
 		}
-		rows.record(t, row.name, row.code, row.result, response, true)
+		rows.record(t, row.name, row.code, row.result, response, &upstreamTextReplaced)
 	}
 }
 
@@ -527,9 +552,9 @@ func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows) {
 	const results, read = "refusal-results-token", "refusal-read-token"
 	rig.broker.Says(results, resultsOnlyToken(rig.caller.jkt, resultsTokenProject))
 	rig.broker.Says(read, readOnlyToken(rig.caller.jkt))
-	rows.record(t, "v1/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.send(t, results, http.MethodGet, "/api/v1/issues/NOPE-1", nil), false)
-	rows.record(t, "v1/approve-only-token", "APPROVE_ONLY_TOKEN", 403, rig.send(t, rig.approveOnly, http.MethodPost, "/api/v1/issues", map[string]any{}), false)
-	rows.record(t, "v1/read-only-token", "READ_ONLY_TOKEN", 403, rig.send(t, read, http.MethodPost, "/api/v1/issues", map[string]any{}), false)
+	rows.record(t, "v1/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.send(t, results, http.MethodGet, "/api/v1/issues/NOPE-1", nil), &limitedTokenRoutesNamed)
+	rows.record(t, "v1/approve-only-token", "APPROVE_ONLY_TOKEN", 403, rig.send(t, rig.approveOnly, http.MethodPost, "/api/v1/issues", map[string]any{}), &limitedTokenRoutesNamed)
+	rows.record(t, "v1/read-only-token", "READ_ONLY_TOKEN", 403, rig.send(t, read, http.MethodPost, "/api/v1/issues", map[string]any{}), nil)
 }
 
 func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store) {
@@ -550,12 +575,56 @@ func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 			"deploy_repo": "example-org/example-repo", "deploy_workflow_path": "deploy.yml", "pr_checks_workflow_path": "checks.yml",
 		}},
 	} {
-		rows.record(t, "v2/infra979/"+row.name, row.code, row.status, dispatchRequest(t, handler, row.method, "/api/v2"+row.path, row.body, "alice"), false)
+		rows.record(t, "v2/infra979/"+row.name, row.code, row.status, dispatchRequest(t, handler, row.method, "/api/v2"+row.path, row.body, "alice"), nil)
 	}
 	// A missing setting is a successful null on this route. Its own refusal is
 	// the read error, so leave the table unreadable in this test's database only.
 	seedExec(t, database, "unreadable delivery settings", `alter table delivery_settings rename to refusal_unreadable_settings`)
-	rows.record(t, "v2/infra979/delivery-settings-get", "INTERNAL", 500, dispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice"), false)
+	rows.record(t, "v2/infra979/delivery-settings-get", "INTERNAL", 500, dispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice"), nil)
+}
+
+// apiINFRA979LayerRefusalRows are the refusals the layers of the INFRA-979 tree's /api/v2 rows
+// answer before a row's handler decides anything, each layer's once, on a row it runs in front of:
+// the caller's resolution, the parameter check, the as_of gate, the limited-token gate, the
+// checks of a write and the drain, and the JSON body's decode, which each row's handler runs first.
+func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler) {
+	t.Helper()
+	const measures, settings = "/api/v2/delivery/measures", "/api/v2/settings/delivery"
+	// send serves method on target from alice with body under application/json, and then each
+	// header of headers, a name followed by its value.
+	send := func(method, target string, body io.Reader, headers ...string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, target, body)
+		request.Header.Set("X-Dispatch-User", "alice")
+		request.Header.Set("Content-Type", "application/json")
+		for index := 0; index+1 < len(headers); index += 2 {
+			request.Header.Set(headers[index], headers[index+1])
+		}
+		return serveRefusalRequest(handler, request)
+	}
+	empty := func() io.Reader { return strings.NewReader("{}") }
+	rows.record(t, "v2/infra979/no-identity", "NO_IDENTITY", 401, dispatchRequest(t, handler, http.MethodGet, measures, nil, ""), nil)
+	rows.record(t, "v2/infra979/token-unknown", "UNAUTHORIZED", 401, tokenRequest(t, handler, http.MethodGet, measures, nil, "no-such-token", ""), nil)
+	rows.record(t, "v2/infra979/nul-in-query", "NUL_CHARACTER", 400, send(http.MethodGet, measures+"?search=%00", nil), nil)
+	rows.record(t, "v2/infra979/as-of-not-served", "AS_OF_NOT_SERVED", 400, send(http.MethodGet, measures+"?as_of=2026-01-01T00:00:00Z", nil), nil)
+	rows.record(t, "v2/infra979/login-changed", "LOGIN_CHANGED", 409, send(http.MethodPut, settings, empty(), contracts.DispatchLoginHeader, "bob"), nil)
+	rows.record(t, "v2/infra979/drain-replaces-refusal", "REQUEST_TOO_LARGE", 413,
+		send(http.MethodPut, settings, endlessBody(maxJSONRequestBytes+1), contracts.DispatchLoginHeader, "bob"), nil)
+	rows.record(t, "v2/infra979/going-run-not-found", "GOING_REQUEST_NOT_FOUND", 404, send(http.MethodPut, settings, empty(), contracts.GoingRunHeader, "no-run"), nil)
+	rows.record(t, "v2/infra979/json-content-type", "JSON_CONTENT_TYPE", 415, send(http.MethodPut, settings, empty(), "Content-Type", "text/plain"), nil)
+	rows.record(t, "v2/infra979/invalid-json", "INVALID_JSON", 400, send(http.MethodPut, settings, strings.NewReader("{")), nil)
+	oversized := `{"deploy_repo":"` + strings.Repeat("a", int(maxJSONRequestBytes)) + `"}`
+	rows.record(t, "v2/infra979/request-too-large", "REQUEST_TOO_LARGE", 413, send(http.MethodPut, settings, strings.NewReader(oversized)), nil)
+	rows.record(t, "v2/infra979/nul-in-body", "NUL_CHARACTER", 400, send(http.MethodPut, settings, strings.NewReader(`{"deploy_repo":"a\u0000b"}`)), nil)
+
+	rig := newApproveOnlyRig(t, testServerOptions{})
+	const results, machine, named = "infra979-results-token", "infra979-machine-token", "infra979-project-token"
+	rig.broker.Says(results, resultsOnlyToken(rig.caller.jkt, resultsTokenProject))
+	rig.broker.Says(machine, serviceOnlyToken(rig.caller.jkt))
+	rig.broker.Says(named, liveNamedToken(rig.caller.jkt))
+	seedProject(t, rig.brokerTokenRig, brokerTestProject, "Broker")
+	rows.record(t, "v2/infra979/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.send(t, results, http.MethodGet, measures, nil), &limitedTokenRoutesNamed)
+	rows.record(t, "v2/infra979/sign-in-required", "SIGN_IN_REQUIRED", 403, rig.send(t, machine, http.MethodPut, settings, map[string]any{}), nil)
+	rows.record(t, "v2/infra979/project-scope-deployment", "PROJECT_SCOPE_DEPLOYMENT", 403, rig.send(t, named, http.MethodPut, settings, map[string]any{}), nil)
 }
 
 // hookRefusalDocs injects a fixed document read error at the test hook's service
@@ -573,13 +642,13 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows) {
 	served.deps.Docs = hookRefusalDocs{originalDocs.(*docs.Service)}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/_test/artifacts/"+chosenID("f0000100", 2)+"/ask-attributes", nil, "alice")
 	served.deps.Docs = originalDocs
-	rows.record(t, "v2/test-hook-failed", "TEST_HOOK_FAILED", 500, response, true)
+	rows.record(t, "v2/test-hook-failed", "TEST_HOOK_FAILED", 500, response, &upstreamTextReplaced)
 
 	frame := map[string]any{"responding": true}
 	v1Stream := "/api/v1/agents/" + plannerSessionID + "/stream/_test/publish?as=responder"
 	v2Stream := "/api/v2/_test/agents/" + plannerSessionID + "/stream/publish?as=responder"
-	rows.record(t, "v1/test-hook-stream-unavailable", "STREAM_UNAVAILABLE", 503, dispatchRequest(t, handler, http.MethodPost, v1Stream, frame, "alice"), false)
-	rows.record(t, "v2/test-hook-stream-unavailable", "STREAM_UNAVAILABLE", 503, dispatchRequest(t, handler, http.MethodPost, v2Stream, frame, "alice"), false)
+	rows.record(t, "v1/test-hook-stream-unavailable", "STREAM_UNAVAILABLE", 503, dispatchRequest(t, handler, http.MethodPost, v1Stream, frame, "alice"), nil)
+	rows.record(t, "v2/test-hook-stream-unavailable", "STREAM_UNAVAILABLE", 503, dispatchRequest(t, handler, http.MethodPost, v2Stream, frame, "alice"), nil)
 
 	// No listener ever connects for this fan-out, keeping the lock key (which
 	// normally comes from a PostgreSQL backend PID) at zero. The fake clock
@@ -597,12 +666,12 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows) {
 	end := refusalFixtureTime.Add(testHookTimeout)
 	clock.AwaitArmedAt(t, "the fan-out timeout", end)
 	clock.Set(end)
-	rows.record(t, "v2/test-hook-timeout", "TEST_HOOK_TIMEOUT", 504, awaitResponse(t, answered), false)
+	rows.record(t, "v2/test-hook-timeout", "TEST_HOOK_TIMEOUT", 504, awaitResponse(t, answered), nil)
 
 	// Close a second pool for the fan-out alone; the request's own auth and
 	// routing still run on the original PostgreSQL server.
 	closed := storetest.SecondProcess(t, database)
 	closed.Pool.Close()
 	fanoutServer.deps.Store = closed
-	rows.record(t, "v2/test-hook-unavailable", "TEST_HOOK_UNAVAILABLE", 503, dispatchRequest(t, handler, http.MethodPost, disconnect, nil, "alice"), true)
+	rows.record(t, "v2/test-hook-unavailable", "TEST_HOOK_UNAVAILABLE", 503, dispatchRequest(t, handler, http.MethodPost, disconnect, nil, "alice"), &upstreamTextReplaced)
 }

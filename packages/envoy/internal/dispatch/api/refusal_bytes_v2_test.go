@@ -233,7 +233,7 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 		return keyedRequest(t, handler, http.MethodPost, create, body, "alice", "fixed-v2-reused-key")
 	}
 	requireRefusalSetup(t, refusedKey(map[string]any{"project": "GOLD"}), http.StatusBadRequest)
-	rows.record(t, "v2/key-reused", contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity, refusedKey(map[string]any{"project": "GOLD", "title": "Another"}), false)
+	rows.record(t, "v2/key-reused", contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity, refusedKey(map[string]any{"project": "GOLD", "title": "Another"}), nil)
 
 	// A mismatched login answers before the handler reads the body, and the drain replaces that
 	// answer for a body past the route's own bound.
@@ -249,7 +249,7 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 		return serveRefusalRequest(handler, request)
 	}
 	requireRefusalSetup(t, drain(512), http.StatusConflict)
-	rows.record(t, "v2/drain-too-large", "REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, drain(createRoute.BodyLimit.Bytes+1), false)
+	rows.record(t, "v2/drain-too-large", "REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, drain(createRoute.BodyLimit.Bytes+1), nil)
 
 	// The keyed layer answers a repeat whose first answer it did not keep at that answer's status.
 	large := http.NewServeMux()
@@ -262,7 +262,7 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 		return keyedRequest(t, large, http.MethodPost, create, map[string]any{"project": "GOLD", "title": "Large"}, "alice", "fixed-v2-large-answer")
 	}
 	requireRefusalSetup(t, sendLarge(), http.StatusCreated)
-	rows.record(t, "v2/answer-not-kept-2xx", contracts.IdempotencyAnswerNotKept, http.StatusCreated, sendLarge(), false)
+	rows.record(t, "v2/answer-not-kept-2xx", contracts.IdempotencyAnswerNotKept, http.StatusCreated, sendLarge(), nil)
 
 	rule := ruleRig{handler: handler, database: database}
 	parent := rule.file(t, "Problem parent", "in_progress", "")
@@ -270,20 +270,20 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	patch := func(key string, body map[string]any) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, body, "alice")
 	}
-	rows.record(t, "v2/issue-changed", "ISSUE_CHANGED", http.StatusConflict, patch(parent, map[string]any{"title": "Renamed", "expected_sequence": 1}), false)
-	rows.record(t, "v2/parent-status-conflict", "PARENT_STATUS_CONFLICT", http.StatusConflict, patch(parent, map[string]any{"status": "done"}), false)
-	rows.record(t, "v2/status-change-conflict", "PARENT_STATUS_CONFLICT", http.StatusConflict, patch(parent, map[string]any{"status": "done", "dry_run": true}), false)
-	rows.record(t, "v2/status-change-refusal", "STATUS_CHANGE_INPUT", http.StatusBadRequest, patch(parent, map[string]any{"include_children": true}), false)
+	rows.record(t, "v2/issue-changed", "ISSUE_CHANGED", http.StatusConflict, patch(parent, map[string]any{"title": "Renamed", "expected_sequence": 1}), nil)
+	rows.record(t, "v2/parent-status-conflict", "PARENT_STATUS_CONFLICT", http.StatusConflict, patch(parent, map[string]any{"status": "done"}), nil)
+	rows.record(t, "v2/status-change-conflict", "PARENT_STATUS_CONFLICT", http.StatusConflict, patch(parent, map[string]any{"status": "done", "dry_run": true}), nil)
+	rows.record(t, "v2/status-change-refusal", "STATUS_CHANGE_INPUT", http.StatusBadRequest, patch(parent, map[string]any{"include_children": true}), nil)
 
 	foreignParent := rule.file(t, "Problem parent of a foreign child", "in_progress", "")
 	foreignChild := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SIDE", "title": "Open problem child in another project"}, "alice")).Key
 	seedExec(t, database, "a foreign child of the problem parent", `update issues set parent_key = $1 where key = $2`, foreignParent, foreignChild)
-	rows.record(t, "v2/foreign-child-open", "FOREIGN_CHILD_OPEN", http.StatusConflict, patch(foreignParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true}), false)
+	rows.record(t, "v2/foreign-child-open", "FOREIGN_CHILD_OPEN", http.StatusConflict, patch(foreignParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true}), nil)
 
-	rows.record(t, "v2/id-prefix-candidates", contracts.IDAmbiguous, http.StatusConflict, dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/a0000002", nil, "alice"), false)
+	rows.record(t, "v2/id-prefix-candidates", contracts.IDAmbiguous, http.StatusConflict, dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/a0000002", nil, "alice"), nil)
 
 	duplicate := map[string]any{"project": "GOLD", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe}
-	rows.record(t, "v2/issue-duplicate", "POSSIBLE_DUPLICATE", http.StatusConflict, dispatchRequest(t, handler, http.MethodPost, create, duplicate, "alice"), false)
+	rows.record(t, "v2/issue-duplicate", "POSSIBLE_DUPLICATE", http.StatusConflict, dispatchRequest(t, handler, http.MethodPost, create, duplicate, "alice"), nil)
 
 	live := &liveRegistry{}
 	live.set("session-one", "session-two")
@@ -291,7 +291,7 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	seedExec(t, claimDB, "a claim of the problem parent at a fixed time", `update issues set claimed_by = '{"kind":"session","id":"session-one"}', claimed_at = $1 where key = $2`, refusalFixtureTime, parent)
 	rows.record(t, "v2/issue-claimed", "ISSUE_CLAIMED", http.StatusConflict, bearerRequest(t, claimHandler, http.MethodPut, "/api/v2/issues/"+parent+"/claim", map[string]any{
 		"actor": claimActorBody("session-two", "Second agent"),
-	}), false)
+	}), nil)
 
 	apiV2DocumentRefusalRows(t, rows, handler, served)
 	apiV2OwnServerRefusalRows(t, rows)
@@ -317,14 +317,14 @@ func apiV2DocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Ha
 	body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "Changed."}}}
 	stale := maps.Clone(body)
 	stale["precondition"] = map[string]string{"document": "sha256:" + strings.Repeat("0", 64)}
-	rows.record(t, "v2/edit-precondition", "PRECONDITION_FAILED", http.StatusConflict, edit(stale), false)
+	rows.record(t, "v2/edit-precondition", "PRECONDITION_FAILED", http.StatusConflict, edit(stale), nil)
 	ambiguous := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Shared line.", "with": "Changed."}}}
-	rows.record(t, "v2/ambiguous-target", "TARGET_AMBIGUOUS", http.StatusConflict, edit(ambiguous), false)
+	rows.record(t, "v2/ambiguous-target", "TARGET_AMBIGUOUS", http.StatusConflict, edit(ambiguous), nil)
 	original := served.deps.Docs
 	served.deps.Docs = lostRefusalEdit{original}
 	response := edit(body)
 	served.deps.Docs = original
-	rows.record(t, "v2/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict, response, false)
+	rows.record(t, "v2/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict, response, nil)
 
 	deletedID := chosenID("f0000100", 6)
 	seedExec(t, served.deps.Store, "a document to delete with a fixed id",
@@ -335,7 +335,7 @@ func apiV2DocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Ha
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
 		select id, '2026-01-01T00:00:00Z'::timestamptz, '{"kind":"user","id":"alice"}', $2 from doc
 		returning artifact_id)`, 1)
-	rows.record(t, "v2/artifact-deleted", "ARTIFACT_DELETED", http.StatusGone, dispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+deletedID, nil, "alice"), false)
+	rows.record(t, "v2/artifact-deleted", "ARTIFACT_DELETED", http.StatusGone, dispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+deletedID, nil, "alice"), nil)
 
 	form := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", clock: clocktest.New(refusalFixtureTime)})
 	seedExec(t, form.database, "an issue under the spec root",
@@ -349,7 +349,7 @@ func apiV2DocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Ha
 		id, idPrefixAuthor)
 	fault := formFaults[0]
 	seedExec(t, form.database, "a broken version of the spec", `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, $2)`, id, fault.document(fault.broken))
-	rows.record(t, "v2/spec-form", "SPEC_FORM", http.StatusConflict, dispatchRequest(t, form.handler, http.MethodPost, "/api/v2/artifacts/"+id+"/approval-requests", map[string]any{}, "alice"), false)
+	rows.record(t, "v2/spec-form", "SPEC_FORM", http.StatusConflict, dispatchRequest(t, form.handler, http.MethodPost, "/api/v2/artifacts/"+id+"/approval-requests", map[string]any{}, "alice"), nil)
 }
 
 // apiV2OwnServerRefusalRows are the /api/v2 refusals a server of their own answers: an issue map
@@ -359,9 +359,9 @@ func apiV2OwnServerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	issueMaps := newIssueMapFixtureWithOptions(t, testServerOptions{issueMapWalkLimit: 3, clock: clocktest.New(refusalFixtureTime)})
 	root := issueMaps.create(t, "R", "", "")
 	seedIssueMapCards(t, issueMaps, root, 4)
-	rows.record(t, "v2/map-too-large", "MAP_TOO_LARGE", http.StatusUnprocessableEntity, dispatchRequest(t, issueMaps.handler, http.MethodGet, "/api/v2/issues/"+root+"/map", nil, "alice"), false)
+	rows.record(t, "v2/map-too-large", "MAP_TOO_LARGE", http.StatusUnprocessableEntity, dispatchRequest(t, issueMaps.handler, http.MethodGet, "/api/v2/issues/"+root+"/map", nil, "alice"), nil)
 
 	stops, _, _ := newTestServer(t, testServerOptions{agentStream: agentstream.NewMemory(), clock: clocktest.New(refusalFixtureTime)})
 	rows.record(t, "v2/agent-no-answer", "AGENT_NO_ANSWER", http.StatusConflict,
-		dispatchRequest(t, stops, http.MethodPost, "/api/v2"+interruptTestPath, agentInterruptInput{TurnID: "absent"}, "alice"), false)
+		dispatchRequest(t, stops, http.MethodPost, "/api/v2"+interruptTestPath, agentInterruptInput{TurnID: "absent"}, "alice"), nil)
 }
