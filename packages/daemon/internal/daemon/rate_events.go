@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // The daemon's github_rate messages (package githubrateevents): at each whole minute, for each
@@ -31,7 +33,8 @@ import (
 // status class, and each secondary limit the counter noted since then, as a hold of cause
 // secondary_limit. They make no call to GitHub.
 //
-// The set is each installation of each App the daemon holds a key for, as the rate reading's last
+// The set is each installation of each App the rate reading lists (one the daemon holds a key for,
+// or one on token_command that Cipher's App operations endpoint lists), as the reading's last
 // list of the App's installations held it (rateReader.listedScopes); each installation a
 // token_command of one of the daemon's Apps released a token for in the previous 7 days
 // (rateReleaseWindow), as each release wrote it to github_rate_installations (recordRateReleases);
@@ -48,14 +51,19 @@ import (
 // acknowledgements come on _INBOX.>, which it subscribes.
 
 // rateCallers is every caller kind of the daemon's code paths that call GitHub (the callers of
-// rate_reading.go, the five tagged in their own packages, and the token request a mint sends under
-// the App's JWT, appauth.TokenMintCaller), and githubrate.Other, the kind of a call no path tagged:
-// each github_rate message lists each, with no calls where it made none in the minute.
+// rate_reading.go and of pod updates, the kinds tagged in their own packages, and the token
+// request a mint sends under the App's JWT, appauth.TokenMintCaller), and githubrate.Other, the
+// kind of a call no path tagged: each github_rate message lists each, with no calls where it made
+// none in the minute.
 var rateCallers = []string{
 	callerPullRequestReads, callerMergeStateReads, callerOutbox, callerReviewPermission,
-	callerDefaultBranch, callerRoleFile, callerWatchedRun, callerRateReading,
-	api.HandoffPullRequestCaller, api.ReviewAssignCaller, api.ReviewSubmitCaller, appauth.TokenIdentityCaller, appauth.TokenMintCaller,
-	leakguard.CheckCaller, githubrate.Other,
+	callerDefaultBranch, callerRoleFile, callerWatchedRun, callerBootLinks, callerProjectVisibility,
+	callerRepositoryRefresh, callerAppLogins, callerAppKeyProof, callerIntakePrepare, callerBootRename,
+	callerRateReading, callerPodUpdate,
+	api.HandoffPullRequestCaller, api.ReviewAssignCaller, api.ReviewSubmitCaller, api.AttestationCaller,
+	api.ControllerCredentialCaller, api.CloseRootReadCaller, appauth.TokenIdentityCaller, appauth.TokenMintCaller,
+	leakguard.CheckCaller, supervise.LaunchCaller, runtime.CredentialRefreshCaller, runtime.OrphanSweepCaller,
+	githubrate.Other,
 }
 
 // rateReleaseWindow is how long an installation a token_command released stays in the daemon's set
@@ -104,7 +112,7 @@ type rateEvents struct {
 	// apps is each configured App's id, once each, in the order of the roles; commanded those of
 	// them no role holds a key for, whose installations come from github_rate_installations.
 	apps, commanded []int64
-	// listed is the rate reading's last list of the keyed Apps' installations (listedScopes).
+	// listed is the rate reading's last list of the installations of the Apps it reads (listedScopes).
 	listed func() []githubrateevents.Scope
 	// now is the clock a pass ages the releases by, time.Now; a test moves it with the minutes it
 	// drives the pass at.
@@ -123,7 +131,8 @@ type rateEvents struct {
 // Apps, counting on counter, which from here on takes every call it counts and every secondary
 // limit it notes into the messages (githubrate.Counter.SetAccumulator, with holds: the daemon keeps
 // no ledger of its holds besides its counter). pool is the daemon's database, holding
-// github_rate_installations; listed is the rate reading's list of the keyed Apps' installations.
+// github_rate_installations; listed is the rate reading's list of the installations of the Apps
+// it reads.
 // The messages name now as process_started_at: the workflow makes them once, at its boot, so each
 // boot starts the seq of every scope again under a start of its own, and a process that boots two
 // workflows, as a test binary does, repeats no message id.

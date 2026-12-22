@@ -218,7 +218,7 @@ func TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant(t *testing.T) {
 	pass.Once(t.Context(), first)
 	github := rateAnswers(t)
 	counter.Register(rateGitHubToken, installation)
-	client := &http.Client{Transport: counter.Transport(http.DefaultTransport)}
+	client := &http.Client{Transport: counter.Transport("", http.DefaultTransport)}
 	callGitHub(t, client, callerOutbox, github.URL+"/ok")
 	callGitHub(t, client, callerOutbox, github.URL+"/limited")
 	pass.Once(t.Context(), first.Add(time.Minute))

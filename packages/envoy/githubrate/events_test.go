@@ -26,7 +26,7 @@ func TestTheAccumulatorTakesEachCallByCallerResourceAndStatusClass(t *testing.T)
 	calls := recording(counter)
 	accumulator := NewAccumulator("ci_reconcile", "ci_workflow_file", "rate_reading")
 	counter.SetAccumulator(accumulator, false)
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport("", nil)}
 
 	for range 3 {
 		call(t, client, server.URL+"/repos/acme/widgets/actions/runs", "Bearer ghs_seven", "ci_reconcile")
@@ -36,7 +36,7 @@ func TestTheAccumulatorTakesEachCallByCallerResourceAndStatusClass(t *testing.T)
 	}
 	call(t, client, unavailable+"/graphql", "Bearer ghs_seven", "ci_workflow_file")
 	refused := errors.New("dial tcp: connection refused")
-	broken := &http.Client{Transport: counter.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, refused }))}
+	broken := &http.Client{Transport: counter.Transport("", roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, refused }))}
 	request, err := http.NewRequestWithContext(WithCaller(context.Background(), "ci_reconcile"), http.MethodGet, server.URL+"/repos/acme/widgets", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestAnInstallationsWindowsAreTheCountersFromGitHubsAnswers(t *testing.T) {
 	at := now
 	counter := NewCounterWithClock(func() time.Time { return at })
 	counter.Register("ghs_seven", "7")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport("", nil)}
 	call(t, client, server.URL+"/repos/acme/widgets", "Bearer ghs_seven", "ci_reconcile")
 	call(t, client, server.URL+"/graphql", "Bearer ghs_seven", "ci_reconcile")
 
@@ -126,7 +126,7 @@ func TestASecondaryLimitIsAHoldWithItsCause(t *testing.T) {
 		counter.Register("ghs_seven", "7")
 		accumulator := NewAccumulator()
 		counter.SetAccumulator(accumulator, holds)
-		client := &http.Client{Transport: counter.Transport(nil)}
+		client := &http.Client{Transport: counter.Transport("", nil)}
 		call(t, client, limited+"/repos/acme/widgets", "Bearer ghs_seven", "ci_reconcile")
 		call(t, client, limited+"/repos/acme/widgets", "Bearer ghs_seven", "ci_reconcile")
 		_, taken := accumulator.Take("7")

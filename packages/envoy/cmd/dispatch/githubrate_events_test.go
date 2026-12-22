@@ -180,7 +180,7 @@ func callIn(t *testing.T, ctx context.Context, counter *githubrate.Counter, gith
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := (&http.Client{Transport: counter.Transport(nil)}).Do(request)
+	response, err := (&http.Client{Transport: counter.Transport("", nil)}).Do(request)
 	if err != nil {
 		t.Fatalf("call %s: %v", path, err)
 	}

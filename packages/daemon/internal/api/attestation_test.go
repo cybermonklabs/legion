@@ -282,7 +282,7 @@ func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 		switch kind {
 		case "attestation":
 			minted = true
-		case handoffPullRequestCaller:
+		case HandoffPullRequestCaller:
 		default:
 			t.Fatalf("the attesting completion minted under the caller kinds %q, want the compare's under attestation", calls.mintKinds)
 		}
