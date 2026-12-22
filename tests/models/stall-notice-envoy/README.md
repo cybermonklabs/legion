@@ -422,7 +422,7 @@ copy while another pull request's copy arrives.
 It fails when pinned Quint is unavailable. Envoy's ordinary Go test target,
 `//packages/envoy/internal/mergestate:mergestate_test`, skips the model's four Go tests by name
 with its `-test.skip` argument (`MODEL_TESTS` in that package's `BUILD.bazel`), and the go-tests
-leg runs them through the models command with the tools installed.
+leg runs them through the models command with the tools supplied by Bazel.
 At `ci` the depth runs as two legs, each a Bazel target in `internal/mergestate` under the
 five-minute limit: `quint` (`:formal_model_stall_notice_envoy_quint`) runs the typecheck, the
 Quint tests, the simulator and TLC with every planted fault, and `go-tests`
@@ -537,18 +537,16 @@ and 12,600 at S=525. Thus the base-push table is not a hard cap on GitHub traffi
 From the repository root:
 
 ```sh
-export MODELS_TOOLS_DIR="$HOME/.cache/legion-models-tools"
-export PATH="$MODELS_TOOLS_DIR/quint-0.35.0:$PATH"
-export QUINT_HOME="$MODELS_TOOLS_DIR/quint-home"
-MODELS_JAVA=1 go -C tools run ./models/cmd/models run stall-notice-envoy --depth ci --jobs 2
+bazel test //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint \
+  //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
+bazel test //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_deep
 ```
 
-From `packages/envoy`, with the pinned Quint on `PATH` as above, since the model's Go tests fail
-without it:
+For the packages outside the model replay, run from `packages/envoy`:
 
 ```sh
 go vet -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
-go test -count=1 -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
+go test -count=1 -p 2 ./internal/webhook ./internal/cistore ./cmd/dispatch
 go test -count=1 -p 2 ./cmd/listener -run '^TestMergeState'
 ```
 

@@ -135,7 +135,7 @@ with_tools_test(
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
-        "model_tools",
+        "quint",
         "source_tree",
     ],
 )

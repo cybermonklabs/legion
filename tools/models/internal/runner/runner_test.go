@@ -177,16 +177,12 @@ func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
 			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}}
 			m.Faults = []manifest.Fault{{Name: "break-mutex", Violates: "mutex"}}
 			m.Depths["ci"] = manifest.Depth{Exhaustive: &manifest.Search{}}
-			s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) {
+			s.Tools = func(bool) (map[string]string, error) {
 				return map[string]string{"QUINT": "/example/quint"}, nil
 			}
 			if stage == "tools" {
-				dir := t.TempDir()
-				if err := os.Chmod(dir, 0o770); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv("MODELS_TOOLS_DIR", dir)
-				s.Tools = nil // Use the real permission check.
+				t.Setenv("QUINT_ROW", "")
+				s.Tools = nil
 			} else {
 				s.Root = filepath.Join(s.Root, "missing-checkout")
 			}

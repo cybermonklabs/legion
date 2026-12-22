@@ -80,7 +80,11 @@ TOOLS = {
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
-    "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
+    "lean": struct(
+        path = ["//bazel/tools:lean", "//bazel/tools:lake"],
+        files = {"MODELS_LAKE": "//bazel/tools:lake"},
+        data = ["//bazel/tools:lean_toolchain"],
+    ),
     # The nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
     "nats_servers": struct(files = {
@@ -138,6 +142,7 @@ TOOLS = {
     "quint": struct(
         path = ["//bazel/tools:quint"],
         files = {
+            "QUINT": "//bazel/tools:quint",
             "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
             "QUINT_ROW": "//bazel/tools:quint_row",
         },

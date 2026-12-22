@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -99,7 +99,7 @@ func TestModelLimitDuringTLCRunLeavesPropertyUndecided(t *testing.T) {
 	m.Depths["ci"] = depth
 	t.Setenv("MODELS_JAVA", "1")
 	s.env["APALACHE_VERSION"], s.env["JAVA_HOME"] = "0.62.4", "/jre"
-	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	s.Tools = func(bool) (map[string]string, error) { return s.env, nil }
 	verified := false
 	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 		switch {
@@ -231,9 +231,9 @@ func TestModelLimitsAreIndependent(t *testing.T) {
 		}
 		return lakeOutput(t, c)
 	}
-	r.InstallLean = func(ctx context.Context, _ checker.Env, _ string) error {
+	r.PrepareLean = func(ctx context.Context, _ checker.Env, _ string) error {
 		if _, has := ctx.Deadline(); has {
-			t.Error("tool installation inherited the model deadline")
+			t.Error("tool preparation inherited the model deadline")
 		}
 		return nil
 	}
@@ -338,5 +338,34 @@ func TestPostgresCheckNeedsDSNBeforeRunningGo(t *testing.T) {
 				t.Fatalf("Go called %d times, want list and test", calls)
 			}
 		})
+	}
+}
+
+func leanTools(t *testing.T, home string) {
+	t.Helper()
+	for _, name := range []string{"lake", "lean"} {
+		path := filepath.Join("bin", name)
+		file(t, home, path, "#!/bin/sh\n")
+		if err := os.Chmod(filepath.Join(home, path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestLeanDoesNotUseALakeFromTheHost(t *testing.T) {
+	r, m, stdout := leanFixture(t)
+	r.PrepareLean = nil
+	m.Stages = []string{"build"}
+	home := t.TempDir()
+	leanTools(t, home)
+	t.Setenv("PATH", filepath.Join(home, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MODELS_LAKE", "")
+	r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		t.Fatalf("started a checker without a declared toolchain: %v", c.Args)
+		return checker.Output{}
+	}
+	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+	if !strings.Contains(stdout.String(), "MODELS_LAKE") {
+		t.Fatal(stdout)
 	}
 }

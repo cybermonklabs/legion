@@ -1,9 +1,6 @@
 package manifest
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
 func TestDeepFuzzBudgetCountsSelectedFuzzGroupsNotProperties(t *testing.T) {
 	f := newFixture(t)
@@ -45,21 +42,9 @@ func TestDeepBudgetCountsOneTranspilePerEntryAndFault(t *testing.T) {
 	f.fault()["violates"] = "live"
 	deep := f.depth("deep")
 	delete(deep, "simulate")
-	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "witness": "1m", "temporal": "1m", "fault": "1m", "transpile": "10s"}
-	// Four checks of a minute each; three transpiles: the safety entry, the live entry and the
-	// fault's patched tree.
-	if got := f.load().ExhaustiveBudget("fixture", "deep"); got.Int64() != int64(4*time.Minute+30*time.Second) {
-		t.Fatalf("budget = %s, want 4m30s", got)
-	}
-}
-
-// ExhaustiveBudget reads the manifest again for the job deadline, so it needs its own guard.
-func TestExhaustiveBudgetCountsPerRunTimeouts(t *testing.T) {
-	f := newFixture(t)
-	f.declareTemporal()
-	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "witness": "2m", "temporal": "4m", "fault": "3m", "transpile": "1s"}
-	f.prop(1)["timeout"], f.prop(2)["timeout"], f.fault()["timeout"] = "10s", "30s", "20s"
-	if got := f.load().ExhaustiveBudget("fixture", "deep"); got.Int64() != int64(122*time.Second) {
-		t.Fatalf("budget = %s, want 122s: hold 60s, witness 10s, temporal 30s, fault 20s, two transpiles of 1s", got)
-	}
+	// Four checks of 87 minutes, plus three 40-second transpiles, exactly fit 350 minutes.
+	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "87m", "witness": "87m", "temporal": "87m", "fault": "87m", "transpile": "40s"}
+	f.valid(1)
+	deep["exhaustive"].(fields)["timeouts"].(fields)["transpile"] = "41s"
+	f.refused("depths.deep", "21003s, exceeding the 350-minute job limit")
 }

@@ -200,7 +200,7 @@ func sourceOf(t *testing.T, c checker.Command) string {
 	return strings.TrimSpace(string(data))
 }
 
-func TestExhaustiveWithoutJavaPrintsBuildJobForBaselineAndFault(t *testing.T) {
+func TestExhaustiveWithoutJavaNamesTheBazelRouteForBaselineAndFault(t *testing.T) {
 	s, m := searchFixture(t)
 	s.java = false
 	m.Faults = []manifest.Fault{{Name: "no-guard", Violates: "mutex"}}
@@ -214,9 +214,8 @@ func TestExhaustiveWithoutJavaPrintsBuildJobForBaselineAndFault(t *testing.T) {
 	}
 	for _, row := range s.results.Rows {
 		line := row.Line()
-		if row.Verdict.Status != verdict.NotRun || !strings.Contains(line, "go -C tools run ./models/cmd/models job fixture --depth ci --stage exhaustive --image ") ||
-			!strings.Contains(line, " | kubectl -n <the build namespace> create -f -") ||
-			!strings.Contains(line, `"Build Jobs" in tests/models/README.md`) || !strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
+		if row.Verdict.Status != verdict.NotRun || !strings.Contains(line, "run the model's Bazel test") ||
+			!strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
 			t.Fatal(line)
 		}
 	}
@@ -381,7 +380,7 @@ func TestSimulationOnlyEndsDecidedPropertiesWithPass(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.Tools = func(_ context.Context, _ string, java bool, _ io.Writer) (map[string]string, error) {
+			s.Tools = func(java bool) (map[string]string, error) {
 				if java {
 					t.Fatal("simulate-only run requested Java")
 				}
@@ -561,7 +560,7 @@ func TestInterruptedWitnessTLCRequiresResultFromItsOwnEntry(t *testing.T) {
 	m.Depths["ci"].Exhaustive.Module = "other"
 	t.Setenv("MODELS_JAVA", "1")
 	s.env["APALACHE_VERSION"], s.env["JAVA_HOME"] = "0.62.4", "/jre"
-	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	s.Tools = func(bool) (map[string]string, error) { return s.env, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var mu sync.Mutex

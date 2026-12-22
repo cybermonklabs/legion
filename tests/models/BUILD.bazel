@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Inputs read by manifest validation and test selection.
@@ -35,27 +34,39 @@ filegroup(
     ],
 )
 
-# Job test-arm64: the model manifest's validation, run from the root: `models validate`. `env` runs
-# the command by its runfiles path, which checkout.sh expands.
-step_test(
+_CATALOG_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+with_tools_test(
     name = "formal_models_validate",
     size = "small",
-    command = [
+    args = [
+        "--",
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "validate",
     ],
     data = _MANIFEST_READS,
-    tags = ["no-sandbox"],
+    env = _CATALOG_ENV,
+    tags = [
+        "block-network",
+        "resources:memory:512",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
 
-# Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
-# run), whose ids this list names. This target fails, naming each, unless `models select --depth
-# ci` gives exactly these ids, so a model added to the manifest without its target fails here.
-step_test(
+# Compare the catalog with the CI legs maintained in the model packages.
+with_tools_test(
     name = "formal_models_listed",
     size = "small",
-    command = [
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "listed",
@@ -70,10 +81,20 @@ step_test(
         "stall-notice-envoy/quint",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
-    tags = ["no-sandbox"],
+    env = _CATALOG_ENV,
+    tags = [
+        "block-network",
+        "resources:memory:512",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
+    ],
 )
 
-# Airlock's deep target follows #10718, which owns its BUILD file.
+# Keep checking the catalog's airlock leg while its formal_model_airlock_deep target is absent.
 # keep
 with_tools_test(
     name = "formal_models_listed_deep",
@@ -93,6 +114,7 @@ with_tools_test(
     tags = ["block-network"],
     test = "//bazel/sh:checkout.sh",
     tools = [
+        "go",
         "jq",
         "source_tree",
     ],

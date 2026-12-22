@@ -72,7 +72,7 @@ func (env Env) PrependPath(dir string) {
 	env["PATH"] = dir + string(os.PathListSeparator) + path
 }
 
-// LookPath uses the child's PATH, including tools installed for just this run.
+// LookPath uses the child's PATH, which may put declared tools first.
 func (env Env) LookPath(name string) (string, error) {
 	if env == nil || env["PATH"] == os.Getenv("PATH") || strings.ContainsRune(name, filepath.Separator) {
 		return exec.LookPath(name)

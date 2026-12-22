@@ -149,27 +149,7 @@ func tlcBudget(config, depth object, props []property, faults []fault, stages []
 	return total
 }
 
-// ExhaustiveBudget returns the selected model's TLC-only budget, without simulation.
-// The model must have been loaded and validated by Load.
-func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
-	for _, value := range m.models {
-		model := value.(object)
-		if model.text("id") != id {
-			continue
-		}
-		props := array(model, "properties", func(p object) property {
-			return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"), stage: p.text("stage"), timeout: p.text("timeout"), depths: texts(p, "depths")}
-		})
-		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
-		faults := array(model, "faults", func(f object) fault {
-			return fault{violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout")}
-		})
-		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
-	}
-	return new(big.Int)
-}
-
-// budget holds the deep depth's check bounds to the job's limit. A depth in legs counts as it does
+// budget holds the deep depth's check bounds to the nightly limit. A depth in legs counts as it does
 // without them: the stages that decide a property share a leg (legs.go), so the leg that runs
 // exhaustive runs every TLC check of the depth, and the other legs run none.
 func (v validator) budget(depth object, facts *modelFacts) error {

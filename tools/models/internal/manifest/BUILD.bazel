@@ -41,7 +41,6 @@ go_test(
         # The workspace and module files: TestRepositoryManifest validates the repository's
         # manifest, whose walk of each Go test's workspace reads the modules the root go.work uses.
         "//:go_work",  # keep
-        "//:.github/ci-tools.yaml",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/cmd/dispatch:all_files",  # keep
         "//packages/envoy/cmd/listener:all_files",  # keep

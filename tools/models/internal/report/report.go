@@ -100,7 +100,7 @@ type Stage struct {
 	At   Span
 }
 
-// WallTime measures the checks against their model's limit, without tool installation.
+// WallTime measures the checks against their model's limit, without tool preparation.
 type WallTime struct {
 	Elapsed      time.Duration
 	Depth, Limit string

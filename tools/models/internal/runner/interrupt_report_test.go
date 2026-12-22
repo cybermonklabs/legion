@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"io"
 	"path/filepath"
 	"testing"
 
@@ -17,7 +16,7 @@ func TestInterruptedTLCRunEndsNoPropertyWithPass(t *testing.T) {
 	s, m := searchFixture(t)
 	t.Setenv("MODELS_JAVA", "1")
 	s.env["APALACHE_VERSION"], s.env["JAVA_HOME"] = "0.62.4", "/jre"
-	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	s.Tools = func(bool) (map[string]string, error) { return s.env, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	verified := false

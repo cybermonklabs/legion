@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
-	"go.work", "go.work.sum", ".github/workflows/ci.yaml"}
+var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum",
+	"MODULE.bazel", "bazel/tools", "go.work", "go.work.sum"}
 
 // Git runs git at the repository root and returns its stdout.
 func Git(ctx context.Context, root string, args ...string) (string, error) {
@@ -79,21 +79,16 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				}
 			}
 		}
-		switch model.Kind {
-		case "lean":
-			keys = append(keys, model.Lean.AxiomsScript, ".github/actions/install-elan")
-		case "quint":
-			keys = append(keys, ".github/actions/install-model-tools")
+		if model.Kind == "lean" {
+			keys = append(keys, model.Lean.AxiomsScript)
 		}
 		if model.usesPinnedBun {
-			keys = append(keys, ".bun-version", ".github/actions/setup-bun")
+			keys = append(keys, ".bun-version")
 		}
 		for _, test := range model.GoTests {
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
 			if test.Postgres {
-				// The settings script reads a Postgres service's settings back, so a
-				// change to it selects the model.
-				keys = append(keys, ".github/scripts/postgres-service-settings.sh")
+				keys = append(keys, "bazel/postgres")
 			}
 		}
 		keys = append(keys, model.LinkTargets(keys)...)

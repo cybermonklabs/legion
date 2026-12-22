@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,7 +115,7 @@ func TestFamilyGeneratorFailureMissingShardAndJavaGate(t *testing.T) {
 		{"generator wrote nothing", "exit 0", verdict.NoResult, "missing shard file", true},
 		{"missing hold", "mkdir shards; printf 'module shard_0 {}' > shards/shard_0.qnt", verdict.NoResult, "missing hold definitions: mutex", true},
 		{"committed shard missing", "", verdict.NoResult, "missing shard file", true},
-		{"without Java", "exit 9", verdict.NotRun, "families run with MODELS_JAVA=1 in ci-results.yaml's formal-models job at the depth deep (its daily schedule on main, for each model a check of .dispatch/spec names)", false},
+		{"without Java", "exit 9", verdict.NotRun, "families run with MODELS_JAVA=1 in the model's deep Bazel test", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m := searchFixture(t)
@@ -137,9 +136,6 @@ func TestFamilyGeneratorFailureMissingShardAndJavaGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(s.results.Rows) != 1 || s.results.Rows[0].Verdict.Status != tc.want || !strings.Contains(s.results.Rows[0].Line(), tc.detail) {
-				t.Fatal(s.results.Rows)
-			}
-			if !tc.java && strings.Contains(s.results.Rows[0].Line(), "cmd/models job") {
 				t.Fatal(s.results.Rows)
 			}
 		})
@@ -265,7 +261,7 @@ func TestFamilyReportsModelDeadlineInsteadOfFamilyTimeout(t *testing.T) {
 	}
 }
 
-func TestFamilyDoesNotRunOrInstallJavaWithoutSelectedHold(t *testing.T) {
+func TestFamilyDoesNotRequestJavaWithoutSelectedHold(t *testing.T) {
 	t.Setenv("MODELS_JAVA", "1")
 	for _, tc := range []struct {
 		property manifest.Property
@@ -286,9 +282,9 @@ func TestFamilyDoesNotRunOrInstallJavaWithoutSelectedHold(t *testing.T) {
 			if NeedsRunNumber(models, "deep") {
 				t.Fatal("a run without a Quint hold needs no run number")
 			}
-			s.Tools = func(_ context.Context, _ string, java bool, _ io.Writer) (map[string]string, error) {
+			s.Tools = func(java bool) (map[string]string, error) {
 				if java {
-					t.Error("attempted to install Java for an unselected family")
+					t.Error("requested Java for an unselected family")
 				}
 				return s.env, nil
 			}

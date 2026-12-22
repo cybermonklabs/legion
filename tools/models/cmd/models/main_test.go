@@ -53,19 +53,6 @@ func TestCPUsPrintsTheRunnersCount(t *testing.T) {
 	command(t, t.TempDir(), []string{"cpus", "extra"}, 2, "", "models: unknown command \"extra\" for \"models cpus\"\n")
 }
 
-func TestToolsRefusesGroupWritableDirectory(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "tools")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0o770); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MODELS_TOOLS_DIR", dir)
-	command(t, root, []string{"tools"}, 1, "", fmt.Sprintf("models: tools directory %q must be a directory you own and not writable by group or others\n", dir))
-}
-
 func TestValidateCommandStatus(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, manifest.Path)
@@ -82,10 +69,8 @@ func TestValidateCommandStatus(t *testing.T) {
 	command(t, root, []string{"validate"}, 2, "", "manifest: expected an object\n")
 }
 
-func TestListingAndToolsCommands(t *testing.T) {
+func TestListCommands(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "tool-dir")
-	t.Setenv("MODELS_TOOLS_DIR", dir)
 	catalog := lockCatalog
 	const listOutput = `lock (quint): model
   id: "lock"
@@ -105,12 +90,10 @@ func TestListingAndToolsCommands(t *testing.T) {
 	if err := json.Indent(&jsonOutput, []byte(catalog), "", "  "); err != nil {
 		t.Fatal(err)
 	}
-	const toolsOutput = "QUINT=/example/quint\nQUINT_VERSION=1\nQUINT_HOME=/example/home\nQUINT_EVALUATOR_VERSION=2\n"
 	for name, content := range map[string]string{
 		manifest.Path:     catalog,
 		"model/README.md": "",
 		"model/lock.qnt":  "module lock { invariant mutex = true }\n",
-		".github/actions/install-model-tools/install.sh": "printf '%s' '" + toolsOutput + "'",
 	} {
 		path := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -126,7 +109,6 @@ func TestListingAndToolsCommands(t *testing.T) {
 	}{
 		{[]string{"list"}, listOutput},
 		{[]string{"list", "--json"}, jsonOutput.String() + "\n"},
-		{[]string{"tools"}, toolsOutput},
 	} {
 		t.Run(strings.Join(row.args, " "), func(t *testing.T) {
 			command(t, root, row.args, 0, row.out, "")
@@ -194,7 +176,6 @@ func runRepo(t *testing.T, catalog string) string {
 		"go.work":         "",
 		"model/README.md": "",
 		"model/lock.qnt":  "module lock { invariant mutex = true }\n",
-		".github/actions/install-model-tools/install.sh": "printf '%s\\n' QUINT=/example/quint QUINT_VERSION=1 QUINT_HOME=/example/home QUINT_EVALUATOR_VERSION=2\n",
 	} {
 		path := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -251,7 +232,7 @@ func TestSelectAndRunRefuseAGoTestModuleUnderALink(t *testing.T) {
 
 func TestCancellationDuringManifestLoad(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
-	for _, name := range []string{"validate", "list", "select", "job"} {
+	for _, name := range []string{"validate", "list", "select"} {
 		t.Run(name, func(t *testing.T) {
 			root := runRepo(t, catalog)
 			patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n"
@@ -263,8 +244,6 @@ func TestCancellationDuringManifestLoad(t *testing.T) {
 			switch name {
 			case "select":
 				args = append(args, "--depth", "ci", "--all")
-			case "job":
-				args = append(args, "lock", "--depth", "ci", "--stage", "exhaustive", "--image", "example-image")
 			}
 			ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGUSR1)
 			defer stop()
@@ -290,7 +269,7 @@ func interruptGitApply(t *testing.T) {
 func TestCancellationTakesPrecedenceOverUsage(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, name := range []string{"run", "validate", "list", "tools", "select", "job"} {
+	for _, name := range []string{"run", "validate", "list", "select"} {
 		var stdout, stderr bytes.Buffer
 		args := []string{name, "--unknown"}
 		code := executeContext(ctx, t.TempDir(), args, &stdout, &stderr)
@@ -299,13 +278,22 @@ func TestCancellationTakesPrecedenceOverUsage(t *testing.T) {
 		}
 	}
 	// Valid syntax also reaches the per-command flag checks.
-	for _, args := range [][]string{{"select"}, {"job", "lock"}} {
+	for _, args := range [][]string{{"select"}, {"validate"}} {
 		var stdout, stderr bytes.Buffer
 		code := executeContext(ctx, t.TempDir(), args, &stdout, &stderr)
 		if code != 1 || stdout.Len() != 0 || stderr.String() != "models: interrupted\n" {
 			t.Errorf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
 		}
 	}
+}
+
+func TestRunRefusesMissingQuintRow(t *testing.T) {
+	root := runRepo(t, lockCatalog)
+	t.Setenv("QUINT_ROW", "")
+	const detail = "declared model tools: QUINT_ROW is unset"
+	want := "NORESULT lock tools: " + detail + " [backend=Bazel model tools; bounds=none; seed=none; completed=no]\n" +
+		"## Formal models\n\n- `lock` (tools): **NORESULT** — " + detail + "\n- `lock` / `mutex`: not decided by this run.\n"
+	command(t, root, []string{"run", "lock", "--depth", "ci", "--stage", "typecheck"}, 1, want, "")
 }
 
 func TestRunExitBecomesProcessStatus(t *testing.T) {
@@ -317,17 +305,17 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunExitBecomesProcessStatus$")
 	catalog := strings.Replace(lockCatalog, `"steps":1}},`, `"steps":1},"exhaustive":{"workers":1,"heap":"1G"}},`, 1)
 	cmd.Dir = runRepo(t, catalog)
-	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir(), "MODELS_JAVA=0")
+	fakeQuint(t, "#!/bin/sh\nexit 99\n")
+	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_JAVA=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	wantJob := "go -C tools run ./models/cmd/models job lock --depth ci --stage exhaustive --image "
 	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 || unstamped(&stderr) != "" {
 		t.Fatalf("process = %v, %v; stdout %q, stderr %q", cmd.ProcessState, err, &stdout, &stderr)
 	}
 	for _, line := range strings.Split(stdout.String(), "\n") {
 		if strings.HasPrefix(line, "NOTRUN lock mutex exhaustive:") {
-			if !strings.Contains(line, wantJob) || !strings.Contains(line, "| kubectl -n <the build namespace> create -f -") ||
-				!strings.Contains(line, `"Build Jobs" in tests/models/README.md`) || !strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
+			if !strings.Contains(line, "run the model's Bazel test") ||
+				!strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
 				t.Fatal(line)
 			}
 			return
@@ -336,18 +324,31 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	t.Fatal(stdout.String())
 }
 
+func fakeQuint(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "rust-evaluator-v2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []struct{ name, text string }{
+		{"quint", script},
+		{"quint-row", "quint 1 digest\n"},
+		{"evaluator-row", "quint-evaluator 2 digest\n"},
+		{"rust-evaluator-v2/quint_evaluator", "#!/bin/sh\nexit 99\n"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, entry.name), []byte(entry.text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("QUINT", filepath.Join(dir, "quint"))
+	t.Setenv("QUINT_HOME", dir)
+	t.Setenv("QUINT_ROW", filepath.Join(dir, "quint-row"))
+	t.Setenv("QUINT_EVALUATOR_ROW", filepath.Join(dir, "evaluator-row"))
+}
+
 func TestRunEnforceLimit(t *testing.T) {
 	root := runRepo(t, strings.Replace(lockCatalog, `"limit":"1m"`, `"limit":"50ms"`, 1))
-	dir := t.TempDir()
-	t.Setenv("MODELS_TOOLS_DIR", dir)
-	const install = `printf 'QUINT=%s/quint\nQUINT_VERSION=1\nQUINT_HOME=%s\nQUINT_EVALUATOR_VERSION=2\n' "$1" "$1"`
-	if err := os.WriteFile(filepath.Join(root, ".github/actions/install-model-tools/install.sh"), []byte(install), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	const quint = "#!/bin/sh\nsleep 0.2\nprintf '[ok] No violation found (200ms).\\nChecked invariants: mutex\\n'\n"
-	if err := os.WriteFile(filepath.Join(dir, "quint"), []byte(quint), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fakeQuint(t, "#!/bin/sh\nsleep 0.2\nprintf '[ok] No violation found (200ms).\\nChecked invariants: mutex\\n'\n")
 	for _, tc := range []struct {
 		name   string
 		flags  []string
@@ -377,10 +378,7 @@ func TestDeepFamilyNeedsRunNumberBeforeStartingTools(t *testing.T) {
 	command(t, root, []string{"run", "lock", "--depth", "deep"}, 2, "", "run: deep input families need --run-number or GITHUB_RUN_NUMBER\n")
 	t.Setenv("GITHUB_RUN_NUMBER", "12")
 	command(t, root, []string{"run", "lock", "--depth", "deep", "--run-number=-1"}, 2, "", "run: expected a nonnegative integer for --run-number or GITHUB_RUN_NUMBER\n")
-	if err := os.WriteFile(filepath.Join(root, ".github/actions/install-model-tools/install.sh"), []byte("exit 29\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MODELS_TOOLS_DIR", t.TempDir())
+	t.Setenv("QUINT_ROW", "")
 	var stdout, stderr bytes.Buffer
 	args := []string{"run", "lock", "--depth", "deep", "--stage", "simulate", "--run-number=-1"}
 	if code := execute(root, args, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "NORESULT lock tools:") ||

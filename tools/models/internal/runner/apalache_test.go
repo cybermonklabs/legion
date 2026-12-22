@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -666,7 +665,7 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 				s, m := searchFixture(t)
 				servers := withFakeServers(t, s)
 				s.env["APALACHE_VERSION"] = "0.62.4"
-				s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+				s.Tools = func(bool) (map[string]string, error) { return s.env, nil }
 				options := Options{Depth: "ci", Jobs: 1}
 				if end == "limit" {
 					ci := m.Depths["ci"]
@@ -703,18 +702,17 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 
 // The run's one server writes, byte for byte, the TLA+ that a transpile with a server of its own
 // writes, for each exhaustive entry of the repository's Quint models at ci: one transpile after
-// another, and all at once. It runs the pinned Quint and Apalache, so it needs MODELS_JAVA=1 and
-// the tools in MODELS_TOOLS_DIR, which `models tools` installs.
+// another, and all at once. It needs MODELS_JAVA=1 and the declared model tools.
 func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) {
 	if os.Getenv("MODELS_JAVA") != "1" {
-		t.Skip("needs MODELS_JAVA=1 and the pinned tools in MODELS_TOOLS_DIR")
+		t.Skip("needs MODELS_JAVA=1 and the declared model tools")
 	}
 	ctx := t.Context()
 	root, err := manifest.Root(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := modeltools.Tools(ctx, root, true, io.Discard)
+	settings, err := modeltools.Tools(true)
 	if err != nil {
 		t.Fatal(err)
 	}
