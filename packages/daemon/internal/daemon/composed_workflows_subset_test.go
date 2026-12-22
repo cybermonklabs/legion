@@ -223,10 +223,10 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 	t := r.t
 	t.Helper()
 	source := r.admitCLI("Compressor")
-	artifact := r.selectSourcePlan(source, composedSubsetRoles+
-		handoverTask(source, "a", "implementer:k checker:source")+
-		handoverTask(source, "b", "implementer:k checker:early inspector:final")+
-		handoverTask(source, "c", "implementer", "a", "b"), 3)
+	artifact := r.selectSourcePlan(source, composedSubsetRoles+strings.Join([]string{
+		handoverTask(source, "a", "implementer:k checker:source"),
+		handoverTask(source, "b", "implementer:k checker:early inspector:final"),
+		handoverTask(source, "c", "implementer", "a", "b")}, "\n"), 3)
 	r.openTakeoverGate(source)
 	worker := r.workerFor(source, "a", 1)
 	a := r.takeStep(worker, "a", 1)
@@ -551,9 +551,9 @@ func (r *composedSubsetRig) outsideSubset(destination string) map[string]any {
 	t := r.t
 	t.Helper()
 	source := r.admitCLI("Turbine")
-	r.selectSourcePlan(source, handoverTask(source, "a3", "implementer:k")+
-		handoverTask(source, "b3", "implementer:k")+
-		handoverTask(source, "c3", "implementer", "a3", "b3"), 3)
+	r.selectSourcePlan(source, strings.Join([]string{handoverTask(source, "a3", "implementer:k"),
+		handoverTask(source, "b3", "implementer:k"),
+		handoverTask(source, "c3", "implementer", "a3", "b3")}, "\n"), 3)
 	r.openTakeoverGate(source)
 	worker := r.workerFor(source, "a3", 1)
 	r.takeStep(worker, "a3", 1)
