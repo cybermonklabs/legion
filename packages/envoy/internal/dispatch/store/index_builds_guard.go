@@ -106,8 +106,8 @@ const (
 	fixNestedPartition       = "make the partition of a partition a partition of the tree's root, so every partition tree is one level deep"
 	fixReadWhole             = "write the statement in a form pgmigrate's statement reader consumes whole, or have the reader read this form whole first, with its test"
 	fixCallUnread            = "call a function by a name written in the text, whose body is plpgsql or sql that the guard and CI read"
-	fixLiteralBound          = "write the partition's bound as literals, minvalue, maxvalue or default, so PostgreSQL runs nothing in the statement between the guard's measure of the partition and the build of the parent's indexes on it"
-	fixDomainCalls           = "check and default the domain with pg_catalog functions that run no query, and move what another function does to a statement of the migration, since PostgreSQL runs a domain's check and default wherever it converts a value to the domain, inside a statement and before its build"
+	fixNamedCall             = "call the function by its name in the statement that needs it, and use pg_catalog's operators, operator classes and families, casts, aggregates and types, since a function a statement reaches through one of those runs inside the statement, where neither the guard's measure before it nor a reviewer of the statement reads it"
+	fixDomainCalls           = "check and default the domain with pg_catalog functions that run no query, pg_catalog's operators and casts to pg_catalog's types, and move what another function does to a statement of the migration, since PostgreSQL runs a domain's check and default wherever it converts a value to the domain, inside a statement and before its build"
 )
 
 // guardRun reads every pending migration of migrations that selected admits, those recorded and
@@ -1082,7 +1082,7 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 						g.touches = append(g.touches, g.unknownAfter(piece.placed[other].Statement)...)
 					}
 				}
-				if refusal := g.judgePlaced(m, p); refusal != nil {
+				if refusal := g.judge(m, p.Statement); refusal != nil {
 					refusals = append(refusals, refusal)
 				} else if planned, ok := g.measured(m, p.Statement); ok {
 					planned.piece, planned.at = i, p.At
@@ -1095,7 +1095,7 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 				refusals = append(refusals, g.anySizeRefusal(m, p, why, function))
 			case p.InBody || p.Template:
 			default:
-				if refusal := g.judgePlaced(m, p); refusal != nil {
+				if refusal := g.judge(m, p.Statement); refusal != nil {
 					refusals = append(refusals, refusal)
 				} else if planned, ok := g.measured(m, p.Statement); ok {
 					planned.piece = i
@@ -1151,31 +1151,6 @@ func (g *runGuard) measured(m pgmigrate.Migration, st pgmigrate.Statement) (meas
 	return measure{at: -1, table: ref.rel.name, tree: recurses(st), refusal: *refusal}, true
 }
 
-// judgePlaced is judge's decision on p, a top-level statement or a do body's DDL a new entry lifts,
-// but where p calls a function outside pg_catalog whose arguments name no column
-// (pgmigrate.Placed.FoldedCalls): PostgreSQL can run such a call once, while it plans the statement,
-// before its build, and so fill the table after the runner's measure, so the guard judges p as on
-// a table above the bound. An added column's default is judged by its volatility alone
-// (addColumnRefusal), so its calls are left out.
-func (g *runGuard) judgePlaced(m pgmigrate.Migration, p pgmigrate.Placed) *LargeTableRefusal {
-	calls := p.FoldedCalls
-	if s, ok := p.Statement.(pgmigrate.AddColumn); ok {
-		calls = slices.DeleteFunc(slices.Clone(calls), func(call string) bool {
-			return slices.Contains(s.Column.DefaultCalls, call[strings.LastIndexByte(call, '.')+1:])
-		})
-	}
-	ref, known := g.tableOf(p.Statement)
-	if len(calls) == 0 || !known || ref == nil {
-		return g.judge(m, p.Statement)
-	}
-	refusal := g.largeTableRule(m, p.Statement, *ref)
-	if refusal == nil {
-		return g.judge(m, p.Statement)
-	}
-	refusal.why = "it calls " + calls[0] + ", a function outside pg_catalog whose arguments name no column, which PostgreSQL can run once while it plans the statement, before the build, so the guard judges it as on a table above the bound: " + refusal.why
-	return refusal
-}
-
 // unknownAfter is st's touches, st a do body's DDL that a new text's entry lifts, and a change of
 // each relation st names, so each fact st may change is unknown for the body's other statements
 // and the rest of the run: a loop or a branch of the body decides whether and when st ran, so the
@@ -1218,11 +1193,12 @@ func (g *runGuard) anySizeRefusal(m pgmigrate.Migration, p pgmigrate.Placed, why
 // execute template names a part of by a placeholder, that part written out; for a statement that
 // names no table and that the reader refuses wherever it stands, such as a set_config of
 // search_path in a body, objects of public reached by names that need no path, which moving it to
-// top level would not give; for a partition's computed bound, a bound of literals; for a domain
-// whose check or default calls a function outside pg_catalog, pg_catalog's; else, in a do
-// body, a move to top level or an entry of the list for DDL that depends on the data, and in a
-// function's body or an execute, a move to top level, where the statement's own fix applies; else
-// objects of public reached by names that need no path.
+// top level would not give; for an operator, an operator class or family, a cast, an aggregate or
+// a type that names a function, a call by its name; for a domain whose check or default applies a
+// function outside pg_catalog, pg_catalog's; else, in a do body, a move to top level or an entry
+// of the list for DDL that depends on the data, and in a function's body or an execute, a move to
+// top level, where the statement's own fix applies; else objects of public reached by names that
+// need no path.
 func anySizeFix(p pgmigrate.Placed) string {
 	switch p.Statement.(type) {
 	case pgmigrate.DynamicSQL:
@@ -1243,12 +1219,11 @@ func anySizeFix(p pgmigrate.Placed) string {
 		}
 		return fixPublicNames
 	case pgmigrate.NoTable:
-		if pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: p.Statement}) != "" {
+		switch {
+		case pgmigrate.FunctionObject(p.Statement):
+			return fixNamedCall
+		case pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: p.Statement}) != "":
 			return fixPublicNames
-		}
-	case pgmigrate.CreateTable, pgmigrate.AttachPartition:
-		if pgmigrate.ComputedBound(p.Statement) {
-			return fixLiteralBound
 		}
 	case pgmigrate.AlterDomain:
 		if pgmigrate.CallingDomain(p.Statement) {

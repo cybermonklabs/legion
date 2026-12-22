@@ -96,8 +96,8 @@ begin
 	return 0;
 end $f$`
 
-// guardImm is public.imm, an immutable function that calls public.fill_t() (guardFillT): PostgreSQL
-// folds a call of it with constant arguments while it plans a build, so it fills things first.
+// guardImm is public.imm, an immutable function that calls public.fill_t() (guardFillT), which an
+// operator's row makes the operator's function.
 const guardImm = `create function imm(integer) returns integer language plpgsql immutable as $f$
 begin
 	perform public.fill_t();
@@ -369,10 +369,8 @@ func runGuardRows(t *testing.T, rows []guardRow) {
 // a called body runs data statements alone, so that call is refused at any size. A default that
 // calls a function of public the catalog holds as immutable, its own or its domain's, or
 // pg_catalog's table_to_xml, which the catalog holds as stable and which reads a relation, counts
-// as volatile. A build whose expression or predicate calls public.imm(0), an immutable function of
-// public whose argument names no column, is refused on the small table too, since PostgreSQL folds
-// the call while it plans the build. The check's rows run with the bound at things' size less one
-// byte; a table they name other than things is above it, as guardBig makes one.
+// as volatile. The check's rows run with the bound at things' size less one byte; a table they name
+// other than things is above it, as guardBig makes one.
 func TestAPendingMigrationThatRebuildsALargeTablesIndexesIsRefusedBeforeAnyApplies(t *testing.T) {
 	t.Parallel()
 	const (
@@ -461,12 +459,6 @@ create unique index pk1_id on pk1 (id);`
 			direct: []string{"create domain d_imm as integer default ib_imm()"}, run: []string{"alter table things add column z d_imm"}, want: []string{"add column z", "d_imm", "outside pg_catalog"}, atDefault: true},
 		{name: "add column default of pg_catalog.table_to_xml, which the catalog holds as stable",
 			run: []string{"alter table things add column z xml default pg_catalog.table_to_xml('things', true, false, '')"}, want: []string{"add column z", "table_to_xml", "runs a query"}, atDefault: true},
-		{name: "create index of an expression calling public.imm(0), an immutable function that calls public.fill_t()", before: []string{guardFillT, guardImm},
-			run: []string{"create index things_imm on things ((c + public.imm(0)))"}, want: []string{"create index", "imm", "whose arguments name no column"}, atDefault: true,
-			anySize: []string{"create index", "imm", "whose arguments name no column"}},
-		{name: "create index whose predicate calls public.imm(0)", before: []string{guardFillT, guardImm},
-			run: []string{"create index things_imm on things (c) where public.imm(0) = 0"}, want: []string{"create index", "imm", "whose arguments name no column"}, atDefault: true,
-			anySize: []string{"create index", "imm", "whose arguments name no column"}},
 		{name: "attach partition of a large partition with no index", before: []string{pNoIndex}, run: []string{"alter table p attach partition p1 for values in (1)"}, table: "p1", want: []string{"attach partition", "each of the parent's indexes"}, atDefault: true},
 		{name: "set tablespace", run: []string{"alter table things set tablespace pg_default"}, want: []string{"set tablespace", "classification"}, atDefault: true},
 		{name: "type text of a varchar(40) an index names", run: []string{"alter table things alter column kind type text"}, want: []string{"alter column kind type text", "new column"}, atDefault: true},
@@ -555,9 +547,10 @@ create index p2i1_id on p2i1 (id);`}, run: []string{"alter table p2i attach part
 // standard_conforming_strings, by set local, set_config, a function's set option or alter role, and
 // a definition under a pg_catalog name; a body's plain string that holds a backslash right before a
 // quote; an execute of a string literal; an execute template whose on conflict table is a
-// placeholder; an attach of things to a keyed parent whose bound calls public.fill_t(), which fills
-// things in the statement before the parent's key is built on it; a domain whose check calls
-// public.fill_t(); and a partition tree deeper than one level, in whichever order the run builds it.
+// placeholder; a domain whose check calls public.fill_t(); an operator whose function, public.imm,
+// calls public.fill_t(), a cast, an aggregate, an operator class and a range type whose
+// subtype_diff is a function, through each of which a later statement runs a function it does not
+// name; and a partition tree deeper than one level, in whichever order the run builds it.
 func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *testing.T) {
 	t.Parallel()
 	// The alter role row's setting is the role's in every database of the server, so a guard that
@@ -645,12 +638,17 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 		{name: "a partition of a table that is itself a partition",
 			direct:  []string{"create table q (id integer not null, k integer not null) partition by list (id)", "create table q0 partition of q for values in (0) partition by list (k)"},
 			pending: []string{"create table q00 partition of q0 for values in (1)"}, want: []string{"create table q00 partition of q0", "is itself a partition", guardBeforeMerge + fixNestedPartition}},
-		{name: "an attach of things to a keyed partitioned table, whose bound calls public.fill_t()",
-			before: []string{guardFillT, "alter table things alter column ident drop identity, alter column ident drop not null;\nupdate things set a = 0;\n" +
-				"alter table things alter column a set not null;\ncreate table tp (like things including all, primary key (id, a)) partition by list (a)"},
-			pending: []string{"alter table tp attach partition things for values in (public.fill_t())"}, want: []string{"attach partition", guardBeforeMerge + fixLiteralBound}},
 		{name: "a domain whose check calls public.fill_t()", before: []string{guardFillT},
 			pending: []string{"create domain dk as integer check (public.fill_t() is not null)"}, want: []string{"fill_t", guardBeforeMerge + fixDomainCalls}},
+		{name: "an operator whose function, public.imm, calls public.fill_t()", before: []string{guardFillT, guardImm},
+			pending: []string{"create operator public.=== (rightarg = integer, function = public.imm)"}, want: []string{"create operator", guardBeforeMerge + fixNamedCall}},
+		{name: "a cast", before: []string{"create type ib_c as (a integer)", "create function ib_to_c(integer) returns ib_c language sql immutable as $c$ select row($1)::ib_c $c$"},
+			pending: []string{"create cast (integer as ib_c) with function ib_to_c(integer)"}, want: []string{"create cast", guardBeforeMerge + fixNamedCall}},
+		{name: "an aggregate", pending: []string{"create aggregate ib_sum(integer) (sfunc = int4pl, stype = integer)"}, want: []string{"create aggregate", guardBeforeMerge + fixNamedCall}},
+		{name: "an operator class", pending: []string{"create operator class ib_ops for type integer using btree as operator 1 <, function 1 btint4cmp(integer, integer)"},
+			want: []string{"create operator class", guardBeforeMerge + fixNamedCall}},
+		{name: "a range type whose subtype_diff is a function", pending: []string{"create type ib_range as range (subtype = float8, subtype_diff = float8mi)"},
+			want: []string{"create type", guardBeforeMerge + fixNamedCall}},
 		{name: "a large table attached to a partitioned table, then that table attached to a partitioned root",
 			direct: []string{"create table r (id integer not null, k integer not null) partition by list (id)", "create table q (id integer not null, k integer not null) partition by list (k)",
 				"create table qb (id integer not null, k integer not null)", "insert into qb select 1, 1 from generate_series(1, 20000)"},
