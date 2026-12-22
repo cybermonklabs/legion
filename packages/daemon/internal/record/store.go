@@ -185,6 +185,7 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
+	`opened_for_repo, opened_for_number, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
@@ -348,7 +349,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
-		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change)
+		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change, opened_for_repo, opened_for_number)
 		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12, $13::text, $14,
 		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
@@ -356,7 +357,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce(nullif($55::bigint, 0), $7),
 		case when $54::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($60::text, ''),
 		nullif($61::integer, 0), case when $61::integer > 0 then nullif($62::text, '') end, case when $61::integer > 0 then nullif($63::text, '') end,
-		$64::text, $65::boolean, $66::text, $67::integer, $49::bigint)
+		$64::text, $65::boolean, $66::text, $67::integer, $49::bigint, $69, $70)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -391,6 +392,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
 		children_wait_pull_number = excluded.children_wait_pull_number,
+		opened_for_repo = excluded.opened_for_repo, opened_for_number = excluded.opened_for_number,
 		gateway_class_seq = case when $68::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`)
 
@@ -492,6 +494,8 @@ func scanIssue(row scanner) (*Issue, error) {
 	var bindingPR *int
 	var bindingAt *time.Time
 	var bindingOwed *bool
+	var openedRepo string
+	var openedNumber int64
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -505,10 +509,15 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo,
 		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
+		&openedRepo, &openedNumber,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
 		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
 		return nil, err
+	}
+	var err error
+	if issue.OpenedFor, err = readStoredPullRequest(openedRepo, openedNumber); err != nil {
+		return nil, fmt.Errorf("read the pull request issue %s was opened for: %w: %w", issue.Key, err, ErrIssueUnreadable)
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
 	inUTC(issue.CloseWaitSince)

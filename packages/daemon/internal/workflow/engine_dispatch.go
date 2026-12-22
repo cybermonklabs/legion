@@ -503,6 +503,7 @@ func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	issue.Title, issue.Rank, issue.Priority, issue.Resolved, issue.Parent, issue.LastDispatchSeq = fact.Title, fact.Rank, fact.Priority, fact.Resolved, record.ParentOf(fact.Parent), fact.Seq
 	issue.HandedOver, issue.DispatchStatus, issue.Ancestry = fact.HandedOver, fact.Status, ancestry
+	issue.OpenedFor = fact.OpenedForOr(issue.OpenedFor)
 	return issue, nil
 }
 

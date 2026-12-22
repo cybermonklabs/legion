@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
@@ -1750,6 +1751,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		Repo:            resolution.Repo,
 		DefaultBranch:   resolution.DefaultBranch,
 		GitHubRepo:      resolution.GitHubRepo,
+		OpenedFor:       observation.OpenedForOr(plan.PullRequest{}),
 	}
 	if issue.Ancestry, err = a.engine.Ancestry(ctx, tx, issue, observation.Ancestry); err != nil {
 		return fmt.Errorf("read whether %s ran as a tree of its own: %w", observation.Key, err)
@@ -2001,6 +2003,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	o := observed{
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
+		OpenedFor: summary.OpenedForOr(stored.OpenedFor),
 	}
 	// An equal-sequence listing can refresh observations, but cannot authorize re-admission.
 	// The event fence still permits an unsequenced listing.
@@ -2027,10 +2030,11 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 				o.Status = stored.Status
 				return a.recordObservation(ctx, tx, *stored, o)
 			}
-			if stored.Priority == o.Priority && stored.Resolved == o.Resolved {
+			if stored.Priority == o.Priority && stored.Resolved == o.Resolved && stored.OpenedFor == o.OpenedFor {
 				return nil
 			}
 			stored.Priority, stored.Resolved = o.Priority, o.Resolved
+			stored.OpenedFor = o.OpenedFor
 			if err := a.engine.WriteIssue(ctx, tx, *stored); err != nil {
 				return fmt.Errorf("record the priorities the listing shows of %s: %w", stored.Key, err)
 			}
@@ -2082,6 +2086,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
+		OpenedFor: observation.OpenedForOr(stored.OpenedFor),
 	}
 	if observation.DaemonActor && observation.HandedOver && observation.Status == "todo" {
 		if handover, err := a.store.Handover(ctx, tx, stored.Key); err != nil || handover == nil {
@@ -2196,6 +2201,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 	})
 	o := observed{
 		Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved, Ancestry: stored.Ancestry, Seq: stored.LastDispatchSeq,
+		OpenedFor: stored.OpenedFor,
 	}
 	// A handed child at done has no run to carry: its accepted todo is a request for new work,
 	// which its record shows (D17).
@@ -2239,6 +2245,7 @@ type observed struct {
 	Ancestry                           []string
 	HandedOver                         bool
 	Seq                                int64
+	OpenedFor                          plan.PullRequest
 }
 
 // recordObservation is where admission writes a Dispatch observation to an issue record: a live
@@ -2260,7 +2267,7 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 	// observation is older than the record is the callers' question (record.Issue.Outdates).
 	if stored.Title == o.Title && stored.Rank == o.Rank && stored.Priority == o.Priority && stored.Resolved == o.Resolved && stored.Status == o.Status && stored.DispatchStatus == o.Shown &&
 		stored.HandedOver == o.HandedOver && sameParent(stored.Parent, record.ParentOf(o.Parent)) && stored.LastDispatchSeq == o.Seq &&
-		slices.Equal(stored.Ancestry, ancestry) {
+		stored.OpenedFor == o.OpenedFor && slices.Equal(stored.Ancestry, ancestry) {
 		return nil
 	}
 	stored.Title = o.Title
@@ -2273,6 +2280,7 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 	stored.HandedOver = o.HandedOver
 	stored.LastDispatchSeq = o.Seq
 	stored.Ancestry = ancestry
+	stored.OpenedFor = o.OpenedFor
 	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {
 		return fmt.Errorf("record observation of %s: %w", stored.Key, err)
 	}
@@ -2405,6 +2413,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.Rank = o.Rank
 	stored.Priority = o.Priority
 	stored.Resolved = o.Resolved
+	stored.OpenedFor = o.OpenedFor
 	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
 	// The carried run goes on at the step it stood at, so its plan goes with it, each task where it
@@ -3845,8 +3854,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 					}
 				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue), now); err != nil {
-					return admitted, released, err
+				// An issue whose work is an existing pull request gets no branch of the daemon's: its
+				// plan, once given, opens one only for a task whose agents make work (spec R12).
+				if issue.OpenedFor.IsZero() {
+					if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue), now); err != nil {
+						return admitted, released, err
+					}
 				}
 				// The architect's start hands it work it was not on: the derivation's first task
 				// over the record as it stands, if it serves this root one, raised as the
@@ -4851,7 +4864,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	owed := owedStartsByIssue(owedRows)
 	for _, standing := range members {
 		member := standing.issue
-		if member.Key != root.Key {
+		if member.Key != root.Key && member.OpenedFor.IsZero() {
 			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranchOf(member), now); err != nil {
 				return err
 			}

@@ -505,6 +505,37 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	}
 }
 
+func TestIssueRowReadsThePullRequestDispatchOpenedItFor(t *testing.T) {
+	captured := issueRowFixture(t, http.StatusOK, "row.json")
+	for _, tc := range []struct {
+		name, creator, links string
+		want                 OpenedFor
+	}{
+		{"import", `"created_by":{"kind":"system","id":"pull-request-issues"},`, `[{"url":"HTTPS://GITHUB.COM/Acme/Widgets/ISSUES/41"},{"url":"https://example.com/notes"},{"url":"https://github.com/acme/other/issues/9"}]`, OpenedFor{Repo: "acme/widgets", Number: 41}},
+		{"creator absent", "", `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
+		{"user with the system actor ID", `"created_by":{"kind":"user","id":"pull-request-issues"},`, `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
+		{"different system actor", `"created_by":{"kind":"system","id":"something-else"},`, `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
+		{"different repository", `"created_by":{"kind":"system","id":"pull-request-issues"},`, `[{"url":"https://github.com/acme/other/issues/41"}]`, OpenedFor{}},
+		{"two matching links", `"created_by":{"kind":"system","id":"pull-request-issues"},`, `[{"url":"https://github.com/acme/widgets/issues/41"},{"url":"https://github.com/ACME/widgets/issues/41"}]`, OpenedFor{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.NewReplacer(
+				`"created_by": { "kind": "user", "id": "alice", "proven": true },`, tc.creator,
+				`"external_links": []`, `"external_links": `+tc.links,
+			).Replace(captured.body)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", captured.contentType)
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(t.Context(), "ACME-1")
+			if err != nil || !got.LinksKnown || got.OpenedFor != tc.want {
+				t.Fatalf("IssueRow: OpenedFor = %+v, LinksKnown = %t, err = %v; want %+v with known links", got.OpenedFor, got.LinksKnown, err, tc.want)
+			}
+		})
+	}
+}
+
 // Every request names the daemon and the build it runs in its User-Agent, a read and a write
 // alike, so Dispatch's access log tells the daemon's calls apart: the release or the commit the
 // caller names (Release), and `(devel)` where it names neither, which is what a build linked with

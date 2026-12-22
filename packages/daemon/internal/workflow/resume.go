@@ -305,7 +305,7 @@ func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIs
 		return nil
 	}
 	// The refresh above may have written the issue's row, so its record is read again below.
-	_, err = e.takeLinksOfRead(ctx, tx, read.Key, intake.IssueLinks{Seq: read.Seq, Links: read.Links}, true, false)
+	_, err = e.takeLinksOfRead(ctx, tx, read.Key, intake.IssueLinks{Seq: read.Seq, Links: read.Links, OpenedFor: read.OpenedFor}, true, false)
 	return err
 }
 
@@ -322,6 +322,12 @@ func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, rea
 	}
 	if read.Seq != 0 && read.Seq < issue.LastDispatchSeq {
 		return false, nil
+	}
+	if opened := intake.OpenedPullRequest(read.OpenedFor); opened != issue.OpenedFor {
+		issue.OpenedFor = opened
+		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+			return false, err
+		}
 	}
 	if _, err := e.takeLinks(ctx, tx, *issue, read.Links, queueReads); err != nil {
 		return false, err

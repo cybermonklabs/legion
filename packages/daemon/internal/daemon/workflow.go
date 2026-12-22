@@ -942,6 +942,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		if watch != nil {
 			if read, ok := watch.reads[summary.Key]; ok && read.Seq == fact.Seq {
 				fact.Links, fact.LinksKnown = read.Links, read.LinksKnown
+				fact.OpenedFor = read.OpenedFor
 			}
 		}
 		labelledTriageRoot := fact.LabelledTriageRoot()

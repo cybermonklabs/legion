@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -367,23 +368,38 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
-		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+		ClaimKnown: !issue.ClaimUnread, Links: links.Links, LinksKnown: linksKnown, OpenedFor: links.OpenedFor, Observed: true}
 }
 
-// DetailLinks is each pull request the external links of issue, Dispatch's row of it
-// (dispatch.Client.IssueRow), name (pullRequestLink), each once, in Dispatch's order, nil for
-// none, and whether the row named its links at all (dispatch.Issue.LinksKnown): the links an
-// event's decode reads from its external_links (issueEventLinks), read from the row. The boot
-// reads each running issue's links from it.
-func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
+// DetailLinks keeps the import marker beside the ordinary pull request links, since neither is
+// known when Dispatch did not read the issue's external links.
+func DetailLinks(issue dispatch.Issue) (IssueLinks, bool) {
 	if !issue.LinksKnown {
-		return nil, false
+		return IssueLinks{}, false
 	}
 	var links []PullRequestLink
 	for _, link := range issue.Links {
 		links = appendPullRequestLink(links, link.URL)
 	}
-	return links, true
+	return IssueLinks{Seq: issue.LastSeq, Links: links, OpenedFor: issue.OpenedFor}, true
+}
+
+func (i DispatchIssue) OpenedForOr(held plan.PullRequest) plan.PullRequest {
+	if !i.LinksKnown {
+		return held
+	}
+	return OpenedPullRequest(i.OpenedFor)
+}
+
+func OpenedPullRequest(opened dispatch.OpenedFor) plan.PullRequest {
+	if opened.Number == 0 {
+		return plan.PullRequest{}
+	}
+	repo, err := ghrepo.Parse("opened pull request repository", opened.Repo)
+	if err != nil {
+		return plan.PullRequest{}
+	}
+	return plan.PullRequest{Repo: repo, Number: opened.Number}
 }
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
@@ -3071,8 +3087,9 @@ type BootLinks struct {
 // row of the issue (DetailLinks), at Seq, that row's last_seq: an event the record applied since,
 // at a higher sequence, keeps its own links.
 type IssueLinks struct {
-	Seq   int64
-	Links []PullRequestLink
+	Seq       int64
+	Links     []PullRequestLink
+	OpenedFor dispatch.OpenedFor
 }
 
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }

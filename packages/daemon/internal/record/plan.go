@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -812,15 +813,15 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 	return named
 }
 
-// Block returns what this row stores of the task's block: its id, needs, merges and text. The
-// steps are rows of their own (NamedSteps), and the block's part, `parent` and owner are the plan
-// document's alone, which no row stores.
+// Block reconstructs the task for comparing plan versions; the steps and the document-only
+// attributes are supplied separately.
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
-		ID:     t.Task,
-		Needs:  t.Needs,
-		Merges: t.Merges,
-		Text:   t.BlockText,
+		ID:          t.Task,
+		Needs:       t.Needs,
+		Merges:      t.Merges,
+		Text:        t.BlockText,
+		PullRequest: t.PullRequest,
 	}
 }
 
@@ -1018,13 +1019,14 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			needs = []string{}
 		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, work_repo, work_number)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
+			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default,
+			work_repo = excluded.work_repo, work_number = excluded.work_number`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, moves); err != nil {
+			task.Counts.Pass, moves, task.PullRequest.Repo.StringOrEmpty(), task.PullRequest.Number); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1413,7 +1415,8 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.start_fresh`
+	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.start_fresh,
+	plan_tasks.work_repo, plan_tasks.work_number`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1443,6 +1446,7 @@ type planTaskScan struct {
 	moves            []byte
 	startReadmission []byte
 	inputs           []byte
+	workRepo         string
 }
 
 func (s *planTaskScan) targets() []any {
@@ -1455,7 +1459,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh, &s.workRepo, &task.PullRequest.Number}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1484,7 +1488,21 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	if task.Readmission, err = readmissionFrom(s.startReadmission); err != nil {
 		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
 	}
+	if task.PullRequest, err = readStoredPullRequest(s.workRepo, task.PullRequest.Number); err != nil {
+		return PlanTask{}, fmt.Errorf("read the work of task %s of %s: %w", task.Task, task.Issue, err)
+	}
 	return task, nil
+}
+
+func readStoredPullRequest(repo string, number int64) (plan.PullRequest, error) {
+	if number == 0 {
+		return plan.PullRequest{}, nil
+	}
+	repository, err := ghrepo.Parse("pull request repository", repo)
+	if err != nil {
+		return plan.PullRequest{}, err
+	}
+	return plan.PullRequest{Repo: repository, Number: number}, nil
 }
 
 // planAgentRoles declares agent_roles over role_steps (pods.AgentRolesCTE): the own role of each
@@ -1645,8 +1663,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state)
-		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting'
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state, work_repo, work_number)
+		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting', work_repo, work_number
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
@@ -1656,14 +1674,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to)
+			join_reported, join_return_to, work_repo, work_number)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to
+			join_reported, join_return_to, work_repo, work_number
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}

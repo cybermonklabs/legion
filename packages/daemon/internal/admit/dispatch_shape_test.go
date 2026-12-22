@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -83,6 +85,66 @@ func decodedShapeEvent(t *testing.T, key string, raw []byte) intake.DispatchIssu
 		t.Fatalf("the event of %s decoded to %#v, want a Dispatch issue", key, fact)
 	}
 	return issue
+}
+
+func TestTheRecordedIssueTakesItsOpenedPullRequestOnlyFromKnownLinks(t *testing.T) {
+	const marker = `"created_by":{"kind":"system","id":"pull-request-issues"}`
+	const importLink = marker + `,"external_links":[{"url":"https://github.com/ACME/Widgets/issues/41"}],`
+	const noLinks = marker + `,"external_links":[],`
+	const unknownLinks = marker + `,`
+	want, err := plan.ParsePullRequest("acme/widgets#41")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, child := range []bool{false, true} {
+		name := "root detail"
+		if child {
+			name = "child event"
+		}
+		t.Run(name, func(t *testing.T) {
+			const key = "ACME-12"
+			pool := migratedPool(t)
+			admission := shapeAdmission(t, 0)
+			relation := `"labels":["legion"],`
+			if child {
+				shapeRoot(t, pool, "ACME-7", record.P1)
+				relation = `"parent":"ACME-7",`
+			}
+			payload := func(fields string) string {
+				return fmt.Sprintf(`{%s%s"key":%q,"title":"Imported issue","status":"todo","rank":"B1","resolved_repo":"acme/widgets","last_seq":5}`, fields, relation, key)
+			}
+			takeEvent := func(seq int, fields string) {
+				t.Helper()
+				raw := fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"actor":{"kind":"user","id":"alice"},"type":"issue.updated","notify":true,"payload":%s}`, 100+seq, key, seq, payload(fields))
+				apply(t, pool, admission, fmt.Sprint(seq), decodedShapeEvent(t, key, []byte(raw)), admission.engine)
+			}
+			check := func(after string, want plan.PullRequest) {
+				t.Helper()
+				got := issue(t, pool, key)
+				if got.OpenedFor != want {
+					t.Errorf("%s: %s.OpenedFor = %q, want %q", after, key, got.OpenedFor, want)
+				}
+			}
+			if child {
+				takeEvent(5, importLink)
+			} else {
+				detail, err := servingDispatch(t, []byte(payload(importLink))).IssueRow(t.Context(), key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				applyFact(t, pool, admission, "detail", intake.ObservedIssue(detail))
+			}
+			check("first record", want)
+			takeEvent(6, unknownLinks)
+			check("new event that did not read the links", want)
+			takeEvent(4, noLinks)
+			check("older event with explicitly empty links", want)
+			takeEvent(7, noLinks)
+			check("new event with explicitly empty links", plan.PullRequest{})
+			takeEvent(8, importLink)
+			check("new event that restores the import link", want)
+		})
+	}
 }
 
 // shapeBody is ../dispatch/testdata/resolved/<name>, with each pair of change replacing its first
