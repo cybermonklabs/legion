@@ -209,7 +209,8 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
     tree_files(
         name = name + "_tag_sources",
         srcs = [":tree"],
-        name_suffixes = [".go", "/go.mod"],
+        name_suffixes = [".go"],
+        names = ["go.mod", "go.sum"],
     )
     sh_binary(
         name = name + "_tag_sets_command",

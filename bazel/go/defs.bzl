@@ -363,6 +363,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh)."""
     all_files()
+    vet_twin(_go_test, name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
         name = name,
@@ -428,7 +429,6 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
     if shards != None and "shard_count" in attrs:
         fail("%s: give it shards or shard_count, not both: Bazel would shard each of its shards again" % name)
-    vet_twin(_go_test, name, attrs)
     docker_images_check("go_test " + _label(name), tags, images, env = attrs.get("env", {}))
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])

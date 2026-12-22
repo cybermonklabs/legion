@@ -21,8 +21,8 @@ if [ "$actual" != "$expected" ]; then
     printf '  "%s",\n' "$@"
     echo "but go_build_tags.py derives these from the module's build constraints now:"
     printf '%s\n' "$actual" | sed 's/^-tags=//; s/.*/  "&",/'
-    echo "First add each tag of these sets that the root BUILD.bazel's \`# gazelle:build_tags\` line lacks to that line,"
-    echo "and run \`bazel run //:gazelle\` and bazel/tree-aggregates.sh, so the files behind it are in their targets' srcs;"
+    echo "Declare any missing Gazelle build tags in the BUILD.bazel files of the packages that use them,"
+    echo "and run \`bazel run //:gazelle\` so the files behind it are declared by their Go targets;"
     echo "then write these as that variant's sets."
   } >&2
   exit 1
