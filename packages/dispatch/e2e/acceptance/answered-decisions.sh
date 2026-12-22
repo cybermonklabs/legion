@@ -589,10 +589,11 @@ held_cte() {
 # The base release writes the corpus.
 # ---------------------------------------------------------------------------------------------
 seed_reset_database "$database_url"
-# The pinned agent bearer the e2e harness gives its own server, and the hold setting: the base
-# reads neither hook, and this head holds its step.
+# The pinned agent bearer the e2e harness gives its own server, the hold setting and the version
+# pass's interval: the base reads none of these settings, and this head holds its step and runs the
+# version pass every 200 ms, so a version the run reads can be a delta.
 DISPATCH_TOKEN=e2e-token
-BASELINE_EXTRA_ENV=$'DISPATCH_TEST_HOOKS=1\nDISPATCH_TEST_HOLD_DECISIONS_STEP=1'
+BASELINE_EXTRA_ENV=$'DISPATCH_TEST_HOOKS=1\nDISPATCH_TEST_HOLD_DECISIONS_STEP=1\nDISPATCH_TEST_VERSION_PASS_INTERVAL=200ms'
 baseline_start
 unset DISPATCH_TOKEN DATABASE_URL BASELINE_EXTRA_ENV
 printf 'Authorization: Bearer %s\n' "$baseline_token" >"$work/auth"
@@ -1311,7 +1312,7 @@ pass removal "the decisions.md of $issue_p holds one section, heading block $hea
 # The version that dropped q-printed, the first that holds no block of it, names a session with no
 # act of a person.
 query removal "read the version of $spec_e that dropped q-printed" \
-  "select coalesce(min(number)::text, '') from artifact_versions where artifact_id = '$spec_e' and position(':::ask{#q-printed ' in markdown) = 0"
+  "select coalesce(min(number)::text, '') from artifact_versions where artifact_id = '$spec_e' and position(':::ask{#q-printed ' in case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end) = 0"
 readonly drop_version="$answer"
 [[ "$drop_version" =~ ^[1-9][0-9]*$ ]] || fail removal "a version of $spec_e drops q-printed" "none does"
 query removal "read the authors of version $drop_version of $spec_e" \
@@ -1365,8 +1366,8 @@ pass removal "the person's version $person_version of $spec_p puts a paragraph i
 baseline_stop_pid "$head_pid"
 head_pid=""
 
-# This head without the hold setting, alone, so its step's first tick runs the restore and the
-# conversion: the window of 15 s is processes.LiveWindow.
+# This head without the hold setting, its version pass still every 200 ms, alone, so its step's
+# first tick runs the restore and the conversion: the window of 15 s is processes.LiveWindow.
 waited=0
 while true; do
   query step "read the live server processes" \
@@ -1380,7 +1381,7 @@ done
 # step writes on its ticks.
 query step "read the newest event before the step's ticks" "select coalesce(max(id), 0) from events"
 readonly before_ticks="$answer"
-baseline_extra_env=(DISPATCH_TEST_HOOKS=1)
+baseline_extra_env=(DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_VERSION_PASS_INTERVAL=200ms)
 baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"

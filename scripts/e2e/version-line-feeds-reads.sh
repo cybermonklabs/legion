@@ -193,8 +193,13 @@ export DATABASE_URL="$pg_url/$db?sslmode=disable"
 vlf_step install bun install --cwd "$work/src" --frozen-lockfile
 vlf_step build go -C "$work/src/packages/envoy" build -tags testhooks -o "$work/dispatch-e2e" ./cmd/dispatch
 [ "$FAILED" = 0 ] || fail "setup: a step failed; see $OUT/statuses"
+# The server runs the version pass every 200 ms, so a version the probe reads can be a delta. The
+# harness's run-server.sh unsets every inherited DISPATCH_* setting, so the interval is set by a
+# launch wrapper after that sweep.
+printf '#!/bin/sh\nexport DISPATCH_TEST_VERSION_PASS_INTERVAL=200ms\nexec "%s" "$@"\n' "$work/dispatch-e2e" > "$work/dispatch-passing"
+chmod +x "$work/dispatch-passing"
 cd "$work/src/packages/dispatch"
-export DISPATCH_E2E_SERVER_BIN="$work/dispatch-e2e" DISPATCH_E2E_REAL_BROKER=0
+export DISPATCH_E2E_SERVER_BIN="$work/dispatch-passing" DISPATCH_E2E_REAL_BROKER=0
 bun e2e/harness-up.ts > "$OUT/exports.sh" 2> "$OUT/harness.log" &
 harness=$!
 for _ in $(seq 1 600); do
@@ -373,8 +378,12 @@ def sql(statement, *args):
 
 
 def stored(artifact):
-    return sql("select number, octet_length(markdown), encode(sha256(convert_to(markdown, 'UTF8')), 'hex') "
-               "from artifact_versions where artifact_id = :'a1' order by number", artifact)
+    """Each version of artifact as number|bytes|SHA-256 of its text, a delta row's read through
+    artifact_version_text, which the server's version pass may write while the probe reads."""
+    return sql("select v.number, octet_length(v.text), encode(sha256(convert_to(v.text, 'UTF8')), 'hex') "
+               "from (select number, case when markdown is not null then markdown "
+               "else artifact_version_text(artifact_id, number) end as text "
+               "from artifact_versions where artifact_id = :'a1') v order by v.number", artifact)
 
 
 def seed(upload_path, name, upload_text, text):

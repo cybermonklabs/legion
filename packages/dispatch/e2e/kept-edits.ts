@@ -381,16 +381,19 @@ export async function typedOffline(
 
 /** Removes the document `id` in the database itself, as a removal of it leaves the database: the
  *  rows whose key to `artifacts (id)` does not cascade (its versions, its stored updates, its
- *  snapshots and checkpoints), the rows of it no key reaches (its search rows, the compaction and
- *  search-term work owed on it, the Inbox threads on it), and its own row, which takes every
- *  cascading row with it. One statement, so the removal is whole or nothing: a `no action` key is
- *  checked at the statement's end, after every delete of it. A route that removes or marks is not
- *  used, so the document is gone the same way under every build of the server, the ones that mark
- *  a document deleted rather than remove it included. */
+ *  snapshots and checkpoints), the rows of it no key reaches (its versions' form rows and the
+ *  version pass's owed mark, which `versions.DeleteVersionsOf` deletes with the versions, its
+ *  search rows, the compaction and search-term work owed on it, the Inbox threads on it), and its
+ *  own row, which takes every cascading row with it. One statement, so the removal is whole or
+ *  nothing: a `no action` key is checked at the statement's end, after every delete of it. A route
+ *  that removes or marks is not used, so the document is gone the same way under every build of
+ *  the server, the ones that mark a document deleted rather than remove it included. */
 export async function removeDocumentRow(id: string): Promise<void> {
   if (!/^[0-9a-f-]{36}$/u.test(id)) throw new Error(`${id} is not a document id`);
   const removed = await sql(`
-    with versions as (delete from artifact_versions where artifact_id = '${id}'),
+    with versions as (delete from artifact_versions where artifact_id = '${id}' returning id),
+         forms as (delete from artifact_version_forms f using versions where f.version_id = versions.id),
+         owed as (delete from artifact_version_pass_owed where artifact_id = '${id}'),
          updates as (delete from doc_updates where artifact_id = '${id}'),
          snapshots as (delete from doc_snapshots where artifact_id = '${id}'),
          checkpoints as (delete from doc_checkpoints where artifact_id = '${id}'),

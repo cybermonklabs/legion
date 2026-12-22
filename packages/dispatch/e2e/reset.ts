@@ -111,6 +111,10 @@ const tables = [
   // version's id. No foreign key reaches it, so the closure below does not find it: it goes with
   // artifact_versions, whose rows it describes, or a row's form rows would outlive its versions.
   "artifact_version_forms",
+  // The version pass's owed marks (migration 20261222142145_artifact_version_pass), keyed by a
+  // document's id. No foreign key reaches it, so the closure below does not find it: a mark a row
+  // left would name a document this reset deleted.
+  "artifact_version_pass_owed",
   "artifacts",
   "issue_external_links",
   "issues",
@@ -402,14 +406,25 @@ const storeDeletes = [
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-// The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
-// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
-// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
-// it would pass over every event of the next one below that id. Its pass needs the row, so it is
-// written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
-// holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+// The singleton rows the reset keeps and writes back, because each names a place in what this
+// reset empties. The suggestion outcome sweep's cursor (migration 0154) is the highest event id a
+// pass judged, and a pass reads only the events above it
+// (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it, it
+// would pass over every event of the next one below that id, so it is written back to the value
+// its migration seeded. The version pass's sweep row (migration
+// 20261222142145_artifact_version_pass) names the last document the sweep marked owed and the
+// rows the pass still owed when last counted: the reset deletes every document, so the row is
+// written back finished, with nothing marked or counted, and each version a scenario writes marks
+// its document owed through the insert trigger. Each pass needs its row, so it is written back
+// rather than deleted, and it is locked beside the tables the reset empties, so a pass holding it
+// waits for the reset rather than meeting it in a cycle.
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "artifact_version_pass_sweep",
+    set: "after_artifact = NULL, marked = 0, finished_at = now(), left_rows = NULL, left_at = NULL",
+  },
+];
 
 // The tables the reset touches beside the closure: the store's two and the write-backs. The reset
 // locks them (`resetDatabaseOnce`), and the schema check counts them as covered

@@ -86,8 +86,10 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 			})
 		}
 	})
+	// The version pass stays off: the fixture turns version 1 into a file version by an update of
+	// its row, which a delta form row the pass had written first would make read as a delta.
 	fixture.process = startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: binary, Env: map[string]string{"DISPATCH_AGENT_TOKEN": proof.token},
+		Binary: binary, Env: map[string]string{"DISPATCH_AGENT_TOKEN": proof.token, "DISPATCH_VERSION_PASS": "off"},
 	})
 	fixture.process.waitHealthy(t)
 	health := fixture.call(t, "health", http.MethodGet, "/healthz", "", http.StatusOK)

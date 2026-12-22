@@ -447,7 +447,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	t.Run("a version's own text is the stored bytes a person approved", func(t *testing.T) {
 		for _, document := range []approvedDocument{one, two} {
 			var stored string
-			if err := database.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`, document.id, document.version).Scan(&stored); err != nil {
+			if err := database.QueryRow(ctx, `select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = $2`, document.id, document.version).Scan(&stored); err != nil {
 				t.Fatalf("read %s's version %d: %v", document.name, document.version, err)
 			}
 			var version struct {

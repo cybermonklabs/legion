@@ -28,7 +28,9 @@
 # needs no docker, tmux or root.
 #
 # Its four parts each start a stack of their own on a database of their own, print PASS or FAIL for
-# every assertion and end with a RESULT line; the run fails when any part fails:
+# every assertion and end with a RESULT line; the run fails when any part fails. Each part's server
+# runs the version pass every 200 ms (DISPATCH_TEST_VERSION_PASS_INTERVAL), so a version older than
+# its document's newest can be stored as a delta while the part reads it:
 #
 #   reads           a document whose stored version starts with U+FEFF, with a heading as its first
 #                   line, a typed block and a checked task, and CR LF line endings after the mark,
@@ -330,9 +332,13 @@ def sql(statement, *args):
 
 
 def stored_state(artifact):
-    return sql("select string_agg(number || ':' || octet_length(markdown) || ':' || "
-               "encode(sha256(convert_to(markdown, 'UTF8')), 'hex'), ',' order by number) "
-               "from artifact_versions where artifact_id = :'v1'", artifact)
+    """Each version of artifact as number:bytes:SHA-256 of its text, a delta row's read through
+    artifact_version_text, which the server's version pass may write while the part runs."""
+    return sql("select string_agg(v.number || ':' || octet_length(v.text) || ':' || "
+               "encode(sha256(convert_to(v.text, 'UTF8')), 'hex'), ',' order by v.number) "
+               "from (select number, case when markdown is not null then markdown "
+               "else artifact_version_text(artifact_id, number) end as text "
+               "from artifact_versions where artifact_id = :'v1') v", artifact)
 
 
 def seed(artifact, markdown):
@@ -982,7 +988,8 @@ def seed_issue(project, label, marked, cut, current=False):
     number, renderer = r.sql("select number || ' ' || coalesce(renderer_version::text, '') from artifact_versions "
                              "where artifact_id = :'v1'::uuid order by number desc limit 1", doc).split(" ")
     original = base64.b64decode(r.sql(
-        "select translate(encode(convert_to(markdown, 'UTF8'), 'base64'), E'\\n', '') from artifact_versions "
+        "select translate(encode(convert_to(case when markdown is not null then markdown "
+        "else artifact_version_text(artifact_id, number) end, 'UTF8'), 'base64'), E'\\n', '') from artifact_versions "
         "where artifact_id = :'v1'::uuid and number = :'v2'::integer", doc, number)).decode("utf-8")
     shape = (original.startswith("## " + HEADING + "\n") and original.count(LOOSE) == 1 and original.endswith("\n")
              and not original.endswith("\n\n"))
@@ -1004,8 +1011,9 @@ def seed_issue(project, label, marked, cut, current=False):
           "values (:'v3'::uuid, :'v5', :'v6', :'v4'::integer, 'alice');"
           "update artifacts set role = 'decisions' where id = :'v3'::uuid;"
           "commit;", stored, old_renderer, doc, number, heading, keep_sha)
-    state = r.sql("select octet_length(markdown) || ':' || coalesce(renderer_version::text, 'null') from artifact_versions "
-                  "where artifact_id = :'v1'::uuid and number = :'v2'::integer", doc, number)
+    state = r.sql("select octet_length(case when markdown is not null then markdown "
+                  "else artifact_version_text(artifact_id, number) end) || ':' || coalesce(renderer_version::text, 'null') "
+                  "from artifact_versions where artifact_id = :'v1'::uuid and number = :'v2'::integer", doc, number)
     r.observe(f"{label}: seeded", f"issue {key}, document {doc}, version {number} (bytes:renderer {state}, live renderer "
               f"{renderer or 'null'}), heading {heading}, keep {keep_sha[:12]}, starts with U+FEFF {stored.startswith(MARK)}")
     return {"label": label, "key": key, "spec": spec, "marked": marked, "cut": cut}
@@ -1059,18 +1067,20 @@ echo "== builds"
   lmr_fail "bun install failed; see $evidence/logs/bun-install.log"
 (cd "$root/packages/envoy" && go build -tags testhooks -o "$work/dispatch" ./cmd/dispatch >"$evidence/logs/build-go.log" 2>&1) ||
   lmr_fail "Dispatch did not build; see $evidence/logs/build-go.log"
-# The decisions part's server holds its own decisions step, so the conversion runs once, by hand.
-# The harness's run-server.sh unsets every inherited DISPATCH_* setting, so the hold is set by a
-# launch wrapper after that sweep.
-printf '#!/bin/sh\nexport DISPATCH_TEST_HOLD_DECISIONS_STEP=1\nexec "%s" "$@"\n' "$work/dispatch" >"$work/dispatch-held"
-chmod +x "$work/dispatch-held"
+# Every part's server runs the version pass every 200 ms, so the older versions the reads meet can
+# be deltas, and the decisions part's server also holds its own decisions step, so the conversion runs
+# once, by hand. The harness's run-server.sh unsets every inherited DISPATCH_* setting, so each is
+# set by a launch wrapper after that sweep.
+printf '#!/bin/sh\nexport DISPATCH_TEST_VERSION_PASS_INTERVAL=200ms\nexec "%s" "$@"\n' "$work/dispatch" >"$work/dispatch-passing"
+printf '#!/bin/sh\nexport DISPATCH_TEST_HOLD_DECISIONS_STEP=1\nexec "%s" "$@"\n' "$work/dispatch-passing" >"$work/dispatch-held"
+chmod +x "$work/dispatch-passing" "$work/dispatch-held"
 
 # ---- parts --------------------------------------------------------------------------------------
 # The harness runs from packages/dispatch, as packages/dispatch/e2e/README.md starts it.
 cd "$root/packages/dispatch"
-lmr_part reads "$work/dispatch" reads.py
-lmr_part snippets "$work/dispatch" snippets.py
-lmr_part first-lines "$work/dispatch" first_lines.py
+lmr_part reads "$work/dispatch-passing" reads.py
+lmr_part snippets "$work/dispatch-passing" snippets.py
+lmr_part first-lines "$work/dispatch-passing" first_lines.py
 export DCUT_BIN=$work/dispatch
 lmr_part decision-cuts "$work/dispatch-held" decision_cuts.py
 check=verdict

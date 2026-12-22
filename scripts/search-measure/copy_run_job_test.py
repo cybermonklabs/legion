@@ -850,25 +850,21 @@ class RoundTripRewriteTest(JobFixture):
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
 
-    def test_a_round_trip_dumps_an_optional_table_only_where_the_seed_has_it(self):
-        self.assertIn("artifact_version_forms", job.OPTIONAL_TABLES)
-        for present in (True, False):
-            with self.subTest(present=present):
-                run = self.job()
-                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
-                dumped = []
+    def test_a_round_trip_dumps_every_listed_table_the_version_forms_among_them(self):
+        self.assertIn("artifact_version_forms", job.TABLES)
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        dumped = []
 
-                def command(args, **_):
-                    dumped.append(Path(args[args.index("--file") + 1]).name.removesuffix(".sql.gz"))
-                    return 0, ""
+        def command(args, **_):
+            dumped.append(Path(args[args.index("--file") + 1]).name.removesuffix(".sql.gz"))
+            return 0, ""
 
-                with (patch.object(run, "psql", return_value="f" if present else "t") as psql,
-                      patch.object(run, "command", side_effect=command),
-                      patch.object(run, "restore"), patch.object(run, "migration_versions")):
-                    run.round_trip({}, [], self.tool / "dispatch-migrate", None)
-                self.assertEqual([call.kwargs for call in psql.call_args_list],
-                                 [{"name": f"public.{table}"} for table in job.TABLES if table in job.OPTIONAL_TABLES])
-                self.assertEqual(dumped, [table for table in job.TABLES if present or table not in job.OPTIONAL_TABLES])
+        with (patch.object(run, "psql") as psql, patch.object(run, "command", side_effect=command),
+              patch.object(run, "restore"), patch.object(run, "migration_versions")):
+            run.round_trip({}, [], self.tool / "dispatch-migrate", None)
+        psql.assert_not_called()
+        self.assertEqual(dumped, list(job.TABLES))
 
 
 class BuildTest(JobFixture):

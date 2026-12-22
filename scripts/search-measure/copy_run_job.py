@@ -66,11 +66,8 @@ PLACEHOLDER = re.compile(
 RUN_REFUSAL = re.compile(
     rb"query [A-Za-z0-9._-]{1,64}: last try "
     rb"(?:[A-Za-z_][A-Za-z0-9_]*(?: [0-9]{3})?|HTTP status [0-9]{3})")
-TABLE_LINES = tuple(line.split() for line in (TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt")
-                    .read_text(encoding="ascii").splitlines())
-TABLES = tuple(fields[0] for fields in TABLE_LINES)
-# corpus-copy.sh restores an optional table only from a dump that holds its file.
-OPTIONAL_TABLES = frozenset(fields[0] for fields in TABLE_LINES if fields[1:] == ["optional"])
+TABLES = tuple((TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt")
+               .read_text(encoding="ascii").splitlines())
 REWRITE_SQL = r"""
 BEGIN;
 SET LOCAL session_replication_role = replica;
@@ -782,11 +779,6 @@ class CopyJob:
             dump = self.work / "dump"
             dump.mkdir()
             for table in TABLES:
-                # A seed commit from before an optional table's migration has no such table, and
-                # pg_dump refuses a --table that matches nothing.
-                if table in OPTIONAL_TABLES and self.psql("SELECT to_regclass(:'name') IS NULL;",
-                                                          name=f"public.{table}") == "t":
-                    continue
                 self.command([PG_BIN / "pg_dump", "--dbname", self.database, f"--table=public.{table}",
                               "--no-owner", "--no-privileges", "--compress=gzip", "--file", dump / f"{table}.sql.gz"])
             if "omit_version" in options:

@@ -375,12 +375,15 @@ func requireStoredWithoutMarkdown(t *testing.T, ctx context.Context, conn *pgx.C
 	}
 }
 
-// storedVersion is what version number of artifactID records: its Markdown, nil where it records
-// none, and whether its row holds bytes and a hash.
+// storedVersion is what version number of artifactID records: its Markdown, a delta row's read
+// through artifact_version_text, nil where it records none, and whether its row holds bytes and a
+// hash.
 func storedVersion(t *testing.T, ctx context.Context, conn *pgx.Conn, artifactID string, number int) (markdown *string, content, hash bool) {
 	t.Helper()
 	if err := conn.QueryRow(ctx, `
-		select markdown, content is not null, sha256 is not null from artifact_versions where artifact_id = $1 and number = $2
+		select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end,
+		       content is not null, sha256 is not null
+		  from artifact_versions where artifact_id = $1 and number = $2
 	`, artifactID, number).Scan(&markdown, &content, &hash); err != nil {
 		t.Fatalf("seed: read version %d of %s: %v", number, artifactID, err)
 	}

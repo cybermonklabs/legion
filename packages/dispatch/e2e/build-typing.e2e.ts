@@ -219,16 +219,21 @@ const SERVER_DONE_TIMEOUT_MS = 240_000;
 
 /** What the server still owes the document `artifactId` names and what it still has running,
  *  read as `settlements|latest|indexed|forms|transactions`: the settlements of the document owed
- *  (`doc_settlements_pending`), its latest version, the version whose blocks the block index
- *  holds (`document_block_versions.version`), the rows the reference-forms queue holds for it
+ *  (`doc_settlements_pending`), its latest document version (`versions.IsDocument`'s predicate,
+ *  whole or delta), the version whose blocks the block index holds
+ *  (`document_block_versions.version`), the rows the reference-forms queue holds for it
  *  (`refs_forms_owed`), and the server's transactions open on the database. */
 async function owedTo(artifactId: string): Promise<string> {
   const id = sqlLiteral(artifactId);
   return (
     await sql(`
       select (select count(*) from doc_settlements_pending where artifact_id = ${id})
-        || '|' || coalesce((select max(number) from artifact_versions
-                            where artifact_id = ${id} and markdown is not null)::text, '-')
+        || '|' || coalesce((select max(v.number) from artifact_versions v
+                            where v.artifact_id = ${id}
+                              and (v.markdown is not null or exists (
+                                select from public.artifact_version_forms version_form
+                                 where version_form.version_id = v.id
+                                   and version_form.text_form is not null)))::text, '-')
         || '|' || coalesce((select version from document_block_versions
                             where artifact_id = ${id})::text, '-')
         || '|' || (select count(*) from refs_forms_owed where kind = 'artifact' and id = ${id}::uuid)
