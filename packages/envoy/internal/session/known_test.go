@@ -877,7 +877,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	awaitKnown(t, "the store to repair the watch that ended before its first read", known.Opened)
 	const written = "ses_after_the_ended_watch"
 	const topic = "notifications.team.ended-watch"
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: written, Topics: []string{topic}}, nil); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: written, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{written}) {
