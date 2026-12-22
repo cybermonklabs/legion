@@ -86,12 +86,18 @@ mark() { printf '%s\t%s\n' "$1" "$(date -u +%FT%T.%NZ)" | tee -a "$OUT/phases.ts
 # their progress lines go to the Job's log as they are written: the seed's day, the run's world,
 # and the deliveries sent and owed objects applied every 5 minutes.
 (tail -n +1 -F "$OUT/seed.log" "$OUT/sim.log" 2> /dev/null |
-  grep --line-buffered -E '^(seed:|progress:|world generated|every delivery sent|WARNING)') &
+  grep --line-buffered -E '^(seed:|progress:|world generated|every delivery sent|WARNING|STOPPED)') &
 PIDS+=($!)
 
-# The stream holds the run's deliveries: about 9M messages over 6 hours.
-STREAM_MAX_BYTES=42949672960
-FILE_STORE=51539607552
+# The stream holds every delivery of the run: under limits retention nothing leaves it as Dispatch
+# reads. The full world's webhook bodies are about 71.4 GiB (9,210,007 deliveries, a mean of 8,323
+# bytes in a sample of 94,949), and the 40 GiB stream of run 20261221T220518Z-e35b5918bc52-9b4c
+# refused every send from 4,451,878 sent. These sizes are the test's own, not a production limit.
+# A lower STREAM_MAX_BYTES forces a full stream: the control of the run's stop (sim run
+# -refuse-limit, REFUSE_LIMIT).
+STREAM_MAX_BYTES=${STREAM_MAX_BYTES:-107374182400}
+FILE_STORE=${FILE_STORE:-118111600640}
+REFUSE_LIMIT=${REFUSE_LIMIT:-10m}
 
 # The tools, each held to its release's sha256 (.github/ci-tools.yaml's rows), as load.sh does.
 curl -fsSL -o "$DATA/tools/nats-server.tgz" https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
@@ -183,6 +189,7 @@ psql "$DATABASE" -v ON_ERROR_STOP=1 -X -c "CREATE EXTENSION IF NOT EXISTS pg_sta
   -addr "$STANDIN_ADDR" -database "$DATABASE" -nats "$NATS_URL" -dispatch "$DISPATCH_URL" -out "$OUT" \
   -fixtures "$ENVOY/scripts/fixtures/github/recorded" \
   -start-file "$DATA/start" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" -phases "$PHASES" -tail "$TAIL" \
+  -refuse-limit "$REFUSE_LIMIT" \
   > "$OUT/sim.log" 2>&1 &
 RUNNER=$!
 PIDS+=("$RUNNER")
@@ -247,7 +254,19 @@ mark seeded
 printf '%s\n' "$NOT_BEFORE" > "$DATA/start.tmp"
 mv "$DATA/start.tmp" "$DATA/start"
 mark traffic-started
-wait "$RUNNER" || unknown "the run failed; see $OUT/sim.log"
+if ! wait "$RUNNER"; then
+  for i in "${!PIDS[@]}"; do [ "${PIDS[$i]}" != "$RUNNER" ] || unset 'PIDS[i]'; done
+  # The run stopped before its end, as ended.json says (the listener refused every send for
+  # REFUSE_LIMIT, or it failed): the stream's state goes to the Job's log, the report still runs,
+  # its end reading UNKNOWN, and the run's and the listener's last lines are printed.
+  nats stream info ENVOY_NOTIFICATIONS --json > "$OUT/stream-end.json" 2> /dev/null || :
+  jq -r '"stream at the stop: \(.state.messages) msgs, \(.state.bytes) of \(.config.max_bytes) bytes, \(.config.retention) retention"' \
+    "$OUT/stream-end.json" 2> /dev/null || echo "stream at the stop: UNKNOWN (no stream info)"
+  if "$DATA/bin/sim" report -dir "$OUT" -dispatch-log "$OUT/dispatch.log" -askable "$ASKABLE" > "$OUT/report.log" 2>&1; then
+    cat "$OUT/report.md"
+  fi
+  unknown "the run stopped before its end; see $OUT/sim.log $OUT/listener.log"
+fi
 for i in "${!PIDS[@]}"; do [ "${PIDS[$i]}" != "$RUNNER" ] || unset 'PIDS[i]'; done
 mark traffic-ended
 

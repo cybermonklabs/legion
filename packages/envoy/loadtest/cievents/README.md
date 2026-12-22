@@ -176,16 +176,26 @@ made again from them with `sim report -dir`.
 ```
 legion-remote-test.sh --ref <head> --second-ref <listener build> --class build-nosandbox \
   --cpus 24 --mem 48Gi --postgres-cpus 8 --postgres-mem 16Gi --postgres-data-disk 96Gi \
-  --work-disk 160Gi --deadline 43200 --artifacts /work/out/ci-repair \
+  --work-disk 400Gi --deadline 43200 --keep-job --artifacts /work/out/ci-repair \
   --sh 'bash packages/envoy/loadtest/cievents/repair.sh'
 ```
+
+The run keeps every delivery in `ENVOY_NOTIFICATIONS` under limits retention, so the stream must
+hold them all: the full world's webhook bodies are about 71.4 GiB. `repair.sh` gives the stream
+100 GiB and each of its three NATS servers 110 GiB, hence the 400 GiB work disk; these are the
+test's sizes, not production's. Run `20261221T220518Z-e35b5918bc52-9b4c`, with a 40 GiB stream,
+had every send refused from 4,451,878 sent until its deadline killed it, and it stored nothing.
 
 A smoke run takes `--phases 1x=10m,10x=10m,1x-after=10m --tail 20m` and `--deadline 14400`. Its
 deadline must hold the seed as well as the phases and the tail: the seed takes tens of minutes, and
 a 2-hour deadline killed the run `20261220T094058Z-ec92520ad1cb-550b` before its report, which
 stored nothing. While it sends and while it waits, the run prints a progress line every 5 minutes
-with the deliveries sent and the owed objects applied, so a run its deadline kills still says in
-the Job's log how far it came.
+with the deliveries sent, the owed objects applied, the listener's refusals with its last answer,
+and the stream's messages and bytes against its limit, so a run its deadline kills still says in
+the Job's log how far it came. Once the listener has refused every send for `REFUSE_LIMIT` (10
+minutes), the run stops, writes its files and `ended.json` with the reason, and `repair.sh` prints
+the stream's state, runs the report (its first reading, the run's end, UNKNOWN) and exits 2. A
+lower `STREAM_MAX_BYTES` fills the stream on purpose, the control that the stop works.
 
 ### Limits of this measurement
 
