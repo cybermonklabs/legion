@@ -800,8 +800,16 @@ func TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt(t *testing.T) {
 			if err := runner.execute(ctx, mustOutboxRow(t, key, record.IssueSuspend{Tree: key, Generation: 1, TreeGeneration: 1}, time.Now())); err != nil {
 				t.Fatalf("run the close: %v", err)
 			}
-			if names := storedRepositoryNames(t, pool, key); len(names) != 5 || !namedAll(names, tc.want) {
-				t.Fatalf("%s's stored names after the close = %v, want all five on %s", key, names, tc.want)
+			wantNames := map[string]string{
+				"issues.github_repo":       tc.want,
+				"issues.repo":              tc.want,
+				"production_checks.repo":   tc.want,
+				"pull_request_merges.repo": tc.want,
+				"pull_requests.repo":       tc.want,
+				"repo_notes.resolved_repo": tc.want,
+			}
+			if names := storedRepositoryNames(t, pool, key); !reflect.DeepEqual(names, wantNames) {
+				t.Fatalf("%s's stored names after the close = %v, want %v", key, names, wantNames)
 			}
 			if want := map[bool]int{true: 1, false: 0}[tc.authorized]; rt.stopped != want {
 				t.Fatalf("the close stopped the pod %d times, want %d: the runtime acts only on the store's authorization", rt.stopped, want)
