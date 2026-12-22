@@ -214,6 +214,9 @@ func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, cl
 		slog.String("interval", listenerWebhookRedeliveryInterval.String()),
 		slog.String("hook", settings.hook),
 		slog.String("github_api_base", settings.apiBase))
+	logger.Warn("webhook redelivery gate: this sweep sends only while a Dispatch of this release keeps this key open, so that Dispatch's DISPATCH_REDELIVERY_HOOK must equal ENVOY_WEBHOOK_REDELIVERY_HOOK",
+		slog.String("key", redeliver.GateKey(settings.hook)),
+		slog.String("hook", settings.hook))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

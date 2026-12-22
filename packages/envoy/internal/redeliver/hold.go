@@ -2,6 +2,7 @@ package redeliver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -69,12 +70,15 @@ func (s *Sweeper) readHold() (hold, uint64, error) {
 
 // limitHeld reads the gate, for a sweeper that waits for it (Sweeper.Gate), and the hold right
 // before every request to GitHub, since Dispatch may have closed the gate, or another sweep struck
-// the hold, after this sweep started. It is a *heldLimit while the gate does not stay open for more
-// than gateSendBound, or while the hold is in force, by the sweeper's clock. A request already sent
-// when the gate closes or another sweep strikes is not recalled.
-func (s *Sweeper) limitHeld(context.Context) error {
+// the hold, after this sweep started. It reads both from the leader of the bucket's stream
+// (readLeaderState): a direct get may be answered by a copy a write behind, which would answer a
+// gate Dispatch closed as open, or a hold another sweep struck as none. It is a *heldLimit while
+// the gate does not stay open for more than gateSendBound, or while the hold is in force, by the
+// sweeper's clock. A request already sent when the gate closes or another sweep strikes is not
+// recalled.
+func (s *Sweeper) limitHeld(ctx context.Context) error {
 	if s.Gate {
-		gate, _, err := readState[GateState](s.state, s.key(gateKey), "gate")
+		gate, err := readLeaderState[GateState](ctx, s.state, s.key(gateKey), "gate")
 		if err != nil {
 			return err
 		}
@@ -84,7 +88,7 @@ func (s *Sweeper) limitHeld(context.Context) error {
 			return &heldLimit{gateClosed: true}
 		}
 	}
-	current, _, err := s.readHold()
+	current, err := readLeaderState[hold](ctx, s.state, s.key(holdKey), "hold")
 	if err != nil {
 		return err
 	}
@@ -94,6 +98,24 @@ func (s *Sweeper) limitHeld(context.Context) error {
 	return nil
 }
 
+// readLeaderState is readState's value of key read from the leader of the bucket's stream
+// (bus.KeyValue.GetFromLeader), which holds every write the bucket took; an absent key is the zero
+// value. what names the value in an error.
+func readLeaderState[T any](ctx context.Context, kv bus.KeyValue, key, what string) (T, error) {
+	var value T
+	entry, err := kv.GetFromLeader(ctx, key)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return value, nil
+	}
+	if err != nil {
+		return value, fmt.Errorf("read the redelivery %s from its stream's leader: %w", what, bucketErr(err))
+	}
+	if err := json.Unmarshal(entry.Value(), &value); err != nil {
+		return value, fmt.Errorf("decode the redelivery %s: %w", what, err)
+	}
+	return value, nil
+}
+
 // gateKey keeps the hook's gate (GateState), beside its hold. A Dispatch of the release that moved
 // the sweep from Dispatch to the listener writes it (cmd/dispatch, redelivery_gate.go) while it
 // holds the lease every sweep of a Dispatch before that release took, so that while a sweep that
@@ -101,13 +123,22 @@ func (s *Sweeper) limitHeld(context.Context) error {
 // and every limit such a Dispatch met has been carried into the hold. No sweep writes it.
 const gateKey = "gate"
 
+// GateKey is the key of hook's gate in the bucket: gate for the App hook, <hook>.gate for another.
+// A Dispatch writes the key its DISPATCH_REDELIVERY_HOOK names, and a listener's sweep waits on the
+// one its ENVOY_WEBHOOK_REDELIVERY_HOOK names, so the two must name the same hook; each logs the
+// key at its start.
+func GateKey(hook string) string {
+	return (&Sweeper{Hook: hook}).key(gateKey)
+}
+
 // GateState is the hook's gate as Dispatch writes it: Until is when the gate closes, the zero time
 // for a gate Dispatch closed; LastUntil is the latest Until any write of this gate opened it to,
 // which every write keeps, a close too, so a hand-back after any close still knows how long a
 // request sent under the gate can run (LastSendEnd); Holder names the Dispatch process that wrote
-// it; and Epoch is the Postgres transaction id that process drew when it took the lease, which
-// grows with every take, so a writer that finds a later Epoch knows another process took the lease
-// after it and writes nothing. A sweep reads Until alone.
+// it; and Epoch is the database's clock, in microseconds, when that process took the lease, which
+// grows with every take, a take after a restore or a move of the database too, so a writer that
+// finds a later Epoch knows another process took the lease after it and writes nothing. A sweep
+// reads Until alone.
 type GateState struct {
 	Until     time.Time `json:"until"`
 	LastUntil time.Time `json:"last_until"`
@@ -253,7 +284,7 @@ type Hold struct {
 // CarryHold carries from into hook's hold in kv (hold.carried) and answers the hold kv keeps after
 // it, and whether the carry wrote it. The write is the compare-and-set every hold write is, read
 // again at a conflict (updateHold), so a strike a sweep writes meanwhile stands. It judges no
-// deadline: its caller carries only a limit still in force.
+// deadline: its caller carries a limit in force, or one whose run of strikes still counts.
 func CarryHold(kv bus.KeyValue, hook string, from Hold) (Hold, bool, error) {
 	wrote := false
 	kept, err := (&Sweeper{Hook: hook, state: kv}).updateHold(func(current hold) (hold, bool) {

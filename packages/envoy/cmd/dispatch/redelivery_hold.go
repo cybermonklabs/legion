@@ -100,15 +100,19 @@ func (c *holdCarry) carry(ctx context.Context) error {
 
 // carryWith carries the hold both ways once through kv: the ledger's into the bucket, then the
 // hold the bucket keeps after that into the ledger, so the two stores end the pass holding the
-// same deadline. It answers the hold the bucket keeps after the carry.
+// same deadline. It answers the hold the bucket keeps after the carry. The backoff's row is carried
+// while it is in force and for ratelimit.StrikeReset after it ends, the hour both sides' rules keep
+// a run of strikes for (redeliver's hold.struck, the ledger's Strike), so a limit met soon after on
+// the other side doubles that run rather than starting again at one minute; so a listener that
+// cleared its hold after a clean sweep gets the run back from the ledger until that hour is past.
 func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.Hold, error) {
 	scope := ratelimit.RedeliveryScope(c.hook)
 	var from redeliver.Hold
-	backoff, found, err := c.limits.InForce(ctx, scope)
+	backoff, found, err := c.limits.Get(ctx, scope)
 	if err != nil {
 		return redeliver.Hold{}, err
 	}
-	if found {
+	if found && backoff.Until.After(time.Now().Add(-ratelimit.StrikeReset)) {
 		from = redeliver.Hold{Until: backoff.Until, Strikes: backoff.Strikes, StruckAt: backoff.StruckAt}
 	}
 	app, found, err := c.limits.InForce(ctx, githubapp.AppScope)

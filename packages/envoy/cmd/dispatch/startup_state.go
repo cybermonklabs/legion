@@ -106,8 +106,8 @@ type startupState struct {
 	waitIntakes func()
 	waitFill    func()
 	waitCounts  func()
-	// waitCancel waits for the merge-group cancel's worker to stop and for the redelivery gate's
-	// hand-back (startGitHubLoops); only a cancelled ctx stops either.
+	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
+	// cancelled ctx stops it.
 	waitCancel       func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
