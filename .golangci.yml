@@ -7,6 +7,15 @@ run:
   relative-path-mode: wd
 linters:
   default: standard
+  enable:
+    - paralleltest
+    - nolintlint
+  settings:
+    paralleltest:
+      ignore-missing-subtests: true
+    nolintlint:
+      require-explanation: true
+      allow-no-explanation: [staticcheck]
 issues:
   # A capped list reads as fewer findings than the code holds.
   max-issues-per-linter: 0
