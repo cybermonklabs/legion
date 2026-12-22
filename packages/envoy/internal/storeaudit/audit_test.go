@@ -3,10 +3,14 @@ package storeaudit_test
 import (
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats-server/v2/server"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/storesites"
@@ -91,14 +95,70 @@ func opensOf(list storesites.List, p string, run storesites.Settings) []storesit
 	return keys
 }
 
-// Each of the audit's four tests is one top-level test per process of R1, since the repository's
-// shards split a target by top-level test, and one test's runs of the four processes, each in two
-// builds, measure over 450 s together (sw-audit-runs Step 3).
-//
-// rules_go's test main gives shard k of the target's 8 the tests whose place in this file's order
-// is k modulo 8 (testsInShard), so the order below pairs a long test with a short one: the first
-// eight are shards 0 to 7 and the next eight join them in the same order. Each pair's measured time
-// stays under 450 s; a test added here moves every later test to another shard.
+// The repository's shards split a target by top-level test, so each test of the audit is one
+// process's, and a process's own-hub runs are split over parts (ownHubParts). rules_go's test main
+// gives shard k of the target's 26 the tests whose place in the binary's list, file by file in name
+// order and each file in source order, is k modulo 26 (testsInShard): this file's 17 tests, then
+// launch_added_test.go's 6, then ownhub_test.go's 13. So the first ten below share their shards with
+// the last ten of ownhub_test.go, which pairs a short test with a long one, and every other test has a
+// shard of its own. Each shard's measured time stays under 450 s; a test added or moved before the
+// last one moves every later test to another shard.
+
+// TestNoProcessMaySubscribeOnTheTargetsInboxes holds targetInbox to the release, without a hub: the
+// grant it renders for each process of R1 allows no subscription that a reply under targetInbox
+// matches, so no process gets an answer there, and the request subscriber, which leaves out each
+// request whose reply has it, leaves out no request of a process.
+func TestNoProcessMaySubscribeOnTheTargetsInboxes(t *testing.T) {
+	list := register(t)
+	for _, name := range r1 {
+		p := processNamed(t, list, name)
+		grant := releaseGrant(t, identityOf(p, p.Settings))
+		if len(grant.Subscribe) == 0 {
+			t.Errorf("%s's grant allows every subscription", name)
+		}
+		for _, subject := range grant.Subscribe {
+			if server.SubjectsCollide(subject, targetInbox+".>") {
+				t.Errorf("%s's grant allows the subscription %s, which a reply under %s matches", name, subject, targetInbox)
+			}
+		}
+	}
+}
+
+func TestNoSwitchedProcessWritesOnTheFirstHubInTheReachBackJob(t *testing.T) {
+	noSwitchedProcessWritesOnTheFirstHub(t, storesites.ReachBack)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheReachBackJob(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.ReachBack)
+}
+
+func TestTheMakersMakeEveryNeededStoreInTheReachBackJob(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.ReachBack)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheReachBackJob(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.ReachBack)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInDispatch(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.Dispatch)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheWebhookListener(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.WebhookListener)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheListenerBesideDispatch(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.DispatchListener)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheWebhookListener(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.WebhookListener)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatch(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.DispatchListener)
+}
 
 func TestNoSwitchedProcessWritesOnTheFirstHubInTheWebhookListener(t *testing.T) {
 	noSwitchedProcessWritesOnTheFirstHub(t, storesites.WebhookListener)
@@ -112,18 +172,6 @@ func TestNoSwitchedProcessWritesOnTheFirstHubInDispatch(t *testing.T) {
 	noSwitchedProcessWritesOnTheFirstHub(t, storesites.Dispatch)
 }
 
-func TestNoSwitchedProcessWritesOnTheFirstHubInTheReachBackJob(t *testing.T) {
-	noSwitchedProcessWritesOnTheFirstHub(t, storesites.ReachBack)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheWebhookListener(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.WebhookListener)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheListenerBesideDispatch(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.DispatchListener)
-}
-
 func TestTheMakersMakeEveryNeededStoreInTheWebhookListener(t *testing.T) {
 	theMakersMakeEveryNeededStore(t, storesites.WebhookListener)
 }
@@ -132,36 +180,12 @@ func TestTheMakersMakeEveryNeededStoreInTheListenerBesideDispatch(t *testing.T) 
 	theMakersMakeEveryNeededStore(t, storesites.DispatchListener)
 }
 
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheReachBackJob(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.ReachBack)
-}
-
-func TestTheMakersMakeEveryNeededStoreInTheReachBackJob(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.ReachBack)
-}
-
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInDispatch(t *testing.T) {
-	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.Dispatch)
+func TestTheMakersMakeEveryNeededStoreInDispatch(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.Dispatch)
 }
 
 func TestTheControlsSeeEachGatedWriteInDispatch(t *testing.T) {
 	theControlsSeeEachGatedWrite(t, storesites.Dispatch)
-}
-
-func TestTheControlsSeeEachGatedWriteInTheWebhookListener(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.WebhookListener)
-}
-
-func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatch(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.DispatchListener)
-}
-
-func TestTheControlsSeeEachGatedWriteInTheReachBackJob(t *testing.T) {
-	theControlsSeeEachGatedWrite(t, storesites.ReachBack)
-}
-
-func TestTheMakersMakeEveryNeededStoreInDispatch(t *testing.T) {
-	theMakersMakeEveryNeededStore(t, storesites.Dispatch)
 }
 
 // noSwitchedProcessWritesOnTheFirstHub: on a hub whose stores the owning code made with the
@@ -189,7 +213,8 @@ func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name string) {
 }
 
 // eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
-// variable stops or waits, and its output names a store.
+// variable stops or waits, and a line of its output names a store it needs with the message of
+// that store's maker's repair (missingMessages).
 func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 	eachBuild(t, name, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result {
 		acc := c.account(t)
@@ -202,8 +227,10 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 				t.Errorf("%s %s on the empty hub served its point at start %d, %s after it: it neither stopped nor waited", name, b, i+1, start.ServedAfter)
 			}
 		}
-		if len(res.Waited) == 0 {
-			t.Errorf("%s %s on the empty hub named no store in its output", name, b)
+		messages := missingMessages(t, list, name, r.settings)
+		if !slices.ContainsFunc(res.Waited, func(line string) bool { return namesMissing(line, messages) }) {
+			t.Errorf("%s %s on the empty hub named no store it needs with the message of its maker's repair %q; its lines that name a store:\n%s",
+				name, b, messages, strings.Join(res.Waited, "\n"))
 		}
 		judgeNoWrites(t, res)
 		c.clearAccount(t, acc)
@@ -213,7 +240,8 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 
 // theMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's Apply and
 // the session listener filled with the variable unset, the process with the variable opens each
-// store it needs and waits for none, with zero writes.
+// store it needs and waits for none, with zero writes: no line of its output names a store it
+// needs as missing or waited for.
 func theMakersMakeEveryNeededStore(t *testing.T, name string) {
 	eachBuild(t, name, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result {
 		acc := c.account(t)
@@ -230,14 +258,84 @@ func theMakersMakeEveryNeededStore(t *testing.T, name string) {
 		for _, failure := range res.Readiness {
 			t.Errorf("%s %s on the applied hub failed a readiness read: %s", name, b, failure)
 		}
-		for _, store := range neededStores(list, name, r.settings) {
+		needed := neededStores(list, name, r.settings)
+		for _, store := range needed {
 			if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
 				t.Errorf("%s %s on the applied hub never requested %s, a store it needs", name, b, store)
 			}
 		}
+		for _, line := range waitedLines(res.Waited, needed) {
+			t.Errorf("%s %s on the applied hub named a store it needs as missing or waited for: %s", name, b, line)
+		}
 		c.clearAccount(t, acc)
 		return res
 	})
+}
+
+// missingMessages are the messages p with the variable gives each store it needs under run that is
+// missing (dispatch://INFRA-9444/spec, "The messages"), by store: bus.ErrBucketMissing's for a
+// copied bucket, and otherwise the error of a store the variable leaves unmade, which names the
+// variable's removal too where p makes the store with the variable unset. It fails t where the
+// repair the bus names for a store is not that of the store's maker in the register. A store an
+// operator step makes keeps the message of its own code, which names no repair, so it has none.
+func missingMessages(t *testing.T, list storesites.List, p string, run storesites.Settings) map[string]string {
+	t.Helper()
+	unset := run.With(storesites.Settings{operatorMade: ""})
+	messages := map[string]string{}
+	for _, store := range neededStores(list, p, run) {
+		maker, _ := makerOf(list, store)
+		var want bus.Repair
+		switch maker.Kind {
+		case storesites.MakerBucketsCreate:
+			want = bus.RepairBucketsCreate
+		case storesites.MakerRow:
+			want = bus.RepairTopologyJob
+		case storesites.MakerSessionListener:
+			want = bus.RepairSessionListener
+		default:
+			continue
+		}
+		missing := bus.StoreNotMade(store, createsStore(list, p, unset, store), nil)
+		if got := missing.Repair(); got != want {
+			t.Errorf("the bus names %q as the repair of a missing %s, whose maker in the register is %s", got, store, maker.Kind)
+		}
+		if want == bus.RepairBucketsCreate {
+			messages[store] = bus.ErrBucketMissing.Error()
+		} else {
+			messages[store] = missing.Error()
+		}
+	}
+	return messages
+}
+
+// namesMissing is whether line names one of the stores of messages and holds that store's message
+// whole: not as the head of the longer message that names the variable's removal too.
+func namesMissing(line string, messages map[string]string) bool {
+	for store, message := range messages {
+		if len(namingLines(line, namesOf(store))) > 0 && strings.Contains(line, message) && !strings.Contains(line, message+", or remove") {
+			return true
+		}
+	}
+	return false
+}
+
+// waitWords are the words with which a process's output names a store as missing or waited for.
+var waitWords = regexp.MustCompile(`(?i)\b(missing|waits?|waiting|waited|does not exist)\b`)
+
+// waitedLines are the lines of named, lines that name a store, that name one of stores as missing or
+// waited for.
+func waitedLines(named, stores []string) []string {
+	var names []string
+	for _, store := range stores {
+		names = append(names, namesOf(store)...)
+	}
+	var lines []string
+	for _, line := range named {
+		if waitWords.MatchString(line) && len(namingLines(line, names)) > 0 {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // writesOf is whether a site the register lists, reached by p under run, can create or update a
