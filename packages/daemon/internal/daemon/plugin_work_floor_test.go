@@ -262,8 +262,11 @@ func TestAMarkedDirectLaunchBelowItsFloorIsAcceptedAndRestartsOnceForItsTask(t *
 	if err != nil || !found || c.Pending != nil || c.Locator == nil || c.Start.MinPluginContract != floor {
 		t.Fatalf("located direct launch before queueing = %+v, found %t, error %v; want only its persisted launch requirement %d", c, found, err, floor)
 	}
+	// The direct launch's shim says no hello. The fake runtime does not end the stream of a process
+	// its relaunch stops, as a real process's exit does, so a stream left open here would keep the
+	// claim's slot bound and refuse the replacement's hello ("already bound to a live stream"). The
+	// task's relaunch decides the same with no stream (raiseStaleTaskRelaunchUnheard).
 	launch := lastLaunch(t, r.rt.Runtime, token)
-	r.dialShim(launch.BootToken)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_floor_direct", OmpSessionFile: "/sessions/ses_floor_direct.jsonl",
 		AgentID: "plugin-floor-direct-test", PluginContract: floor - 1,
