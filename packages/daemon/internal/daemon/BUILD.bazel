@@ -118,7 +118,8 @@ go_library(
     ],
 )
 
-_ENVOY_BINARIES = [
+_DAEMON_TEST_BINARIES = [
+    "//packages/daemon/cmd/legion:legion_test_nonetwork",
     "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
@@ -126,20 +127,20 @@ _ENVOY_BINARIES = [
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
 
-# The test binaries the daemon's tests start (_ENVOY_BINARIES), named to them: daemon_test's env,
+# The fixture binaries the daemon's tests start, named in daemon_test's env,
 # which every part of it carries, since a part runs daemon_test's inner and its wrapper must hold
 # the inner's env (bazel/test-inventory.sh).
 _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_BAZEL": "1",
     "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+    "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
     "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
 }
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
-    ":commands_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -157,12 +158,11 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
-] + _ENVOY_BINARIES
+] + _DAEMON_TEST_BINARIES
 
 go_test(
     name = "daemon_test",
     size = "large",  # keep
-    timeout = "eternal",  # keep
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -176,7 +176,7 @@ go_test(
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
-    deadline = 1800,  # keep
+    deadline = 840,  # keep
     embed = [":daemon"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
     # tests hold servers at once (four at a time, daemonTestParallelism). Its Postgres is the
@@ -400,6 +400,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group1_test",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -413,6 +414,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group2_test",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -434,6 +436,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group3_test",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -452,6 +455,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group4_test",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -470,6 +474,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group5_test",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -493,6 +498,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -709,13 +715,4 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
-)
-
-# cmd/legion is built by tests that exercise the host Go workflow.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-    ],
 )
