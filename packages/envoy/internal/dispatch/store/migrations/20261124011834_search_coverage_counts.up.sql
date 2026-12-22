@@ -21,7 +21,8 @@
 --   - search_coverage_deltas, one row per class a write statement moved, items signed. The fold
 --     deletes the rows it sees and adds their sums to the base in one transaction, and the route
 --     sums the base and the rows not yet folded.
---   - search_coverage_issues, one row per issue: the issue arm of main's statement kept per issue.
+--   - search_coverage_issues, one row per issue: the issue arm of main's statement kept per issue,
+--     with two partial indexes the route reads the oldest lacking issue from.
 --     has_text says the issue is an item; inputs is what the row was computed from
 --     (search_coverage_issue_inputs), so the recount finds an issue that a write changed without
 --     its triggers.
@@ -148,6 +149,7 @@
 -- An uncancellable holder through every first-lock attempt can still fail boot.
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:191e36a646e32ba1e87f33c067b94ac47b90090819572d041ccf90a08b590d2f
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:e492a6ad141f5da6882b8668105f8f4b152b8a29855aca12267b81526ce62f20
+-- replaces: 20261124011834_search_coverage_counts.up.sql sha256:ab354757f92b0f59f396b5949248abf3a6fd818507ad5b46253cd68ebe3c7af1
 set local lock_timeout = '500ms';
 
 create table public.search_coverage_counts (

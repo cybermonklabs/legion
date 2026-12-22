@@ -2,7 +2,8 @@
  * Dispatch stores the Markdown that the list keys leave in a document, a priority description and
  * an issue-page row, and serves that Markdown again when each editor reopens. An Undo in a
  * priority description takes back the reader's own edits and never a load of the stored text, and
- * there and in an issue-page row a list key is an Undo step of its own. */
+ * there and in an issue-page row a list key is an Undo step of its own. In a document, the words
+ * typed after Tab nests a new empty item land in that item, and the editor carries no help text. */
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { itemWords, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
@@ -16,6 +17,7 @@ import {
   patchPriority,
 } from "./api";
 import { documentEditor, openSpec, placeCaretIn } from "./editor";
+import { expectNoHelpText } from "./help-text";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -201,6 +203,94 @@ test("the keyboard exit arms only the next key in a document", async ({ page }) 
     ["Target", "Parent"],
   ]);
   await expect(editor).toBeFocused();
+});
+
+for (const [kind, first, last] of [
+  ["bullet", "-", "-"],
+  ["numbered", "1.", "2."],
+  ["task", "- [ ]", "- [ ]"],
+] as const) {
+  // SLOW(>=2s): Makes a new empty item after a real document's last list item, nests it with Tab, types in it and reads the saved Markdown.
+  test(`document: ${kind} list: the words typed after Tab nests a new empty item after the last one land in that item, in the editor and stored`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: `${first} First\n${last} Last\n`,
+      title: "Typing in a nested new item",
+    });
+    await openSpec(page, issue.key, "Last");
+    const editor = documentEditor(page);
+    // An item's number in a numbered list, which `listItems` reads and a bullet or task item lacks.
+    const at = (number: number): [] | [number] => (kind === "numbered" ? [number] : []);
+    await placeCaretIn(editor, "after", "Last");
+    await page.keyboard.press("Enter");
+    expect(await listItems(editor), "the item Enter made").toEqual([
+      ["First", null, ...at(1)],
+      ["Last", null, ...at(2)],
+      ["", null, ...at(3)],
+    ]);
+    await page.keyboard.press("Tab");
+    expect(await listItems(editor), "the item Tab nested").toEqual([
+      ["First", null, ...at(1)],
+      ["Last", null, ...at(2)],
+      ["", "Last", ...at(1)],
+    ]);
+    await expect(editor, "the focus after Tab").toBeFocused();
+    await page.keyboard.type("Typed words");
+    const typed: Item[] = [
+      ["First", null, ...at(1)],
+      ["Last", null, ...at(2)],
+      ["Typed words", "Last", ...at(1)],
+    ];
+    expect(await listItems(editor), "the words typed after Tab").toEqual(typed);
+    await expect(editor, "the focus after typing").toBeFocused();
+    // CommonMark reads a task item's box as the first words of the item.
+    const box = kind === "task" ? "[ ] " : "";
+    await expect
+      .poll(
+        async () => markdownItems((await getArtifactText(issue.primary_artifact_id)).markdown),
+        { message: "the stored Markdown" }
+      )
+      .toEqual(
+        typed.map(([words, parent]) => [box + words, parent === null ? null : box + parent])
+      );
+  });
+}
+
+// SLOW(>=2s): Opens a real document and reads its Spec panel for help text with a list of words, with the caret in a list item, in a new empty item and in an emptied document.
+// The panel holds the document's editor, the editor's box and the lines the page draws under it.
+// The Proof editor draws a placeholder from CSS on an empty paragraph (`data-placeholder`, its
+// lib.css), which a list of words holds nowhere, so the row also reads a new empty item and an
+// empty document.
+test("document: no help text or help control on the editor, its box or under it", async ({
+  page,
+}) => {
+  const editor = await openListSpec(page, "- Parent\n- Target\n", "Target");
+  const panel = page.getByRole("tabpanel", { name: "Spec" });
+  await expect(
+    panel.getByRole("region", { exact: true, name: "Document editor" }).filter({ has: editor }),
+    "the panel holds the editor's box, and the box the editor"
+  ).toBeVisible();
+  await expectNoHelpText(editor, panel, "at rest, with a list of words");
+  await placeCaretIn(editor, "after", "Target");
+  await expect(editor).toBeFocused();
+  await expectNoHelpText(editor, panel, "with the caret in a list item");
+  await page.keyboard.press("Enter");
+  expect(await listItems(editor), "the item Enter made").toEqual([
+    ["Parent", null],
+    ["Target", null],
+    ["", null],
+  ]);
+  await expect(editor).toBeFocused();
+  await expectNoHelpText(editor, panel, "with the caret in an empty list item");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  expect(await listItems(editor), "the list items left in the emptied document").toEqual([]);
+  await expect(editor, "the emptied document's text").toHaveText("");
+  await expect(editor).toBeFocused();
+  await expectNoHelpText(editor, panel, "in an empty document");
 });
 
 // SLOW(>=2s): Leaves a real priority description by the keyboard exit, then reads its saved Markdown.

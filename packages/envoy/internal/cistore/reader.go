@@ -90,6 +90,30 @@ func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string
 	return reader.Head(ctx, owner, repo, number, sha)
 }
 
+// BoundedHeadReads gives each read the broker's request allowance so a silent
+// broker cannot consume a retrying caller's whole deadline in one attempt.
+// The view shares this reader's connection and cache.
+func (r *ClientReader) BoundedHeadReads() boundedHeadRead {
+	return r.Head
+}
+
+type boundedHeadRead func(context.Context, string, string, string, string) (State, bool, error)
+
+func (read boundedHeadRead) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	state, present, err := read(ctx, owner, repo, number, sha)
+	if errors.Is(err, nats.ErrTimeout) {
+		err = headReadTimeout{err}
+	}
+	return state, present, err
+}
+
+type headReadTimeout struct{ error }
+
+func (e headReadTimeout) Timeout() bool { return true }
+func (e headReadTimeout) Unwrap() error { return e.error }
+
 func (r *ClientReader) bind() (*Reader, error) {
 	if !r.client.Connected() {
 		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
