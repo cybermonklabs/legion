@@ -87,6 +87,8 @@ The claim patch in `workflow/take_over.go` leaves the old session off the settle
 ## Subset assertions
 
 Run each control with `bash scripts/e2e/composed-workflows.sh --control NAME --evidence-dir DIR`.
+The `issue-wide` patch changes the manager before the settlement transaction commits, after the normal owner read and step scheduling.
+This leaves the transaction able to settle so the case can check who manages the source.
 The driver applies both `both-schedulers` patches because the source's scheduler and its delivery each check the pending claim.
 The driver applies both `parent-approval` patches because settlement and first-step delivery each read the source's approval.
 The driver applies both `access-bypass` patches in the same run because the daemon and Dispatch each check composition.

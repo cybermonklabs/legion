@@ -1,14 +1,18 @@
 diff --git a/packages/daemon/internal/workflow/task_claim.go b/packages/daemon/internal/workflow/task_claim.go
 --- a/packages/daemon/internal/workflow/task_claim.go
 +++ b/packages/daemon/internal/workflow/task_claim.go
-@@ -300,7 +300,10 @@ func (e *Engine) SettleTaskClaim(ctx context.Context, tx pgx.Tx, c record.TaskClaim
- 		}
+@@ -356,7 +356,13 @@ func (e *Engine) SettleTaskClaim(ctx context.Context, tx pgx.Tx, c record.TaskClaim
+ 	if gate := (record.TreeGate{Steps: e.cfg.Steps, Rows: gates}); !gate.Open() && !gate.EverOpened() {
+ 		return nil
  	}
- 	notice := record.Notice{Role: claim.RoleArchitect, Claim: c.Architect}
- 	if taken {
-+		if err := e.store.PutIssueManager(ctx, tx, c.Issue, record.Manager{Tree: c.Tree, Operation: c.Operation}); err != nil {
-+			return err
-+		}
- 		if stored != nil {
- 			_, changed, _, err := e.nameClaimAgents(ctx, tx, *source, stored, c)
- 			if err != nil {
+-	return e.startReady(ctx, tx, *source, stored, "", "the subset claim settled")
++	if err := e.startReady(ctx, tx, *source, stored, "", "the subset claim settled"); err != nil {
++		return err
++	}
++	if taken {
++		return e.store.PutIssueManager(ctx, tx, c.Issue, record.Manager{Tree: c.Tree, Operation: c.Operation})
++	}
++	return nil
+ }
+ 
+ func (e *Engine) nameClaimAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, c record.TaskClaim) ([]record.PlanStep, []record.PlanStep, record.NameClaims, error) {
