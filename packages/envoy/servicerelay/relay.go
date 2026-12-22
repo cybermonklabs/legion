@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // Config describes one relay and the session or role whose requests it signs.
@@ -61,27 +62,7 @@ func start(ctx context.Context, cfg Config) (net.Addr, error) {
 	server := &http.Server{
 		BaseContext: func(net.Listener) context.Context { return ctx },
 		ErrorLog:    errorLog,
-		Handler: &httputil.ReverseProxy{
-			Director: func(r *http.Request) {
-				*r.URL = url.URL{
-					Scheme: upstream.Scheme, Host: upstream.Host,
-					Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery, ForceQuery: r.URL.ForceQuery,
-				}
-				r.Host = upstream.Host
-				for _, name := range [...]string{"Authorization", "Proxy-Authorization", "X-Api-Key", "DPoP", "Cookie"} {
-					r.Header.Del(name)
-					r.Trailer.Del(name)
-				}
-			},
-			Transport:     cipherclient.NewTokenTransport(cfg.Client, base),
-			FlushInterval: -1,
-			BufferPool:    &responseBuffers{},
-			ErrorLog:      errorLog,
-			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-				slog.Warn("service relay could not forward the request")
-				http.Error(w, "service relay could not forward the request", http.StatusBadGateway)
-			},
-		},
+		Handler:     newRelayProxy(upstream, cipherclient.NewTokenTransport(cfg.Client, base), errorLog),
 	}
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	go func() {
@@ -92,6 +73,69 @@ func start(ctx context.Context, cfg Config) (net.Addr, error) {
 		}
 	}()
 	return ln.Addr(), nil
+}
+
+func newRelayProxy(upstream url.URL, transport http.RoundTripper, errorLog *log.Logger) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			in, out := pr.In.URL, pr.Out
+			*out.URL = url.URL{
+				Scheme: upstream.Scheme, Host: upstream.Host,
+				Path: in.Path, RawPath: in.RawPath, RawQuery: in.RawQuery, ForceQuery: in.ForceQuery,
+			}
+			out.Host = upstream.Host
+			for _, name := range [...]string{
+				"Authorization", "Proxy-Authorization", "X-Api-Key", "DPoP", "Cookie",
+				"X-Litellm-Api-Key", "Api-Key", "X-Goog-Api-Key", "Ocp-Apim-Subscription-Key",
+			} {
+				out.Header.Del(name)
+				out.Trailer.Del(name)
+			}
+		},
+		Transport:     transport,
+		FlushInterval: -1,
+		BufferPool:    &responseBuffers{},
+		ErrorLog:      errorLog,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			const message = "service relay could not forward the request"
+			if r.Context().Err() != nil {
+				return
+			}
+			code := forwardFailureCode(err)
+			slog.WarnContext(r.Context(), message, "upstream", upstream.Host, "code", code)
+			http.Error(w, message+": "+code, http.StatusBadGateway)
+		},
+	}
+}
+
+var errOutsideUpstream = errors.New("service relay refused to dial outside its upstream")
+
+func forwardFailureCode(err error) string {
+	// A broker refusal's code and description come from its response body.
+	if refused, ok := errors.AsType[*cipherclient.RefusedError](err); ok {
+		switch refused.Code {
+		case "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
+			"invalid_scope", "invalid_dpop_proof", "use_dpop_nonce", oauthwire.MembershipHeld:
+			return "cipher_trade_refused:" + refused.Code
+		}
+		return "cipher_trade_refused"
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return "upstream_certificate_invalid"
+	}
+	if errors.Is(err, errOutsideUpstream) {
+		return "upstream_dial_refused"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "forwarding_timed_out"
+	}
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return "upstream_unreachable"
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return "upstream_unreachable"
+	}
+	return "forwarding_failed"
 }
 
 const responseBufferSize = 32 << 10
@@ -118,7 +162,7 @@ func upstreamTransport(upstream *url.URL, roots *x509.CertPool) *http.Transport 
 	return &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr != address {
-				return nil, errors.New("service relay refused to dial outside its upstream")
+				return nil, errOutsideUpstream
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},

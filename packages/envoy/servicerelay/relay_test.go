@@ -9,9 +9,11 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -23,11 +25,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 	brokertest "github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,13 +64,13 @@ func TestTheRelayPresentsTheSessionsCredentialWithAProof(t *testing.T) {
 	if got.Header.Get("Authorization") != "DPoP "+token.AccessToken {
 		t.Fatal("upstream did not receive the session's broker token")
 	}
-	parts := strings.Split(got.Header.Get("DPoP"), ".")
-	if len(parts) != 3 {
-		t.Fatal("upstream did not receive a compact proof")
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	proof, err := jose.ParseSignedCompact(got.Header.Get("DPoP"), []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil {
-		t.Fatal("proof payload is not base64url")
+		t.Fatal("upstream did not receive a compact ES256 proof")
+	}
+	payload, err := proof.Verify(&client.Key().PublicKey)
+	if err != nil {
+		t.Fatal("the relay's proof was not signed by the session's key")
 	}
 	var claims struct{ HTM, HTU, ATH string }
 	if err := json.Unmarshal(payload, &claims); err != nil {
@@ -89,13 +93,20 @@ func TestTheRelayStripsTheAgentsCredentialHeaders(t *testing.T) {
 	headers := http.Header{
 		"Authorization": {"Bearer old-credential"}, "Proxy-Authorization": {"Basic old-proxy-credential"},
 		"X-Api-Key": {"old-api-key"}, "Dpop": {"old-proof"}, "Cookie": {"session=old-cookie"},
-		"Content-Type": {"application/json"},
+		"Forwarded": {"for=192.0.2.7"}, "X-Forwarded-For": {"192.0.2.7"},
+		"X-Forwarded-Host": {"caller.example"}, "X-Forwarded-Proto": {"https"},
+		"Content-Type":      {"application/json"},
+		"X-Litellm-Api-Key": {"old-gateway-key"}, "Api-Key": {"old-key"}, "X-Goog-Api-Key": {"old-google-key"},
+		"Ocp-Apim-Subscription-Key": {"old-subscription-key"},
 	}
 	if resp := request(t, relay+"/v1/messages", headers); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("relay returned %d, want the upstream's 204", resp.StatusCode)
 	}
 	got := testwait.Receive(t, "the forwarded headers", seen)
-	for _, name := range []string{"Proxy-Authorization", "X-Api-Key", "Cookie"} {
+	for _, name := range []string{
+		"Proxy-Authorization", "X-Api-Key", "Cookie", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+		"X-Litellm-Api-Key", "Api-Key", "X-Goog-Api-Key", "Ocp-Apim-Subscription-Key",
+	} {
 		if len(got.Values(name)) != 0 {
 			t.Errorf("the upstream received the agent's %s header", name)
 		}
@@ -193,27 +204,157 @@ func TestTheRelayStreams(t *testing.T) {
 
 func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	t.Parallel()
-	const inactive = `{"code":"BROKER_TOKEN_NOT_ACTIVE"}`
-	var seen atomic.Int32
-	upstream := newServer(t, true, func(w http.ResponseWriter, r *http.Request) {
-		n := seen.Add(1)
-		if r.Header.Get("Authorization") != fmt.Sprintf("DPoP relay-test-token-%d", n) {
-			t.Errorf("request %d did not carry the expected token", n)
+	for _, tc := range []struct {
+		name, refusal string
+		refresh       bool
+	}{
+		{"top-level code", `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"credential ended"}`, true},
+		{"gateway marker with details", `{"error":{"message":"BROKER_TOKEN_NOT_ACTIVE: credential ended","type":"auth_error","param":"None","code":"401"}}`, true},
+		{"gateway exact marker", `{"error":{"message":"BROKER_TOKEN_NOT_ACTIVE"}}`, true},
+		{"gateway detail object", `{"error":{"message":{"code":"BROKER_TOKEN_NOT_ACTIVE","message":"credential ended"}}}`, true},
+		{"gateway longer code", `{"error":{"message":"BROKER_TOKEN_NOT_ACTIVE_YET: try later"}}`, false},
+		{"gateway other code", `{"error":{"message":"INVALID_PROOF: expected token was not BROKER_TOKEN_NOT_ACTIVE"}}`, false},
+		{"gateway detail object with another code", `{"error":{"message":{"code":"INVALID_PROOF","message":"not BROKER_TOKEN_NOT_ACTIVE"}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen atomic.Int32
+			upstream := newServer(t, true, func(w http.ResponseWriter, r *http.Request) {
+				n := seen.Add(1)
+				want := 1
+				if n == 2 && tc.refresh {
+					want = 2
+				}
+				if r.Header.Get("Authorization") != fmt.Sprintf("DPoP relay-test-token-%d", want) {
+					t.Errorf("request %d did not carry the expected token", n)
+				}
+				if n == 1 {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = io.WriteString(w, tc.refusal)
+				} else {
+					w.WriteHeader(http.StatusNoContent)
+				}
+			})
+			var logs logtest.Recorder
+			relay := startTestRelay(t, upstream, fakeBrokerClient(t, slog.New(&logs)), trust(upstream))
+			first := request(t, relay+"/v1/traces?fixture-private-query=fixture-value", nil)
+			if body, err := io.ReadAll(first.Body); first.StatusCode != http.StatusUnauthorized || err != nil || string(body) != tc.refusal {
+				t.Fatal("the relay did not deliver the upstream's 401 and refusal body unchanged")
+			}
+			if second := request(t, relay+"/v1/traces", nil); second.StatusCode != http.StatusNoContent || seen.Load() != 2 {
+				t.Fatal("the second call did not succeed, or the relay reissued a rejected call")
+			}
+			var refused bool
+			for _, record := range logs.Records() {
+				record.Attrs(func(a slog.Attr) bool {
+					if strings.Contains(a.Value.String(), "fixture-private-query") {
+						t.Error("the token transport logged a request query")
+					}
+					if a.Key == "code" && a.Value.String() == "BROKER_TOKEN_NOT_ACTIVE" {
+						refused = true
+					}
+					return true
+				})
+			}
+			if refused != tc.refresh {
+				t.Errorf("token refusal was logged: %t, want %t", refused, tc.refresh)
+			}
+		})
+	}
+}
+
+func TestTheRelayReportsForwardingFailuresWithoutLoggingCredentials(t *testing.T) {
+	var logs logtest.Recorder
+	logtest.SetDefault(t, &logs)
+	upstream := newServer(t, true, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("a failed connection or token trade must not reach the upstream handler")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	t.Run("untrusted certificate", func(t *testing.T) {
+		relay := startTestRelay(t, upstream, fakeBrokerClient(t), x509.NewCertPool())
+		resp := request(t, relay, nil)
+		if resp.StatusCode != http.StatusBadGateway {
+			t.Fatalf("relay returned %d, want 502", resp.StatusCode)
 		}
-		if n == 1 {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = io.WriteString(w, inactive)
-		} else {
-			w.WriteHeader(http.StatusNoContent)
+		requireForwardFailure(t, &logs, 1, upstream.Listener.Addr().String(), "upstream_certificate_invalid")
+	})
+	for i, tc := range []struct{ sent, want string }{
+		{"invalid_grant", "cipher_trade_refused:invalid_grant"},
+		{"fixture-private-code", "cipher_trade_refused"},
+	} {
+		t.Run(tc.sent, func(t *testing.T) {
+			broker := newServer(t, false, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"error":%q,"error_description":"fixture-private-description"}`, tc.sent)
+			})
+			relay := startTestRelay(t, upstream, newCipherClient(t, broker.URL, "fixture-test-pod"), trust(upstream))
+			resp := request(t, relay, nil)
+			if resp.StatusCode != http.StatusBadGateway {
+				t.Fatalf("relay returned %d, want 502", resp.StatusCode)
+			}
+			requireForwardFailure(t, &logs, i+2, upstream.Listener.Addr().String(), tc.want)
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || !strings.Contains(string(body), tc.want) || strings.Contains(string(body), "fixture-private-") {
+				t.Fatal("the relay must return the classified refusal, not the broker's raw response")
+			}
+		})
+	}
+}
+
+func requireForwardFailure(t *testing.T, logs *logtest.Recorder, count int, upstream, code string) {
+	t.Helper()
+	records := logs.Records()
+	if len(records) != count {
+		t.Fatalf("got %d log records, want %d", len(records), count)
+	}
+	record := records[count-1]
+	want := map[string]string{"upstream": upstream, "code": code}
+	if record.Level != slog.LevelWarn || record.Message != "service relay could not forward the request" || record.NumAttrs() != len(want) {
+		t.Fatalf("expected a forwarding warning with only the configured upstream and a fixed code, got level %s with %d attributes", record.Level, record.NumAttrs())
+	}
+	record.Attrs(func(attr slog.Attr) bool {
+		if expected, ok := want[attr.Key]; !ok || attr.Value.Kind() != slog.KindString || attr.Value.String() != expected {
+			t.Error("the forwarding warning did not contain the expected fixed attributes")
+		}
+		delete(want, attr.Key)
+		return true
+	})
+}
+
+func TestTheRelayDoesNotWarnAfterCallerCancellation(t *testing.T) {
+	var logs logtest.Recorder
+	logtest.SetDefault(t, &logs)
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	upstream := newServer(t, true, func(_ http.ResponseWriter, r *http.Request) {
+		close(reached)
+		select {
+		case <-r.Context().Done():
+		case <-release:
 		}
 	})
-	relay := startTestRelay(t, upstream, fakeBrokerClient(t), trust(upstream))
-	first := request(t, relay+"/v1/traces", nil)
-	if body, err := io.ReadAll(first.Body); first.StatusCode != http.StatusUnauthorized || err != nil || string(body) != inactive {
-		t.Fatal("the relay did not deliver the upstream's 401 and refusal body unchanged")
+	origin := parseURL(t, upstream.URL)
+	transport := upstreamTransport(origin, trust(upstream))
+	t.Cleanup(transport.CloseIdleConnections)
+	proxy := newRelayProxy(*origin, cipherclient.NewTokenTransport(fakeBrokerClient(t), transport), log.New(io.Discard, "", 0))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/models", nil)
+	var resp httptest.ResponseRecorder
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		proxy.ServeHTTP(&resp, req)
+	}()
+	testwait.Receive(t, "the request to reach the upstream", reached)
+	cancel()
+	testwait.Receive(t, "the relay to finish handling the canceled request", done)
+	if resp.Code != 0 {
+		t.Fatalf("canceled forwarding wrote status %d after the caller left", resp.Code)
 	}
-	if second := request(t, relay+"/v1/traces", nil); second.StatusCode != http.StatusNoContent || seen.Load() != 2 {
-		t.Fatal("the second call did not succeed with a fresh trade, or the relay reissued a rejected call")
+	if records := logs.Records(); len(records) != 0 {
+		t.Errorf("relay logged %d records for a canceled caller, want none", len(records))
 	}
 }
 
@@ -258,7 +399,15 @@ func TestTheDoorsNameIsTrustedOnlyThroughItsCA(t *testing.T) {
 	if conn, err := dialer.DialContext(testwait.Context(t), "tcp", trusted.Listener.Addr().String()); err == nil {
 		conn.Close()
 		t.Error("the trusted certificate was accepted for the wrong hostname")
+	} else if _, ok := errors.AsType[x509.HostnameError](err); !ok {
+		t.Fatalf("wrong hostname should fail certificate name verification, not a different check: %T", err)
 	}
+	dialer.Config = ClientTLS(roots, "door.example")
+	conn, err := dialer.DialContext(testwait.Context(t), "tcp", trusted.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("the trusted certificate was refused for its own name: %v", err)
+	}
+	conn.Close()
 }
 
 func localCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
@@ -280,6 +429,7 @@ func localCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	leaf := &x509.Certificate{
 		SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter,
 		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames: []string{"door.example"},
 	}
 	leafKey := brokertest.NewSigningKey(t)
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, root, &leafKey.PublicKey, key)
@@ -414,7 +564,7 @@ func newRequest(t *testing.T, target string, headers http.Header) *http.Request 
 	return r
 }
 
-func fakeBrokerClient(t *testing.T) *cipherclient.Client {
+func fakeBrokerClient(t *testing.T, logger ...*slog.Logger) *cipherclient.Client {
 	t.Helper()
 	var trades atomic.Int32
 	broker := newServer(t, false, func(w http.ResponseWriter, r *http.Request) {
@@ -425,15 +575,19 @@ func fakeBrokerClient(t *testing.T) *cipherclient.Client {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"access_token":"relay-test-token-%d","token_type":"DPoP","expires_in":3600}`, trades.Add(1))
 	})
-	return newCipherClient(t, broker.URL, "test-pod")
+	return newCipherClient(t, broker.URL, "test-pod", logger...)
 }
 
-func newCipherClient(t *testing.T, brokerURL, subject string) *cipherclient.Client {
+func newCipherClient(t *testing.T, brokerURL, subject string, logger ...*slog.Logger) *cipherclient.Client {
 	t.Helper()
-	client, err := cipherclient.New(cipherclient.Config{
+	cfg := cipherclient.Config{
 		BrokerURL: cipheraddr.New(brokerURL), Key: brokertest.NewSigningKey(t), Subject: testSubject(subject),
 		NoLauncherCredential: true, HTTP: newHTTPClient(t),
-	})
+	}
+	if len(logger) != 0 {
+		cfg.Log = logger[0]
+	}
+	client, err := cipherclient.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

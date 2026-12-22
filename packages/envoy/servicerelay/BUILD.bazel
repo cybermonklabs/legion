@@ -6,6 +6,7 @@ go_test(
         "relay_test.go",
         "route_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":servicerelay"],
     services = ["postgres"],
     deps = [
@@ -14,8 +15,10 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -30,6 +33,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cipherclient",
+        "//packages/envoy/internal/cipher/oauthwire",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -39,10 +41,9 @@ type tokenTransport struct {
 // a renewal.
 //
 // A trade that fails sends nothing: the request answers Token's error, so no request goes out
-// without a token. A 401 whose JSON code is BROKER_TOKEN_NOT_ACTIVE, which the server answers a
-// token the broker ended before it lapsed, has client drop the token it was presented (Drop), so
-// the next request trades again rather than present a token the server no longer takes until its
-// renewal comes due. Every answer is handed on as it came, its body whole.
+// without a token. On a 401 with BROKER_TOKEN_NOT_ACTIVE, client drops the rejected token
+// so the next request trades again. The transport does not replay the request or change
+// the refusal body.
 func NewTokenTransport(client *Client, base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -67,17 +68,16 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.signed.RoundTrip(presented)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized && refusedAsNotActive(resp) {
 		t.client.Drop(token)
+		origin := url.URL{Scheme: presented.URL.Scheme, Host: presented.URL.Host}
 		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
-			"url", presented.URL.Redacted(), "code", oauthwire.TokenNotActiveCode)
+			"url", origin.String(), "code", oauthwire.TokenNotActiveCode)
 	}
 	return resp, err
 }
 
-// refusedAsNotActive reports whether resp's body is a refusal whose code is
-// oauthwire.TokenNotActiveCode, the code Dispatch and the Envoy listener answer a token the broker
-// does not know, revoked, or let expire. It
-// reads at most refusalReadLimit of the body and puts what it read back in front of the rest, so
-// whoever reads the answer reads all of it.
+// Dispatch and Envoy return a refusal code at the top level. LiteLLM puts the
+// hook's detail in error.message, as either a string or an object. Preserve the
+// response body in both cases.
 func refusedAsNotActive(resp *http.Response) bool {
 	body := resp.Body
 	read, err := io.ReadAll(io.LimitReader(body, refusalReadLimit))
@@ -86,7 +86,32 @@ func refusedAsNotActive(resp *http.Response) bool {
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(read), body), body}
 	var answer struct {
-		Code string `json:"code"`
+		Code  string          `json:"code"`
+		Error json.RawMessage `json:"error"`
 	}
-	return err == nil && json.Unmarshal(read, &answer) == nil && answer.Code == oauthwire.TokenNotActiveCode
+	if err != nil || json.Unmarshal(read, &answer) != nil {
+		return false
+	}
+	if answer.Code == oauthwire.TokenNotActiveCode {
+		return true
+	}
+	var gateway struct {
+		Message json.RawMessage `json:"message"`
+	}
+	if json.Unmarshal(answer.Error, &gateway) != nil {
+		return false
+	}
+	message := bytes.TrimSpace(gateway.Message)
+	if len(message) == 0 {
+		return false
+	}
+	if message[0] == '{' {
+		var detail struct {
+			Code string `json:"code"`
+		}
+		return json.Unmarshal(message, &detail) == nil && detail.Code == oauthwire.TokenNotActiveCode
+	}
+	var detail string
+	return json.Unmarshal(message, &detail) == nil &&
+		(detail == oauthwire.TokenNotActiveCode || strings.HasPrefix(detail, oauthwire.TokenNotActiveCode+":"))
 }
