@@ -290,12 +290,13 @@ agent_descendant() {
 # last read whose every change it delivered, so an unchanged list costs no request of the rate
 # limit; it keeps those of the run's own project (head branch legion/<project>-…); and for each
 # change GitHub shows it reads that pull request whole and posts a `pull_request` delivery to the
-# run's own listener, signed with the run's own webhook secret: `opened` for one it has not sent,
+# run's own listener, signed with the run's own webhook secret: `opened` for one it first sees open,
 # `reopened` for one open again, `synchronize` for an open one's new head, with `before` the head of
-# the last change it sent, and `closed` for any change of a closed one, merged or not, since GitHub
-# moves a closed pull request's head only through a reopen. A delivery's `pull_request` and
-# `repository` are GitHub's objects as its API answered them, and its sender is GitHub's `merged_by`
-# of a merged pull request and its `user` otherwise.
+# the last change it sent and `after` the new head, and `closed` for one it first sees closed and
+# for any change of a closed one, merged or not, since GitHub moves a closed pull request's head
+# only through a reopen. A delivery's `pull_request` and `repository` are GitHub's objects as its
+# API answered them, and its sender is GitHub's `merged_by` of a merged pull request and its `user`
+# otherwise.
 # Each delivery is a line of $evidence/github-deliveries.log with the listener's answer; a read that
 # fails is a line of $evidence/github-relay-errors.log. The relay tracks whether each pull request
 # is open or closed, its head and whether it merged, as its whole read of the pull request answers
@@ -331,7 +332,7 @@ relay_post() {
   [[ $status == 2[0-9][0-9] ]]
 }
 github_relay() {
-  local dir=$work/github-relay etag='' answer listed delivered number state head merged key seen posted prev action before id
+  local dir=$work/github-relay etag='' answer listed delivered number state head merged key listed_key seen posted prev action before id
   set +e
   trap - ERR
   mkdir -p "$dir"
@@ -350,18 +351,26 @@ github_relay() {
       }
       # seen.tsv holds each pull request's last change the listener answered 2xx, and pending.tsv
       # the change sent after it that the listener did not, with its delivery id, action and
-      # `before`: a change is judged against the last one sent, answered or not.
+      # `before`: a change is judged against the last one sent, answered or not. A single read that
+      # answers other than the list row leaves the poll undelivered, so the next poll reads the list
+      # whole again rather than take the list's ETag for a change it showed and nothing sent.
       while IFS=$'\t' read -r number state head merged; do
         key="$number"$'\t'"$state"$'\t'"$head"$'\t'"$merged"
         seen=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/seen.tsv")
         posted=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/pending.tsv")
         [ -n "$posted" ] || [ "$seen" != "$key" ] || continue
+        listed_key=$key
         timeout 60 gh api "repos/$repo/pulls/$number" >"$dir/pull.json" 2>>"$evidence/github-relay-errors.log" || {
           delivered=
           continue
         }
         IFS=$'\t' read -r state head merged < <(jq -r '[.state, .head.sha, (.merged_at != null)] | @tsv' "$dir/pull.json")
+        [ -n "$state" ] && [ -n "$head" ] || {
+          delivered=
+          continue
+        }
         key="$number"$'\t'"$state"$'\t'"$head"$'\t'"$merged"
+        [ "$key" = "$listed_key" ] || delivered=
         [ -n "$posted" ] || [ "$seen" != "$key" ] || continue
         if [ -n "$posted" ] && [ "$(cut -f1-4 <<<"$posted")" = "$key" ]; then
           id=$(cut -f5 <<<"$posted") action=$(cut -f6 <<<"$posted") before=$(cut -f7 <<<"$posted")
@@ -598,10 +607,11 @@ keep() {
   mkdir -p "$evidence/checks/$1"
   tee "$evidence/checks/$1/$2"
 }
-# fact NAME [VALUE] keeps VALUE as a fact a later check reads, or prints the one kept.
+# fact NAME [VALUE] keeps VALUE as a fact a later check reads, or prints the one kept, and nothing
+# for one no check kept.
 fact() {
   mkdir -p "$work/facts"
-  if [ $# -ge 2 ]; then printf '%s\n' "$2" >"$work/facts/$1"; else cat "$work/facts/$1" 2>/dev/null; fi
+  if [ $# -ge 2 ]; then printf '%s\n' "$2" >"$work/facts/$1"; elif [ -f "$work/facts/$1" ]; then cat "$work/facts/$1"; fi
 }
 # runs_of STEPS TASK ROLE [KIND] prints the runs of TASK's steps of ROLE (and KIND, `step` unless
 # given) in Dispatch's steps answer STEPS, oldest first.
@@ -916,9 +926,8 @@ p_child_started_by_architect() {
 
 p_own_ended() { merges_of "$(dispatch_steps "$issue_p")" | jq -e 'any(.[]; .task == "own")' >/dev/null || rest; }
 # p-own-task-ends: P's own task merged while C2, its child, stays open in backlog. The window
-# p-quiet-while-child-open and p-done-once judge starts when that merge run started, read from
-# Dispatch's record of the run: a status write the merge brings on lies inside it however late this
-# check reads.
+# p-quiet-while-child-open judges starts when that merge run started, read from Dispatch's record of
+# the run: a status write the merge brings on lies inside it however late this check reads.
 p_own_task_ends() {
   local steps merge started
   until_true 2700 "P's own task to merge" p_own_ended
@@ -964,10 +973,14 @@ c2_done() {
 
 # p-done-once: once C1 and C2 closed, the daemon wrote P `done` once, after both, and since P's own
 # merge run started wrote P no status but `testing` after its last child closed and that `done`.
+# The merge run's start is read from Dispatch's steps of P here, not from p-own-task-ends, which
+# keeps it only where P's own task merged while C2 stood in backlog.
 p_done_once() {
   local changes started closed key last dones
   until_true 1800 "P to stand done" issue_done "$issue_p"
-  started=$(fact p-own-merge-start)
+  started=$(dispatch_steps "$issue_p" | keep p-done-once steps.json |
+    jq -r '[.tasks[] | select(.task == "own") | .steps[] | select(.kind == "merge" and .result == "passed")] | first | .started_at // empty') ||
+    fail "P's steps could not be read"
   changes=$(dispatch_events "$issue_p" | keep p-done-once events.json | status_changes | keep p-done-once status-changes.json) ||
     fail "P's event log could not be read"
   dones=$(jq -c --arg daemon "$(daemon_actor)" '[.[] | select(.status == "done" and .actor.id == $daemon)]' <<<"$changes")

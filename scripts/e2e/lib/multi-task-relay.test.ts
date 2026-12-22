@@ -13,13 +13,14 @@ const script = join(import.meta.dir, "..", "multi-task-release.sh");
 const relay = ["relay_sign", "relay_post", "github_relay"].map(scriptFunctions(script)).join("\n");
 const dir = temporaryDirectory("multi-task-relay-test");
 
-// A delivery id the relay makes: a random (version 4) UUID, as GitHub's X-GitHub-Delivery is.
+// A delivery id the relay makes: a random (version 4) UUID, so each change's id is new.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 interface Delivery {
   id: string;
   action: string;
   merged: boolean;
+  head: string;
   before?: string;
   after?: string;
 }
@@ -90,13 +91,15 @@ function run(statuses: number[]) {
         action: string;
         before?: string;
         after?: string;
-        pull_request: { merged: boolean };
+        pull_request: { merged: boolean; head: { sha: string } };
       };
       got.push({
         id: request.headers.get("X-GitHub-Delivery") ?? "",
         action: body.action,
         merged: body.pull_request.merged,
-        ...(body.before === undefined ? {} : { before: body.before, after: body.after }),
+        head: body.pull_request.head.sha,
+        ...(body.before === undefined ? {} : { before: body.before }),
+        ...(body.after === undefined ? {} : { after: body.after }),
       });
       changed();
       return new Response(null, { status: answers.shift() ?? 200 });
@@ -233,18 +236,56 @@ test("a reopen after a close the listener took but did not answer 2xx is sent as
 
 test("a change is judged, sent and recorded as the single read answers it, when the list shows an older state", async () => {
   const r = run([]);
-  r.show({ state: "open", merged: false });
+  r.show({ state: "open", merged: false, head: "a1" });
   r.start();
   await r.when(() => r.got.length >= 1);
-  // The list shows an unmerged close while the single read already answers the merge.
-  r.showDetail({ state: "closed", merged: true });
-  r.showList({ state: "closed", merged: false });
+  // The list shows the pull request open at a head of its own while the single read already
+  // answers its merge at another.
+  r.showDetail({ state: "closed", merged: true, head: "c3" });
+  r.showList({ state: "open", merged: false, head: "b2" });
   await r.when(() => r.got.length >= 2);
   // The list catches up: the merge it now shows is the one already sent.
-  r.showList({ state: "closed", merged: true });
+  r.showList({ state: "closed", merged: true, head: "c3" });
+  await r.settled();
+  expect(r.got.map((each) => [each.action, each.merged, each.head])).toEqual([
+    ["opened", false, "a1"],
+    ["closed", true, "c3"],
+  ]);
+}, 90_000);
+
+test("a change the list shows before the single read answers it is sent once the single read catches up", async () => {
+  const r = run([]);
+  r.show({ state: "open", merged: false, head: "a1" });
+  r.start();
+  await r.when(() => r.got.length >= 1);
+  // The list already shows the merge while the single read still answers the open pull request
+  // the listener has.
+  r.showList({ state: "closed", merged: true, head: "c3" });
+  await r.settled();
+  // The single read catches up; the list, and so its ETag, stays as it was.
+  r.showDetail({ state: "closed", merged: true, head: "c3" });
+  await r.settled();
+  expect(r.got.map((each) => [each.action, each.merged, each.head])).toEqual([
+    ["opened", false, "a1"],
+    ["closed", true, "c3"],
+  ]);
+}, 90_000);
+
+test("a list ahead of a single read at a middle state sends the middle state and then the list's", async () => {
+  const r = run([]);
+  r.show({ state: "open", merged: false, head: "a1" });
+  r.start();
+  await r.when(() => r.got.length >= 1);
+  // The list shows the merge while the single read answers an unmerged close.
+  r.showDetail({ state: "closed", merged: false, head: "a1" });
+  r.showList({ state: "closed", merged: true, head: "a1" });
+  await r.when(() => r.got.length >= 2);
+  // The single read catches up; the list stays as it was.
+  r.showDetail({ state: "closed", merged: true, head: "a1" });
   await r.settled();
   expect(r.got.map((each) => [each.action, each.merged])).toEqual([
     ["opened", false],
+    ["closed", false],
     ["closed", true],
   ]);
 }, 90_000);

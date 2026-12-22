@@ -48,9 +48,9 @@ So the run's `github_relay` stands in for GitHub's delivery, and for nothing els
 
 - it keeps only the run's own pull requests, those whose head branch starts `legion/<project>-`;
 
-- for each change GitHub shows, it reads that pull request whole and posts one `pull_request` delivery to the run's own listener's `/webhook/github`, signed with the run's own webhook secret: `opened` for one it has not sent, `reopened` for one open again, `synchronize` for an open one's new head (with `before`, the head of the last change it sent), and `closed` for any change of a closed one, merged or not;
+- for each change GitHub shows, it reads that pull request whole and posts one `pull_request` delivery to the run's own listener's `/webhook/github`, signed with the run's own webhook secret: `opened` for one it first sees open, `reopened` for one open again, `synchronize` for an open one's new head (with `before`, the head of the last change it sent, and `after`, the new head), and `closed` for one it first sees closed and for any change of a closed one, merged or not;
 
-- each delivery's `pull_request` and `repository` are the objects GitHub's API answered, and its sender is GitHub's `merged_by` of a merged pull request and the pull request's `user` otherwise: it adds no field GitHub did not return but the action and `before`.
+- each delivery's `pull_request` and `repository` are the objects GitHub's API answered, and its sender is GitHub's `merged_by` of a merged pull request and the pull request's `user` otherwise: it adds no field GitHub did not return but the action, and `before` and `after` on a synchronize.
 
 The listener starts with its GitHub route on (`ENVOY_WEBHOOKS=github`, a secret of the run's own, and the review role's App as its verdict App).
 Each delivery is a line of `github-deliveries.log` in the evidence with the listener's answer, and `gh`'s error output for each read of GitHub that did not answer 200, an unchanged list's 304 among them, goes to `github-relay-errors.log`.
