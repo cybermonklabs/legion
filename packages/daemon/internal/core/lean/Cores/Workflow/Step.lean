@@ -999,12 +999,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
-  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
-  -- of `t`'s own current run there.
-  if reported == stands && !reportPlaced s t place r then
-    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
   let current := reported == stands
+  let lateReview := current && lateReviewReport s t row entry r
+  -- Rule 9a (`workflow/step.go`): current reports must name the active entry, which must not be ended
+  -- unless this is a late review. Leave the key unspent when refusing it.
+  if current && (!reportPlaced s t place r || entry.ended && !lateReview) then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if writesAcceptance s t row then
@@ -1019,7 +1019,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let (words, fenced) := mergedForwardRefusal s t r reported current
   if fenced then
     return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
-  let lateReview := current && lateReviewReport s t row entry r
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
     return refuse st 409 code words

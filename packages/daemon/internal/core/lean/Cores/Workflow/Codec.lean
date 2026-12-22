@@ -255,7 +255,7 @@ instance : Wire Task where
 instance : Wire Run where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.role <| Wire.put x.claim <|
     Wire.put x.entry <| Wire.put x.movedBack <| Wire.put x.given <| Wire.put x.reviewed <|
-    Wire.put x.phase <| Wire.put x.reviewType <| Wire.put x.beforeWait rest
+    Wire.put x.phase <| Wire.put x.reviewType <| Wire.put x.beforeWait <| Wire.put x.ended rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (place, bs) ← Wire.get (α := Int64) bs
@@ -268,7 +268,8 @@ instance : Wire Run where
     let (phase, bs) ← Wire.get (α := Phase) bs
     let (reviewType, bs) ← Wire.get (α := Bool) bs
     let (beforeWait, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, place, role, claim, entry, movedBack, given, reviewed, phase, reviewType, beforeWait⟩, bs)
+    let (ended, bs) ← Wire.get (α := Bool) bs
+    pure (⟨task, place, role, claim, entry, movedBack, given, reviewed, phase, reviewType, beforeWait, ended⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ReviewRead where
@@ -1023,7 +1024,7 @@ instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.claim, Mark.mark (p + 5) x.entry, Mark.mark (p + 6) x.movedBack,
     Mark.mark (p + 7) x.given, Mark.mark (p + 8) x.reviewed, Mark.mark (p + 9) x.phase,
-    Mark.mark (p + 10) x.reviewType, Mark.mark (p + 11) x.beforeWait⟩
+    Mark.mark (p + 10) x.reviewType, Mark.mark (p + 11) x.beforeWait, Mark.mark (p + 12) x.ended⟩
 
 instance : Mark ReviewRead where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.entry⟩

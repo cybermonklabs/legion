@@ -3690,7 +3690,7 @@ theorem place_eq_at (hJ : Judged s r) (hc : Current s r)
   have hcur : Case.reported s r = Case.stands s r := by simpa [Current] using hc
   have hpl : Case.placed s r = true := by
     cases h : Case.placed s r
-    · exact absurd ⟨hcur, h⟩ hnop
+    · exact absurd ⟨hcur, Or.inl h⟩ hnop
     · rfl
   have hat : (1 : Int64) ≤ (Case.task s r).«at» := by
     have h := hstep
@@ -10960,8 +10960,10 @@ def Answers : Prop :=
 def StaleEntryBehind : Prop :=
   EntryDiffers s r ∧ RunsAt s (stands s r) r.role ∧ ¬ r.entry > (entry s r).entry ∧ ¬ Answers s r
 
-/-- Rule 9a (doc.go): reported is phase(T), and r is not of an active place of T and of T's own current run there. -/
-def OtherPlace : Prop := reported s r = stands s r ∧ ¬ Placed s r
+/-- Rule 9a: a current-phase report is misplaced, or its ended run does not qualify as a late review. -/
+def OtherPlace : Prop :=
+  reported s r = stands s r ∧
+    (¬ Placed s r ∨ (entry s r).ended = true ∧ lateReviewReport s (task s r) (row s r) (entry s r) r = false)
 
 /-- Past rules 8 and 9a. -/
 def Judged : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r ∧ ¬ OtherPlace s r
@@ -11048,7 +11050,7 @@ theorem staleEntryBehind_iff : StaleEntryBehind s r ↔ Workflow.StaleEntryBehin
     answers_iff]
 theorem otherPlace_iff : OtherPlace s r ↔ Workflow.OtherPlace s r := by
   unfold OtherPlace Workflow.OtherPlace
-  rw [reported_eq, stands_eq, ← placed_eq, decide_eq_false_iff_not]
+  rw [reported_eq, stands_eq, ← placed_eq, decide_eq_false_iff_not, task_eq, row_eq, entry_eq]
 theorem judged_iff : Judged s r ↔ Workflow.Judged s r := by
   simp only [Judged, Workflow.Judged, ofTheWorker_iff, staleEntryAhead_iff, staleEntryBehind_iff, otherPlace_iff]
 theorem stalePlace_iff : StalePlace s r ↔ Workflow.StalePlace s r := by
@@ -11100,7 +11102,7 @@ def Valid : Prop := Taken s r ∧ Current s r
 /-- R2's positive guarantee: a report the rules take as current is placed (doc.go rule 9a), of an active place of its
 task and of the task's own current run there, since `Judged` excludes `OtherPlace`. -/
 theorem valid_placed {s : State} {r : Report} (h : Valid s r) : Placed s r :=
-  Classical.byContradiction fun hp => h.1.1.2.2.2 ⟨h.2, hp⟩
+  Classical.byContradiction fun hp => h.1.1.2.2.2 ⟨h.2, Or.inl hp⟩
 
 /-- Rule 17, the phases that move on (doc.go:534-541), with LEGION's ruling of 2026-12-18 15:40Z that a completion at a
 merged pull request's head applies whichever branch it merged into, and the review round approved (doc.go:744-746). -/

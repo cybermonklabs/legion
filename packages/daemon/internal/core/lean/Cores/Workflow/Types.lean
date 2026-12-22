@@ -272,6 +272,7 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  ended : Bool
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/

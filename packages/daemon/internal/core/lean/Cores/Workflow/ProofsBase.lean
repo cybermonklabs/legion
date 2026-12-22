@@ -135,9 +135,11 @@ def StaleEntryBehind : Prop :=
   EntryDiffers s r ∧ runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
   ¬ Answers s r
 
-/-- Rule 9a: `r` is of the phase its task stands at, and not of an active place of the task and that place's current
-run (`reportPlaced`): phase alone would read it as current. -/
-def OtherPlace : Prop := Case.reported s r = Case.stands s r ∧ Case.placed s r = false
+/-- Rule 9a: a current-phase report is misplaced, or its entry ended and it is not a late review. -/
+def OtherPlace : Prop :=
+  Case.reported s r = Case.stands s r ∧
+    (Case.placed s r = false ∨ (Case.entry s r).ended = true ∧
+      lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
 
 /-- Past rules 8 and 9a. -/
 def Judged : Prop :=
@@ -638,8 +640,15 @@ theorem entry8_bools {s : State} {r : Report} (hw : OfTheWorker s r) (ha : ¬ St
 
 /-- Rule 9a refuses `r` exactly where its test holds. -/
 theorem otherPlace_bool {s : State} {r : Report} :
-    (Case.reported s r == Case.stands s r && !Case.placed s r) = true ↔ OtherPlace s r := by
-  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', OtherPlace]
+    (Case.current s r && (!Case.placed s r || (Case.entry s r).ended && !Case.late s r)) = true ↔
+      OtherPlace s r := by
+  rw [Bool.and_eq_true]
+  unfold OtherPlace
+  by_cases h : Case.current s r = true
+  · have hr : Case.reported s r = Case.stands s r := by simpa [Case.current] using h
+    simp only [Case.late, h, hr, Bool.true_and, true_and, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true']
+  · have hr : Case.reported s r ≠ Case.stands s r := fun he => h (by simpa [Case.current, he])
+    simp [h, hr]
 
 /-- Rules 8 and 9a pass, in the Bool forms the copy tests. -/
 theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r) :
@@ -647,7 +656,7 @@ theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r) :
       runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
         behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
           (Case.entry s r).movedBack = "") ∧
-    (Case.reported s r == Case.stands s r && !Case.placed s r) = false :=
+    (Case.current s r && (!Case.placed s r || (Case.entry s r).ended && !Case.late s r)) = false :=
   ⟨entry8_bools h.1 h.2.1 h.2.2.1, Bool.eq_false_iff.mpr fun hx => h.2.2.2 (otherPlace_bool.mp hx)⟩
 
 /-- Rule 7 passes: the branch on the worker goes on on either side. -/
