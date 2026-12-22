@@ -245,9 +245,9 @@ func ReadyKey(issue string, r workflow.Ready) string {
 }
 
 // ReadyFirstStartKey is the key the first start of r on issue is applied under: the issue, the
-// generation, the task and its place. It names the event for tracing alone (Core.Spent).
+// generation and the task. It names the event for tracing alone (Core.Spent).
 func ReadyFirstStartKey(issue string, r workflow.ReadyFirstStart) string {
-	return fmt.Sprintf("ready-first-start:%s:%d:%s:%d", issue, r.Generation, r.Task, r.Place)
+	return fmt.Sprintf("ready-first-start:%s:%d:%s", issue, r.Generation, r.Task)
 }
 
 // Ready has the core select the tasks of issue a trigger it does not step itself made ready, in the
@@ -273,12 +273,12 @@ func (e Events) Ready(ctx context.Context, tx pgx.Tx, issue string, r workflow.R
 	return heldApply(result, "select the ready tasks of "+issue)
 }
 
-// ReadyFirstStart has the core decide the first start r names of its task, once its branch is
-// given, in the fact's transaction (workflow.NewReadyFirstStart, at the issue's generation as the
-// record holds it): its place is the task's first step on the line of the issue's plan in force, and
-// a restart's is stopped, the place the task stood at before the restart moved anything, each mapped
-// to the core's place as the loader maps a run's. The hold or the start it decides is written by its
-// carrier (Core.startReady). Its source time is the engine's clock (Engine.Now).
+// ReadyFirstStart has the core decide the first start r names of its task at its first step, once
+// its branch is given, in the fact's transaction (workflow.NewReadyFirstStart, at the issue's
+// generation as the record holds it): a restart's StoppedAt is stopped, the place the task stood at
+// before the restart moved anything, mapped to the core's place as the loader maps a run's. The
+// hold or the start it decides is written by its carrier (Core.startReady). Its source time is the
+// engine's clock (Engine.Now).
 func (e Events) ReadyFirstStart(ctx context.Context, tx pgx.Tx, issue string, r workflow.ReadyFirstStart, stopped record.TaskPlace) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
@@ -293,7 +293,6 @@ func (e Events) ReadyFirstStart(ctx context.Context, tx pgx.Tx, issue string, r 
 		return fmt.Errorf("start task %s of %s: its plan holds no such task", r.Task, issue)
 	}
 	r.Generation = int64(stood.Generation)
-	r.Place = l.place(record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	if r.Origin == workflow.ReadyFromRestart {
 		r.StoppedAt = l.place(stopped)
 	}
