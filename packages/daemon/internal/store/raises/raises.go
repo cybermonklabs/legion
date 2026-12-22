@@ -77,6 +77,21 @@ type Book struct {
 	// process's, whose words are lost.
 	boundary int64
 	bounded  bool
+	// pending is each raise a transaction wrote and has not committed, by id: its words reach
+	// entries at that commit (Insert's pg.OnCommit), and until then only that transaction reads its
+	// row, so a reader in it (Held) finds the raise here, as an entry no run holds and no attempt
+	// ran. A transaction that rolls back leaves its raises here until its connection writes a raise
+	// in another transaction (hold), which drops them; no reader is handed their ids meanwhile,
+	// since their rows never committed.
+	pending map[int64]pendingRaise
+}
+
+// pendingRaise is a raise a transaction wrote and has not committed: the connection and the
+// transaction (its pg_current_xact_id) that wrote it, and the entry its commit gives the book.
+type pendingRaise struct {
+	conn  *pgx.Conn
+	xact  string
+	entry Entry
 }
 
 // database names one database a process writes: its server's address and its name.
@@ -97,7 +112,7 @@ func bookOf(cfg *pgx.ConnConfig) *Book {
 	if book, ok := books.Load(key); ok {
 		return book.(*Book)
 	}
-	book, _ := books.LoadOrStore(key, &Book{entries: map[int64]*Entry{}})
+	book, _ := books.LoadOrStore(key, &Book{entries: map[int64]*Entry{}, pending: map[int64]pendingRaise{}})
 	return book.(*Book)
 }
 
@@ -150,8 +165,37 @@ func (b *Book) Put(e Entry) {
 	b.mu.Lock()
 	held := e
 	b.entries[e.ID] = &held
+	delete(b.pending, e.ID)
 	b.mu.Unlock()
 	b.woken(e.Issue, e.Kind)
+}
+
+// hold keeps e pending for the transaction xact on conn until that transaction commits (Insert),
+// and drops the raises an earlier transaction of conn left pending, which can only have rolled
+// back: one that committed gave its raises to entries at its commit.
+func (b *Book) hold(conn *pgx.Conn, xact string, e Entry) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, p := range b.pending {
+		if p.conn == conn && p.xact != xact {
+			delete(b.pending, id)
+		}
+	}
+	b.pending[e.ID] = pendingRaise{conn: conn, xact: xact, entry: e}
+}
+
+// heldOn is the entry of id the book holds, or, for a raise the transaction open on conn wrote and
+// has not committed, the entry its commit gives the book.
+func (b *Book) heldOn(conn *pgx.Conn, id int64) (Entry, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e, ok := b.entries[id]; ok {
+		return *e, true
+	}
+	if p, ok := b.pending[id]; ok && conn != nil && p.conn == conn {
+		return p.entry, true
+	}
+	return Entry{}, false
 }
 
 // Get is the entry of id and whether the book holds one.
@@ -324,15 +368,17 @@ func (b *Book) Boundary(ctx context.Context, pool pg.BeginPool) (int64, error) {
 }
 
 // insertSQL writes one raise's identity, created_at its $7 or the column's own now() where $7 is
-// null.
+// null, and answers the transaction that wrote it (pg_current_xact_id, the top-level transaction's
+// even under a savepoint).
 const insertSQL = `insert into message_raises (issue, kind, sub_kind, role, claim, refs, created_at)
-	values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now())) returning id, created_at`
+	values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now())) returning id, created_at, pg_current_xact_id()::text`
 
 // Insert raises a message of kind to issue in tx: it writes the identity of payload, the words,
 // and hands the words to the book of tx's database once tx commits, due at nextAt (at once where
-// nextAt is zero). It answers the raise's id and created_at, createdAt where it is not zero. A
-// transaction no TransactRaw scopes has no commit to wait for, so its raise reaches no book: it is
-// written, and the next boot carries it as a raise whose words were lost.
+// nextAt is zero). Until then the book holds the raise pending for tx, so a reader in tx finds it
+// (Held). It answers the raise's id and created_at, createdAt where it is not zero. A transaction
+// no TransactRaw scopes has no commit to wait for, so its raise reaches no book: it is written,
+// and the next boot carries it as a raise whose words were lost.
 func Insert(ctx context.Context, tx pgx.Tx, kind, issue string, payload []byte, nextAt, createdAt time.Time) (int64, time.Time, error) {
 	if !IsMessage(kind) {
 		return 0, time.Time{}, fmt.Errorf("raise a %s message of %s: %s is no message kind", kind, issue, kind)
@@ -360,17 +406,17 @@ func Insert(ctx context.Context, tx pgx.Tx, kind, issue string, payload []byte, 
 	}
 	var id int64
 	var at time.Time
-	if err := tx.QueryRow(ctx, insertSQL, issue, kind, identity.SubKind, identity.Role, identity.Claim, string(refs), created).Scan(&id, &at); err != nil {
+	var xact string
+	if err := tx.QueryRow(ctx, insertSQL, issue, kind, identity.SubKind, identity.Role, identity.Claim, string(refs), created).Scan(&id, &at, &xact); err != nil {
 		return 0, time.Time{}, fmt.Errorf("raise a %s message of %s: %w", kind, issue, err)
 	}
 	if nextAt.IsZero() {
 		nextAt = at
 	}
 	if book != nil {
-		words := slices.Clone(json.RawMessage(payload))
-		pg.OnCommit(ctx, func() {
-			book.Put(Entry{ID: id, Kind: kind, Issue: issue, Payload: words, CreatedAt: at.UTC(), NextAt: nextAt.UTC()})
-		})
+		entry := Entry{ID: id, Kind: kind, Issue: issue, Payload: slices.Clone(json.RawMessage(payload)), CreatedAt: at.UTC(), NextAt: nextAt.UTC()}
+		book.hold(tx.Conn(), xact, entry)
+		pg.OnCommit(ctx, func() { book.Put(entry) })
 	}
 	return id, at, nil
 }
@@ -401,16 +447,14 @@ func ForgetOnCommit(ctx context.Context, tx pgx.Tx, ids ...int64) {
 }
 
 // ExpediteOnCommit makes raise id due at at, where it is due later, once ctx's transaction commits,
-// and answers whether the book holds it due later now.
+// and answers whether the book holds it due later now, a raise tx wrote and has not committed among
+// them (Held).
 func ExpediteOnCommit(ctx context.Context, tx pgx.Tx, id int64, at time.Time) bool {
-	book := Of(tx)
-	if book == nil {
-		return false
-	}
-	e, ok := book.Get(id)
+	e, ok := Held(tx, id)
 	if !ok || !e.NextAt.After(at) {
 		return false
 	}
+	book := Of(tx)
 	if pg.CommitScoped(ctx) {
 		pg.OnCommit(ctx, func() { book.Expedite(id, at) })
 	}
@@ -439,11 +483,12 @@ func AmendOnCommit(ctx context.Context, tx pgx.Tx, id int64, change func(*Entry)
 	pg.OnCommit(ctx, func() { book.Amend(id, change) })
 }
 
-// Held is the book's entry of raise id, as tx's database's book holds it.
+// Held is the book's entry of raise id, as tx's database's book holds it, or, for a raise tx wrote
+// and has not committed, the entry its commit gives the book: one no run holds and no attempt ran.
 func Held(tx pgx.Tx, id int64) (Entry, bool) {
 	book := Of(tx)
 	if book == nil {
 		return Entry{}, false
 	}
-	return book.Get(id)
+	return book.heldOn(tx.Conn(), id)
 }
