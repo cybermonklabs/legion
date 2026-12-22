@@ -207,47 +207,13 @@ export const jobFiles = {
   builder: "packages/envoy/scripts/build-dispatch-build.sh",
 };
 
-/** A loss, a duplicate and an extra a witness record's judgement names (`Loss`, `Duplicate` and
- *  `Extra` in packages/dispatch/e2e/witness/judge.ts). */
-export interface Loss {
-  surface: string;
-  kind: "word" | "mark" | "box";
-  what: string;
-  process?: string;
-  detail: string;
-}
-export interface Duplicate {
-  surface: string;
-  kind: "word" | "fragment";
-  text: string;
-  of: string;
-  within: string;
-}
-export interface Extra {
-  surface: string;
-  kind: "deleted word" | "other";
-  text: string;
-  within: string;
-}
-
-/** A stub row's witness record: its judgement's lists, the words of its case's fixture, and the
- *  text of its final stored state, a paragraph for each string, and of process a's live Markdown,
- *  each where it gives one. */
-export interface StubRecord {
-  lost?: readonly Loss[];
-  duplicated?: readonly Duplicate[];
-  extra?: readonly Extra[];
-  words?: readonly string[];
-  stored?: readonly string[];
-  live?: string;
-}
-
 /** One Job of a run whose every step passed, or where `late` whose rows reached their time budget
- *  and left no report: `listed` its listing of the file, `given` its listing of its shard, `ran` the
- *  rows its report holds, each passed but those of `skipped`, which skipped, and of `failed`, which
- *  failed; each row of `ran` that `records` names wrote its witness record in its output directory,
- *  which its result attaches, as that record gives it, or with no judgement where null; `files`, by
- *  name, are written over what such a Job writes. */
+ *  and left no report, or where `recordsLate` whose rows ran and whose copy of their records then
+ *  reached its time budget: `listed` its listing of the file, `given` its listing of its shard,
+ *  `ran` the rows its report holds, each passed but those of `skipped`, which skipped, and of
+ *  `failed`, which failed; each row of `ran` that `recorded` names wrote a witness record in its
+ *  output directory, which its result attaches; `files`, by name, are written over what such a Job
+ *  writes. */
 export interface Shard {
   side: Side;
   processes: 1 | 2;
@@ -257,9 +223,10 @@ export interface Shard {
   given: readonly string[];
   ran: readonly string[];
   late?: boolean;
+  recordsLate?: boolean;
   skipped?: readonly string[];
   failed?: readonly string[];
-  records?: Readonly<Record<string, StubRecord | null>>;
+  recorded?: readonly string[];
   files?: Readonly<Record<string, string>>;
 }
 
@@ -271,6 +238,15 @@ export interface Answer {
 }
 export const controlKey = "K-api-move-paragraph alone 1 process(es) @default";
 export const sameControl: Answer = { stdout: `${controlKey}: same`, stderr: "", code: 0 };
+
+/** What the stand-in compare-rows.ts prints, one verdict a line as the real one does (the verdicts
+ *  packages/dispatch/e2e/__tests__/witness-compare-rows.test.ts holds the real one to print for its
+ *  fixed pairs), and its stderr and exit status. */
+export interface Reader {
+  verdicts: readonly Readonly<Record<string, unknown>>[];
+  stderr?: string;
+  code?: number;
+}
 
 interface Verdict {
   code: number | null;
@@ -290,12 +266,16 @@ interface Verdict {
           lost?: { surface: string; kind: string; what: string }[];
           duplicated?: { surface: string; kind: string; text: string }[];
           extra?: { surface: string; kind: string; text: string }[];
+          errors?: string[];
           order?: { surface: string; head: string[]; base: string[] }[];
           judgement?: null;
+          why?: string;
         }[]
       | null;
     unmatched?: { processes: number; title: string; base: string }[] | null;
-    unjudged?: { processes: number; title: string; base?: string; head?: string }[] | null;
+    unjudged?:
+      | { processes: number; title: string; base?: string; head?: string; why: string }[]
+      | null;
   };
 }
 
@@ -370,7 +350,9 @@ export function writeJob(dir: string, shard: Shard): void {
   ];
   const statuses = [
     ...steps.map((step) => `${step}=0`),
-    ...(shard.late ? ["collect=timeout"] : ["collect=0", "collect-records=0"]),
+    ...(shard.late
+      ? ["collect=timeout"]
+      : ["collect=0", `collect-records=${shard.recordsLate ? "timeout" : "0"}`]),
   ];
   write("statuses", statuses.map((status) => `${status}\n`).join(""));
   write("job-script.sha256", `${scriptSha}\n`);
@@ -392,38 +374,15 @@ export function writeJob(dir: string, shard: Shard): void {
   if (!shard.late) {
     const skipped = shard.skipped ?? [];
     const failed = shard.failed ?? [];
-    const records = shard.records ?? {};
+    const recorded = shard.recorded ?? [];
     // The row's output directory under packages/dispatch, where the Job's harness writes its record
     // and under which the Job's results keep it.
     const outputOf = (title: string) =>
       `e2e/test-results/witness-${shard.side}/${shard.processes === 1 ? "one" : "two"}/row-${shard.ran.indexOf(title)}-chromium`;
-    for (const [title, record] of Object.entries(records)) {
+    for (const title of recorded) {
       const output = join("results", "collect", outputOf(title));
       mkdirSync(join(dir, output), { recursive: true });
-      if (record === null) {
-        json(join(output, "witness-record.json"), { judgement: null });
-        continue;
-      }
-      const lost = record.lost ?? [];
-      const content = (record.stored ?? []).map((text) => ({
-        type: "paragraph",
-        content: [{ type: "text", text }],
-      }));
-      json(join(output, "witness-record.json"), {
-        fixture: { words: record.words ?? [] },
-        judgement: {
-          verdict: lost.length > 0 ? "loss" : "no loss",
-          lost,
-          duplicated: record.duplicated ?? [],
-          extra: record.extra ?? [],
-        },
-        ...(record.stored === undefined
-          ? {}
-          : { stored: { final: { tree: { type: "doc", content } } } }),
-        ...(record.live === undefined
-          ? {}
-          : { markdown: { a: { live: { status: 200, markdown: record.live } } } }),
-      });
+      json(join(output, "witness-record.json"), { witness: 1 });
     }
     json(
       "collect-report.json",
@@ -432,7 +391,7 @@ export function writeJob(dir: string, shard: Shard): void {
         (title) =>
           skipped.includes(title) ? "skipped" : failed.includes(title) ? "unexpected" : "expected",
         (title) =>
-          Object.hasOwn(records, title)
+          recorded.includes(title)
             ? `/work/src/packages/dispatch/${outputOf(title)}/attachments/witness-record-${createHash("sha1").update(title).digest("hex")}.json`
             : undefined
       )
@@ -493,10 +452,11 @@ export const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /** The driver's judging of a run of `shards`, each of which sealed its results, with `grep` where
  *  the run had --grep, `rows` "all" where it had --rows all, `answer` as what compare-controls.ts
- *  prints for each process count, `ended` as how the Job of a part ended where it did not end
- *  Failed:BackoffLimitExceeded, and `after` run on the bucket once every Job wrote its objects, as
- *  another Job could; the stand-in compare-controls.ts goes in a directory `moduleScratch` makes,
- *  from which bun loads it. */
+ *  prints for each process count, `reader` as what compare-rows.ts prints for each, `ended` as how
+ *  the Job of a part ended where it did not end Failed:BackoffLimitExceeded, and `after` run on
+ *  the bucket once every Job wrote its objects, as another Job could; the stand-ins
+ *  compare-controls.ts and compare-rows.ts go in a directory `moduleScratch` makes, from which bun
+ *  loads them. */
 export const judging =
   (moduleScratch: TemporaryDirectoryMaker) =>
   (
@@ -505,6 +465,7 @@ export const judging =
     options: {
       grep?: string;
       answer?: Answer;
+      reader?: Reader;
       ended?: Readonly<Record<string, string>>;
       rows?: "all";
       after?: (bucket: Bucket) => void;
@@ -532,6 +493,20 @@ export const judging =
         `process.exit(${answer.code});`,
       ].join("\n")
     );
+    const reader = options.reader ?? { verdicts: [] };
+    const rowsScript = join(checkout, "compare-rows.ts");
+    writeFileSync(
+      rowsScript,
+      [
+        ...reader.verdicts.map(
+          (verdict) => `console.log(${JSON.stringify(JSON.stringify(verdict))});`
+        ),
+        ...(reader.stderr === undefined
+          ? []
+          : [`console.error(${JSON.stringify(reader.stderr)});`]),
+        `process.exit(${reader.code ?? 0});`,
+      ].join("\n")
+    );
     const sides = [...new Set(shards.map((shard) => shard.side))];
     const parts = shards.map(partOf);
     const assoc = (value: (shard: Shard) => string | number) =>
@@ -553,6 +528,8 @@ export const judging =
       `work=${quoted(join(work, "driver"))}`,
       `mkdir -p "$work"`,
       `compare_script=${quoted(compare)}`,
+      `rows_script=${quoted(rowsScript)}`,
+      `rows_blob=${options.rows === "all" ? blob : ""} rows_hash=${options.rows === "all" ? blob : ""}`,
       `job_script_sha256=${scriptSha}`,
       "cache='' cache_pins_json='{}'",
       `repository=o/r driver_path=scripts/e2e/structural-witness-job.sh driver_commit=${commit}`,

@@ -73,37 +73,28 @@
 # each; a row of the merge base that matches no row of the head is printed as `  unmatched row:
 # <processes> process(es): <title> is <status> at the merge base, and the head has no row of that
 # title`, then `  unmatched rows: <count>`, recorded in summary.json as unmatched, and makes the
-# run one that could not run. A row the merge base classes `recorded only` asserts nothing there,
-# so it passes whatever main did, and the driver judges it by its witness record instead (the one
-# record in the row's output directory, which the row's last result attaches). The head's row is
-# then a regression, whatever either row's status, where its judgement loses, doubles or keeps
-# anything the merge base's does not: each of the judgement's lists, lost, duplicated and extra,
-# is compared by what names an entry (a loss's surface, kind and what; a duplicate's or an extra's
-# surface, kind and text), counted. It is a regression too where a surface both records hold a
-# text of holds the words of the case in another order, over the words both texts hold: the merged
-# tree (merged), the final stored state (stored), each process's live Markdown and newest version
-# (live:<p>, version:<p>), each writer's page (page:<w>) and reloaded page (reloaded:<w>), and
-# each process's fresh reader (reader:<p>); the words are the fixture's and those the judgement
-# expects, each in the order a text first holds it as a word of its own. Such a regression is
-# printed as `  regression: <processes> process(es): <title> is recorded only at the merge base
-# and <status> at the head, unlike the record of the merge base: it loses <surface>: <kind>
-# <what>, ...; it doubles ...; it keeps ...; it orders <surface> as <words>, not <words>`, naming
-# only what differs, and recorded with its class and each list that differs (lost, duplicated,
-# extra, order, each order with its surface and both sides' words); where the head's record holds
-# no judgement, it is a regression only where it failed, recorded with judgement null. A
-# merge-base row of that class whose record holds no judgement, and a head row that passed with
-# none opposite one whose record holds one, cannot be judged: each is printed as `  unjudged row:
-# <processes> process(es): <title> is <status> at the merge base, whose record holds no
-# judgement`, or `... at the head, whose record holds no judgement, and recorded only at the merge
-# base`, then `  unjudged rows: <count>`, recorded in summary.json as unjudged, and makes the run
-# one that could not run. A process count is judged only where every shard of both sides ran its
-# rows and left their report; otherwise it prints `  <processes> process(es): not judged, since
-# ...`, and the row coverage gives the run its verdict, 3 where such a shard reached no verdict. The
-# controls, the row coverage, the comparisons and every other guard hold as in a run of the check's
-# rows, and it reads pinned cache objects alone as a check run does, but it is no check run: it
-# holds no row to its expectation, so c-structural counts none. Its verdict line reads `<verdict>
-# (not c-structural's run: --rows all judges each row against the merge base; regressions:
-# <count>)` where it has no --grep. It takes both sides.
+# run one that could not run. A row the merge base classes `recorded only` holds the merge base to
+# no result of its own, so its pass there says only that its run met no error, and such a row and
+# the head's row of its title are judged by their witness records instead: compare-rows.ts, run
+# from the worktree of the commit (below), with each side's record, the one the row's last result
+# attaches, gives each pair its verdict and says how. The head's row is a regression, whatever
+# either row's status, where its record holds anything the merge base's does not, in its
+# judgement's lost, duplicated or extra, in its errors, or in the order of the case's words on a
+# surface both records hold, or, where it holds no judgement, where it failed; that line names what
+# differs, and summary.json records each part that differs. A merge-base row of that class with no
+# record or no judgement in it, and a head row that passed with none, cannot be judged: each is
+# printed as `  unjudged row: <processes> process(es): <title> is <status> at the merge base,
+# <why>` or `... at the head, <why>, and recorded only at the merge base`, then `  unjudged rows:
+# <count>`, recorded in summary.json as unjudged with why, and makes the run one that could not
+# run, as does a count whose compare-rows.ts did not run or exited other than 0. A process count is
+# judged only where every shard of both sides kept its rows' report and their records; otherwise it
+# prints `  <processes> process(es): not judged, since ...`, and the row coverage gives the run its
+# verdict, 3 where such a shard reached no verdict. The controls, the row coverage, the comparisons
+# and every other guard hold as in a run of the check's rows, and it reads pinned cache objects
+# alone as a check run does, but it is no check run: it holds no row to its expectation, so
+# c-structural counts none. Its verdict line reads `<verdict> (not c-structural's run: --rows all
+# judges each row against the merge base; regressions: <count>)` where it has no --grep. It takes
+# both sides.
 #
 # Every result depends on this file's bytes, so it runs only from a checkout of the commit it
 # builds: it refuses to run, a dry run too, when its checkout's HEAD is not --commit, when the file
@@ -115,29 +106,31 @@
 # where `git status --porcelain --untracked-files=all` lists a file, tracked or not, under the
 # paths of checkout_paths below (packages/dispatch, packages/contracts, packages/test-fixtures,
 # packages/proof-editor and scripts/e2e), from which the harness, the spec's modules, the scripts
-# they start, compare-controls.ts and the modules it imports come; in a jj workspace git's HEAD is
-# the working copy's parent while the working copy can hold edits. Past its start nothing the
-# driver runs comes from those files: that proof is the record c-structural requires that the run
-# came from a checkout of the commit. summary.json records the list once, under checkout, as the
-# paths of both that proof and each Job's. It refuses a TMPDIR inside the checkout, where its own
-# directory, which holds the worktree below and its install, would go into a commit.
+# they start, compare-controls.ts, compare-rows.ts and the modules they import come; in a jj
+# workspace git's HEAD is the working copy's parent while the working copy can hold edits. Past its
+# start nothing the driver runs comes from those files: that proof is the record c-structural
+# requires that the run came from a checkout of the commit. summary.json records the list once,
+# under checkout, as the paths of both that proof and each Job's. It refuses a TMPDIR inside the
+# checkout, where its own directory, which holds the worktree below and its install, would go into
+# a commit.
 #
-# compare-controls.ts runs from no checkout that anyone works in. At its start, before any Job, the
-# driver makes a worktree of --commit in its own temporary directory (`git worktree add --detach`,
-# with the repository's hooks off, so a post-checkout hook writes nothing into it), runs `bun
-# install --frozen-lockfile --ignore-scripts` there, and runs compare-controls.ts from it alone; it
-# removes the worktree at its exit, whatever the exit. It keeps the install's output in its own
-# directory, prints its last 40 lines where it fails, and copies it into --out as
+# compare-controls.ts, and under --rows all compare-rows.ts, run from no checkout that anyone works
+# in. At its start, before any Job, the driver makes a worktree of --commit in its own temporary
+# directory (`git worktree add --detach`, with the repository's hooks off, so a post-checkout hook
+# writes nothing into it), runs `bun install --frozen-lockfile --ignore-scripts` there, and runs
+# them from it alone; it removes the worktree at its exit, whatever the exit. It keeps the install's
+# output in its own directory, prints its last 40 lines where it fails, and copies it into --out as
 # compare-install.log once the run writes --out, so a run refused before its Jobs leaves --out as it
 # found it. So an edit of the checkout while the Jobs run, a `jj new` or `jj rebase` that moves its
 # HEAD, measure-merge-base.ts writing witness/merge-base-results.ts, which expectations.ts imports,
 # an untracked file of the checkout, such as a root bunfig.toml whose preload bun would run, and a
 # file its index marks assume-unchanged or skip-worktree reach no comparison. It refuses to run
-# where the worktree cannot be made, the install fails, or compare-controls.ts does not load there.
-# Right before each comparison it checks the worktree again: its HEAD must be --commit,
-# compare-controls.ts's `git hash-object` its blob there, and `git status --porcelain
-# --untracked-files=all` must list no file of it; where one of these does not hold, that
-# comparison could not run. summary.json records the worktree's path and commit and, for each
+# where the worktree cannot be made, the install fails, or either script does not load there, and,
+# under --rows all, a commit that holds no compare-rows.ts. Right before each comparison and each
+# run of compare-rows.ts it checks the worktree again: its HEAD must be --commit, each script's `git
+# hash-object` its blob there, and `git status --porcelain --untracked-files=all` must list no file
+# of it; where one of these does not hold, that comparison or judgement could not run. summary.json
+# records the worktree's path and commit, each script with its blob and hash, and, for each
 # comparison, when the worktree was checked and, where the check failed, why. The one other program
 # bun runs for the driver, the HMAC of each Job's seal, runs from the driver's own directory, so no
 # bunfig.toml where the driver started preloads into it.
@@ -317,7 +310,7 @@
 # did not run, the row selection (row_selection, all where --rows all) and, where --rows all, each
 # row that regresses at the head from the merge base (regressions), each row of the merge base that
 # matches no row of the head (unmatched) and each row of class recorded only that could not be
-# judged for want of a judgement (unjudged), the grep, the cache, and the start and end times.
+# judged, with why (unjudged), the grep, the cache, and the start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
@@ -339,11 +332,10 @@
 # Exit statuses:
 #
 #   0  every control passed and skipped nothing in every Job, every row passed in every Job (where
-#      --rows all, every row that passed at the merge base passed at the head, every row of the
-#      head lost, doubled and kept nothing that the record of a merge-base row of class recorded
-#      only did not, nor held its words in another order on a surface both records hold, and every
-#      row of the merge base matched one of the head and, where of that class, recorded a
-#      judgement) and
+#      --rows all, every row that passed at the merge base passed at the head, but a row the merge
+#      base classes recorded only, whose head's record held nothing the merge base's did not and,
+#      where it held no judgement, whose head row passed; and every row of the merge base matched
+#      one of the head and, where of that class, recorded a judgement) and
 #      none skipped but, on the base side, exactly the report rows its listing holds, every Job kept
 #      its witness records, every shard's record is the commit and script this driver named, the
 #      shards together ran every row each file lists, and compare-controls.ts exited 0 for each
@@ -356,18 +348,19 @@
 #      another commit or script than this driver's, or a file of its checkout that it ran differs
 #      from its blob at the commit; where --rows all, a row that fails fails the run only where it
 #      passed at the merge base, other than one the merge base classes recorded only, which fails
-#      it where its judgement loses, doubles or keeps what the merge base's record does not, or a
-#      surface both records hold holds its words in another order, failed or passed, or where it
-#      failed with no judgement; and a report of the rows that holds an error outside its
-#      rows fails it too. A controls or rows report that ran no test and holds an error
+#      it where its record holds what the merge base's does not (an entry of its judgement's lists,
+#      an error, or another order of its words on a surface both records hold), failed or passed,
+#      or where it failed with no judgement; and a report of the rows that holds an error outside
+#      its rows fails it too. A controls or rows report that ran no test and holds an error
 #      is never one: it says the harness did not start, which is a 2 or, where each of its errors
 #      is a wait that ran out, a 3.
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
 #      --commit, this file not committed there or changed, one of the libraries each Job's script
-#      begins with (job_libraries below) or compare-controls.ts not committed there, a checkout
-#      whose git status lists a file under the paths compare-controls.ts and the harness come from,
-#      a TMPDIR inside the checkout, a worktree of --commit that could not be made, whose install
-#      failed or from which compare-controls.ts does not load, a comparison whose worktree was no
+#      begins with (job_libraries below) or compare-controls.ts not committed there, or under
+#      --rows all compare-rows.ts, a checkout whose git status lists a file under the paths
+#      compare-controls.ts and the harness come from, a TMPDIR inside the checkout, a worktree of
+#      --commit that could not be made, whose install failed or from which compare-controls.ts or
+#      compare-rows.ts does not load, a comparison or a judgement of rows whose worktree was no
 #      longer --commit's when it would have run, a manifest the namespace refused, a Job that
 #      started no pod, a Job that stopped before its controls or its rows other than at its
 #      deadline or its time budget (a build that did not end within its own bound, or whose module
@@ -385,9 +378,10 @@
 #      own records can be read without its seal, so a Job stopped at its deadline before it sealed
 #      its results is a 2, not a 3; or shards that together did not run every row or a comparison
 #      without every shard's records, for a cause other than a Job that reached no verdict; or,
-#      where --rows all, a row of the merge base that matches no row of the head, or a row of class
-#      recorded only that cannot be judged: its record at the merge base holds no judgement, or the
-#      head's row passed with a record that holds none. Nothing is proved either way.
+#      where --rows all, a row of the merge base that matches no row of the head, a row of class
+#      recorded only that cannot be judged (no record or no judgement at the merge base, or none at
+#      the head where that row passed), or a count whose compare-rows.ts exited other than 0.
+#      Nothing is proved either way.
 #   3  a Job reached no verdict, as its sealed results say: its controls or its rows had not
 #      finished by its deadline, one of its steps reached its time budget, or the harness of its
 #      controls or rows did not start within its own wait, so their report ran no test and holds
@@ -789,6 +783,14 @@ fi
 compare_script=packages/dispatch/e2e/witness/compare-controls.ts
 compare_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$compare_script") ||
   structural_witness_refuse "$compare_script is not committed at $commit, so no commit holds the comparison this driver runs"
+# compare-rows.ts judges the rows of a run of every row that the merge base classes recorded only,
+# so only such a run needs it.
+rows_script=packages/dispatch/e2e/witness/compare-rows.ts
+rows_blob=""
+if [ "$row_selection" = all ]; then
+  rows_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$rows_script") ||
+    structural_witness_refuse "$rows_script is not committed at $commit, so no commit holds the judgement of the rows the merge base records only"
+fi
 
 # The libraries each Job's script begins with, in this order, before its checkout could hold them:
 # host_tools, with which the drivers' one isolation of homes, caches and inherited settings
@@ -885,12 +887,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# compare-controls.ts and every module it imports run from a worktree of the commit that this
-# driver makes in its own directory and removes at its exit, never from the checkout, which may
-# change in the hours the Jobs run (the header says how). The install runs no install script: the
-# comparison imports no dependency's module, only the workspace's own, which the install links.
-# Its log stays in the driver's own directory until the run writes --out, so that a refused run
-# leaves --out as it found it.
+# compare-controls.ts, compare-rows.ts and every module they import run from a worktree of the
+# commit that this driver makes in its own directory and removes at its exit, never from the
+# checkout, which may change in the hours the Jobs run (the header says how). The install runs no
+# install script: what they import, the workspace's own modules, which the install links, and the
+# files of the dependencies those import, loads without one. Its log stays in the driver's own
+# directory until the run writes --out, so that a refused run leaves --out as it found it.
 compare_tree=$work/commit
 compare_install_log=$work/compare-install.log
 git -C "$repo_root" -c core.hooksPath=/dev/null worktree add -q --detach "$compare_tree" "$commit" > "$work/worktree-add.log" 2>&1 || {
@@ -903,30 +905,37 @@ if ! (cd "$compare_tree" && bun install --frozen-lockfile --ignore-scripts) > "$
   structural_witness_refuse "bun install --frozen-lockfile --ignore-scripts failed in the worktree of $commit; its last 40 lines are above"
 fi
 
-# compare-controls.ts with no arguments loads every module it imports and then prints its usage
-# and exits 2, so a worktree that cannot run it is refused before any Job starts.
-compare_rc=0
-(cd "$compare_tree" && bun "$compare_script") > "$work/compare-usage" 2>&1 || compare_rc=$?
-if [ "$compare_rc" -ne 2 ] || ! grep -q '^usage: bun e2e/witness/compare-controls.ts' "$work/compare-usage"; then
-  cat "$work/compare-usage" >&2
-  structural_witness_refuse "bun $compare_script does not load in the worktree of $commit (exit $compare_rc)"
-fi
+# compare-controls.ts and compare-rows.ts with no arguments load every module they import and then
+# print their usage and exit 2, so a worktree that cannot run them is refused before any Job starts.
+declare -A script_blob=([$compare_script]=$compare_blob)
+[ -z "$rows_blob" ] || script_blob[$rows_script]=$rows_blob
+for script in "${!script_blob[@]}"; do
+  script_rc=0
+  (cd "$compare_tree" && bun "$script") > "$work/script-usage" 2>&1 || script_rc=$?
+  if [ "$script_rc" -ne 2 ] || ! grep -q "^usage: bun e2e/witness/${script##*/}" "$work/script-usage"; then
+    cat "$work/script-usage" >&2
+    structural_witness_refuse "bun $script does not load in the worktree of $commit (exit $script_rc)"
+  fi
+done
 
 # structural_witness_tree_fault: why the worktree is no longer the commit's tree for the comparison
-# to run from, or nothing: its HEAD is another commit, compare-controls.ts is not its blob there, or
-# git status lists a file of it; the install's node_modules are files git ignores.
+# and the judgement of the rows to run from, or nothing: its HEAD is another commit,
+# compare-controls.ts or compare-rows.ts is not its blob there, or git status lists a file of it;
+# the install's node_modules are files git ignores.
 structural_witness_tree_fault() {
-  local head hash status
+  local head hash status script
   head=$(git -C "$compare_tree" rev-parse --verify --quiet HEAD) || head=""
   if [ "$head" != "$commit" ]; then
     echo "the worktree $compare_tree has HEAD [$head], not $commit"
     return 0
   fi
-  hash=$(git -C "$compare_tree" hash-object -- "$compare_tree/$compare_script" 2> /dev/null) || hash=""
-  if [ "$hash" != "$compare_blob" ]; then
-    echo "$compare_script in the worktree $compare_tree hashes to [$hash], not to its blob $compare_blob at $commit"
-    return 0
-  fi
+  for script in "${!script_blob[@]}"; do
+    hash=$(git -C "$compare_tree" hash-object -- "$compare_tree/$script" 2> /dev/null) || hash=""
+    if [ "$hash" != "${script_blob[$script]}" ]; then
+      echo "$script in the worktree $compare_tree hashes to [$hash], not to its blob ${script_blob[$script]} at $commit"
+      return 0
+    fi
+  done
   status=$(git -C "$compare_tree" status --porcelain --untracked-files=all 2>&1) || {
     echo "git status failed in the worktree $compare_tree: ${status//$'\n'/; }"
     return 0
@@ -937,6 +946,8 @@ structural_witness_tree_fault() {
 tree_fault=$(structural_witness_tree_fault)
 [ -z "$tree_fault" ] || structural_witness_refuse "after its install, $tree_fault"
 compare_hash=$(git -C "$compare_tree" hash-object -- "$compare_tree/$compare_script")
+rows_hash=""
+[ -z "$rows_blob" ] || rows_hash=$(git -C "$compare_tree" hash-object -- "$compare_tree/$rows_script")
 
 # ---------------------------------------------------------------------------------------------
 # The in-Job script. Each Job's command writes this text to /work/job.sh and runs it, after the text
@@ -1714,6 +1725,7 @@ echo "driver:        $repository $driver_path at $driver_commit (blob $driver_bl
 echo "in-Job script: sha256 $job_script_sha256 (${job_libraries[*]}, then the heredoc IN_JOB_SCRIPT of the driver)"
 jq -r '.[] | "library:       \(.path) (blob \(.blob), which the in-Job script holds)"' <<< "$job_libraries_json"
 echo "comparison:    $compare_script (blob $compare_blob, the file that runs hashes to $compare_hash)"
+[ -z "$rows_blob" ] || echo "row verdicts:  $rows_script (blob $rows_blob, the file that runs hashes to $rows_hash)"
 echo "Job files:     $(jq -r 'map("\(.path) \(.blob)") | join(", ")' <<< "$job_files_json")"
 echo "commit:        $commit"
 echo "base:          $base ($base_from)"
@@ -2406,124 +2418,66 @@ done
 # names each row's class after its title, ` [main: <class>]` (witnessTitle in
 # packages/dispatch/e2e/witness/expectations.ts), so the two sides' rows match on the title without
 # it; a row of the merge base that matches no row of the head is unmatched, and the run, which then
-# cannot judge that row, could not run.
-# A merge-base row of class `recorded only` asserts nothing (resultFailures in expectations.ts), so
-# it passes whatever main did, and its status says nothing: it is judged by its witness record
-# instead. The head's row regresses, whatever either row's status, where its judgement loses,
-# doubles or keeps anything the merge base's does not (the judgement's lost, duplicated and extra),
-# or where a surface both records hold holds the words of the case in another order. Where the
-# head's record holds no judgement, it regresses only where it failed. A merge-base row whose
-# record holds no judgement, and a head row that passed with none opposite one that holds one,
-# cannot be judged: they are unjudged, and the run could not run.
+# cannot judge that row, could not run. A merge-base row of class `recorded only` and the head's row
+# of its title are judged by their witness records instead: compare-rows.ts, run from the worktree
+# of the commit as compare-controls.ts is, gives each such pair its verdict and says how.
 
-# structural_witness_records_of <Job dir>: one line for each witness record the Job kept after its
-# rows, {dir, judged, orders}. dir is the record's directory under results/collect, which is its
-# row's output directory under packages/dispatch in the Job. judged holds the judgement's lists,
-# each entry by what names it, its detail and the token it stands within left out: lost as
-# {surface, kind, what}, duplicated and extra as {surface, kind, text}; null where it holds no
-# judgement. orders holds, for each surface the record holds a text of, named as the judge names
-# it (rows.ts) and the merged tree as merged, the words of the case in the order the text first
-# holds each as a word of its own: the fixture's words, those a step deletes among them, and the
-# words the judgement expects, which add those a step types. A text block's text nodes are joined
-# with nothing between them, since a mark can split a word into two of them, and Markdown's
-# emphasis marks are dropped, since they can stand inside a word (**STRONG**TAIL). Each record is
-# read by a jq of its own, so one that cannot be read is absent alone.
-# shellcheck disable=SC2016 # $root, $words, $content, $word and $process are jq's own variables
-record_filter='
-  def flat: if .type == "text" then (.text // "")
-    elif ((.content // []) | length) == 0 then " "
-    else .content as $content
-      | $content | map(flat) | join(if any($content[]; .type == "text") then "" else " " end) end;
-  def order($words): reduce (scan("[A-Za-z0-9]+") | select(IN($words[]))) as $word
-    ([]; if any(.[]; . == $word) then . else . + [$word] end);
-  (((.fixture.words // []) + (.judgement.expected.words? // [])) | unique) as $words
-  | {dir: (input_filename | ltrimstr($root + "/") | split("/") | .[:-1] | join("/")),
-     judged: (.judgement | if type == "object" then
-         {lost: [(.lost // [])[] | {surface, kind, what}],
-          duplicated: [(.duplicated // [])[] | {surface, kind, text}],
-          extra: [(.extra // [])[] | {surface, kind, text}]}
-       else null end),
-     orders: (
-       (([{key: "merged", value: .merged.tree?}, {key: "stored", value: .stored.final.tree?}]
-         + [(.live.pages // {}) | to_entries[] | {key: "page:\(.key)", value: .value.tree?}]
-         + [(.reloaded.pages // {}) | to_entries[] | {key: "reloaded:\(.key)", value: .value.tree?}]
-         + [(.reloaded.readers // {}) | to_entries[] | {key: "reader:\(.key)", value: .value.tree?}])
-        | map(select(.value != null) | .value |= (flat | order($words))))
-       + [(.markdown // {}) | to_entries[] | .key as $process
-          | {key: "live:\($process)", value: .value.live.markdown?},
-            {key: "version:\($process)", value: .value.newest.markdown?}
-          | select(.value | type == "string") | .value |= (gsub("[*_~`]"; "") | order($words))]
-       | from_entries)}'
-# find's -exec would put each record's path in place of every {} of the filter, so the records are
-# read in a loop of their own.
-structural_witness_records_of() {
-  local record
-  while IFS= read -r -d '' record; do
-    jq -c --arg root "$1/results/collect" "$record_filter" "$record" 2> /dev/null || true
-  done < <(find "$1/results/collect" -name 'witness-*.json' -not -path '*/attachments/*' -print0 2> /dev/null)
+# structural_witness_count_kept <processes>: nothing where every shard of both sides of that process
+# count kept its rows' report and their records; else "late" where each shard that did not reached
+# no verdict, or "short".
+structural_witness_count_kept() {
+  local part short=""
+  for part in "${parts[@]}"; do
+    [[ $part == "head-$1-"* || $part == "base-$1-"* ]] || continue
+    [ -z "${collected_part[$part]:-}" ] || [ ! -d "$out/jobs/$part/results/collect" ] || continue
+    if [ -n "${late_part[$part]:-}" ]; then short=${short:-late}; else short=short; fi
+  done
+  echo "$short"
 }
-# structural_witness_part_rows_of <Job dir> <1 where it kept its records>: one JSON array of the rows
-# of the Job's report of its rows, each {key, title, status, class, judged, orders}: key the title
-# without the merge base's ` [main: <class>]`, and class that class, or null; judged and orders
-# those of the one record in the row's output directory (structural_witness_records_of), which the
-# row's last result attaches as its witness record, or null and {} where it attaches none or its
-# directory holds no record or more than one. The attachment's path is the record's in the Job,
-# whose results keep the record under results/collect by its path under packages/dispatch.
-# shellcheck disable=SC2016 # $records, $held, $dir and $record are jq's own variables
+# structural_witness_part_rows_of <Job dir>: one JSON array of the rows of the Job's report of its
+# rows, each {key, title, status, class, records}: key the title without the merge base's
+# ` [main: <class>]`, and class that class, or null; records the directory under the Job's
+# results/collect of the witness record the row's last result attaches, or null where it attaches
+# none. The attachment's path is the record's in the Job, whose results keep the record under
+# results/collect by its path under packages/dispatch.
+# shellcheck disable=SC2016 # $named, $dir and $collected are jq's own variables
 part_rows_filter="$specs_filter"'
-  ($records | group_by(.dir) | map(select(length == 1) | {key: .[0].dir, value: .[0]}) | from_entries) as $held
-  | [titles[]
-     | ((.records | if length == 1 then .[0] | capture("/packages/dispatch/(?<dir>.+)/attachments/[^/]+$").dir else empty end) // null) as $dir
-     | (if $dir == null then null else $held[$dir] end) as $record
-     | {key: (.title | sub(" \\[main: [^\\]]*\\]$"; "")), title, status: .statuses[0],
-        class: ((.title | capture(" \\[main: (?<class>[^\\]]*)\\]$").class) // null),
-        judged: $record.judged, orders: ($record.orders // {})}]'
+  [titles[]
+   | (.title | capture("^(?<key>.*?)(?: \\[main: (?<class>[^\\]]*)\\])?$")) as $named
+   | ((.records | if length == 1 then .[0] | capture("/packages/dispatch/(?<dir>.+)/attachments/[^/]+$").dir else empty end) // null) as $dir
+   | {key: $named.key, title, status: .statuses[0], class: $named.class,
+      records: (if $dir == null then null else "\($collected)/\($dir)" end)}]'
 structural_witness_part_rows_of() {
-  jq -c --slurpfile records <(if [ "$2" = 1 ]; then structural_witness_records_of "$1"; fi) \
-    "$part_rows_filter" "$1/collect-report.json"
+  jq -c --arg collected "$1/results/collect" "$part_rows_filter" "$1/collect-report.json"
 }
 # structural_witness_rows_found_of <processes> <head rows> <base rows>: {regressions, unmatched,
-# unjudged} of a process count, from each side's rows, one array a Job as
-# structural_witness_part_rows_of writes it. A list's entries are counted, since a fixture can hold
-# a word twice and a surface lose it once or twice. A surface's order is compared over the words
-# both its texts hold, so a word lost on one side, which lost names, is no change of order.
-# shellcheck disable=SC2016 # $processes, $head, $base and the rest are jq's own variables
-regressions_filter='
-  def counted: group_by(.) | map({key: (.[0] | tojson), value: length}) | from_entries;
-  def beyond($other): ($other | counted) as $known | counted | to_entries
-    | map(select(.value > ($known[.key] // 0)) | .key | fromjson);
-  def misordered($other): . as $mine
-    | [keys[] as $surface | select($other[$surface] != null)
-       | $mine[$surface] as $at | $other[$surface] as $there
-       | select([$at[] | select(IN($there[]))] != [$there[] | select(IN($at[]))])
-       | {surface: $surface, head: $at, base: $there}];
+# recorded} of a process count, from each side's rows, one array a Job as
+# structural_witness_part_rows_of writes it: the regressions of every other class and the unmatched
+# rows, each with the line it prints, and each pair of a merge-base row of class `recorded only` and
+# the head's row of its title, as compare-rows.ts reads them (RowPair).
+# shellcheck disable=SC2016 # $processes, $head, $base, $at_head and $pairs are jq's own variables
+pairs_filter='
   def keyed($parts): [$parts[][] | {key, value: .}] | from_entries;
   keyed($head) as $at_head
   | [keyed($base)[] | {base: ., head: $at_head[.key]}] as $pairs
-  | {regressions: [$pairs[] | .base as $b | .head as $h | select($h != null)
-       | if $b.class != "recorded only" then
-           select($b.status == "expected" and $h.status != "expected")
-           | {processes: $processes, title: $b.key, head: $h.status}
-         elif $b.judged == null then empty
-         elif $h.judged == null then
-           select($h.status != "expected")
-           | {processes: $processes, title: $b.key, head: $h.status, class: $b.class, judgement: null}
-         else
-           {lost: ($h.judged.lost | beyond($b.judged.lost)),
-            duplicated: ($h.judged.duplicated | beyond($b.judged.duplicated)),
-            extra: ($h.judged.extra | beyond($b.judged.extra)),
-            order: ($h.orders | misordered($b.orders))}
-           | with_entries(select(.value != [])) | select(. != {})
-           | {processes: $processes, title: $b.key, head: $h.status, class: $b.class} + .
-         end],
-     unmatched: [$pairs[] | select(.head == null) | .base | {processes: $processes, title, base: .status}],
-     unjudged: [$pairs[] | select(.head != null and .base.class == "recorded only")
-       | if .base.judged == null then .base | {processes: $processes, title, base: .status}
-         elif .head.judged == null and .head.status == "expected" then .head | {processes: $processes, title, head: .status}
-         else empty end]}'
+  | {regressions: [$pairs[] | select(.head != null and .base.class != "recorded only"
+                     and .base.status == "expected" and .head.status != "expected")
+       | {processes: $processes, title: .base.key, head: .head.status,
+          line: "regression: \($processes) process(es): \(.base.key) passes at the merge base and is \(.head.status) at the head"}],
+     unmatched: [$pairs[] | select(.head == null) | .base
+       | {processes: $processes, title, base: .status,
+          line: "unmatched row: \($processes) process(es): \(.title) is \(.status) at the merge base, and the head has no row of that title"}],
+     recorded: [$pairs[] | select(.head != null and .base.class == "recorded only")
+       | {processes: $processes, title: .base.key,
+          head: (.head | {title, status, records}), base: (.base | {title, status, records})}]}'
 structural_witness_rows_found_of() {
-  jq -nc --argjson processes "$1" --slurpfile head "$2" --slurpfile base "$3" "$regressions_filter"
+  jq -nc --argjson processes "$1" --slurpfile head "$2" --slurpfile base "$3" "$pairs_filter"
 }
+# shellcheck disable=SC2016 # $found and $verdicts are jq's own variables
+verdicts_filter='$found[0] as $found
+  | {regressions: ($found.regressions + [$verdicts[] | select(.kind == "regression") | del(.kind)]),
+     unmatched: $found.unmatched,
+     unjudged: [$verdicts[] | select(.kind == "unjudged") | del(.kind)]}'
 regressions='[]'
 unmatched='[]'
 unjudged='[]'
@@ -2532,55 +2486,62 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
   echo "== the rows that regress at the head from the merge base"
   found=()
   for processes in 1 2; do
+    # Without every shard's report and records, the other side's rows of a missing shard would read
+    # as unmatched, and its own as having no record; the row coverage above already gives such a
+    # count its verdict.
+    case "$(structural_witness_count_kept "$processes")" in
+      short)
+        echo "  $processes process(es): not judged, since a shard of either side kept no report of its rows or no records of them"
+        continue
+        ;;
+      late)
+        echo "  $processes process(es): not judged, since a shard of either side reached no verdict"
+        continue
+        ;;
+    esac
     head_parts=()
     base_parts=()
-    short_late=0
-    short_other=0
     for part in "${parts[@]}"; do
-      [[ $part == "head-$processes-"* || $part == "base-$processes-"* ]] || continue
-      if [ -z "${ran_part[$part]:-}" ]; then
-        if [ -n "${late_part[$part]:-}" ]; then short_late=1; else short_other=1; fi
-        continue
-      fi
       case "$part" in
-        head-*) head_parts+=("$part") ;;
-        base-*) base_parts+=("$part") ;;
+        "head-$processes-"*) head_parts+=("$part") ;;
+        "base-$processes-"*) base_parts+=("$part") ;;
       esac
     done
-    # Without every shard's report, the other side's rows of a missing shard would read as
-    # unmatched; the row coverage above already gives such a count its verdict.
-    if [ "$short_other" -eq 1 ]; then
-      echo "  $processes process(es): not judged, since a shard of either side left no report of its rows"
-      continue
-    elif [ "$short_late" -eq 1 ]; then
-      echo "  $processes process(es): not judged, since a shard of either side reached no verdict"
-      continue
+    rows_found=$work/rows-found-$processes.json
+    pairs=$out/compare/rows-$processes.json
+    verdicts=$out/compare/rows-$processes.jsonl
+    structural_witness_rows_found_of "$processes" \
+      <(for part in "${head_parts[@]}"; do structural_witness_part_rows_of "$out/jobs/$part"; done) \
+      <(for part in "${base_parts[@]}"; do structural_witness_part_rows_of "$out/jobs/$part"; done) > "$rows_found"
+    jq -c '.recorded' "$rows_found" > "$pairs"
+    : > "$verdicts"
+    if [ "$(jq length "$pairs")" != 0 ]; then
+      # A change of the worktree since the start would reach compare-rows.ts, so it is checked now.
+      rows_fault=$(structural_witness_tree_fault)
+      if [ -z "$rows_fault" ]; then
+        rows_exit=0
+        (cd "$compare_tree" && bun "$rows_script" "$pairs") > "$verdicts" 2> "$out/compare/rows-$processes.err" || rows_exit=$?
+        [ "$rows_exit" -eq 0 ] ||
+          rows_fault="compare-rows.ts exited $rows_exit ($(tail -n 3 "$out/compare/rows-$processes.err" | tr '\n' ' '))"
+      fi
+      if [ -n "$rows_fault" ]; then
+        any_cannot=1
+        echo "  $processes process(es): the rows of class recorded only not judged, since $rows_fault"
+        : > "$verdicts"
+      fi
     fi
-    # A Job that could not keep its records holds no set of them, so its rows read as having none.
-    found+=("$(structural_witness_rows_found_of "$processes" \
-      <(for part in "${head_parts[@]}"; do structural_witness_part_rows_of "$out/jobs/$part" "${collected_part[$part]:-0}"; done) \
-      <(for part in "${base_parts[@]}"; do structural_witness_part_rows_of "$out/jobs/$part" "${collected_part[$part]:-0}"; done))")
+    found+=("$(jq -nc --slurpfile found "$rows_found" --slurpfile verdicts "$verdicts" "$verdicts_filter")")
   done
   # The lists, with what each regression's record differs in, can outgrow one argument, so jq reads
   # them as input.
   regressions=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.regressions[])')
   unmatched=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.unmatched[])')
   unjudged=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.unjudged[])')
-  jq -r '.[] | "  regression: \(.processes) process(es): \(.title) "
-    + (if .class == null then "passes at the merge base and is \(.head) at the head"
-       elif has("judgement") then "is \(.class) at the merge base and \(.head) at the head, whose record holds no judgement"
-       else "is \(.class) at the merge base and \(.head) at the head, unlike the record of the merge base: "
-         + ([(.lost | select(. != null) | "it loses \(map("\(.surface): \(.kind) \(.what)") | join(", "))"),
-             (.duplicated | select(. != null) | "it doubles \(map("\(.surface): \(.kind) \(.text)") | join(", "))"),
-             (.extra | select(. != null) | "it keeps \(map("\(.surface): \(.kind) \(.text)") | join(", "))"),
-             (.order | select(. != null) | "it orders \(map("\(.surface) as \(.head | join(" ")), not \(.base | join(" "))") | join(", "))")]
-            | join("; ")) end)' <<< "$regressions"
+  jq -r '.[] | "  \(.line)"' <<< "$regressions"
   echo "  regressions: $(jq length <<< "$regressions")"
-  jq -r '.[] | "  unmatched row: \(.processes) process(es): \(.title) is \(.base) at the merge base, and the head has no row of that title"' <<< "$unmatched"
+  jq -r '.[] | "  \(.line)"' <<< "$unmatched"
   echo "  unmatched rows: $(jq length <<< "$unmatched")"
-  jq -r '.[] | "  unjudged row: \(.processes) process(es): \(.title) "
-    + (if has("base") then "is \(.base) at the merge base, whose record holds no judgement"
-       else "is \(.head) at the head, whose record holds no judgement, and recorded only at the merge base" end)' <<< "$unjudged"
+  jq -r '.[] | "  \(.line)"' <<< "$unjudged"
   echo "  unjudged rows: $(jq length <<< "$unjudged")"
   [ "$regressions" = '[]' ] || any_fail=1
   [ "$unmatched" = '[]' ] || any_cannot=1
@@ -2608,29 +2569,26 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
   echo
   echo "== compare-controls.ts, from the worktree $compare_tree of $commit"
   for processes in 1 2; do
-    missing_late=0
-    missing_other=0
     for side in head base; do
       mkdir -p "$out/compare/$side-$processes"
       for part in "${parts[@]}"; do
         [[ $part == "$side-$processes-"* ]] || continue
         if [ -n "${collected_part[$part]:-}" ] && [ -d "$out/jobs/$part/results/collect" ]; then
           ln -s "$out/jobs/$part/results/collect" "$out/compare/$side-$processes/$part"
-        elif [ -n "${late_part[$part]:-}" ]; then
-          missing_late=1
-        else
-          missing_other=1
         fi
       done
     done
     comparison_reason=""
-    if [ "$missing_other" -eq 1 ]; then
-      any_cannot=1
-      comparison_reason="a shard of either side left no collected records"
-    elif [ "$missing_late" -eq 1 ]; then
-      any_late=1
-      comparison_reason="a shard of either side reached no verdict"
-    fi
+    case "$(structural_witness_count_kept "$processes")" in
+      short)
+        any_cannot=1
+        comparison_reason="a shard of either side left no collected records"
+        ;;
+      late)
+        any_late=1
+        comparison_reason="a shard of either side reached no verdict"
+        ;;
+    esac
     if [ -n "$comparison_reason" ]; then
       echo "  $processes process(es): not run, since $comparison_reason"
       comparisons+=("$(structural_witness_comparison "$processes" "" "$comparison_reason" "")")
@@ -2677,6 +2635,7 @@ jq -n \
   --arg repository "$repository" --arg driver_path "$driver_path" --arg driver_commit "$driver_commit" \
   --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
   --arg compare_script "$compare_script" --arg compare_blob "$compare_blob" --arg compare_hash "$compare_hash" \
+  --arg rows_script "$rows_script" --arg rows_blob "$rows_blob" --arg rows_hash "$rows_hash" \
   --argjson job_libraries "$job_libraries_json" \
   --arg compare_tree "$compare_tree" --arg compare_tree_at "$compare_tree_at" --arg install_log "$out/compare-install.log" \
   --argjson job_files "$job_files_json" --argjson checkout_paths "$checkout_paths_json" \
@@ -2686,8 +2645,9 @@ jq -n \
   --argjson shards_one "$shards_one" --argjson shards_two "$shards_two" \
   --arg grep "$grep_rows" --argjson grep_given "$grep_given" --argjson check_run "$check_run" \
   --arg check_rows "$check_rows" --arg job_grep "$job_grep" \
-  --arg row_selection "$row_selection" --slurpfile regressions <(printf '%s' "$regressions") \
-  --slurpfile unmatched <(printf '%s' "$unmatched") --slurpfile unjudged <(printf '%s' "$unjudged") \
+  --arg row_selection "$row_selection" --slurpfile regressions <(jq -c 'map(del(.line))' <<< "$regressions") \
+  --slurpfile unmatched <(jq -c 'map(del(.line))' <<< "$unmatched") \
+  --slurpfile unjudged <(jq -c 'map(del(.line))' <<< "$unjudged") \
   --argjson not_check_run "$(printf '%s\n' "${not_check_run[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
   --arg started_at "$started_at" --arg ended_at "$ended_at" \
   --slurpfile jobs <(for part in "${parts[@]}"; do cat "$out/jobs/$part/verdict.json"; done) \
@@ -2704,6 +2664,8 @@ jq -n \
                     within: "the heredoc IN_JOB_SCRIPT, after the text of \($job_libraries | map(.path) | join(", "))", sha256_written: $script_sha},
     scripts: ([{repository: $repository, path: $compare_script, commit: $commit, blob: $compare_blob,
                 ran_in: "the worktree of the commit this driver made at its start (checkout.comparison)", hash_of_the_file_that_ran: $compare_hash}]
+              + (if $rows_blob == "" then [] else [{repository: $repository, path: $rows_script, commit: $commit, blob: $rows_blob,
+                  ran_in: "the worktree of the commit this driver made at its start (checkout.comparison)", hash_of_the_file_that_ran: $rows_hash}] end)
               + [$job_libraries[] | {repository: $repository, path, commit: $commit, blob,
                   ran_in: "the script each Job runs, which begins with the text of the blob of each library at the commit (git cat-file blob)", hash_of_the_file_that_ran: .blob}]
               + [$job_files[] as $file | {repository: $repository, path: $file.path, commit: $commit, blob: $file.blob,

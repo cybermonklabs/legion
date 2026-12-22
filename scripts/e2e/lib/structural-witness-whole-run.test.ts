@@ -45,8 +45,9 @@ const measuredModule = "packages/dispatch/e2e/witness/merge-base-results.ts";
 /** The driver's checkout at its commit: the driver as `text`, the libraries each Job's script
  *  begins with, a package.json for the driver's install, a stand-in compare-controls.ts that loads
  *  the modules it imports, prints its usage without arguments, and with them prints the control
- *  key with `measuredModule`'s `measured`, passing where that is "same", and a stand-in for each
- *  file the Jobs run. */
+ *  key with `measuredModule`'s `measured`, passing where that is "same", a stand-in
+ *  compare-rows.ts that prints its usage without arguments and judges no row with them, and a
+ *  stand-in for each file the Jobs run. */
 function driverCheckout(text: string): Record<string, string> {
   const files: Record<string, string> = {
     "package.json": '{ "name": "r", "private": true }\n',
@@ -65,6 +66,13 @@ function driverCheckout(text: string): Record<string, string> {
     "packages/dispatch/e2e/witness/control-ids.ts":
       "export const maskBlockIds = (text: string) => text;\n",
     [measuredModule]: 'export const measured = "same";\n',
+    "packages/dispatch/e2e/witness/compare-rows.ts": [
+      "if (process.argv.length < 3) {",
+      '  console.error("usage: bun e2e/witness/compare-rows.ts <row pairs>");',
+      "  process.exit(2);",
+      "}",
+      "",
+    ].join("\n"),
   };
   for (const path of libraryPaths) files[path] = readFileSync(join(repoRoot, path), "utf8");
   for (const path of Object.values(jobFiles)) files[path] = `${path}\n`;

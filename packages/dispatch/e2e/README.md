@@ -1392,6 +1392,9 @@ The head's kept retype IDs are checked separately and unmasked against that head
 Base has no ID check: fresh IDs there are the intended behaviour change.
 Attachment copies are excluded; for reruns the newest record of each key wins.
 
+A run of every row (`scripts/e2e/structural-witness-job.sh --rows all`) judges each row the merge base's run classes `recorded only` against the head's row of its title by their witness records: `bun e2e/witness/compare-rows.ts <row pairs>` reads a JSON array of pairs, each side's title, status and the directory its record was kept in, and prints one verdict a pair as JSON, `regression` with what the head's record holds beyond the merge base's (`lost`, `duplicated`, `extra`, `errors` or `order`), `no regression`, or `unjudged` with why, exiting 0, or 2 on a usage error.
+The module's header holds the algorithm.
+
 Before baseline collection, run the observer and store-gate controls alone, on each topology.
 A Playwright run empties its output directory when it starts, so each run below writes under a directory of its own (`--output`, resolved from this package), and no run deletes another's records:
 
