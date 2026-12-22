@@ -203,6 +203,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_MARK_WAIT":                    {"invalid-secret", nil},
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL":          {"invalid-secret", nil},
 	"DISPATCH_TEST_ROUTE_ROSTER_TTL":             {"invalid-secret", nil},
+	"DISPATCH_TEST_CREDENTIAL_CHECK":             {"invalid-secret", nil},
 	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW":     {"invalid-secret", nil},
 	"DISPATCH_TEST_DEFINE_BOUND":                 {"151s", nil},
 	"DISPATCH_TEST_HORIZON_STALL_AFTER":          {"invalid-secret", nil},
