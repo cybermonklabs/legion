@@ -78,7 +78,10 @@ func retiredNoticeHasEffect(notice record.ControllerNotice) bool {
 	case record.ProviderErrorsNotice, record.MemoryGuardKillNotice, record.UpdateStalledNotice, record.PodWaitHeldNotice,
 		record.CoreObligationControllerNotice, record.IntakeGaveUpNotice:
 		return true
-	case "held", record.ArchitectEscalationNotice, record.ClosedCheckFailedNotice, record.MergeUnreadNotice:
+	case "held":
+		// An older failed-claim hold used the same kind without the escalation reason.
+		return notice.Reason == string(record.HoldEscalated)
+	case record.ArchitectEscalationNotice, record.ClosedCheckFailedNotice, record.MergeUnreadNotice:
 		return true
 	default:
 		return false

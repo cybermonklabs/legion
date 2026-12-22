@@ -2255,7 +2255,7 @@ GROUPS = [
         "TestAPendingRootEscalationWithNoTargetOpensOneAsk",
         "TestAPendingRoutedEscalationDoesNotSendItsTargetTwice",
         "TestAnOldUnreadMergeCopyAsksOnlyForItsStandingRead",
-        "TestAnOldHeldCopyWithoutAMarkerStillOpensItsAsk",
+        "TestAnOldFailedClaimHoldCopyFinishesWithoutAnEscalation",
         "TestAParentEscalationWaitsForItsParentNotAnAncestor",
         "TestPendingMergeUnreadBecomesOneAskForItsStandingRead",
         "TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast",

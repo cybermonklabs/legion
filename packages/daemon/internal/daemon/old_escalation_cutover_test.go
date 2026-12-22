@@ -108,30 +108,18 @@ func TestAPendingRoutedEscalationDoesNotSendItsTargetTwice(t *testing.T) {
 	}
 }
 
-func TestAnOldHeldCopyWithoutAMarkerStillOpensItsAsk(t *testing.T) {
+func TestAnOldFailedClaimHoldCopyFinishesWithoutAnEscalation(t *testing.T) {
 	t.Parallel()
-	for _, retained := range []bool{false, true} {
-		t.Run(fmt.Sprintf("retained=%t", retained), func(t *testing.T) {
-			now := time.Now().UTC().Truncate(time.Microsecond)
-			runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
-			issue := seedOldEscalationHold(t, runner, "LEGION-1")
-			const reason = "The architect asks whether to wait for the reviewer"
-			copy := record.ControllerNotice{Kind: "held", Role: claim.RoleArchitect, Phase: phase.Implementing, Reason: reason}
-			if retained {
-				key := retainFaultCopy(t, runner, 330, issue.Key, copy, now.Add(-time.Minute), now)
-				applyFaultCopyDeadLetter(t, runner, "old-held-publication", key)
-			} else {
-				runOldAskControllerCopy(t, runner, issue.Key, copy, now.Add(-time.Minute))
-			}
-			var ask record.PersonAsk
-			err := runner.pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = 'person_ask'`, issue.Key).Scan(&ask)
-			if err != nil || !strings.Contains(ask.Question, reason) || outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindPersonAsk) != 1 {
-				t.Fatalf("old unmarked hold did not retain one person ask with its reason: %+v, %v", ask, err)
-			}
-			if got := listener.attemptedTopics(); len(got) != 0 {
-				t.Fatalf("old unmarked hold attempted an Envoy delivery: %v", got)
-			}
-		})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+	root := seedOldEscalationHold(t, runner, "LEGION-1")
+	// A failed claim used the same kind as an escalation, but set Failure, not the
+	// escalation reason. Its architect already got a separate copy of the hold.
+	copy := record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing,
+		Failure: &record.NoticeFailure{Cause: "died", Detail: "the worker's session exited"}}
+	runOldAskControllerCopy(t, runner, root.Key, copy, now.Add(-time.Minute))
+	if len(listener.attemptedTopics()) != 0 || outboxRows(t, runner.pool) != 0 {
+		t.Fatalf("retiring the failed-claim hold attempted delivery on %v or left a new ask or notice", listener.attemptedTopics())
 	}
 }
 

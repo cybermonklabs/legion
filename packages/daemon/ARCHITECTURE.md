@@ -203,6 +203,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The outbox settles notice kinds that no longer have a controller destination without publishing them.
   A queued copy and a later listener report use one receipt. The replacement action commits with
   the queued copy's finish, or with the matching report.
+  For an old `held` copy, only the escalation reason authorizes a replacement action. A
+  failed-claim hold is not an escalation.
   The daemon matches a listener delivery report to the original notice by project and time-bearing outbox key, not by report text.
   It checks retained reports before following new ones because the wake durable does not replay a newly added subject behind its cursor.
 
