@@ -34,9 +34,13 @@ CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 go_test(
     name = "event-jobs_test",
     srcs = [
+        "codesurvival_answers_test.go",
         "codesurvival_fixture_test.go",
         "codesurvival_live_test.go",
+        "codesurvival_reserve_test.go",
+        "codesurvival_stream_test.go",
         "codesurvival_test.go",
+        "codesurvival_token_test.go",
         "main_test.go",
     ],
     args = [
@@ -46,8 +50,10 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":event-jobs_lib"],
     deps = [
+        "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/testexec",
     ],
 )
 

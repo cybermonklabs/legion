@@ -248,6 +248,17 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return nil
 }
 
+// HoldOutbox is RetryOutbox without the attempt: it puts back a row its lane claimed and did not
+// run, which is a row the daemon's project release holds (the daemon's outbox.runRow), while
+// leaseToken holds it, a lease an enqueue marked queued again (queuedAgainMark) included.
+func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
+	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
+		return fmt.Errorf("hold outbox row %d: %w", id, err)
+	}
+	return nil
+}
+
 // StartFailure reads only an actual failed attempt of this exact owed start.
 func (s *Postgres) StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error) {
 	var text string

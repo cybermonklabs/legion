@@ -95,6 +95,8 @@ type doneByChecksOptions struct {
 	// controllerWake is the controller tick's period (controller_wake_interval_seconds); zero is
 	// the configuration's default hour.
 	controllerWake time.Duration
+	// natsURL names a live proof's broker. Otherwise the package rents one from its test pool.
+	natsURL string
 	// issues is each issue the run makes, in order, so Dispatch numbers the first ACME-1.
 	issues []doneByChecksIssueSpec
 	// tune, when set, changes the overrides the daemon boots with, after the rig's own
@@ -155,7 +157,10 @@ type doneByChecksRig struct {
 // registers the project's controller (registerController).
 func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
 	t.Helper()
-	natsURL := workflowNATS(t)
+	natsURL := options.natsURL
+	if natsURL == "" {
+		natsURL = workflowNATS(t)
+	}
 	proof := newLiveProofOn(t, natsURL)
 	proof.cfg.Project = doneByChecksProject
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {ProductionCheck: options.production}}
@@ -2005,7 +2010,7 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 	issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
 	issue.NextChangeFollows, issue.NextChangeFollowsRepo = merge.Number, merge.Repo
 	issue.CloseWaitSince = &merge.MergedAt
-	issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: merge.MergedAt})
+	issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
 	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
 		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
