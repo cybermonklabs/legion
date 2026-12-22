@@ -92,8 +92,9 @@ const (
 
 // Every kind that publishes to a role meets a real listener refusal, writes once on the issue, and alerts once.
 // The small message proves an unrefused role publish still reaches the intended session.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	p := &refusalProof{}
 	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, dispatch: true, supervising: p.supervising})
 	p.rig = r
