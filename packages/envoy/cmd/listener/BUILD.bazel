@@ -483,6 +483,7 @@ go_test(
         "forward_may_have_stored_test.go",
         "frame_fields_test.go",
         "full_stream_answer_test.go",
+        "github_body_test.go",
         "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
         "healthz_jetstream_stall_test.go",

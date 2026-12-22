@@ -904,8 +904,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			maxAckPending: 64,
 		},
 	},
-	// The events durable excludes raw CI copies and cipher's Event Streams, which Dispatch
-	// does not handle. A change to its filter list takes a new generation.
+	// The events durable excludes raw CI copies and cipher's Event Streams. Adding an ordinary
+	// kind to GithubTopicKinds changes this filter list and takes a new generation.
 	3: {
 		bus.DispatchDeliveryDurable: {
 			filterSubjects: strings.Join([]string{
