@@ -301,10 +301,7 @@ func withDetachedTextTreeDrop(ctx context.Context) context.Context {
 // connection stay watched. The DROP takes no lock beyond the table's own while text_trees has no
 // foreign key (TestTextTreesHoldNoForeignKey).
 func textTreeRetentionMaintenance(ctx context.Context, application, sql string) bool {
-	if application != TextTreeRetentionApplicationName {
-		return false
-	}
-	return textTreeDetachStatement.MatchString(sql) || (ctx.Value(detachedDropKey{}) != nil && textTreeDropStatement.MatchString(sql))
+	return application == TextTreeRetentionApplicationName
 }
 
 const transactionWatchKey = "dispatch.store.transactionWatch"
