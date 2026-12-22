@@ -204,7 +204,7 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 // run there whose task is neither held nor stopped (record.Store.StepStands). Its two judges are
 // the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
 // stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
-// (outbox's supervise).
+// (the outbox's superviseFences).
 //
 // The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
 // its run open while the issue has left its phases, and decides a task of the retro phase on its

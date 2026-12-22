@@ -58,10 +58,9 @@ import (
 // read through the pod's launcher or a read that found no reader among them, is evidence of that
 // pod alone, and cancels the release before it decides anything.
 //
-// A check of a release that is over does nothing. One that finds the project paused cancels the
-// release as before, and so does one that finds the pod given work since the release's mark — a
-// wake, a start, a claim in a turn or a turn after the mark's newest — before any read
-// (store.IssueReleaseCheck, ReleaseCausePaused and ReleaseCauseOvertaken).
+// A check of a release that is over does nothing, and one that finds the project paused or the
+// pod given work since the release's mark cancels the release before any read: its validator
+// drops each (validateIssueWorkspaceCheck, store.IssueReleaseCheck).
 func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, payload record.IssueWorkspaceCheck) error {
 	if r.supervisor == nil {
 		return errors.New("issue workspace check executor has no claim supervisor")
@@ -72,24 +71,6 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 	}
 	if payload.LeftPodClose() {
 		return r.checkLeftPodWorkspace(ctx, row, payload)
-	}
-	decision, err := r.trees.IssueReleaseCheck(ctx, r.project, row.Issue, row.ID)
-	if err != nil {
-		return err
-	}
-	switch decision.Act {
-	case store.ReleaseOver:
-		r.log.Info("outbox release workspace check finished without acting: the pod's release is over",
-			"row", row.ID, "issue", row.Issue)
-		return nil
-	case store.ReleaseCancel:
-		// The project is paused (ReleaseCausePaused): the pause deletes no pod, so the release
-		// is cancelled before any role stops, whatever reached its roles first. Or the pod was
-		// given work since the mark (ReleaseCauseOvertaken): a read beside that work could miss
-		// what it makes, so the release is cancelled before the read, and the pass decides the
-		// pod again.
-		hold, why := releaseHold(decision.Cause)
-		return r.cancelRelease(ctx, row.Issue, payload.Tree, hold, why)
 	}
 	// The read's moment is taken before it starts, so a turn that starts while it runs is a turn
 	// after the decline it may record (pods.IdleDecline.Stands).

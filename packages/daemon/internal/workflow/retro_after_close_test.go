@@ -2286,7 +2286,7 @@ const (
 // none for nil: a tree_close of every role and the removal of the workspace of each member it
 // names. Every such tree_close names the tree and the root's generation 1, whose linger it closes,
 // and the store reserves the tree's cleanup for it as the outbox's run of the row does
-// (internal/daemon's reservedTreeClose, store's ReserveWorkflowTreeCleanup): the reservation
+// (internal/daemon's validateTreeClose, store's ReserveWorkflowTreeCleanup): the reservation
 // without which the tree's cleanup never runs.
 func assertTreeCloses(t *testing.T, pool *pgxpool.Pool, mark int64, closing []string) {
 	t.Helper()

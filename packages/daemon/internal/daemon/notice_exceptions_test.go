@@ -629,8 +629,9 @@ func TestANoticeTheListenerIsDeniedToForwardFinishesUndelivered(t *testing.T) {
 // or retired, and re-admission starts it with the tree's record rather than the notices of its
 // close. The stopped session's Envoy registration can outlive its process, so the listener
 // accepts a publish it then cannot forward. A report of such a forward queues no copy, and a copy
-// queued before the close finishes without publishing when it runs. Each says so in one line
-// naming the notice, and neither reports a forwarding failure.
+// queued before the close finishes without publishing when it runs, dropped by its validator
+// (validateNotice). Each says so in one line naming the notice, the copy's drop also in the
+// runner's line (execute), and neither reports a forwarding failure.
 func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -670,8 +671,10 @@ func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing
 			named := func(line string) bool {
 				return strings.Contains(line, "kind=phase-finished") && strings.Contains(line, "issue=LEGION-2") && !strings.Contains(line, "could not forward")
 			}
-			if len(delivered) != 0 || outboxRows(t, pool) != 0 || len(lines) != 2 || !named(lines[0]) || !named(lines[1]) {
-				t.Fatalf("delivered %+v, %d rows left, log %q; want nothing sent, the copy finished, and one line for each naming phase-finished on LEGION-2 and no forwarding failure",
+			dropped := len(lines) == 3 && strings.Contains(lines[2], `msg="outbox row dropped by its validator"`) &&
+				strings.Contains(lines[2], "issue=LEGION-2") && strings.Contains(lines[2], `why="its architect stopped with its finished tree"`)
+			if len(delivered) != 0 || outboxRows(t, pool) != 0 || !dropped || !named(lines[0]) || !named(lines[1]) {
+				t.Fatalf("delivered %+v, %d rows left, log %q; want nothing sent, the copy finished, one line for each naming phase-finished on LEGION-2 and no forwarding failure, and the copy's drop",
 					delivered, outboxRows(t, pool), logged.String())
 			}
 		})

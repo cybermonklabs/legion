@@ -264,9 +264,10 @@ func (r *startsRig) heldWake(role claim.Role) error {
 		}
 		return r.runner.execute(r.ctx, removal)
 	}
-	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
+	token := mustClaimToken(r.t, startsRoot, role)
+	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: token,
 		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered",
-		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)})
+		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)}, r.runner.supervisedClaim(token))
 }
 
 // Before each start the design gate holds, the daemon reads Dispatch for each document the tree is

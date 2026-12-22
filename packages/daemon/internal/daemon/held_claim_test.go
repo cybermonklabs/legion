@@ -71,14 +71,14 @@ func TestHeldClaimReadsAnEvictedRetiredClaim(t *testing.T) {
 		t.Error("a failed stored-claim read was hidden")
 	}
 	ended := false
-	err = runner.deliverHeld(ctx, record.OutboxRow{}, heldMessage{
+	_, verdict, err := runner.validateHeldMessage(ctx, record.OutboxRow{}, heldMessage{
 		token: token, role: claim.RoleTester, claimEnded: "retired",
 		end: func(_ context.Context, delivered bool, _ uint64) error {
 			ended = !delivered
 			return nil
 		},
 	})
-	if err != nil || !ended {
-		t.Errorf("held message at retired claim: ended undelivered=%t err=%v", ended, err)
+	if err != nil || !ended || verdict.Drop == "" {
+		t.Errorf("held message at retired claim: ended undelivered=%t verdict=%+v err=%v", ended, verdict, err)
 	}
 }

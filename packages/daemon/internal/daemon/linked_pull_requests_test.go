@@ -512,7 +512,9 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		github := newLinkedGitHub(t, pulls()...)
 		rig := seed(t, github)
 		row := record.OutboxRow{ID: 1, Issue: "CAPTURE-1"}
-		if err := rig.outbox().mergeQueueRead(context.Background(), row, record.MergeQueueRead{Repo: linkedDeploy, Number: 86, Head: "linked-head"}); err != nil {
+		o := rig.outbox()
+		if err := runValidatedByHand(context.Background(), row, record.MergeQueueRead{Repo: linkedDeploy, Number: 86, Head: "linked-head"},
+			o.validateMergeQueueRead, o.mergeQueueRead); err != nil {
 			t.Fatalf("the merge-queue read of the linked pull request: %v", err)
 		}
 		notInWidgets(t, github, "the merge-queue read")
@@ -542,7 +544,9 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 			t.Fatalf("record the first read: %v", err)
 		}
 		row := record.OutboxRow{ID: 2, Issue: "CAPTURE-1"}
-		if err := rig.outbox().conflictConfirm(context.Background(), row, record.ConflictConfirm{Repo: linkedDeploy, Number: 86, Head: "linked-head", FirstReadAt: first}); err != nil {
+		o := rig.outbox()
+		if err := runValidatedByHand(context.Background(), row, record.ConflictConfirm{Repo: linkedDeploy, Number: 86, Head: "linked-head", FirstReadAt: first},
+			o.validateConflictConfirm, o.conflictConfirm); err != nil {
 			t.Fatalf("the second read of the linked pull request: %v", err)
 		}
 		if rules := github.askedAbout("/repos/acme/deploy/rules/branches/main"); len(rules) == 0 {
@@ -965,7 +969,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 				}
 				o := rig.outbox()
 				o.openPullRequestsOn, o.heardSpelling = rig.w.openPullRequestsOn, rig.w.heardSpelling
-				if err := o.pullRequestBranchRead(ctx, row, read.(record.PullRequestBranchRead)); err != nil {
+				if err := runValidatedByHand(ctx, row, read.(record.PullRequestBranchRead), o.validatePullRequestBranchRead, o.pullRequestBranchRead); err != nil {
 					t.Fatalf("read CAPTURE-2's branches after the close of acme/deploy#86: %v", err)
 				}
 				if told := noticeReasons(t, rig.pool, "pr-closed-unmerged"); len(told) != 0 {

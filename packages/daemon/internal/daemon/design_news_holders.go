@@ -42,9 +42,9 @@ func holderTold(run record.RoleRun, role claim.Role, entry int64) workflow.NewsS
 // the issue's generation (record.Store.RunOfClaim), never another task's run of the role, and an
 // architect's is its phases row's (record.ArchitectRow), 0 where that names none; role is the
 // start's own, whose entry the claim was given is the one weighed (supervise.Claim.GivenEntryOf).
-// The start's other guards are the executor's own, read before this: an earlier generation, a
-// phase the issue has left, an issue out of the workflow and a lingering tree each finish it, as
-// they finish any start.
+// The start's other guards are its validator's, read before this (staleStart): an earlier
+// generation, a phase the issue has left, an issue out of the workflow and a lingering tree each
+// finish it, as they finish any start.
 func newsOnlyRefusal(machine *supervise.Machine, found bool, role claim.Role, entry int64) string {
 	if !found {
 		return "no claim holds the role"

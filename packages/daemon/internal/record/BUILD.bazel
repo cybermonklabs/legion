@@ -65,6 +65,7 @@ go_library(
         "outbox_pull_requests.go",
         "outbox_readable.go",
         "outbox_role_messages.go",
+        "outbox_seal.go",
         "outbox_supervise.go",
         "outbox_task_copy_remove.go",
         "outbox_task_pull_requests_close.go",
