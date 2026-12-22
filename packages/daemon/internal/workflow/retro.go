@@ -406,7 +406,9 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Task: text, Agent: retroAgentID(rs.walk)}
 	if plan.besideMerge && rs.walk.Stored {
 		start.PlanTask = rs.pullRequestTask()
-		if rs.walk.Branch != claim.IssueBranch(issue.Key) {
+		if rs.walk.PullRequestWork {
+			start.Branch, start.Ref = record.PullRequestCopyBranch(issue.Key, rs.walk.Task), rs.walk.Branch
+		} else if rs.walk.Branch != claim.IssueBranch(issue.Key) {
 			start.Branch = rs.walk.Branch
 		}
 	}

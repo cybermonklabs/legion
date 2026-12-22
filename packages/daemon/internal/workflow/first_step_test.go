@@ -91,7 +91,7 @@ func TestAnExistingPullRequestIsReadBeforeItsFirstStep(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"open", "closed", "merged"} {
 		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
+			pool := attestationPool(t)
 			engine := returnEngine()
 			engine.cfg.WorkspaceDir = func(name string, _ ghrepo.Repository) string { return "/copies/" + name }
 			root := stepRoot(t, pool, phase.Admitted)
@@ -206,7 +206,7 @@ func TestAnExistingPullRequestIsReadBeforeItsFirstStep(t *testing.T) {
 
 func TestAnExistingPullRequestCanRunOnlyOwnerAcceptanceAndMerge(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
+	pool := attestationPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	pr, err := plan.ParsePullRequest(root.GitHubRepo + "#41")
@@ -227,6 +227,16 @@ func TestAnExistingPullRequestCanRunOnlyOwnerAcceptanceAndMerge(t *testing.T) {
 	if len(starts) != 1 || !strings.Contains(starts[0].Task, "Pull request: "+pr.String()) {
 		t.Fatalf("merger starts = %+v, want one naming %s", starts, pr)
 	}
+	for _, start := range roleStartsOf(t, pool, root.Key, claim.RoleArchitect) {
+		if start.RetroRun == 0 {
+			continue
+		}
+		if start.Branch != "legion/LEGION-208.a" || start.Ref != "deps/widgets" {
+			t.Fatalf("the owner's retro names the wrong copy: %+v", start)
+		}
+		return
+	}
+	t.Fatal("the owner's retro was not queued beside the merger")
 }
 
 // assertDefaultPlan fails unless key's run at generation holds the plan of the default steps
