@@ -35,7 +35,7 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 
 // ErrBucketMissing is a bucket a listener copies that an open found missing (EnsureKeyValue). It
 // wraps nats.ErrBucketNotFound, so a caller that reads that error reads this one too.
-var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
+var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped; the topology Job makes it from its table, and a change to the Job's pod template runs the Job again: %w", nats.ErrBucketNotFound)
 
 // ErrBucketExists means a create-only open's lookup or create answer finds the stream already
 // there (CreateMissingCopiedBucket). A cluster's answer without did_create shows the stream was
