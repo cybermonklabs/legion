@@ -71,8 +71,8 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // useEmptyDisplayCache replaces the process's display cache.
 func TestDisplayTreeLongestKeptFillsTheCacheInForce(t *testing.T) {
-	// Not parallel: useEmptyDisplayCache replaces the process's display cache.
 	for _, bound := range []int64{1024, 2048} {
 		t.Run(fmt.Sprint(bound), func(t *testing.T) {
 			useEmptyDisplayCache(t, bound)
@@ -97,8 +97,8 @@ func TestDisplayTreeLongestKeptFillsTheCacheInForce(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the child changes the process's Go memory limit.
 func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
-	// Not parallel: the child changes the process's Go memory limit.
 	const child = "PMDOC_DISPLAY_CACHE_LIMIT_CHILD"
 	if os.Getenv(child) != "1" {
 		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse$")
