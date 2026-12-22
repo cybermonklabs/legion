@@ -36,7 +36,8 @@ import type { RoleStandIn } from "./role-stand-in";
  * (`RoleStandIn.orderedRead`), which answers only the lease's holder. A request of no role it
  * serves, of a session that is not the holder, or with no reply subject is recorded when it decodes
  * and gets no answer, so the library's read waits out its answer period. With `answer: false` it
- * records each request and answers none.
+ * records each request and answers none. With `withhold` it holds back one copy's predecessor
+ * evidence from a number of answers, as a role service that has not decided that gap yet.
  */
 
 /** The NATS framing of one frame's delivery that the contracts count in a frame's bytes beside its
@@ -52,13 +53,15 @@ export interface RoleReadRecord {
 }
 
 /** One page the stand-in served: its request, the sequence of each frame it sent, in order, the
- *  bytes of those frames as the page counts them, and its answer. */
+ *  bytes of those frames as the page counts them, the gap evidence `withhold` kept out of its
+ *  answer, and its answer. */
 export interface RoleReadPage {
   readonly sid: string;
   readonly ctx: string;
   readonly request: RoleCatchupRequest;
   readonly frames: readonly bigint[];
   readonly bytes: number;
+  readonly withheld: readonly FrameGap[];
   readonly answer: RoleCatchupAnswer;
 }
 
@@ -80,13 +83,25 @@ export interface RoleReadStandInOptions {
   readonly answer?: boolean;
   /** Runs once a page's frames are published, before its answer, which waits until it resolves. */
   readonly beforeAnswer?: (page: RoleReadPage) => Promise<void>;
+  /** Holds back the evidence for the predecessor of the copy at `copy`, each gap whose covered
+   *  message or descriptor's `through` is below that copy, from the first `answers` answers whose
+   *  pages send the copy, and sends it in each answer after them. The role stand-in counts the
+   *  evidence it named as sent, so only a read from below that evidence names it again. */
+  readonly withhold?: { readonly copy: bigint; readonly answers: number };
+}
+
+/** The sequence the library passes once it reports `gap`: the message it covers, or a
+ *  descriptor's `through`. */
+function passes(gap: FrameGap): bigint {
+  return (gap.form === "range" ? gap.through : gap.covered_seq) as bigint;
 }
 
 /** Starts the stand-in, subscribed once the returned promise resolves. */
 export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<RoleReadStandIn> {
-  const { connection, standIns } = options;
+  const { connection, standIns, withhold } = options;
   const requests: RoleReadRecord[] = [];
   const pages: RoleReadPage[] = [];
+  let withheldAnswers = 0;
 
   /** Publishes one page of the read's frames and sends its answer. */
   async function serve(sid: string, ctx: string, request: RoleCatchupRequest, reply: string) {
@@ -136,19 +151,28 @@ export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<
       bytes += size;
       last = sequence;
     }
+    const evidence = gaps.filter((gap) => passes(gap) <= last);
+    let withheld: FrameGap[] = [];
+    if (
+      withhold !== undefined &&
+      frames.includes(withhold.copy) &&
+      withheldAnswers < withhold.answers
+    ) {
+      withheldAnswers += 1;
+      withheld = evidence.filter((gap) => passes(gap) < withhold.copy);
+    }
     const page: RoleReadPage = {
       sid,
       ctx,
       request,
       frames,
       bytes,
+      withheld,
       answer: {
         request: request.request,
         mailbox_stream_id: read.mailboxStreamId,
         last_seq: last,
-        gaps: gaps.filter(
-          (gap) => ((gap.form === "range" ? gap.through : gap.covered_seq) as bigint) <= last
-        ),
+        gaps: evidence.filter((gap) => !withheld.includes(gap)),
       },
     };
     pages.push(page);

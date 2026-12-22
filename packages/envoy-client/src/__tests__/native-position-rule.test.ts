@@ -237,6 +237,26 @@ describe("a write that handles nothing", () => {
     }
   });
 
+  // A withheld gap item stands in the place of an own copy that catch-up withheld: its receipt is
+  // a gap, and mailbox_seq passes it so the oldest owed copy is the next one.
+  test("a withheld gap item is written as gap and moves read_seq and mailbox_seq past it, keeping the source and repeats", () => {
+    const handled = after(identity, registration, own, duplicate);
+    const withheld: Extract<PositionEvent, { readonly type: "withheld" }> = {
+      type: "withheld",
+      place: { mailboxStreamId: MAILBOX, seq: 9, own: true },
+    };
+    expect(eventOutcome(handled, withheld)).toBe("gap");
+    expect(applyPositionEvent(handled, withheld)).toEqual({
+      ...handled,
+      read_seq: 9,
+      mailbox_seq: 9,
+      outcome: "gap",
+    });
+    const replaced = { ...withheld, place: { ...withheld.place, mailboxStreamId: REPLACED } };
+    expect(eventOutcome(handled, replaced)).toBeUndefined();
+    expect(applyPositionEvent(handled, replaced)).toBe(handled);
+  });
+
   test("a new mailbox_stream_id voids the watermark with mailbox_seq and read_seq", () => {
     const moved = after(identity, registration, own, watermark(9, START_MS));
     const voided = applyPositionEvent(moved, { type: "identity", mailboxStreamId: REPLACED });

@@ -29,7 +29,9 @@ import {
   type CopyOptions,
   clusterHooks,
   fence,
+  type ObservedMessage,
   observe,
+  observedEach,
   type PositionWatch,
   positionWhen,
   readPosition,
@@ -195,12 +197,17 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
   }
 
   /**
-   * After the context's tail answer for the new identity is held and its new stream's frames
-   * `count` reached its live subject, releases the answer: every one of them is then decided by
-   * that answer.
+   * After the context's tail answer for the new identity is held and the republish of each of its
+   * new stream's items `seqs` reached its live subject, releases the answer: every one of them is
+   * then decided by that answer.
    */
-  async function decideLive(context: Scoped, started: Started, seen: string[], count: number) {
-    await until("the new stream's live frames", () => seen.length === count);
+  async function decideLive(
+    context: Scoped,
+    started: Started,
+    seen: readonly ObservedMessage[],
+    seqs: readonly number[]
+  ) {
+    await until("the new stream's live frames", () => observedEach(seen, seqs));
     await fence(harness, context.user.sid, started.controls);
     catchup.release("tail");
   }
@@ -257,17 +264,18 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
 
   /** The copies the owner that restarts from fan-out's checkpoint stores again in the context's
    *  mailbox: its registration marker, A1 and A2, which it had handled, and A3 and A4, which it
-   *  had not. */
+   *  had not; `stored` holds the sequence of each, in that order. */
   interface CopiedAgain {
     readonly marker: number;
     readonly a3: StoredCopy;
     readonly a4: StoredCopy;
+    readonly stored: readonly number[];
   }
 
   async function copyAgain(context: Scoped, before: HandledBeforeRestore): Promise<CopiedAgain> {
     const marker = await storeMarker(context, true);
-    await storeCopy(cluster, harness, context.user, before.a1);
-    await storeCopy(cluster, harness, context.user, before.a2);
+    const a1 = await storeCopy(cluster, harness, context.user, before.a1);
+    const a2 = await storeCopy(cluster, harness, context.user, before.a2);
     const a3 = await storeCopy(
       cluster,
       harness,
@@ -281,7 +289,7 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
       direct(context.user.sid, ALPHA, "A4")
     );
     expect(a3.seq).toBeLessThanOrEqual(before.oldPosition);
-    return { marker, a3, a4 };
+    return { marker, a3, a4, stored: [marker, a1.seq, a2.seq, a3.seq, a4.seq] };
   }
 
   /**
@@ -357,9 +365,9 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
       expect([kept, restoredA1.seq]).toEqual([1, 2]);
       const from = o.host.events().length;
       const b2 = await storeCopy(cluster, harness, W1.user, direct(KEPT, BRAVO, "B2"));
-      await rebuildComplete(O1);
+      const rebuilt = await rebuildComplete(O1);
       const a3 = await storeCopy(cluster, harness, O1.user, direct(KEPT, ALPHA, "A3"));
-      await decideLive(O1, o, seen, 4);
+      await decideLive(O1, o, seen, [kept, restoredA1.seq, rebuilt, a3.seq]);
       await until("A3 handled", () => called(o.host, KEPT, from).includes(a3.digest));
       expect(called(o.host, KEPT, from)).toEqual([first.digest, b2.digest, a3.digest]);
       expect(o.session.counters().frames.before_activation - dropsBefore).toBe(4);
@@ -396,7 +404,7 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const marker = await storeMarker(N2);
     expect(marker).toBeGreaterThan(restoredA1.seq);
     const a2 = await storeCopy(cluster, harness, N2.user, direct(LATE, ALPHA, "A2"));
-    await decideLive(N2, n, seen, 3);
+    await decideLive(N2, n, seen, [restoredA1.seq, marker, a2.seq]);
     await until("A2 handled", () => called(n.host, LATE, from).includes(a2.digest));
     expect(called(n.host, LATE, from)).toEqual([first.digest, a2.digest]);
     expect(readForms(N2).slice(readsBefore)[0]).toBe(true);
@@ -422,7 +430,7 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const marker = await storeMarker(C3);
     expect(marker).toBeGreaterThan(rebuiltB1.seq);
     const a2 = await storeCopy(cluster, harness, C3.user, direct(LOST, ALPHA, "A2"));
-    await decideLive(C3, c, seen, 3);
+    await decideLive(C3, c, seen, [restoredA1.seq, marker, a2.seq]);
     await until("A2 handled", () => called(c.host, LOST, from).includes(a2.digest));
     expect(called(c.host, LOST, from)).toEqual([first.digest, rebuiltB1.digest, a2.digest]);
     await takenLive(C3, c, direct(LOST, ALPHA, "A3"));
@@ -442,7 +450,7 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
       const from = before.started.host.events().length;
       const again = await copyAgain(N4, before);
       expect(again.marker).toBeGreaterThan(kept.seq);
-      await until("N's live frames of the new stream", () => seen.length === 5);
+      await until("N's live frames of the new stream", () => observedEach(seen, again.stored));
       await fence(harness, N4.user.sid, before.started.controls);
       expect(catchup.requestsOf("tail", N4.user).length - tails).toBe(1);
       catchup.release("tail");
@@ -466,7 +474,9 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
       const b1 = await storeCopy(cluster, harness, W4K.user, direct(FORCED_KEPT, BRAVO, "B1"));
       const again = await copyAgain(N4K, before);
       expect(again.marker).toBeGreaterThan(b1.seq);
-      await until("N's live frames of the new stream", () => seen.length === 6);
+      await until("N's live frames of the new stream", () =>
+        observedEach(seen, [keptMarker, ...again.stored])
+      );
       await fence(harness, N4K.user.sid, before.started.controls);
       expect(catchup.requestsOf("tail", N4K.user).length - tails).toBe(1);
       catchup.release("tail");
@@ -491,7 +501,7 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const b1 = await storeCopy(cluster, harness, W5.user, direct(OMITTED, BRAVO, "B1"));
     const marker = await storeMarker(N5);
     expect(marker).toBeGreaterThan(b1.seq);
-    await decideLive(N5, n, seen, 1);
+    await decideLive(N5, n, seen, [marker]);
     await until("B1 handled", () => called(n.host, OMITTED, from).includes(b1.digest));
     await positionWhen(
       harness,
@@ -516,7 +526,7 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const b1 = await storeCopy(cluster, harness, W5Z.user, direct(ZERO, BRAVO, "B1"));
     const rebuilt = await rebuildComplete(N5Z);
     expect(rebuilt).toBeGreaterThan(b1.seq);
-    await decideLive(N5Z, n, seen, 1);
+    await decideLive(N5Z, n, seen, [rebuilt]);
     await until("B1 handled", () => called(n.host, ZERO, from).includes(b1.digest));
     await positionWhen(
       harness,
@@ -551,7 +561,9 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
       expect(keptMarker).toBe(1);
       const b1 = await storeCopy(cluster, harness, W6.user, direct(REFUSED_TAIL, BRAVO, "B1"));
       const again = await copyAgain(N6, before);
-      await until("N's live frames of the new stream", () => seen.length === 6);
+      await until("N's live frames of the new stream", () =>
+        observedEach(seen, [keptMarker, ...again.stored])
+      );
       await fence(harness, N6.user.sid, before.started.controls);
       expect(catchup.requestsOf("tail", N6.user).length - tails).toBe(1);
       catchup.release("tail");

@@ -6,6 +6,7 @@ import type {
   NativeGapReport,
   NativeHost,
   NativeNewerFormatCopy,
+  NativeRefusalMarker,
 } from "../../src/native/host";
 
 /**
@@ -23,7 +24,12 @@ import type {
  * and shows nothing. An entry stays at least 72 hours after it was recorded plus the host's clock
  * margin and is pruned only after that, on the host's clock, never for a count. Every step is an
  * event, appended in order to a file beside the record, so the events of every host made on the
- * directory read as one history.
+ * directory read as one history. A test can hold each copy's and refusal marker's call open until
+ * it answers it, as a host whose record is slow to become durable, and a wait it gives one answers
+ * every later held call of the session too, as a host's wait to one copy answers every later call
+ * of the context still open; and it can have refusal marker notices answered `wait`,
+ * `already-applied` or thrown, a wait or throw answering every copy call `wait` until the marker
+ * is called again.
  */
 
 /** Where a host stops when a test crashes it: before it shows the item, after it showed it and
@@ -48,6 +54,10 @@ export class HostCrash extends Error {
 /** The duplicate window of a session copy, from its first store: `Nats-TTL: 72h`. */
 const HOST_RETENTION_BASE_MS = 72 * 60 * 60 * 1000;
 
+/** How a test has the host answer one refusal marker notice: `wait`, `already-applied`, or a
+ *  throw, as a host whose record cannot be written. */
+export type RefusalAnswer = "wait" | "already-applied" | "throw";
+
 /** One step of the host, in the order it took them. */
 export interface HostEvent {
   readonly step:
@@ -55,12 +65,17 @@ export interface HostEvent {
     | "effect"
     | "recorded"
     | "answered"
+    | "threw"
     | "crashed"
     | "pruned"
-    | "waits_for_newer_reader";
-  readonly item: "copy" | "gap";
+    | "waits_for_newer_reader"
+    | "told";
+  /** A copy, a gap, a refusal marker's notice (`refusedCopies`), or the count of a catch-up
+   *  request's withheld copies (`withheldCopies`). */
+  readonly item: "copy" | "gap" | "refusal" | "withheld";
   readonly session: string;
-  /** A copy's publication digest, or a gap's key ({@link gapKey}). */
+  /** A copy's publication digest, a gap's key ({@link gapKey}), a refusal marker's id, or the
+   *  context a count of withheld copies is told for. */
   readonly key: string;
   /** The host's clock at the step. */
   readonly at: number;
@@ -70,14 +85,37 @@ export interface HostEvent {
   readonly point?: HostCrashPoint;
   /** The newer envelope format a copy that waits for a newer reader names. */
   readonly format?: number;
+  /** The number of withheld copies a catch-up request's frames held. */
+  readonly count?: number;
+  /** What a refusal marker's notice names, each number in decimal. */
+  readonly refusal?: {
+    readonly subject: string;
+    readonly count: string;
+    readonly firstMs: string;
+    readonly lastMs: string;
+    readonly limit: string;
+  };
+}
+
+/** A refusal marker's notice the record holds: its count and its latest refusal time, in decimal,
+ *  and the time it was recorded. */
+export interface RecordedRefusal {
+  readonly count: string;
+  readonly lastMs: string;
+  readonly at: number;
 }
 
 /** The durable record: for each session, its handled copies and its reported gaps, each with the
- *  time it was recorded. */
+ *  time it was recorded, and its refusal markers' notices, by mailbox subject and first refusal
+ *  time. */
 export interface HostRecord {
   readonly sessions: Record<
     string,
-    { readonly copies: Record<string, number>; readonly gaps: Record<string, number> }
+    {
+      readonly copies: Record<string, number>;
+      readonly gaps: Record<string, number>;
+      refusals?: Record<string, RecordedRefusal>;
+    }
   >;
 }
 
@@ -109,6 +147,21 @@ export interface HostStandIn extends NativeHost {
   crashAt(point: HostCrashPoint): void;
   /** Sets the topics `follows` answers. */
   setFollows(follows: readonly string[]): void;
+  /** Holds each copy's and refusal marker's call open from the call on, until
+   *  {@link answerHeld} answers it: every one for `true`, those of the keys given, none for
+   *  `false`; a call not held goes on at once. */
+  holdCalls(which: boolean | readonly string[]): void;
+  /** Answers the next refusal marker notices as `answers` name them, in order, and each after
+   *  them by the host's own handling. After a `wait` or a throw every copy call of the session
+   *  answers `wait` until the marker's next call, as a host's wait to one item answers every later
+   *  call of the context. */
+  answerRefusals(answers: readonly RefusalAnswer[]): void;
+  /** The keys of the calls held open now, a copy's digest or a refusal marker's id, in the order
+   *  they were made. */
+  heldCalls(): string[];
+  /** Answers the held call of `key`: by the host's own handling, or with `wait`, which answers
+   *  every later held call of its session `wait` too. */
+  answerHeld(key: string, outcome?: "wait"): void;
 }
 
 const RECORD_FILE = "host-record.json";
@@ -159,6 +212,19 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
   let away = false;
   let crashPoint: HostCrashPoint | undefined;
   let crashed: HostCrash | undefined;
+  /** Which calls of copies and refusal markers are held: every one, none, or those of the keys. */
+  let holding: boolean | readonly string[] = false;
+  /** The copy and refusal marker calls held open, in the order they were made. */
+  let held: {
+    readonly session: string;
+    readonly key: string;
+    readonly go: (outcome: "go" | "wait") => void;
+  }[] = [];
+  /** How the next refusal marker notices are answered, in order, before the host's own handling. */
+  let refusalAnswers: RefusalAnswer[] = [];
+  /** The sessions whose refusal marker was last answered `wait` or threw: their copies answer
+   *  `wait` until its next call. */
+  const waitingOnMarker = new Set<string>();
 
   const readRecord = (): HostRecord => JSON.parse(readOr(recordFile, '{"sessions":{}}'));
   const readMarkers = (): string[] => JSON.parse(readOr(markersFile, "[]"));
@@ -176,21 +242,55 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     throw crashed;
   }
 
-  /** The handling of one copy or gap under `key`, in the order of a host with no effect/record
-   *  transaction. */
+  /** The handling of one copy, gap or refusal marker under `key`, in the order of a host with no
+   *  effect/record transaction. A refusal marker's record is its mailbox's and its first time's,
+   *  and holds it when it holds a count at least as large and a last time at least as late. */
   async function apply(
-    item: "copy" | "gap",
+    item: "copy" | "gap" | "refusal",
     session: string,
     key: string,
-    replay: boolean | undefined
+    replay: boolean | undefined,
+    refusal?: NativeRefusalMarker
   ): Promise<HandleOutcome> {
     if (crashed !== undefined) throw crashed;
-    const base = { item, session, key, ...(replay === undefined ? {} : { replay }) };
+    const base = {
+      item,
+      session,
+      key,
+      ...(replay === undefined ? {} : { replay }),
+      ...(refusal === undefined
+        ? {}
+        : {
+            refusal: {
+              subject: refusal.subject,
+              count: `${refusal.count}`,
+              firstMs: `${refusal.firstMs}`,
+              lastMs: `${refusal.lastMs}`,
+              limit: refusal.limit,
+            },
+          }),
+    };
     event({ ...base, step: "called" });
     const answer = (outcome: HandleOutcome) => {
       event({ ...base, step: "answered", outcome });
       return outcome;
     };
+    if (holding === true ? item !== "gap" : holding !== false && holding.includes(key)) {
+      const gate = Promise.withResolvers<"go" | "wait">();
+      held.push({ session, key, go: gate.resolve });
+      if ((await gate.promise) === "wait") return answer("wait");
+    }
+    if (item === "copy" && waitingOnMarker.has(session)) return answer("wait");
+    if (item === "refusal") {
+      waitingOnMarker.delete(session);
+      const scripted = refusalAnswers.shift();
+      if (scripted === "wait" || scripted === "throw") waitingOnMarker.add(session);
+      if (scripted === "throw") {
+        event({ ...base, step: "threw" });
+        throw new Error("the host's record could not be written");
+      }
+      if (scripted !== undefined) return answer(scripted);
+    }
     if (away) return answer("wait");
     const record = readRecord();
     const at = now();
@@ -217,15 +317,35 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
       record.sessions[session] = entries;
       writeFileSync(markersFile, JSON.stringify([...markers, session]));
     }
-    const kept = item === "copy" ? entries.copies : entries.gaps;
-    if (kept[key] !== undefined) {
+    let holds: boolean;
+    let keep: () => void;
+    if (refusal === undefined) {
+      const kept = item === "copy" ? entries.copies : entries.gaps;
+      holds = kept[key] !== undefined;
+      keep = () => {
+        kept[key] = now();
+      };
+    } else {
+      entries.refusals ??= {};
+      const refusals = entries.refusals;
+      const recordKey = `${refusal.subject} ${refusal.firstMs}`;
+      const recorded = refusals[recordKey];
+      holds =
+        recorded !== undefined &&
+        BigInt(recorded.count) >= refusal.count &&
+        BigInt(recorded.lastMs) >= refusal.lastMs;
+      keep = () => {
+        refusals[recordKey] = { count: `${refusal.count}`, lastMs: `${refusal.lastMs}`, at: now() };
+      };
+    }
+    if (holds) {
       writeFileSync(recordFile, JSON.stringify(record));
       return answer("already-applied");
     }
     crashIf("before-effect", base);
     event({ ...base, step: "effect" });
     crashIf("after-effect-before-record", base);
-    kept[key] = now();
+    keep();
     writeFileSync(recordFile, JSON.stringify(record));
     event({ ...base, step: "recorded" });
     crashIf("after-record-before-receipt", base);
@@ -236,6 +356,8 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     retentionMs,
     handle: (copy: NativeCopy) => apply("copy", copy.session, copy.publicationDigest, copy.replay),
     reportGap: (gap: NativeGapReport) => apply("gap", gap.session, gapKey(gap), undefined),
+    refusedCopies: (session: string, _ctx: string, marker: NativeRefusalMarker) =>
+      apply("refusal", session, marker.id, undefined, marker),
     waitsForNewerReader: (copy: NativeNewerFormatCopy) =>
       event({
         item: "copy",
@@ -245,6 +367,8 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
         format: copy.format,
         replay: copy.replay,
       }),
+    withheldCopies: (session: string, ctx: string, count: number) =>
+      event({ item: "withheld", session, key: ctx, step: "told", count }),
     follows: async () => [...follows],
     events: () =>
       readOr(eventsFile, "")
@@ -265,6 +389,24 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     },
     setFollows(next) {
       follows = [...next];
+    },
+    holdCalls(which) {
+      holding = which;
+    },
+    answerRefusals(answers) {
+      refusalAnswers = [...answers];
+    },
+    heldCalls: () => held.map((call) => call.key),
+    answerHeld(key, outcome) {
+      const at = held.findIndex((call) => call.key === key);
+      const call = held[at];
+      if (call === undefined) throw new Error(`no call of ${key} is held`);
+      const answered =
+        outcome === "wait"
+          ? held.filter((other, index) => index >= at && other.session === call.session)
+          : [call];
+      held = held.filter((other) => !answered.includes(other));
+      for (const each of answered) each.go(outcome ?? "go");
     },
   };
 }

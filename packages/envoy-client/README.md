@@ -585,7 +585,11 @@ reserving through the sender budget first where the deployment sets a rate, and 
 reservation under the instance its answer named. A reservation the sender's empty budget refuses
 makes `publish()` answer `unavailable` with the reason `sender_rate_limited` and the wait until
 the budget holds one message again (`retryAfterMs`): nothing is published, and a `publish()`
-again after the wait goes under the same id and is decided again. `follow(topics)` and
+again after the wait goes under the same id and is decided again. A stream at one of its limits
+that discards new messages makes `publish()` answer `refused` with the reason `store_full` and the
+`limit` it is at (`bytes`, `messages` or `messages_per_subject`): the reservation is settled
+`refused`, nothing is sent again and nothing the stream holds is dropped, and a `publish()` again
+once the stream has room stores the message under the same id. `follow(topics)` and
 `unfollow(topics)` change the context's follow set, each one change on the context's catch-up
 endpoint under a change id every retry keeps (a lost answer, `unavailable`, the resend after a
 registration again), one at a time in call order. Each resolves with the change's commit answer,
@@ -607,11 +611,20 @@ and every wait it arms goes through the `NativeClock` and `NativePeriods` its ca
 real period, and every wire fact it uses comes from `@legion/contracts`.
 
 A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and records one copy
-through the host's durable record and answers `applied`, `already-applied` or `wait`;
-`reportGap(gap)` does the same for a gap; its `reload` field does not make lost agent mail readable
-from Dispatch. `waitsForNewerReader(copy)` is told of a copy that waits for a newer reader, and
-`follows()` names the topics the context's first registration takes as its follow set. The rest of
-`NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
+through the host's durable record and answers `applied`, `already-applied` or `wait`, only once
+that record is durable; the library has up to 16 such calls of the context's own copies out at
+once, started in stored order, writes their positions in that order, and after a `wait` starts no
+later copy until the retry period, when it calls again from the waiting copy. `reportGap(gap)`
+does the same for a gap; its `reload` field does not make lost agent mail readable from Dispatch.
+`refusedCopies(session, ctx, marker)` shows and records a session mailbox's refusal marker, fan-out's
+count of the copies to that mailbox it refused, with the mailbox subject, the marker id the library
+computes, the count, the first and latest refusal times and the limit, and answers as `handle`
+does; the position, or a predecessor's progress, passes the marker only once it answered
+`applied` or `already-applied`. `withheldCopies(session, ctx, count)` is told how many `withheld`
+gap items one catch-up request's frames held, in the place of copies whose project the context's
+token no longer lists. `waitsForNewerReader(copy)` is told of a copy that waits for a newer reader,
+and `follows()` names the topics the context's first registration takes as its follow set. The
+rest of `NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
 connection's servers and credential, the clock, the periods, the random source, the live buffer's
 bound, the presence metadata, the handler of agent-stream control messages
 (`onAgentStreamControl`), the granted role snapshots (`roles`) and whether the deployment sets a

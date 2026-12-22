@@ -50,7 +50,11 @@ import { type PubAck, pubAckAnswer } from "./kv-record";
  *   budget does not count, nothing is reserved or settled.
  * - The stream's refusal of a message past ENVOY_NOTIFICATIONS' `max_msg_size`, the source
  *   admission limit, and nats.js's refusal of one past the server's max payload before it sends
- *   it, are the too-large refusal. Any other failure nats.js reports carries its error's name.
+ *   it, are the too-large refusal. A stream at one of its limits that discards new messages (its
+ *   bytes, its messages, or one subject's messages) refuses the message as `store_full`, naming
+ *   that limit, and drops nothing it holds: the library sends it no more, its reservation is
+ *   settled `refused`, and a publish again of the same send once the stream has room is stored
+ *   under the send's id. Any other failure nats.js reports carries its error's name.
  */
 
 /** Whether the deployment sets a sender rate. The token answer carries none: the caller supplies
@@ -65,11 +69,19 @@ export type NativeBodyRefusal =
    *  what it is not. */
   | { readonly reason: "envelope"; readonly detail: string };
 
+/** A limit of a stream that discards new messages: its bytes (`max_bytes`), its messages
+ *  (`max_msgs`), or one subject's messages (`max_msgs_per_subject` with
+ *  `discard_new_per_subject`). */
+export type NativeStoreLimit = "bytes" | "messages" | "messages_per_subject";
+
 /** Why a publish left nothing of the send stored. */
 export type NativeSendRefusal =
   /** Past ENVOY_NOTIFICATIONS' `max_msg_size`, the source admission limit, which the stream
    *  refused, or past the server's max payload, which nats.js refused before sending. */
   | { readonly reason: "too_large"; readonly detail: string }
+  /** The stream is at `limit` and discards new messages: a publish again of the same send once
+   *  it has room is stored. */
+  | { readonly reason: "store_full"; readonly limit: NativeStoreLimit }
   /** No stream captures the subject: the publish had no responder. */
   | { readonly reason: "not_captured" }
   /** The stream refused it for another reason: nats-server's error code and its words. */
@@ -168,6 +180,19 @@ export interface NativeSendsOptions {
  *  (JSStreamMessageExceedsMaximumErr), which nats.js names no constant for. */
 const STREAM_MESSAGE_EXCEEDS_MAXIMUM = 10054;
 
+/** nats-server's error code for a message its stream did not store (JSStreamStoreFailedF), whose
+ *  description is the store's own error; nats.js names no constant for it. */
+const STREAM_STORE_FAILED = 10077;
+
+/** The store's errors under STREAM_STORE_FAILED from a stream at a limit that discards new
+ *  messages (nats-server's ErrMaxBytes, ErrMaxMsgs and ErrMaxMsgsPerSubject), by the limit each
+ *  names. The code alone also answers a store that failed otherwise, a closed one among them. */
+const FULL_STORE_LIMITS: ReadonlyMap<string, NativeStoreLimit> = new Map([
+  ["maximum bytes exceeded", "bytes"],
+  ["maximum messages exceeded", "messages"],
+  ["maximum messages per subject exceeded", "messages_per_subject"],
+]);
+
 /** nats.js's words for a message past the server's max payload, which it refuses with an
  *  `InvalidArgumentError` before it sends anything (protocol.js `publish`). */
 const MAX_PAYLOAD_EXCEEDED = "'payload' max_payload size exceeded";
@@ -195,6 +220,17 @@ function publishRefusal(error: unknown): NativeSendRefusal {
     return { reason: "too_large", detail: "past the server's max payload" };
   }
   return { reason: "publish_failed", name: error.name, detail };
+}
+
+/** The stream's refusal of a message: too large past its `max_msg_size`, full at a limit that
+ *  discards new messages, or else its code and words. */
+function streamRefusal(errCode: number, description: string): NativeSendRefusal {
+  if (errCode === STREAM_MESSAGE_EXCEEDS_MAXIMUM) {
+    return { reason: "too_large", detail: description };
+  }
+  const limit = errCode === STREAM_STORE_FAILED ? FULL_STORE_LIMITS.get(description) : undefined;
+  if (limit !== undefined) return { reason: "store_full", limit };
+  return { reason: "stream_refused", errCode, description };
 }
 
 /** A context's sends, on its inbox and its catch-up client. */
@@ -296,10 +332,7 @@ class OneSend implements PreparedSend {
       case "answer": {
         const ack = outcome.value;
         if ("errCode" in ack) {
-          const refusal: NativeSendRefusal =
-            ack.errCode === STREAM_MESSAGE_EXCEEDS_MAXIMUM
-              ? { reason: "too_large", detail: ack.description }
-              : { reason: "stream_refused", errCode: ack.errCode, description: ack.description };
+          const refusal = streamRefusal(ack.errCode, ack.description);
           return { type: "refused", refusal, budget: await this.settle(instance, "refused") };
         }
         if (!ack.duplicate) {

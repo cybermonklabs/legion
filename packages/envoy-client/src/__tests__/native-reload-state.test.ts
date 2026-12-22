@@ -78,6 +78,8 @@ function recording(host: HostStandIn): {
       },
       follows: () => host.follows(),
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
+      withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
+      refusedCopies: (session, ctx, marker) => host.refusedCopies(session, ctx, marker),
     },
   };
 }

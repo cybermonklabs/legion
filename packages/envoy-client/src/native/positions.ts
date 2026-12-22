@@ -30,7 +30,9 @@ import { wireText } from "./wire-text";
  *   it came from the context's own mailbox; `handled` and `repeat` raise the source to the copy's;
  * - a frame the position filter dropped as a duplicate raises `repeats` alone, keeping the
  *   position and its outcome, and `repeat` raises it too;
- * - a gap the host recorded is the write's outcome `gap` and moves no sequence;
+ * - a gap the host recorded is the write's outcome `gap` and moves no sequence; a `withheld` gap
+ *   item, which stands in the place of a copy catch-up withheld, is the write's outcome `gap` too
+ *   and advances the sequences past that copy as a refused copy does;
  * - a registration in force, a first one and one again after `retired` or `unknown` alike, is the
  *   write's outcome `registered`: it sets `registration_seq` and `registration_stream`, the pair its
  *   commit answer names, and the first watermark its register answer returns (`accounted_seq`,
@@ -168,6 +170,8 @@ export type PositionEvent =
   | { readonly type: "duplicate" }
   /** A gap the host recorded. */
   | { readonly type: "gap"; readonly mailboxStreamId: string }
+  /** A `withheld` gap item, which hands the host nothing, in the place of the copy at `place`. */
+  | { readonly type: "withheld"; readonly place: CopyPlace }
   /** A read, or a tail check that found nothing new, accounted for every eligible copy through
    *  `accountedSeq`, its tail captured at `accountedAt` by the catch-up service's clock. */
   | {
@@ -213,13 +217,24 @@ function under(position: PositionDraft, mailboxStreamId: string): PositionDraft 
     : voided(position, mailboxStreamId);
 }
 
+/** `position` past the item at `place`: `read_seq`, and `mailbox_seq` for the context's own
+ *  mailbox, at least its sequence. */
+function passed(position: PositionDraft, place: CopyPlace): PositionDraft {
+  return {
+    ...position,
+    mailbox_seq: place.own ? Math.max(position.mailbox_seq, place.seq) : position.mailbox_seq,
+    read_seq: Math.max(position.read_seq, place.seq),
+  };
+}
+
 /**
  * The outcome a write holding `event`, applied to `position`, carries: the event's own; `kept`
  * for a duplicate, written for the `repeats` it raises under the outcome the position holds;
  * `accounted` for a read, a marker or a watermark that moves a field of the position; or
  * undefined for an event that names no outcome, which the keeper does not write alone but holds
- * until the next write that has one: a new identity, a copy or a gap of an identity the position
- * no longer counts in, and a read, a marker or a watermark that moves nothing.
+ * until the next write that has one: a new identity, a copy, a withheld item or a gap of an
+ * identity the position no longer counts in, and a read, a marker or a watermark that moves
+ * nothing.
  */
 export function eventOutcome(
   position: PositionDraft,
@@ -243,6 +258,8 @@ function outcomeOf(
       return "kept";
     case "gap":
       return event.mailboxStreamId === position.mailbox_stream_id ? "gap" : undefined;
+    case "withheld":
+      return event.place.mailboxStreamId === position.mailbox_stream_id ? "gap" : undefined;
     case "identity":
       return undefined;
     case "watermark":
@@ -298,9 +315,7 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
       // its sequence belongs to a stream the context no longer reads.
       if (place.mailboxStreamId !== position.mailbox_stream_id) return position;
       const moved: PositionDraft = {
-        ...position,
-        mailbox_seq: place.own ? Math.max(position.mailbox_seq, place.seq) : position.mailbox_seq,
-        read_seq: Math.max(position.read_seq, place.seq),
+        ...passed(position, place),
         repeats: position.repeats + (event.outcome === "repeat" ? 1 : 0),
       };
       if (event.outcome === "refused") return moved;
@@ -314,6 +329,10 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
       return { ...position, repeats: position.repeats + 1 };
     case "gap":
       return position;
+    case "withheld":
+      return event.place.mailboxStreamId === position.mailbox_stream_id
+        ? passed(position, event.place)
+        : position;
     case "watermark":
       if (event.mailboxStreamId !== position.mailbox_stream_id) return position;
       if (event.accountedSeq < position.accounted_seq) return position;

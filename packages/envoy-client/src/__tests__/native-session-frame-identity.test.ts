@@ -40,12 +40,14 @@ import {
   copyHeaders,
   fence,
   observe,
+  observedEach,
   PRESENCE,
   PROJECT,
   positionWhen,
   ROLE_PAGE,
   readPosition,
   START_MS,
+  type StoredCopy,
   serverOf,
   sessionUser,
   startSession,
@@ -169,6 +171,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
                 },
                 reportGap: (gap) => host.reportGap(gap),
                 waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
+                withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
+                refusedCopies: (session, ctx, marker) => host.refusedCopies(session, ctx, marker),
                 follows: () => host.follows(),
               },
         periods: options.periods ?? periods,
@@ -199,12 +203,16 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     const seen = await observe(cluster, open, FIRST);
     const { host, session } = await begin(FIRST, { controls });
     await until("the held tail check", () => catchup.requestsOf("tail", FIRST).length === 1);
-    const copies = [];
+    const copies: StoredCopy[] = [];
     for (const label of ["one", "two", "three"]) {
       copies.push(await storeCopy(cluster, harness, FIRST, { label }));
     }
-    // The registration's marker, which the stand-in stored as it answered, and the three copies.
-    await until("the frames on the live subject", () => seen.length === 4);
+    // The registration's marker, which the stand-in stored as it answered, is the first copy's
+    // predecessor on the mailbox.
+    const marker = copies[0]?.previous ?? 0;
+    await until("the frames on the live subject", () =>
+      observedEach(seen, [marker, ...copies.map((copy) => copy.seq)])
+    );
     await fence(harness, FIRST.sid, controls);
     expect(host.events()).toEqual([]);
     expect(catchup.requestsOf("catchup", FIRST)).toEqual([]);
@@ -261,12 +269,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       await until("the reconnect confirming its subscription", () => confirming);
       // Stored while the new connection's subscription is not yet confirmed: it waits, and the
       // tail check is asked only once the confirmation comes.
-      after.push(
-        await until("copy after one stored", () =>
-          storeCopy(cluster, harness, RECONNECT, { label: "after one" }).catch(() => undefined)
-        )
+      const afterOne = await until("copy after one stored", () =>
+        storeCopy(cluster, harness, RECONNECT, { label: "after one" }).catch(() => undefined)
       );
-      await until("the copy on the live subject", () => seen.length === 1);
+      after.push(afterOne);
+      await until("the copy on the live subject", () => observedEach(seen, [afterOne.seq]));
       await fence(publisher, RECONNECT.sid, controls);
       expect(shown(host, RECONNECT.sid)).toEqual([before.digest]);
       expect(catchup.requestsOf("tail", RECONNECT)).toHaveLength(tails);
@@ -277,12 +284,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       "the tail check after the reconnect",
       () => catchup.requestsOf("tail", RECONNECT).length === tails + 1
     );
-    after.push(
-      await until("copy after two stored", () =>
-        storeCopy(cluster, harness, RECONNECT, { label: "after two" }).catch(() => undefined)
-      )
+    const afterTwo = await until("copy after two stored", () =>
+      storeCopy(cluster, harness, RECONNECT, { label: "after two" }).catch(() => undefined)
     );
-    await until("the frames on the live subject", () => seen.length === 2);
+    after.push(afterTwo);
+    await until("the second copy on the live subject", () => observedEach(seen, [afterTwo.seq]));
     await fence(publisher, RECONNECT.sid, controls);
     expect(shown(host, RECONNECT.sid)).toEqual([before.digest]);
     clock.advance(answerWaitMs - 1);
@@ -447,16 +453,27 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
   });
 
   test("(4c) a catch-up chain missing its last frame asks again from the durable cursor under a new id", async () => {
-    const copies = [];
+    const copies: StoredCopy[] = [];
     for (const label of ["one", "two", "three"]) {
       copies.push(await storeCopy(cluster, harness, LAST, { label }));
     }
     catchup.dropFrame("last");
-    const { host } = await begin(LAST);
+    // The host holds copy three's handling until the read is asked again: the durable cursor then
+    // stands below the last frame the session took, however many handle calls it has out, and the
+    // second read's start tells the two apart.
+    const third = Promise.withResolvers<void>();
+    const { host } = await begin(LAST, {
+      beforeHandle: async (copy) => {
+        if (copy.publicationDigest === copies[2]?.digest) await third.promise;
+      },
+    });
+    const reads = await until("the read asked again", () => {
+      const requests = catchup.requestsOf("catchup", LAST).map((record) => record.request);
+      return requests.length >= 2 && requests;
+    });
+    third.resolve();
     await until("every copy delivered", () => shown(host, LAST.sid).length === 3);
     expect(shown(host, LAST.sid)).toEqual(copies.map((copy) => copy.digest));
-    const reads = catchup.requestsOf("catchup", LAST).map((record) => record.request);
-    expect(reads.length).toBeGreaterThanOrEqual(2);
     expect(new Set(reads.map((read) => read?.request_id)).size).toBe(reads.length);
     const second = reads[1] as { readonly read_seq: number };
     expect(second.read_seq).toBeLessThanOrEqual(copies[1]?.seq ?? 0);

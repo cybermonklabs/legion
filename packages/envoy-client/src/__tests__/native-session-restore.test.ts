@@ -434,6 +434,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       reportGap: (gap) => stand.reportGap(gap),
       follows: () => stand.follows(),
       waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
+      withheldCopies: (session, ctx, count) => stand.withheldCopies(session, ctx, count),
+      refusedCopies: (session, ctx, marker) => stand.refusedCopies(session, ctx, marker),
     };
     const copy = await storeCopy(cluster, harness, REPLAY, { label: "handled" });
     await begin(REPLAY, host);

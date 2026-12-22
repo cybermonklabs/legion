@@ -14,7 +14,12 @@ import {
 } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
-import { jetstreamManager } from "@nats-io/jetstream";
+import {
+  DiscardPolicy,
+  jetstreamManager,
+  type StreamState,
+  type StreamUpdateConfig,
+} from "@nats-io/jetstream";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect as natsConnect } from "@nats-io/transport-node";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
@@ -45,7 +50,12 @@ import { natsFailureReason, natsRefusal } from "../errors";
 import { type NativePeriods, nativePeriods } from "../native/clock";
 import type { NativeHost } from "../native/host";
 import { cryptoRandomBytes, randomId128 } from "../native/ids";
-import type { PreparedSend, PreparedSendResult, SenderBudget } from "../native/publish";
+import type {
+  NativeStoreLimit,
+  PreparedSend,
+  PreparedSendResult,
+  SenderBudget,
+} from "../native/publish";
 import { type NativeSession, startNativeSession } from "../native/session";
 import { NATS_DIAL_PLAN, NATS_DIAL_TIMEOUT_MS, type NatsDialPlan } from "../nats-connection";
 import { CLOSED_DIAL_REASONS, closedWith, type Outcome, outcomeOf } from "./driven-dial-clock";
@@ -55,9 +65,10 @@ import { connectResolving } from "./resolving-connect";
 
 // A native session's sends and its dial: each send with its publication id, sender reservation
 // and settle, the reservation's instance the settle names, the empty budget's retryable answer,
-// and each request under the exact context inbox grant, on the three-server cluster with the
-// catch-up stand-in; that presence puts and position writes carry no publication id; and the
-// bounded dial of `nats-connection.ts`, each property proven through the native session's start.
+// the refusal of a send to a stream at one of its limits, and each request under the exact
+// context inbox grant, on the three-server cluster with the catch-up stand-in; that presence puts
+// and position writes carry no publication id; and the bounded dial of `nats-connection.ts`, each
+// property proven through the native session's start.
 // A dial that ends in a fault (an address that never answers, a lookup that never answers, an
 // early close, a spent budget) runs against the package's fake NATS servers; a dial that ends
 // connected reaches a server of the cluster in the same dial, and each NATS error a row names is
@@ -86,6 +97,32 @@ const ADDRESSES = sessionUser("sess-send-addresses");
 const RESOLVED = sessionUser("sess-send-resolved");
 const CLOSED_FIRST = sessionUser("sess-send-closed-first");
 const RETRIED = sessionUser("sess-send-retried");
+const FULL_BYTES = sessionUser("sess-send-full-bytes");
+const FULL_MESSAGES = sessionUser("sess-send-full-messages");
+const FULL_SUBJECT = sessionUser("sess-send-full-subject");
+
+/** A limit of ENVOY_NOTIFICATIONS that a full-store row puts the stream at, with discard new. */
+interface FullStore {
+  /** The limit the refusal names. */
+  readonly limit: NativeStoreLimit;
+  readonly user: NativeSessionUser;
+  /** The update, with discard new, that puts the stream at the limit as it stands in `state`, once
+   *  the row's subject holds `held` messages, the most any subject holds. */
+  atLimit(state: StreamState, held: number): Partial<StreamUpdateConfig>;
+}
+
+// A per-subject limit below a subject's count drops that subject's oldest messages at the update,
+// whatever the discard policy, so the row fills its own subject to the most any subject holds
+// rather than lower the limit under another subject's count.
+const FULL_STORES: readonly FullStore[] = [
+  { limit: "bytes", user: FULL_BYTES, atLimit: (state) => ({ max_bytes: state.bytes }) },
+  { limit: "messages", user: FULL_MESSAGES, atLimit: (state) => ({ max_msgs: state.messages }) },
+  {
+    limit: "messages_per_subject",
+    user: FULL_SUBJECT,
+    atLimit: (_state, held) => ({ max_msgs_per_subject: held, discard_new_per_subject: true }),
+  },
+];
 
 /** One dial, with no redial. */
 const ONCE: NatsDialPlan = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 };
@@ -177,6 +214,9 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
       RESOLVED,
       CLOSED_FIRST,
       RETRIED,
+      FULL_BYTES,
+      FULL_MESSAGES,
+      FULL_SUBJECT,
     ],
   });
   const sessions: NativeSession[] = [];
@@ -481,6 +521,84 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
       refunded: false,
     });
   });
+
+  // The rated sender has no rate on the stand-in, so a reservation again of a publication reuses it
+  // and its instance: the publish again names the instance the refused publish named, whose settle
+  // already gave the charge back, so the stored settle gives back nothing more.
+  for (const { limit, user, atLimit } of FULL_STORES) {
+    test(`a full store: a send to ENVOY_NOTIFICATIONS at its ${limit} limit with discard new is refused to its caller as store_full naming that limit, its reservation settled refused and given back, and the library neither retries it nor drops anything: the earlier sends stay stored, and once the stream has room a publish again of the same send is stored under its publication id`, async () => {
+      const { session } = await begin(user, { senderBudget: "rated" });
+      const subject = recipientSubject();
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const before = await jsm.streams.info(NOTIFICATIONS_STREAM, { subjects_filter: ">" });
+      const held = Math.max(1, ...Object.values(before.state.subjects ?? {}));
+      const earlier: string[] = [];
+      for (let index = 0; index < held; index += 1) {
+        const send = prepared(session.prepareSend(subject, envelopeBody(subject, user.sid)));
+        expect(await settled(`earlier send ${index}`, send.publish())).toMatchObject({
+          type: "stored",
+        });
+        earlier.push(send.publicationId);
+      }
+      const send = prepared(session.prepareSend(subject, envelopeBody(subject, user.sid)));
+      const { config, state } = await jsm.streams.info(NOTIFICATIONS_STREAM);
+      await jsm.streams.update(NOTIFICATIONS_STREAM, {
+        discard: DiscardPolicy.New,
+        ...atLimit(state, held),
+      });
+      try {
+        expect(await settled("the publish to the full store", send.publish())).toEqual({
+          type: "refused",
+          refusal: { reason: "store_full", limit },
+          budget: { type: "settled", outcome: "refused", refunded: true },
+        });
+        expect((await notificationsOn(harness, subject)).map((message) => message.msgId)).toEqual(
+          earlier
+        );
+        const instance = catchup.reservations(user.sid)[held]?.instances[0];
+        expect(catchup.reservations(user.sid)[held]).toEqual({
+          sid: user.sid,
+          publicationId: send.publicationId,
+          source: "agent",
+          reserves: 1,
+          instances: [expect.stringMatching(/^[0-9a-f]{32}$/)],
+          settles: [{ outcome: "refused", instance }],
+          refunded: true,
+        });
+      } finally {
+        // The stream's own configuration gives it room again, which the rows after this one need.
+        // nats.js lays an update over the stream's present configuration, and the server's answer
+        // leaves out a discard_new_per_subject that is false.
+        await jsm.streams.update(NOTIFICATIONS_STREAM, {
+          ...config,
+          discard_new_per_subject: config.discard_new_per_subject ?? false,
+        });
+      }
+
+      const again = await settled("the publish again once the store has room", send.publish());
+      const stored = await notificationsOn(harness, subject);
+      expect(again).toEqual({
+        type: "stored",
+        stream: NOTIFICATIONS_STREAM,
+        seq: stored[held]?.seq,
+        budget: { type: "settled", outcome: "stored", refunded: false },
+      });
+      expect(stored.map((message) => message.msgId)).toEqual([...earlier, send.publicationId]);
+      const instance = catchup.reservations(user.sid)[held]?.instances[0];
+      expect(catchup.reservations(user.sid)[held]).toEqual({
+        sid: user.sid,
+        publicationId: send.publicationId,
+        source: "agent",
+        reserves: 2,
+        instances: [instance],
+        settles: [
+          { outcome: "refused", instance },
+          { outcome: "stored", instance },
+        ],
+        refunded: true,
+      });
+    });
+  }
 
   // A send's message carries its publication id as its Nats-Msg-Id, which the read below finds;
   // no message the session wrote to its presence key or its position key carries one.
@@ -902,6 +1020,8 @@ const UNREACHED_HOST: NativeHost = {
   reportGap: async () => "applied",
   follows: async () => [],
   waitsForNewerReader: () => {},
+  withheldCopies: () => {},
+  refusedCopies: async () => "applied",
 };
 
 describe("the bounded dial at a native session's start", () => {

@@ -43,6 +43,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A native session acts on no read position until the stream's leader confirms it, and writes each position by compare-and-set on the revision it read.
   A session holds no role subscription: the role service publishes a held role's frames to the holder context, and only the role service moves a role mailbox's position, so a held role's receipts go through it.
 
+- A native context has up to 16 handle calls of its own copies out at once, started in stored order, and writes their positions in stored order, a refused copy's only once its dead letter is durable.
+  A host makes each copy's record durable in the order its call started and answers only once it is, so the position moves over a recorded prefix alone.
+  After a `wait`, no later copy starts until the retry period, and the calls go again from the waiting copy; role receipts stay one at a time.
+
 - An ordered role read asks one page at a time, bounded to fit the live buffer less a reserve that live frames keep, and releases a page only after its answer.
   A live frame that finds the reserve full is discarded and read by a later page, never a frame of the page, so a backlog larger than the buffer is read in pages and never loops.
 

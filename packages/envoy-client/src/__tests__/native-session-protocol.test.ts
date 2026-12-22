@@ -34,7 +34,7 @@ import {
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { catchupFrame, republished } from "../../test/native/frame-builders";
-import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
+import { answered, type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
 import {
   grantedRoleClaim,
   type RoleReadStandIn,
@@ -48,6 +48,7 @@ import {
   envelopeBody,
   fence,
   observe,
+  observedEach,
   PRESENCE,
   PROJECT,
   positionWhen,
@@ -133,6 +134,8 @@ function recording(host: HostStandIn): {
       reportGap: (gap) => host.reportGap(gap),
       follows: () => host.follows(),
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
+      withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
+      refusedCopies: (session, ctx, marker) => host.refusedCopies(session, ctx, marker),
     },
   };
 }
@@ -261,6 +264,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       reportGap: (gap) => stand.reportGap(gap),
       follows: () => stand.follows(),
       waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
+      withheldCopies: (session, ctx, count) => stand.withheldCopies(session, ctx, count),
+      refusedCopies: (session, ctx, marker) => stand.refusedCopies(session, ctx, marker),
     };
     const session = await startSession({
       cluster,
@@ -274,8 +279,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     const second = await storeCopy(cluster, harness, ORDER, { label: "second" });
     const thirdCopy = await storeCopy(cluster, harness, ORDER, { label: "third" });
     await until("the third copy given to the host", () => thirdCalled);
-    // The second copy's write was durable before the third copy reached the host, and the record
-    // names the second copy while the third one's handling waits.
+    // The second copy's write becomes durable while the third one's handling waits, and the
+    // record names the second copy, not the third.
     const waiting = await until("the position at the second copy", async () => {
       const read = await readPosition(harness, ORDER);
       return read?.position.mailbox_seq === second.seq ? read.position : undefined;
@@ -576,15 +581,25 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       expect(firstDeadLetter.positionBeforeStore?.mailbox_seq).toBeLessThan(
         firstDeadLetter.record.mailbox_seq
       );
-      expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest]);
+      // The last copy's call goes on beside the dead letter, but its receipt waits behind the
+      // refused copies', so the position stays at the peer copy until their dead letters are stored.
+      await until("the last copy answered", () =>
+        answered(stand, INPUT.sid, last.digest).includes("applied")
+      );
+      expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest, last.digest]);
       const waiting = await until("the position at the peer copy", async () => {
         const read = await readPosition(harness, INPUT);
         return read?.position.mailbox_seq === peer.seq ? read.position : undefined;
       });
       expect(waiting.outcome).toBe("handled");
       expect(watch.writes.filter((write) => write.outcome === "refused")).toEqual([]);
+      expect(watch.writes.filter((write) => write.mailbox_seq > peer.seq)).toEqual([]);
       catchup.release("deadletter");
-      await until("the last copy handled", () => shown(stand, INPUT.sid).length === 3);
+      // The last copy's write follows every refused copy's, each written once its dead letter is.
+      const position = await until("the last copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === last.seq)
+      );
+      expect(position.outcome).toBe("handled");
       expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest, last.digest]);
       expect(recorder.copies.map((copy) => copy.origin)).toEqual([
         {
@@ -637,10 +652,6 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         malformed: 1,
         role_mailbox: 0,
       });
-      const position = await until("the last copy's write", () =>
-        watch.writes.find((write) => write.mailbox_seq === last.seq)
-      );
-      expect(position.outcome).toBe("handled");
     } finally {
       catchup.release("deadletter");
       watch.stop();
@@ -661,7 +672,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       label: "two origins",
       originSubject: origin,
     });
-    await publishFanout(
+    const { seq } = await publishFanout(
       harness,
       sessionMailboxSubject(DUAL_ORIGIN.sid, DUAL_ORIGIN.ctx),
       copyEnvelope(origin, "two origins"),
@@ -670,7 +681,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         ...headers,
       ]
     );
-    await until("the copy on the live subject", () => seen.length > 0);
+    await until("the copy on the live subject", () => observedEach(seen, [seq]));
     await until("the copy dropped", () => session.counters().frames.duplicate_header === 1);
     expect(host.events()).toEqual([]);
     expect(catchup.requestsOf("deadletter", DUAL_ORIGIN)).toEqual([]);
@@ -819,8 +830,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         periods,
       });
       sessions.push(session);
+      const refusedDigests = refused.map(({ copy }) => copy.digest);
       const firstDeadLetter = await until("the first refused envelope stored", () => {
-        if (recorder.copies.some((copy) => copy.publicationDigest !== line.digest)) {
+        if (recorder.copies.some((copy) => refusedDigests.includes(copy.publicationDigest))) {
           throw new Error("a refused envelope reached the host");
         }
         return catchup.deadLettersOf(ENVELOPE)[0];
@@ -835,14 +847,26 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       expect(firstDeadLetter.positionBeforeStore?.mailbox_seq).toBeLessThan(
         firstDeadLetter.record.mailbox_seq
       );
-      expect(shown(stand, ENVELOPE.sid)).toEqual([line.digest]);
-      const waiting = await until("the position while the dead letter waits", () =>
-        readPosition(harness, ENVELOPE)
+      // The last copy's call goes on beside the dead letter, but its receipt waits behind the
+      // refused copies', so the position stays at the one-line copy until their dead letters are
+      // stored.
+      await until("the last copy answered", () =>
+        answered(stand, ENVELOPE.sid, last.digest).includes("applied")
       );
-      expect(waiting.position).toMatchObject({ mailbox_seq: line.seq, outcome: "handled" });
+      expect(shown(stand, ENVELOPE.sid)).toEqual([line.digest, last.digest]);
+      const waiting = await until("the position at the one-line copy", async () => {
+        const read = await readPosition(harness, ENVELOPE);
+        return read?.position.mailbox_seq === line.seq ? read.position : undefined;
+      });
+      expect(waiting.outcome).toBe("handled");
       expect(watch.writes.filter((write) => write.outcome === "refused")).toEqual([]);
+      expect(watch.writes.filter((write) => write.mailbox_seq > line.seq)).toEqual([]);
       catchup.release("deadletter");
-      await until("the last copy handled", () => shown(stand, ENVELOPE.sid).length === 2);
+      // The last copy's write follows every refused copy's, each written once its dead letter is.
+      const position = await until("the last copy's write", () =>
+        watch.writes.find((write) => write.mailbox_seq === last.seq)
+      );
+      expect(position.outcome).toBe("handled");
       expect(shown(stand, ENVELOPE.sid)).toEqual([line.digest, last.digest]);
       expect(
         recorder.copies.map(
@@ -876,10 +900,6 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         expect(letter.positionBeforeStore?.mailbox_seq).toBeLessThan(letter.record.mailbox_seq);
       }
       expect(session.counters().envelopeRefused).toBe(2);
-      const position = await until("the last copy's write", () =>
-        watch.writes.find((write) => write.mailbox_seq === last.seq)
-      );
-      expect(position.outcome).toBe("handled");
       expect(
         watch.writes
           .filter((write) => write.outcome === "refused")
@@ -1049,7 +1069,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       (position) => position.mailbox_seq === broken.seq
     );
     const later = await storeCopy(cluster, harness, FORMATS, { label: "later" });
-    await until("the later copy on the live subject", () => seen.length > 0);
+    await until("the later copy on the live subject", () => observedEach(seen, [later.seq]));
     await fence(harness, FORMATS.sid, controls);
     expect(waits()).toEqual([
       expect.objectContaining({ session: FORMATS.sid, key: newer.digest, format: 2 }),
@@ -1079,9 +1099,14 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
           reason: "envelope_refused",
           detail: expect.stringContaining("event_id"),
         },
-        positionBeforeStore: expect.objectContaining({ mailbox_seq: one.seq }),
+        // The copy before it may still be writing its receipt: its call and the dead letter go
+        // out together, and only the broken copy's own receipt waits for the dead letter.
+        positionBeforeStore: expect.anything(),
       },
     ]);
+    expect(catchup.deadLettersOf(FORMATS)[0]?.positionBeforeStore?.mailbox_seq).toBeLessThan(
+      broken.seq
+    );
     expect(await readPosition(harness, FORMATS)).toMatchObject({
       position: { mailbox_seq: broken.seq, outcome: "refused" },
     });

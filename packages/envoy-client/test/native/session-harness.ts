@@ -12,9 +12,11 @@ import {
   ENVOY_POSITIONS_BUCKET,
   type EnvoyNativePosition,
   envoyNativePositionKey,
+  FRAME_HEADER,
   formatNatsTimeStamp,
   msgIdPublicationId,
   NATS_MSG_ID_HEADER,
+  NATS_SEQUENCE_HEADER,
   type NativeHeaders,
   publicationDigest,
   sessionLiveSubject,
@@ -478,21 +480,52 @@ export function serverOf(connection: NatsConnection): string {
   return `nats://${connection.getServer()}`;
 }
 
+/** A message an observer's live subject received: the stream sequence it names
+ *  (`Nats-Sequence`, which a republish and a service frame both carry) and a service frame's kind
+ *  (`Envoy-Frame`), which a republish has none of. */
+export interface ObservedMessage {
+  readonly seq: number | undefined;
+  readonly frame: string | undefined;
+}
+
 /** A connection of `user`'s session account user, added to `open` for the teardown, that holds
- *  the subject of each message its live subject receives from the call on. */
+ *  each message its live subject receives from the return on, whichever server the message is
+ *  published on: ENVOY_MAILBOXES' leader republishes a copy, and a stand-in sends a frame, from a
+ *  server of its own (`NativeCluster.storeInterestRouted`). A frame of a read the session asked
+ *  before the call can still come after it, so a row waits for the messages it means by their
+ *  sequences (`observedEach`), never for a count. */
 export async function observe(
   cluster: NativeCluster,
   open: NatsConnection[],
   user: NativeSessionUser
-): Promise<string[]> {
+): Promise<ObservedMessage[]> {
   const connection = await cluster.connectSession(user.sid, user.ctx);
   open.push(connection);
-  const seen: string[] = [];
-  connection.subscribe(sessionLiveSubject(user.sid, user.ctx), {
+  const seen: ObservedMessage[] = [];
+  const live = sessionLiveSubject(user.sid, user.ctx);
+  connection.subscribe(live, {
     callback: (error, message) => {
-      if (error === null) seen.push(message.subject);
+      if (error !== null) return;
+      const seq = message.headers?.get(NATS_SEQUENCE_HEADER);
+      seen.push({
+        seq: seq ? Number(seq) : undefined,
+        frame: message.headers?.get(FRAME_HEADER) || undefined,
+      });
     },
   });
   await settled("the observer's subscription", connection.flush());
+  await cluster.storeInterestRouted(connection, live);
   return seen;
+}
+
+/** Whether `seen` holds, for each of `seqs`, a message naming it: its republish, or with `frame` a
+ *  service frame of that kind (`catchup`, `role`). */
+export function observedEach(
+  seen: readonly ObservedMessage[],
+  seqs: readonly number[],
+  frame?: string
+): boolean {
+  return seqs.every((seq) =>
+    seen.some((message) => message.seq === seq && message.frame === frame)
+  );
 }

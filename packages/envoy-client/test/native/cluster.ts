@@ -24,6 +24,7 @@ import {
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_ROLE_SERVICE_PREFIX,
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   envoyLegacyPositionKey,
@@ -32,7 +33,6 @@ import {
   type NativeHeaders,
   nativePositionDirectGetSubject,
   nativePositionKeySubject,
-  ENVOY_ROLE_SERVICE_PREFIX,
   sessionLiveSubject,
   sessionReplyPrefix,
 } from "@legion/contracts/envoy-native";
@@ -144,6 +144,11 @@ function nativeClusterImage(): string {
 const CLUSTER_SERVERS = 3;
 const SERVER_INDEXES = [0, 1, 2] as const;
 
+/** Server `index`'s `server_name`, by which its routes and its connections name it. */
+function serverName(index: number): string {
+  return `n${index}`;
+}
+
 /** The cluster's name, which every server's cluster block names. */
 const CLUSTER_NAME = "envoy-native";
 
@@ -195,6 +200,15 @@ const STREAM_NOT_MATCH = 10060;
 /** The part of a JetStream answer that names its refusal. */
 interface JetStreamRefusal {
   readonly error?: { readonly err_code: number };
+}
+
+/** The part of a monitor's `/routez?subs=detail` answer that names the interest each route
+ *  brought its server. */
+interface Routez {
+  readonly routes: readonly {
+    readonly remote_name: string;
+    readonly subscriptions_list_detail?: readonly { readonly sid: string }[];
+  }[];
 }
 
 /** One session context the cluster has a user for. */
@@ -271,6 +285,15 @@ export interface NativeCluster {
    * registration record is gone. It returns the new identity once the new stream serves.
    */
   replaceNotifications(): Promise<string>;
+  /**
+   * Waits until every server but the one `connection` is on holds, on a route from that server,
+   * the store account's interest in `subject`, which a subscription of `connection` to its live
+   * subject makes through the session account's import of the live stream. A flush confirms a
+   * subscription on its own server alone, and a server sends a message over a route only for
+   * interest that route has brought it: until then, a message published on another server (a
+   * copy ENVOY_MAILBOXES' leader republishes, a stand-in's frame) never reaches `connection`.
+   */
+  storeInterestRouted(connection: NatsConnection, subject: string): Promise<void>;
   /** Deletes the position bucket, as a store whose bucket no server serves yet: every position
    *  read and write then gets no responder. */
   removePositions(): Promise<void>;
@@ -777,6 +800,37 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     });
   }
 
+  /** Waits until server `index` holds, on a route from server `from`, the store account's
+   *  interest in `subject`. */
+  async function holdsRoutedInterest(
+    index: number,
+    from: string,
+    subject: string,
+    deadline: number
+  ): Promise<void> {
+    const monitor = servers[index]?.monitor;
+    if (monitor === undefined) throw new Error(`${label(index)} has no monitor address`);
+    // A route's subscription names its account only in its sid, the arguments of the RS+ that
+    // brought it: `R <account> <subject>`. The monitor's /subsz lists no route's subscription.
+    const sid = ` ${STORE_ACCOUNT} ${subject}`;
+    await poll(`${label(index)} learning ${from}'s interest in ${subject}`, deadline, async () => {
+      const response = await fetch(`http://${monitor}/routez?subs=detail`, {
+        signal: AbortSignal.timeout(remaining(deadline)),
+      });
+      if (!response.ok) {
+        throw new Error(`/routez answered ${response.status}: ${await response.text()}`);
+      }
+      const { routes } = (await response.json()) as Routez;
+      const held = routes.some(
+        (route) =>
+          route.remote_name === from &&
+          route.subscriptions_list_detail?.some((sub) => sub.sid.endsWith(sid))
+      );
+      if (held) return true;
+      throw new Error(`its routes from ${from} hold no ${STORE_ACCOUNT} interest in it`);
+    });
+  }
+
   /**
    * Starts native server `index` dialing `routes`, on ports it takes from the kernel, and reads
    * them from its ports file. Its store, log and ports file live under the cluster's directory.
@@ -791,7 +845,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       config,
       serverConfig(
         {
-          name: `n${index}`,
+          name: serverName(index),
           listen: "127.0.0.1:-1",
           http: "127.0.0.1:-1",
           clusterListen: "127.0.0.1:-1",
@@ -850,7 +904,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
         join(root, `n${index}.conf`),
         serverConfig(
           {
-            name: `n${index}`,
+            name: serverName(index),
             listen: `0.0.0.0:${CONTAINER_CLIENT_PORT + index}`,
             http: `0.0.0.0:${CONTAINER_MONITOR_PORT + index}`,
             clusterListen: `127.0.0.1:${CONTAINER_CLUSTER_PORT + index}`,
@@ -1212,6 +1266,18 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       );
       await serving(NOTIFICATIONS_STREAM, deadline);
       return identity;
+    },
+    async storeInterestRouted(connection, subject) {
+      const from = connection.info?.server_name;
+      if (from === undefined) {
+        throw new Error(`a connection to NATS cluster ${name} names no server`);
+      }
+      const deadline = performance.now() + timeLeft();
+      await Promise.all(
+        SERVER_INDEXES.filter((index) => serverName(index) !== from).map((index) =>
+          holdsRoutedInterest(index, from, subject, deadline)
+        )
+      );
     },
     async removePositions() {
       const jsm = await manager(timeLeft());

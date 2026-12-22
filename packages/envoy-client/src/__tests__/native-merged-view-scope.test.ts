@@ -32,6 +32,7 @@ import {
   envelopeBody,
   fence,
   observe,
+  observedEach,
   positionWhen,
   requestsAnswered,
   SOURCE_STREAM,
@@ -276,7 +277,10 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
     catchup.hold("tail");
     const change = await move(old, N1, n);
     const [c30] = await storeTwins(direct(WIDEN, CHARLIE, "C30", 30n), N1);
-    await until("N's marker and C30 on its live subject", () => seen.length === 2);
+    // N's registration marker is C30's predecessor on N's mailbox.
+    await until("N's marker and C30 on its live subject", () =>
+      observedEach(seen, [c30?.previous ?? 0, c30?.seq ?? 0])
+    );
     await fence(harness, WIDEN, n.controls);
     expect(called(shared, WIDEN, from)).toEqual([]);
     catchup.release("tail");

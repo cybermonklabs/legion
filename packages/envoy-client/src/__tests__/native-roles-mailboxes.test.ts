@@ -117,11 +117,15 @@ function holding(
   acceptance.tailSent(TAIL_0);
   acceptance.tailAnswered(TAIL_0, tail(IDENTITY_I));
   roles.hold({ role: ROLE, claim: claim(position, options.floor) });
-  /** The role adapter's decisions for one live message, a replaced stream acted on first. */
+  /** The role adapter's decisions for frame-acceptance decisions, in their order, as the session
+   *  acts on them. */
   const act = (decisions: readonly FrameDecision[]): RoleDecision[] =>
     decisions.flatMap((decision) => {
       if (decision.type === "stream_replaced") return roles.streamReplaced();
       if (decision.type === "role") return roles.receive(decision.frame, decision.bytes);
+      if (decision.type === "role_discarded") {
+        return roles.discarded(decision.mailbox, decision.sequence);
+      }
       return [];
     });
   const receive = (headers: NativeHeaders) => act(acceptance.receive(live(headers)));
@@ -431,6 +435,22 @@ describe("the ordered role read", () => {
     expect(roles.reading(first.request)).toBe(false);
     const expired: FrameGap = { form: "scalar", kind: "expired", covered_seq: 20n };
     expect(said(answer(first, [expired], 30n))).toEqual([]);
+    expect(said(roles.resume())).toEqual(["read after 10"]);
+  });
+
+  test("role frames that frame acceptance's full live buffer discards while no identity is held are read once one is: the mailbox is read on from its head past the last of them", () => {
+    const { roles, acceptance, act, receive } = holding();
+    acceptance.disconnected();
+    roles.pause();
+    for (let frames = 0; frames < 64; frames += 1) {
+      expect(said(receive(roleFrame(roleCopyHeaders(20n), 30n)))).toEqual([]);
+    }
+    expect(said(receive(roleFrame(roleCopyHeaders(30n), 40n)))).toEqual([]);
+    expect(acceptance.counters().buffer_full).toBe(65);
+    expect(roles.counters().buffer_full).toBe(0);
+    acceptance.connected();
+    acceptance.tailSent(TAIL_1);
+    expect(said(act(acceptance.tailAnswered(TAIL_1, tail(IDENTITY_I))))).toEqual([]);
     expect(said(roles.resume())).toEqual(["read after 10"]);
   });
 });

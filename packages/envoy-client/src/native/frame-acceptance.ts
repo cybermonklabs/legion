@@ -63,7 +63,10 @@ import { checkSequence } from "./sequence";
  * or below it; when p is above it, it waits while the session reads the gap. A replay frame is
  * given as a replay and moves no position. A full buffer discards every frame it holds, each
  * counted, and ends the attempt, so the session asks again from its durable position, which loses
- * no stored copy.
+ * no stored copy. A role mailbox's frame it discards stays stored too: once a tail answer decides
+ * that frame's identity as it would have decided the frame, the role adapter is told of the last
+ * such frame of the held identity in each mailbox (`role_discarded`) and reads that mailbox on
+ * past it.
  *
  * A release position starts at the durable position the session hands in (the context's own
  * mailbox position) and moves as frames are released, so a frame is delivered after each earlier
@@ -195,6 +198,9 @@ export type FrameDecision =
   /** The live buffer was full and discarded its copies: ask catch-up again from the durable
    *  position, which loses no stored copy. */
   | { readonly type: "buffer_overflow" }
+  /** The full live buffer discarded frames of role mailbox `mailbox` of the held identity, the
+   *  last at `sequence`: the role adapter reads the mailbox on past it. */
+  | { readonly type: "role_discarded"; readonly mailbox: string; readonly sequence: bigint }
   /** A live frame came before the context's activation point: read its merged view. */
   | { readonly type: "merged_read" }
   /** The inherited read `requestId` ended: its chain drained with each covered predecessor's last
@@ -266,6 +272,15 @@ interface Buffered {
   readonly payload: Uint8Array;
   readonly replay: boolean;
   readonly bytes: number;
+}
+
+/** The role mailbox frames of one identity the full live buffer discarded in one mailbox: the
+ *  last one's sequence and the last arrival among them. */
+interface DiscardedRoleFrames {
+  readonly mailbox: string;
+  readonly identity: string;
+  sequence: bigint;
+  arrival: number;
 }
 
 interface Attempt {
@@ -360,6 +375,9 @@ export class FrameAcceptance {
   private readonly gapAsked = new Map<string, bigint>();
   private buffer: Buffered[] = [];
   private bufferBytes = 0;
+  /** The role frames the full buffer discarded whose identity no tail answer decided yet, by
+   *  identity and mailbox. */
+  private readonly discardedRoles = new Map<string, DiscardedRoleFrames>();
   private events = 0;
   private readonly drops: Record<FrameDropReason, number>;
   /** The context reads its merged view: it has not reached its activation point. A context
@@ -609,6 +627,9 @@ export class FrameAcceptance {
     const out: FrameDecision[] = [];
     this.drain(out);
     if (this.buffer.length > this.bound.frames || this.bufferBytes > this.bound.bytes) {
+      for (const { arrival, frame } of this.buffer) {
+        if (frame.mailbox === "role") this.discardRole(frame, arrival);
+      }
       out.push(...this.buffer.map(() => this.drop("buffer_full")));
       this.buffer = [];
       this.bufferBytes = 0;
@@ -616,6 +637,7 @@ export class FrameAcceptance {
       this.gapAsked.clear();
       out.push({ type: "buffer_overflow" });
       if (this.inherited !== undefined) this.endInherited(out, "break");
+      this.decideDiscardedRoles(out);
     } else if (this.buffer.includes(buffered)) {
       out.unshift({ type: "buffer" });
     }
@@ -630,6 +652,41 @@ export class FrameAcceptance {
       ...(header === undefined ? {} : { header }),
       ...(subject === undefined ? {} : { subject }),
     };
+  }
+
+  private discardRole(frame: NativeFrame, arrival: number): void {
+    const key = `${frame.mailbox_stream_id} ${frame.subject}`;
+    const discarded = this.discardedRoles.get(key);
+    if (discarded === undefined) {
+      this.discardedRoles.set(key, {
+        mailbox: frame.subject,
+        identity: frame.mailbox_stream_id,
+        sequence: frame.sequence,
+        arrival,
+      });
+      return;
+    }
+    if (frame.sequence > discarded.sequence) discarded.sequence = frame.sequence;
+    discarded.arrival = arrival;
+  }
+
+  /** Decides the discarded role frames as their frames would have been decided: the held
+   *  identity's go to the role adapter, another identity's are forgotten once an answer decided
+   *  them, and the rest wait for the next tail answer. */
+  private decideDiscardedRoles(out: FrameDecision[]): void {
+    if (this.held === undefined) return;
+    for (const [key, discarded] of this.discardedRoles) {
+      if (discarded.identity === this.held) {
+        out.push({
+          type: "role_discarded",
+          mailbox: discarded.mailbox,
+          sequence: discarded.sequence,
+        });
+        this.discardedRoles.delete(key);
+      } else if (discarded.arrival < this.decidedBefore) {
+        this.discardedRoles.delete(key);
+      }
+    }
   }
 
   /** Drops a frame `decodeFrame` refused: a refused `Nats-Stream` as `wrong_stream`, any other
@@ -710,6 +767,7 @@ export class FrameAcceptance {
       progressed = this.endAnsweredAttempt(out) || progressed;
       progressed = this.endAnsweredInherited(out) || progressed;
     }
+    this.decideDiscardedRoles(out);
     this.askTailRead(out);
     this.askGapReads(out);
   }
@@ -885,11 +943,16 @@ export class FrameAcceptance {
     return true;
   }
 
-  /** One tail read for the frames of an identity not held, once no request is owed or pending:
-   *  each of them arrived after every request answered so far was sent. */
+  /** One tail read for the frames of an identity not held, and the discarded role frames of one,
+   *  once no request is owed or pending: each of them arrived after every request answered so far
+   *  was sent. */
   private askTailRead(out: FrameDecision[]): void {
     if (!this.confirmed || this.tailOwed || this.tails.length > 0) return;
-    if (!this.buffer.some((buffered) => buffered.frame.mailbox_stream_id !== this.held)) return;
+    let undecided = this.buffer.some((buffered) => buffered.frame.mailbox_stream_id !== this.held);
+    for (const discarded of this.discardedRoles.values()) {
+      if (discarded.identity !== this.held) undecided = true;
+    }
+    if (!undecided) return;
     this.tailOwed = true;
     out.push({ type: "start_tail_read" });
   }

@@ -15,7 +15,10 @@ import {
   type CatchupRefusal,
   type CatchupTailResult,
   type EnvoyContextCommitAnswer,
+  fanoutMarkerId,
   type InheritedReadAnswer,
+  type MarkerRefusal,
+  type NativeFrame,
   type NativeHeaders,
   type NativeOrigin,
   type ProgressReport,
@@ -60,6 +63,7 @@ import { envelopeRefusal, readEnvelope } from "./envelope";
 import {
   type AcceptedCopy,
   type AcceptedFrame,
+  type AcceptedGap,
   FRAME_DROP_REASONS,
   FrameAcceptance,
   type FrameDecision,
@@ -73,6 +77,7 @@ import {
   type HandleOutcome,
   type NativeGapReport,
   type NativeHost,
+  type NativeRefusalMarker,
   type NativeReloadState,
   sessionFrameGapReport,
 } from "./host";
@@ -147,23 +152,36 @@ import { wireText } from "./wire-text";
  *    chain broke or lost its last frame, the live buffer overflowed, a live frame waits on copies
  *    no frame brought, or an answer was lost or refused with a retry; at most one attempt is
  *    outstanding.
- * 7. Hand each accepted frame to the host in delivery order, one at a time: a copy with its
- *    verified origin, after which its position is written; a copy the host must never see, an
- *    agent-input copy the origin rule refuses or one whose body holds no envelope `readEnvelope`
- *    takes (`envelope_refused`), is dead-lettered through catch-up and its position written as
+ * 7. Hand each accepted frame to the host in delivery order: a copy with its verified origin,
+ *    after which its position is written; a copy the host must never see, an agent-input copy the
+ *    origin rule refuses or one whose body holds no envelope `readEnvelope` takes
+ *    (`envelope_refused`), is dead-lettered through catch-up and its position written as
  *    `refused` only once the dead letter is durable; a copy whose envelope names a newer format
  *    waits for a newer reader, counted and reported to the host once, and nothing after it in its
  *    own order is handed over while every other order goes on: a role copy's order is its role
  *    mailbox's, whose position the role service keeps, and any other copy's the context's own; a
- *    replay of one holds up nothing. A gap goes with its report, whose reload list names the issue
- *    state of the follows applied when the report is made (`issueReloadHints`), and none for a
- *    role mailbox's gap; a replay moves no position. A marker
+ *    replay of one holds up nothing. Up to HANDLE_CALLS_IN_FLIGHT calls of the context's own
+ *    order are out at once, its copies' handle calls and dead letters and its refusal markers'
+ *    notices, started in stored order, and each item's position is written only after every item
+ *    before it, so a refused copy's dead letter is durable before the position passes it; every
+ *    other item, a role copy among them, goes alone. A gap goes alone with its report, whose
+ *    reload list names the issue state of the follows applied when the report is made
+ *    (`issueReloadHints`), and none for a role mailbox's gap; a replay moves no position. A
+ *    `withheld` gap item, in the place of a copy of the context's own mailbox that catch-up
+ *    withheld, hands the host nothing: its position is written as `gap`, which passes it, and the
+ *    host is told once for each catch-up read how many its frames held (`withheldCopies`). A
+ *    refusal marker, which only a frame of ENVOY_MAILBOXES carries, goes to the host's
+ *    `refusedCopies` under the marker id the library computes from the frame, and only once the
+ *    host answered `applied` or `already-applied` does the position pass it, as `accounted`, with
+ *    no receipt of its own; a notice that throws is asked again as a `wait` is. Any other marker
  *    of the context's own mailbox carries nothing for the host: no host call, and its position
  *    passes it as `accounted`. Once every frame a read brought is handled, a read that accounted
- *    for the mailbox through its tail moves the position as `accounted`: a merged read that
- *    ended before the activation point moves `read_seq` to that tail, past the copies the view
- *    excludes, and any read may move the watermark. While the host answers `wait`, nothing
- *    further is handed over and no position moves.
+ *    for the mailbox through its tail moves the position as `accounted`: a merged read that ended
+ *    before the activation point moves `read_seq` to that tail, past the copies the view
+ *    excludes, and any read may move the watermark. After the host answers `wait` to an item, no
+ *    later item starts and no position moves past it; once every later call is answered, which
+ *    the host answers `wait` too, the items from that one on are handed over again in order after
+ *    `hostRetryMs`.
  *
  * A held role's claim (`holdRole`, or `roles` at the start) gives each project's handled position
  * and expiry floor to the role adapter (`RoleMailboxes`), never to the position writer. The adapter
@@ -191,9 +209,11 @@ import { wireText } from "./wire-text";
  * names to go on from (`next`).
  * Its catch-up frames name a predecessor's mailbox, which the frame-acceptance machine takes only
  * for that pending request and in its chain. Each copy goes to the host in the order the chain
- * brought it, and a copy the host must never see to catch-up's dead-letter intake, as any copy;
- * the predecessor's progress then passes it, once the host's durable record holds it or the intake
- * acknowledged its refusal, and no position of the context's own moves: neither `read_seq` nor
+ * brought it, and a copy the host must never see to catch-up's dead-letter intake, as any copy,
+ * and a refusal marker to the host's `refusedCopies` under that mailbox's subject; the
+ * predecessor's progress then passes it, once the host's durable record holds it, the intake
+ * acknowledged its refusal or the host answered the marker `applied` or `already-applied`, and no
+ * position of the context's own moves: neither `read_seq` nor
  * `mailbox_seq` takes a predecessor's sequence, and catch-up, never the library, writes the
  * progress key. Every tail check and inherited read reports, in its `progress`, the last sequence
  * of each predecessor passed since a report an answer took. A restart loses the progress not yet
@@ -385,7 +405,9 @@ type Work =
       readonly tailSeq: number;
       readonly tailAt: string;
       readonly registration?: RegistrationPair;
-    };
+    }
+  /** The withheld gap items one catch-up read's frames held, which the host is told of. */
+  | { readonly kind: "withheld"; readonly count: number };
 
 interface Attempt {
   readonly id: RandomId128;
@@ -405,9 +427,62 @@ interface InheritedAttempt {
   answer?: InheritedReadAnswer;
 }
 
-/** What `handle` made of one item: done, wait for the host, or park its order behind a copy only a
- *  newer reader can read, which no retry of this reader moves. */
+/** What an item that goes alone made of itself: done, wait for the host, or park its order behind
+ *  a copy only a newer reader can read, which no retry of this reader moves. */
 type Handled = "done" | "wait" | "parked";
+
+/**
+ * The most calls of the context's own order out at once: its copies' handle calls, and the dead
+ * letters of those the host must never see. A host makes each copy's record durable in the order
+ * its call started and answers only once it is, so a burst reaches a busy agent at its next step
+ * while the position still moves over a recorded prefix alone.
+ */
+const HANDLE_CALLS_IN_FLIGHT = 16;
+
+/** What a started item's call came to: `wait`, or the receipt it writes once every item started
+ *  before it wrote its own. */
+type Answered = "wait" | (() => Promise<void> | void);
+
+/** How the drain takes an item: alone, once nothing it started is out, or started beside the items
+ *  out, a `call` among them counting toward HANDLE_CALLS_IN_FLIGHT. */
+type Step =
+  | { readonly alone: () => Promise<Handled> }
+  | { readonly call: boolean; readonly start: () => Promise<Answered> };
+
+/** An item of the context's own order the drain started and has not finished. */
+interface Started {
+  readonly work: Work;
+  readonly call: boolean;
+  /** Rejects with the error its call threw. */
+  readonly answered: Promise<Answered>;
+  /** Its call was answered or threw. */
+  settled: boolean;
+}
+
+/** A copy as the library reads it, counting nothing: its verified origin, the newer format that
+ *  makes it wait, or the permanent refusal that takes its place, with the agent-input case that
+ *  refused it. */
+type CopyRead =
+  | { readonly origin: NativeOrigin }
+  | { readonly newerFormat: number }
+  | { readonly refused: RoleReceiptRequestRefusal; readonly agentInput?: AgentInputRefusalCase };
+
+/**
+ * How the library reads `accepted`: an agent-input copy the origin rule refuses
+ * (`agent_input_refused` with its case), then a body `readEnvelope` reads as a newer format or as
+ * no envelope, in the order Go's native client reads a copy.
+ */
+function readCopy(accepted: AcceptedCopy): CopyRead {
+  const verified = copyOrigin(accepted);
+  if ("refused" in verified) {
+    const { reason, case: refusalCase } = verified.refused;
+    return { refused: { reason, detail: refusalCase }, agentInput: refusalCase };
+  }
+  const read = readEnvelope(accepted.payload);
+  if ("envelope" in read) return verified;
+  if ("newerFormat" in read) return read;
+  return { refused: envelopeRefusal(read.error) };
+}
 
 /** A header block as the contracts read one: each name with each value, in order. The native
  *  rig reads its frames' headers so too. */
@@ -520,6 +595,18 @@ class Session implements NativeSession {
   /** The drain loop running now, which a hand-over waits out. */
   private drainDone: Promise<void> = Promise.resolve();
   private hostWaiting = false;
+  /** The items of the context's own order the drain started and has not finished, in order. */
+  private started: Started[] = [];
+  /** Each queued item's step, decided once (`stepOf`). */
+  private readonly steps = new WeakMap<Work, Step>();
+  /** A started call was answered `wait` or threw: nothing more starts until the drain goes again
+   *  from it. */
+  private callStopped = false;
+  /** Wakes the drain loop that waits on its first started item, once an item is queued. */
+  private wake: (() => void) | undefined;
+  /** The withheld gap items counted of the catch-up read that brought them, not yet told to the
+   *  host. */
+  private withheld: { readonly requestId: string; count: number } | undefined;
   /** The context hands its host items; a change of scope or a return to the legacy path takes
    *  its handler away. */
   private handing = true;
@@ -1202,6 +1289,7 @@ class Session implements NativeSession {
           break;
         case "deliver":
           this.queueGapBefore(decision.frame);
+          this.countWithheld(decision.frame);
           this.queue.push({
             kind: "frame",
             accepted: decision.frame,
@@ -1229,6 +1317,9 @@ class Session implements NativeSession {
         case "buffer_overflow":
           this.attempt = undefined;
           this.requestCatchup();
+          break;
+        case "role_discarded":
+          this.actRoles(this.roles.discarded(decision.mailbox, decision.sequence));
           break;
         case "merged_read":
           this.requestCatchup();
@@ -1260,6 +1351,34 @@ class Session implements NativeSession {
         reload: this.reloadHints(),
       },
     });
+  }
+
+  /** Counts `accepted` toward the catch-up read that brought it when it is a withheld gap item of
+   *  the context's session, whose count the host is told once that read ends. */
+  private countWithheld(accepted: AcceptedFrame): void {
+    const { frame, replay } = accepted;
+    const request = frame.catchup_request_id;
+    if (
+      replay ||
+      request === undefined ||
+      !isAcceptedGap(accepted) ||
+      accepted.frame.item.gap.kind !== "withheld" ||
+      this.predecessorOf(accepted) !== undefined
+    ) {
+      return;
+    }
+    if (this.withheld?.requestId !== request) {
+      this.tellWithheld();
+      this.withheld = { requestId: request, count: 0 };
+    }
+    this.withheld.count += 1;
+  }
+
+  /** Queues the count of withheld gap items counted, for the host, after the items. */
+  private tellWithheld(): void {
+    if (this.withheld === undefined) return;
+    this.queue.push({ kind: "withheld", count: this.withheld.count });
+    this.withheld = undefined;
   }
 
   /** The mailbox stream was replaced: the position counts from 0 under the new identity, the
@@ -1476,6 +1595,8 @@ class Session implements NativeSession {
     // A registered context's position always names its registration in force.
     const registration = merged ? positionRegistration(position) : undefined;
     acceptance.catchupSent(requestId, BigInt(cursor));
+    // A read that ended short of its answer told nothing of the withheld items it brought.
+    this.tellWithheld();
     const attempt: Attempt = {
       id: requestId,
       sentAt: ++this.requestsSent,
@@ -1566,6 +1687,7 @@ class Session implements NativeSession {
     }
     this.attempt = undefined;
     const { answer } = attempt;
+    this.tellWithheld();
     if (answer.gap !== null) {
       this.queue.push({
         kind: "gap",
@@ -1729,11 +1851,13 @@ class Session implements NativeSession {
 
   /**
    * An item of predecessor `predecessor`'s mailbox: a copy goes to the host, or to catch-up's
-   * dead-letter intake when the host must never see it, as any copy; then the predecessor's
-   * progress passes it, never a position of the context's own. An item that is no copy carries
-   * nothing for the host and passes at once.
+   * dead-letter intake when the host must never see it, as any copy, and a refusal marker goes to
+   * the host as the context's own does (`tellRefusals`); then the predecessor's progress passes
+   * it, never a position of the context's own. Any other item carries nothing for the host and
+   * passes at once.
    */
   private async handleInherited(accepted: AcceptedFrame, predecessor: string): Promise<Handled> {
+    const { item } = accepted.frame;
     if (isAcceptedCopy(accepted)) {
       const verified = this.verifyCopy(accepted);
       if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
@@ -1742,6 +1866,9 @@ class Session implements NativeSession {
       } else if ((await this.show(accepted, verified.origin)) === "wait") {
         return "wait";
       }
+    } else if (item.type === "marker" && item.marker === "refusal") {
+      const marker = this.refusalNotice(accepted.frame, item.refusal);
+      if ((await this.tellRefusals(marker)) === "wait") return "wait";
     }
     const { frame } = accepted;
     // A copy of a stream the context no longer reads reports no progress.
@@ -1757,44 +1884,140 @@ class Session implements NativeSession {
 
   // ---- handing items to the host ----
 
-  /** Hands queued items to the host, one at a time, while the context is registered, still holds
-   *  its handler and the host is not waiting. */
+  /** Hands queued items to the host (`drainQueue`), or wakes the drain that runs. */
   private drain(): void {
-    if (this.draining || this.stopped) return;
+    if (this.stopped) return;
+    if (this.draining) {
+      this.wake?.();
+      return;
+    }
     this.draining = true;
     this.drainDone = this.drainQueue()
       .then(() => this.sendInherited())
       .catch((error: unknown) => this.stop({ reason: "failed", error }));
   }
 
-  /** It clears `draining` in the same turn it finds nothing to hand over, so an item queued after
-   *  that starts the next drain rather than waiting on this one. Each item goes in queue order,
-   *  but for the items of a parked order, which stay queued. */
+  /**
+   * Hands queued items to the host in queue order, but for the items of a parked order, which stay
+   * queued. An item `stepOf` lets go beside others starts at once, while fewer than
+   * HANDLE_CALLS_IN_FLIGHT calls are out when it makes one, and writes its receipt once every item
+   * started before it wrote its own; any other item goes alone, once nothing started is out.
+   * Nothing starts while the context is not registered, has handed its handler over or waits out
+   * a `wait`, nor after a started call was answered `wait` or threw. A started item answered
+   * `wait` stops the drain once the items before it wrote their receipts (`waitOut`); one whose
+   * call threw fails the session there. It clears `draining` in the same turn it finds nothing to
+   * do, so an item queued after that starts the next drain rather than waiting on this one.
+   */
   private async drainQueue(): Promise<void> {
     try {
-      while (!this.stopped && this.registered && this.handing && !this.hostWaiting) {
-        const work = this.queue.find((item) => !this.parked.has(this.orderOf(item)));
-        if (work === undefined) return;
-        const handled = await this.handle(work);
-        if (handled === "parked") {
-          this.parked.add(this.orderOf(work));
+      while (!this.stopped) {
+        const mayStart = this.registered && this.handing && !this.hostWaiting && !this.callStopped;
+        const work = mayStart
+          ? this.queue.find(
+              (item) =>
+                !this.parked.has(this.orderOf(item)) &&
+                !this.started.some((started) => started.work === item)
+            )
+          : undefined;
+        const step = work === undefined ? undefined : this.stepOf(work);
+        const callsOut = this.started.filter((started) => started.call).length;
+        if (
+          work !== undefined &&
+          step !== undefined &&
+          "start" in step &&
+          (!step.call || callsOut < HANDLE_CALLS_IN_FLIGHT)
+        ) {
+          this.begin(work, step);
           continue;
         }
-        if (handled === "wait") {
-          this.hostWaiting = true;
-          this.after(this.periods.hostRetryMs, () => {
-            this.hostWaiting = false;
-            this.drain();
-          });
+        const [head] = this.started;
+        if (head === undefined) {
+          if (work === undefined || step === undefined || !("alone" in step)) return;
+          if (!(await this.runAlone(work, step.alone))) return;
+          continue;
+        }
+        if (!head.settled) {
+          const woken = Promise.withResolvers<void>();
+          this.wake = woken.resolve;
+          await Promise.race([
+            head.answered.then(
+              () => {},
+              () => {}
+            ),
+            woken.promise,
+          ]);
+          continue;
+        }
+        const answered = await head.answered;
+        if (answered === "wait") {
+          await this.waitOut();
           return;
         }
-        const at = this.queue.indexOf(work);
-        if (at !== -1) this.queue.splice(at, 1);
-        if (work.kind === "gap") work.reported?.();
+        await answered();
+        this.started.shift();
+        this.dequeue(head.work);
       }
     } finally {
       this.draining = false;
+      this.wake = undefined;
     }
+  }
+
+  private begin(work: Work, step: Extract<Step, { readonly start: unknown }>): void {
+    const started: Started = { work, call: step.call, answered: step.start(), settled: false };
+    started.answered.then(
+      (answered) => {
+        started.settled = true;
+        if (answered === "wait") this.callStopped = true;
+      },
+      () => {
+        started.settled = true;
+        this.callStopped = true;
+      }
+    );
+    this.started.push(started);
+  }
+
+  /** Runs `work` alone; false when it waits for the host, which stops the drain. */
+  private async runAlone(work: Work, alone: () => Promise<Handled>): Promise<boolean> {
+    const handled = await alone();
+    if (handled === "parked") {
+      this.parked.add(this.orderOf(work));
+      return true;
+    }
+    if (handled === "wait") {
+      this.holdForHost();
+      return false;
+    }
+    this.dequeue(work);
+    if (work.kind === "gap") work.reported?.();
+    return true;
+  }
+
+  /**
+   * The first started item was answered `wait`. The host answers every later call still out
+   * `wait` too, and one it already showed `applied` at the next call with no second show, so the
+   * drain lets every later call settle, keeps every started item queued, and hands them over again
+   * from the waiting one after `hostRetryMs`.
+   */
+  private async waitOut(): Promise<void> {
+    await Promise.allSettled(this.started.map((started) => started.answered));
+    this.started = [];
+    this.callStopped = false;
+    this.holdForHost();
+  }
+
+  private holdForHost(): void {
+    this.hostWaiting = true;
+    this.after(this.periods.hostRetryMs, () => {
+      this.hostWaiting = false;
+      this.drain();
+    });
+  }
+
+  private dequeue(work: Work): void {
+    const at = this.queue.indexOf(work);
+    if (at !== -1) this.queue.splice(at, 1);
   }
 
   /** The order `work` keeps: its role mailbox's, whose position the role service keeps, or else
@@ -1806,30 +2029,112 @@ class Session implements NativeSession {
     return this.ownMailbox;
   }
 
-  private async handle(work: Work): Promise<Handled> {
-    const keeper = this.keeper as PositionKeeper;
+  /** How the drain takes `work`, decided once for each item, so a copy's refusal is counted once
+   *  however often a `wait` before it has it started again. */
+  private stepOf(work: Work): Step {
+    const decided = this.steps.get(work);
+    if (decided !== undefined) return decided;
+    const step = this.decideStep(work);
+    this.steps.set(work, step);
+    return step;
+  }
+
+  /** An item of the context's own order goes beside others, but for a gap and a frame
+   *  `frameStep` keeps alone; a role copy goes alone, as role receipts go one at a time. */
+  private decideStep(work: Work): Step {
     switch (work.kind) {
       case "accounted":
-        if (keeper.current().mailbox_stream_id === work.mailboxStreamId) {
-          this.accountedThrough = Math.max(this.accountedThrough ?? 0, work.tailSeq);
-          if (work.registration !== undefined) {
-            keeper.apply({
-              type: "read",
-              mailboxStreamId: work.mailboxStreamId,
-              registration: work.registration,
-              readSeq: work.tailSeq,
-            });
-          }
-          keeper.offerWatermark(work.mailboxStreamId, work.tailSeq, work.tailAt);
-        }
-        return "done";
+        return { call: false, start: async () => () => this.account(work) };
+      case "withheld":
+        return {
+          call: false,
+          start: async () => () => this.host.withheldCopies(this.session, this.context, work.count),
+        };
       case "gap":
-        return this.reportGap(work.report);
+        return { alone: () => this.reportGap(work.report) };
       case "frame":
-        return this.handleFrame(work.accepted, work.activated);
+        return this.frameStep(work.accepted, work.activated);
       case "role_copy":
-        return this.handleRoleCopy(work.accepted, work.hold);
+        return { alone: () => this.handleRoleCopy(work.accepted, work.hold) };
     }
+  }
+
+  /**
+   * How the drain takes a frame. A copy to show is a handle call, and its receipt is `handled`, or
+   * `repeat` when the host answers `already-applied`. A copy the host must never see is its dead
+   * letter, and its receipt `refused` once the dead letter is durable; a replay of one is refused
+   * again and moves nothing. A refusal marker is its notice to the host (`refusedCopies`), which
+   * writes no receipt: the position passes the marker as any marker once the host answered, and a
+   * notice that throws is asked again as one answered `wait`. A withheld gap item and any other
+   * marker make no call, and a replay of a refusal marker tells the host nothing. A predecessor's
+   * frame, a gap marker and a copy that waits for a newer reader go alone.
+   */
+  private frameStep(accepted: AcceptedFrame, activated: boolean): Step {
+    const predecessor = this.predecessorOf(accepted);
+    if (predecessor !== undefined) {
+      return { alone: () => this.handleInherited(accepted, predecessor) };
+    }
+    if (isAcceptedGap(accepted)) {
+      if (accepted.frame.item.gap.kind === "withheld") {
+        return { call: false, start: async () => () => this.passWithheld(accepted) };
+      }
+      return { alone: () => this.reportGap(sessionFrameGapReport(accepted, this.reloadHints())) };
+    }
+    if (!isAcceptedCopy(accepted)) {
+      const { item } = accepted.frame;
+      if (item.type === "marker" && item.marker === "refusal" && !accepted.replay) {
+        const marker = this.refusalNotice(accepted.frame, item.refusal);
+        return {
+          call: true,
+          start: () =>
+            this.tellRefusals(marker).then((answer) =>
+              answer === "wait" ? "wait" : () => this.passMarker(accepted, activated)
+            ),
+        };
+      }
+      return { call: false, start: async () => () => this.passMarker(accepted, activated) };
+    }
+    const read = readCopy(accepted);
+    if ("newerFormat" in read) {
+      return { alone: async () => this.parkBehind(accepted, read.newerFormat) };
+    }
+    if ("refused" in read) {
+      this.counted(read);
+      if (accepted.replay) return { call: false, start: async () => () => {} };
+      return {
+        call: true,
+        start: () =>
+          this.deadLetter(accepted.frame.sequence, read.refused).then((stored) => async () => {
+            if (stored) await this.commitCopy(accepted, "refused");
+          }),
+      };
+    }
+    return {
+      call: true,
+      start: () =>
+        this.show(accepted, read.origin).then((answer) =>
+          answer === "wait"
+            ? "wait"
+            : () => this.commitCopy(accepted, answer === "applied" ? "handled" : "repeat")
+        ),
+    };
+  }
+
+  /** A read that accounted for the mailbox through its tail, once every item before it is
+   *  handled, under the identity the position counts in. */
+  private account(work: Extract<Work, { readonly kind: "accounted" }>): void {
+    const keeper = this.keeper as PositionKeeper;
+    if (keeper.current().mailbox_stream_id !== work.mailboxStreamId) return;
+    this.accountedThrough = Math.max(this.accountedThrough ?? 0, work.tailSeq);
+    if (work.registration !== undefined) {
+      keeper.apply({
+        type: "read",
+        mailboxStreamId: work.mailboxStreamId,
+        registration: work.registration,
+        readSeq: work.tailSeq,
+      });
+    }
+    keeper.offerWatermark(work.mailboxStreamId, work.tailSeq, work.tailAt);
   }
 
   private async reportGap(report: NativeGapReport): Promise<Handled> {
@@ -1841,26 +2146,6 @@ class Session implements NativeSession {
         report.mailbox === "context" ? keeper.current().mailbox_stream_id : report.mailboxStreamId;
       if (mailboxStreamId !== undefined) await keeper.commit({ type: "gap", mailboxStreamId });
     }
-    return "done";
-  }
-
-  private async handleFrame(accepted: AcceptedFrame, activated: boolean): Promise<Handled> {
-    const predecessor = this.predecessorOf(accepted);
-    if (predecessor !== undefined) return this.handleInherited(accepted, predecessor);
-    if (isAcceptedGap(accepted)) {
-      return this.reportGap(sessionFrameGapReport(accepted, this.reloadHints()));
-    }
-    if (!isAcceptedCopy(accepted)) {
-      this.passMarker(accepted, activated);
-      return "done";
-    }
-    const verified = this.verifyCopy(accepted);
-    if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
-    if ("refused" in verified) return this.refuse(accepted, verified.refused);
-    const answer = await this.show(accepted, verified.origin);
-    if (answer === "wait") return "wait";
-    const event = this.copyEvent(accepted, answer === "applied" ? "handled" : "repeat");
-    if (event !== undefined) await (this.keeper as PositionKeeper).commit(event);
     return "done";
   }
 
@@ -1884,29 +2169,17 @@ class Session implements NativeSession {
     return "done";
   }
 
-  /**
-   * The verified origin of a copy, the newer format that makes it wait, or the permanent refusal
-   * that takes the copy's place, counted: an agent-input copy the origin rule refuses
-   * (`agent_input_refused` with its case), then a body `readEnvelope` reads as a newer format or
-   * as no envelope, in the order Go's native client reads a copy.
-   */
-  private verifyCopy(
-    accepted: AcceptedCopy
-  ):
-    | { readonly origin: NativeOrigin }
-    | { readonly newerFormat: number }
-    | { readonly refused: RoleReceiptRequestRefusal } {
-    const verified = copyOrigin(accepted);
-    if ("refused" in verified) {
-      const { reason, case: refusalCase } = verified.refused;
-      this.refusedCases[refusalCase] += 1;
-      return { refused: { reason, detail: refusalCase } };
-    }
-    const read = readEnvelope(accepted.payload);
-    if ("envelope" in read) return verified;
-    if ("newerFormat" in read) return read;
-    this.envelopeRefused += 1;
-    return { refused: envelopeRefusal(read.error) };
+  /** `readCopy` of `accepted`, its refusal counted. */
+  private verifyCopy(accepted: AcceptedCopy): CopyRead {
+    const read = readCopy(accepted);
+    if ("refused" in read) this.counted(read);
+    return read;
+  }
+
+  /** Counts a copy's refusal: by its agent-input case, or as `envelopeRefused`. */
+  private counted(read: Extract<CopyRead, { readonly refused: unknown }>): void {
+    if (read.agentInput === undefined) this.envelopeRefused += 1;
+    else this.refusedCases[read.agentInput] += 1;
   }
 
   /**
@@ -1950,6 +2223,15 @@ class Session implements NativeSession {
     });
   }
 
+  /** Writes the receipt of a copy of one of the session's mailboxes, durably. */
+  private async commitCopy(
+    accepted: AcceptedCopy,
+    outcome: "handled" | "repeat" | "refused"
+  ): Promise<void> {
+    const event = this.copyEvent(accepted, outcome);
+    if (event !== undefined) await (this.keeper as PositionKeeper).commit(event);
+  }
+
   /** The position event of a copy of one of the session's mailboxes, none for a replay or a
    *  role copy. */
   private copyEvent(
@@ -1974,11 +2256,47 @@ class Session implements NativeSession {
     };
   }
 
+  /** The notice of the refusal marker `frame` carries, keyed by the marker id computed from the
+   *  frame's own fields, as a catch-up frame carries no `Nats-Msg-Id`. */
+  private refusalNotice(frame: NativeFrame, refusal: MarkerRefusal): NativeRefusalMarker {
+    return {
+      id: fanoutMarkerId({
+        kind: "refusal",
+        mailboxSubject: frame.subject,
+        refusalCount: refusal.count,
+        refusalFirstMs: refusal.first_ms,
+        refusalLastMs: refusal.last_ms,
+        refusalLimit: refusal.limit,
+        // The id reads neither the mailbox stream id nor the fence: a catch-up frame's stream id is
+        // the stream the service read, and no frame carries the fence.
+        mailboxStreamId: frame.mailbox_stream_id,
+        fencePartition: 0n,
+        fenceSeq: 0n,
+      }),
+      subject: frame.subject,
+      count: refusal.count,
+      firstMs: refusal.first_ms,
+      lastMs: refusal.last_ms,
+      limit: refusal.limit,
+    };
+  }
+
+  /** Hands the host one refusal marker's notice; a notice that throws is answered `wait`, so it is
+   *  asked again after `hostRetryMs` and no later item of its order starts meanwhile. */
+  private async tellRefusals(marker: NativeRefusalMarker): Promise<HandleOutcome> {
+    try {
+      return await this.host.refusedCopies(this.session, this.context, marker);
+    } catch {
+      return "wait";
+    }
+  }
+
   /**
    * A marker of the context's own mailbox, which carries nothing for the host and reaches no host
-   * callback: once every item before it is handled, the position passes it, `read_seq` and, when
-   * the context had passed its activation point before it, `mailbox_seq` with it. A replay, or a
-   * marker of another mailbox, which no merged view holds, moves nothing.
+   * callback, or a refusal marker the host answered: once every item before it is handled, the
+   * position passes it, `read_seq` and, when the context had passed its activation point before
+   * it, `mailbox_seq` with it. A replay, or a marker of another mailbox, which no merged view
+   * holds, moves nothing.
    */
   private passMarker(accepted: AcceptedFrame, activated: boolean): void {
     const { frame, replay } = accepted;
@@ -1991,20 +2309,19 @@ class Session implements NativeSession {
     });
   }
 
-  /** A copy the host must never see (`verifyCopy`): no host call; dead-lettered through catch-up,
-   *  and its position moved as `refused` once the dead letter is durable. A replay of one is
-   *  refused again and moves nothing. */
-  private async refuse(
-    accepted: AcceptedCopy,
-    refusal: RoleReceiptRequestRefusal
-  ): Promise<Handled> {
-    if (accepted.replay) return "done";
-    const stored = await this.deadLetter(accepted.frame.sequence, refusal);
-    if (stored) {
-      const event = this.copyEvent(accepted, "refused");
-      if (event !== undefined) await (this.keeper as PositionKeeper).commit(event);
-    }
-    return "done";
+  /** A withheld gap item, which reaches no host callback: once every item before it is handled,
+   *  its receipt, outcome `gap`, passes the copy it stands for, durably. A replay moves nothing. */
+  private async passWithheld(accepted: AcceptedGap): Promise<void> {
+    const { frame, replay } = accepted;
+    if (replay) return;
+    await (this.keeper as PositionKeeper).commit({
+      type: "withheld",
+      place: {
+        mailboxStreamId: frame.mailbox_stream_id,
+        seq: Number(frame.sequence),
+        own: frame.subject === this.ownMailbox,
+      },
+    });
   }
 
   /**

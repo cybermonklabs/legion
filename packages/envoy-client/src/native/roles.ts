@@ -61,12 +61,13 @@ import { wireText } from "./wire-text";
  * released in stored order. A broken chain, an answer missing its last frame and no answer each end
  * the page with nothing of it released. The mailbox is then read on from its head, where a
  * released page leaves it at its `last_seq`, while a live frame waits or the head is below the
- * last frame the adapter discarded; a read from where the last one started waits the retry
- * interval first (`delayed`). While a page is in flight the live frames are held within the
- * reserve: a live frame that finds it full is discarded and counted, never a frame of the page,
- * and the read goes on, since the copy stays stored and a later page reads it. Outside a page in
- * flight the waiting frames are held within the live buffer's bound; a full buffer discards them,
- * each counted, and reads each mailbox that held one again.
+ * last frame the adapter, or frame acceptance's full live buffer (`discarded`), discarded; a read
+ * from where the last one started waits the retry interval first (`delayed`). While a page is in
+ * flight the live frames are held within the reserve: a live frame that finds it full is
+ * discarded and counted, never a frame of the page, and the read goes on, since the copy stays
+ * stored and a later page reads it. Outside a page in flight the waiting frames are held within
+ * the live buffer's bound; a full buffer discards them, each counted, and reads each mailbox that
+ * held one again.
  * While the context holds no stream identity no read is asked, and each read under way ends. A
  * replaced stream discards the old identity's frames and starts each mailbox again from the new
  * identity's first copy: the committed position, head and floor are sequences of the old identity,
@@ -422,6 +423,18 @@ export class RoleMailboxes {
     this.endRead(mailbox, undefined);
     const out: RoleDecision[] = [];
     this.drain(mailbox, out);
+    this.settle(out);
+    return out;
+  }
+
+  /** Frame acceptance's full live buffer discarded frames of `mailbox` of the held identity, the
+   *  last at `sequence`, which stay stored: the mailbox is read on past it. A mailbox no longer
+   *  held takes nothing. */
+  discarded(mailbox: string, sequence: bigint): RoleDecision[] {
+    const held = this.mailboxes.get(mailbox);
+    if (held === undefined) return [];
+    held.through = maxOf(held.through, sequence);
+    const out: RoleDecision[] = [];
     this.settle(out);
     return out;
   }

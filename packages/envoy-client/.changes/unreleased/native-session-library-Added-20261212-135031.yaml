@@ -11,11 +11,19 @@ body: |-
   `Envelope.Validate` reads one of its text fields as blank), is dead-lettered before its position
   passes it, or refused to the role service for a held role; a copy whose envelope names a newer
   `format` waits for a newer reader with no receipt, dead letter or position move, counted and
-  reported once to `waitsForNewerReader`. `prepareSend` refuses a body of no bytes (`empty`) and
+  reported once to `waitsForNewerReader`. Up to 16 of the context's own copies are with the host
+  at once, their `handle` calls started and their receipts written in stored order; after a
+  `wait`, no later copy starts, and after the retry period the calls start again from the copy
+  that waited. A catch-up `withheld` item moves the position past the copy it stands for with no
+  host call but one `withheldCopies` count per request, and a refusal marker reaches the host
+  once through `refusedCopies`, keyed by the marker id the library computes, with the position
+  passing it only after the host's answer. `prepareSend` refuses a body of no bytes (`empty`) and
   one that holds no such envelope or names a newer format (`envelope`) before anything is reserved
   or published, and stores a send in ENVOY_NOTIFICATIONS under one publication id, with a sender
   reservation where the deployment sets a rate, whose empty budget answers the retryable
-  `unavailable` with the reason `sender_rate_limited` and its wait and publishes nothing;
+  `unavailable` with the reason `sender_rate_limited` and its wait and publishes nothing, and a
+  send to a stream at its limits is refused `store_full`, naming the limit, with its charge given
+  back and nothing retried, so the same send is stored under its id once the stream has room;
   `follow` and `unfollow` change a context's follow set, each one change under a change id every
   retry keeps, applied when its commit answer comes and one at a time in call order, and a change
   refused `retired` or `unknown` runs the tail check before any registration again;

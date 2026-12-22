@@ -172,13 +172,14 @@ import {
  *   of a context's predecessors the progress its requests reported and the last sequence it sent
  *   the context, each under the mailbox identity it counts in: a tail check or an inherited read
  *   stores its progress report first, never past what was sent. A tail answer's
- *   `predecessor_mail` is true while a predecessor holds a data copy above its progress. An
- *   inherited read goes on from its `from` (the start of the chain for null; `bad_request` for a
- *   session not in it) and covers each predecessor up to the page a test bounds
- *   (`pageInherited`), naming the next one in `next`: it sends each covered predecessor's data
- *   copies above its progress, in stream order across them, as catch-up frames of the read's
- *   request chained from 0, raises what it sent, and answers with each covered predecessor's last
- *   sequence sent (0 for none). It counts as the context's outstanding read;
+ *   `predecessor_mail` is true while a predecessor holds a data copy or a refusal marker above
+ *   its progress. An inherited read goes on from its `from` (the start of the chain for null;
+ *   `bad_request` for a session not in it) and covers each predecessor up to the page a test
+ *   bounds (`pageInherited`), naming the next one in `next`: it sends each covered predecessor's
+ *   data copies and refusal markers above its progress, in stream order across them, as catch-up
+ *   frames of the read's request chained from 0, raises what it sent, and answers with each
+ *   covered predecessor's last sequence sent (0 for none). It counts as the context's outstanding
+ *   read;
  * - it keeps each dead letter as the intake records it, a CatchupDeadLetterRecord made from the
  *   request's reason and detail and the data copy it reads at the request's mailbox sequence,
  *   which must be in a mailbox of the request's session, or of a predecessor in its chain at or
@@ -193,9 +194,10 @@ import {
  * context cap, transfer key or profile check; no eligibility interval, and a follow or an unfollow
  * changes the topics the context follows (`follows`) and not the merged view, which reads the
  * topics its registration accepted; no page bound but the one a test sets with
- * `boundNextRead`. Every reservation is counted, and a test refuses one with `refuse`. A merged
- * view under another identity is a `stream_replaced` gap from its first copy. A request of a verb
- * it does not serve (`read`), or one that does not decode, is recorded and not answered.
+ * `boundNextRead`; and no token check of a copy's project, so a read withholds only the copies a
+ * test names (`withhold`). Every reservation is counted, and a test refuses one with `refuse`. A
+ * merged view under another identity is a `stream_replaced` gap from its first copy. A request of
+ * a verb it does not serve (`read`), or one that does not decode, is recorded and not answered.
  */
 
 /** The verbs the native library sends, which the stand-in answers. */
@@ -498,6 +500,10 @@ export interface CatchupStandIn {
   /** Ends the next catch-up read on its budget after `frames` frames: its answer names
    *  `bound_ended`, and the copies past them are withheld. */
   boundNextRead(frames: number): void;
+  /** Sends, in the next catch-up read that reaches them, a `withheld` gap item in the place of
+   *  the copy at each of `sequences`, as catch-up withholds a copy of a project the context's
+   *  token no longer lists: the contracts' frame of no body and none of the copy's own headers. */
+  withhold(sequences: readonly number[]): void;
   /** The restore that made mailbox identity `identity` kept every copy through `through`: the
    *  tail answer for `identity` names it from now on. */
   restoredThrough(identity: string, through: number): void;
@@ -683,6 +689,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   let recordSeq = 0;
   /** The frames the next read sends before its budget ends it, when a test set one. */
   let nextBound: number | undefined;
+  /** The copies a read that reaches them sends withheld gap items in the place of. */
+  const withheld = new Set<number>();
   /** Each context's registration in force: what it accepted and its cut. */
   const inForce = new Map<
     string,
@@ -822,14 +830,16 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   }
 
   /** Publishes on `live` the catch-up frame of request `requestId` the contracts' frame builder
-   *  makes of `item` after `last`, carrying the read's retention gap when `retentionGap`. */
+   *  makes of `item` after `last`, carrying the read's retention gap when `retentionGap`, or
+   *  standing with no body as a withheld gap in its place when `withholds`. */
   function publishCatchupFrame(
     live: string,
     item: StoredMsg,
     identity: string,
     requestId: string,
     last: number,
-    retentionGap: boolean
+    retentionGap: boolean,
+    withholds: boolean
   ): void {
     const storedAtNs = parseNatsTimeStamp(item.timestamp);
     if (storedAtNs === undefined) {
@@ -847,13 +857,16 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       requestId,
       lastSequence: BigInt(last),
       retentionGap,
+      withheld: withholds,
     });
     if (!frame.ok) {
       throw new Error(
         `the contracts refuse a catch-up frame of message ${item.seq}: ${JSON.stringify(frame.refusal)}`
       );
     }
-    connection.publish(live, item.data, { headers: msgHeaders(frame.value) });
+    connection.publish(live, withholds ? new Uint8Array() : item.data, {
+      headers: msgHeaders(frame.value),
+    });
   }
 
   async function catchup(
@@ -898,9 +911,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     const live = sessionLiveSubject(sid, ctx);
     let last = cursor;
     for (const [index, item] of items.entries()) {
-      const carriesGap = retentionGap && item.seq > watermark && !item.header.has(MARKER_HEADER);
+      const withholds = withheld.delete(item.seq);
+      const carriesGap =
+        !withholds && retentionGap && item.seq > watermark && !item.header.has(MARKER_HEADER);
       if (index !== drop) {
-        publishCatchupFrame(live, item, identity, request.request_id, last, carriesGap);
+        publishCatchupFrame(live, item, identity, request.request_id, last, carriesGap, withholds);
       }
       last = item.seq;
       if (item.seq > watermark && !item.header.has(MARKER_HEADER)) retentionGap = false;
@@ -1279,7 +1294,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     }
   }
 
-  /** The data copies of `predecessor`'s mailboxes above `after` through `tail`. */
+  /** The data copies and refusal markers of `predecessor`'s mailboxes above `after` through
+   *  `tail`. */
   async function predecessorCopies(
     predecessor: string,
     after: number,
@@ -1287,7 +1303,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   ): Promise<StoredMsg[]> {
     const filter = `${ENVOY_SESSION_MAILBOX_PREFIX}${predecessor}.*`;
     const items = await readStream(jsm, ENVOY_MAILBOXES_STREAM, filter, after + 1, tail);
-    return items.filter((item) => !item.header.has(MARKER_HEADER));
+    return items.filter(
+      (item) => !item.header.has(MARKER_HEADER) || item.header.get(MARKER_HEADER) === "refusal"
+    );
   }
 
   /** Whether a predecessor of context `sid`.`ctx` holds a data copy above its progress. */
@@ -1335,7 +1353,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     const live = sessionLiveSubject(sid, ctx);
     let last = 0;
     for (const item of copies) {
-      publishCatchupFrame(live, item, identity, requestId, last, false);
+      publishCatchupFrame(live, item, identity, requestId, last, false, false);
       last = item.seq;
     }
     return {
@@ -1751,6 +1769,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     boundNextRead(frames) {
       if (!Number.isSafeInteger(frames) || frames < 0) throw new RangeError(`${frames} frames`);
       nextBound = frames;
+    },
+    withhold(sequences) {
+      for (const seq of sequences) withheld.add(seq);
     },
     answerFromHead(sid, ctx, pair) {
       headPairs.set(`${sid}.${ctx}`, pair);
