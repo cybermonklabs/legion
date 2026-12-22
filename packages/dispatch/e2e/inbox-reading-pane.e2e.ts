@@ -1,5 +1,6 @@
 /** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
  *  server's */
+import { MAX_BACKOFF_MS } from "../web/src/features/writes/keyed-write";
 import {
   createAsk,
   createIssue,
@@ -69,6 +70,7 @@ import {
   watchShown,
 } from "./pick-writes";
 import { isPhone } from "./reading-pane";
+import { spendPageClock } from "./round-trips";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -1078,7 +1080,7 @@ test("an option key's pick whose decision block draws after a live update took a
 }) => {
   const seed = await seedInbox();
   const documentId = (await getIssue(seed.decisionIssueKey)).primary_artifact_id;
-  // The question waits in the reader's Later, so the head of its view offers Un-snooze.
+  // The question waits in the reader's Snoozed band, so the head of its view offers Un-snooze.
   await snoozeAsk(seed.decisionAskId, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
   const alice = await asUser(browser, "alice");
   try {
@@ -1086,7 +1088,7 @@ test("an option key's pick whose decision block draws after a live update took a
     await page.setViewportSize({ height: 800, width: 1024 });
     await page.goto(INBOX);
     await expect(inboxList(page)).toBeVisible();
-    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     const row = inboxRow(page, seed.decisionAskId);
     await expect(row).toBeVisible();
     // The block's document is held, as a slow server would hold it, and its text is waited for,
@@ -1716,13 +1718,15 @@ test("an approval whose spec changed since its request is approved from the Inbo
   }
 });
 
-// SLOW(>=2s): a request of two documents seeded through five writes, and an answer refused.
 test("a refused approval in the Inbox writes nothing more @phone", async ({ browser }) => {
   const seed = await seedPairedRequest("verification");
   const refusal = "Only the issue's assignee may approve this request.";
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The page's clock spends the wait for a retry at once (`spendPageClock`): installed before
+    // the page's first load, so every timer the page sets is the clock's.
+    await page.clock.install();
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
@@ -1730,9 +1734,16 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
     const head = await pairedHead(page, seed.askId);
     await head.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(page.getByRole("alert").filter({ hasText: refusal })).toBeVisible();
-    // The refusal stays the one write: nothing tries the answer again on its own.
-    await page.waitForTimeout(1000);
-    expect(sent).toHaveLength(1);
+    // The refusal stays the one write: nothing tries the answer again on its own. The page's clock
+    // runs past the longest wait the store makes before it tries a write again (`MAX_BACKOFF_MS`),
+    // and the round trip after it has every request the page sent by then read.
+    await spendPageClock(
+      page,
+      MAX_BACKOFF_MS + 1,
+      () => sent.length,
+      1,
+      "the answer was sent again"
+    );
     expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
     expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
       state: "awaiting",

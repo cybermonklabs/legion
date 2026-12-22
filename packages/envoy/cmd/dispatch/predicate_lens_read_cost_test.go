@@ -77,7 +77,8 @@ const (
 	// dismissedScaleEnv gates a14: building the base commit, writing about 70,000 blocks into
 	// each of two databases and taking about 12,000 timed readings costs tens of minutes, which
 	// no ordinary run should pay. CI never runs it: the one test of the basebuild tag CI runs is
-	// TestNoReadReachesTheDecisionsDocument, which its step names alone.
+	// TestNoReadReachesTheDecisionsDocument, which //packages/envoy/cmd/dispatch:dispatch_basebuild_test
+	// names alone.
 	predicateCostScaleTestEnv = "LEGION_SCALE_TEST"
 	// predicateCostScaleEnv is the share of the check's sizes a run writes and reads: a fraction
 	// above 0 and at most 1, and 1 where it is unset, which is the check. Below 1 the run is a

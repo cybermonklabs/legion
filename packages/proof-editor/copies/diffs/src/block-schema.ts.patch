@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
-@@ -1,27 +1,133 @@
+@@ -1,27 +1,134 @@
 +import type {
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
@@ -13,7 +13,7 @@
 +  BlockSchemaElement,
 +  BlockTypeSchema,
 +} from "@legion/contracts";
-+import { PARENT_ATTRIBUTE } from "@legion/contracts";
++import { PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
 +import {
 +  type DOMOutputSpec,
 +  DOMParser,
@@ -30,9 +30,10 @@
  import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 +import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 +import {
-+  minutesAttributeText,
++  minutesText,
++  minutesValue,
 +  parseMinutesAttribute,
-+  validateMinutesAttribute,
++  parseWrittenMinutesAttribute,
 +} from "./minutes-attribute.js";
 +import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 +import { markdownSource } from "./typed-block-drawing.js";
@@ -152,12 +153,12 @@
  }
  
  export type HostBlockRenderer = (node: ProseMirrorNode, type: BlockTypeSchema) => DOMOutputSpec;
-@@ -79,27 +185,81 @@ export function validateBlockSchema(schema: BlockSchema): void {
+@@ -79,27 +186,84 @@ export function validateBlockSchema(schema: BlockSchema): void {
            `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
          );
        }
 +      if (attribute.kind === "minutes" && attribute.default !== undefined) {
-+        validateMinutesAttribute(type.name, name, attribute.default);
++        minutesValue(type.name, name, attribute.default);
 +      }
 +      if (attribute.targets !== undefined && attribute.kind !== "block[]") {
 +        throw new Error(
@@ -212,8 +213,10 @@
    typeName: string,
    name: string,
    attribute: BlockAttributeSchema,
-   value: string
+-  value: string
 -): string | boolean | string[] {
++  value: string,
++  written = false
 +): string | boolean | number | string[] {
    switch (attribute.kind) {
      case "string":
@@ -231,11 +234,13 @@
          );
        return value === "true";
 +    case "minutes":
-+      return parseMinutesAttribute(typeName, name, value);
++      return written
++        ? parseWrittenMinutesAttribute(typeName, name, value)
++        : parseMinutesAttribute(typeName, name, value);
      case "enum":
        if (!attribute.choices?.includes(value)) {
          throw new Error(
-@@ -123,29 +283,71 @@ function parseAttribute(
+@@ -123,29 +287,80 @@ function parseAttribute(
        }
        return values;
      }
@@ -295,13 +300,16 @@
  
 +// An attribute whose `markdown` field is false (pmdoc `InMarkdown`) is never written into markdown,
 +// and markdown that names it is read as if it did not, since its value lives on the block's node.
++// A write's parse (`written`) reads a value of an attribute the editor creates as a write sets it,
++// as pmdoc's typedDirectiveRefusal does.
  function directiveAttrs(
    type: BlockTypeSchema,
 -  attrs: Record<string, string> | undefined
 -): Record<string, string | boolean | string[] | undefined> {
 -  const parsed: Record<string, string | boolean | string[] | undefined> = {};
 +  attrs: Record<string, string> | undefined,
-+  version: number
++  version: number,
++  written = false
 +): Record<string, TypedAttributeValue> {
 +  const parsed: Record<string, TypedAttributeValue> = {};
    for (const [name, attribute] of Object.entries(type.attributes)) {
@@ -311,11 +319,17 @@
 -      value === undefined ? attribute.default : parseAttribute(type.name, name, attribute, value);
 +      value === undefined
 +        ? writtenDefault(attribute, version)
-+        : parseAttribute(type.name, name, attribute, value);
++        : parseAttribute(
++            type.name,
++            name,
++            attribute,
++            value,
++            written && creatable(version, attribute)
++          );
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +365,18 @@ function directiveAttrs(
+@@ -163,6 +378,18 @@ function directiveAttrs(
    return parsed;
  }
  
@@ -325,7 +339,7 @@
 +  attribute: BlockAttributeSchema,
 +  value: unknown
 +): string {
-+  if (attribute.kind === "minutes") return minutesAttributeText(typeName, name, value);
++  if (attribute.kind === "minutes") return minutesText(typeName, name, value);
 +  if (attribute.kind === "string[]") return JSON.stringify(value);
 +  if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
 +  return String(value);
@@ -334,7 +348,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +385,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +398,183 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -384,7 +398,8 @@
 + * issue than the document's, `documentRef` (`otherIssueRefusal`), which the document service
 + * refuses on every write that takes markdown and records no tie of on a browser's write: a paste -
 + * HTML, or plain text, which the editor reads through this rule too - builds no block a write of
-+ * the document would be refused for.
++ * the document would be refused for. A section is read only from a paste or a drop, so each value
++ * is read as a write sets it (`parseAttribute`'s `written`).
 + */
 +function parsedDomAttrs(
 +  type: BlockTypeSchema,
@@ -398,7 +413,7 @@
 +    const value = dom.getAttribute(domAttributeName(name));
 +    if (value === null) continue;
 +    try {
-+      attributes[name] = parseAttribute(type.name, name, definition, value);
++      attributes[name] = parseAttribute(type.name, name, definition, value, true);
 +    } catch {
 +      return false;
 +    }
@@ -539,17 +554,21 @@
    );
  }
  
-+/** Why the schema refuses the container directive `node`, as `visit` throws it, or undefined when it is accepted. */
++/**
++ * Why the schema refuses the container directive `node`, as `visit` throws it, or undefined when it
++ * is accepted. `written` marks a write's parse (`directiveAttrs`).
++ */
 +export function typedBlockRefusal(
 +  schema: BlockSchema,
-+  node: { name?: string; attributes?: Record<string, string> }
++  node: { name?: string; attributes?: Record<string, string> },
++  written = false
 +): string | undefined {
 +  const name = node.name ?? "";
 +  const type = schema.types.find((candidate) => candidate.name === name);
 +  if (!type)
 +    return `unknown typed block ${JSON.stringify(name)} (known types: ${knownNames(schema)})`;
 +  try {
-+    directiveAttrs(type, node.attributes, schema.version);
++    directiveAttrs(type, node.attributes, schema.version, written);
 +  } catch (error) {
 +    return (error as Error).message;
 +  }
@@ -570,7 +589,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +564,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +582,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -590,7 +609,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +583,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +601,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {

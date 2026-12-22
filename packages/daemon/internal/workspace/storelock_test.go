@@ -526,17 +526,15 @@ func TestProvisionDeletesWhatIsRenamedAsideWithTheStoreLockLetGo(t *testing.T) {
 // as none comes, holding the outbox's turn. So the aside is removed through rolefile.RemoveTree,
 // which answers ENOTDIR without waiting: Remove returns, refusing, and the fifo is left as it was.
 // The parent is swapped as the store lock is let go, which is after the git worktree entry's
-// removal and before the aside's deletion. Remove's answer is waited for with no span of its own
-// (testwait.Receive), so the jj and git runs before it are as slow as the host makes them, and
-// a removal that opens the fifo plainly fails the row by name as soon as the fifo watch beside
-// that wait reads the open from the kernel (testfifo.WatchBeside), or at the deadline where it
-// cannot.
+// removal and before the aside's deletion. Remove's answer is waited for with testwait.Receive, so
+// the jj and git runs before it may be as slow as a loaded host makes them, and a removal that
+// opens the fifo plainly fails the row by name as soon as the fifo watch beside that wait reads the
+// open from the kernel (testfifo.WatchBeside), or when that wait gives up where it cannot.
+//
+//nolint:paralleltest // the fifo watch reads what every thread of this process is asleep in (testfifo.WatchBeside), so another test's open could read as this removal's.
 func TestRemoveAsideAnswersAParentSwappedForAFifo(t *testing.T) {
-	// Not parallel: the fifo watch reads what every thread of this process is asleep in
-	// (testfifo.WatchBeside), so another test's open could read as this removal's.
 	// The verdict needs the kernel's record of what each thread is asleep in; where it keeps
-	// none, as gVisor keeps none, the row fails under CI and skips elsewhere
-	// (testfifo.RequireWatch).
+	// none, as gVisor keeps none, the row fails under CI and skips elsewhere (testfifo.RequireWatch).
 	testfifo.RequireWatch(t)
 	run := newLocalRunner(t)
 	working, err := Provision(context.Background(), run, provisionRequest(t))
@@ -566,7 +564,7 @@ func TestRemoveAsideAnswersAParentSwappedForAFifo(t *testing.T) {
 	// waits there for a writer (testfifo.WatchBeside); the correct removal opens it with
 	// O_NONBLOCK and holds it for a moment, which is no such wait. The watch's own open for
 	// writing is the writer a plain open needed, so Remove then answers, and the row fails naming
-	// the open at once rather than at the test binary's deadline.
+	// the open at once rather than when testwait.Receive gives up.
 	stopWatch := testfifo.WatchBeside(swapped, parent)
 	defer func() { _, _ = stopWatch() }()
 	err = testwait.Receive(t, "Remove with its workspace's parent "+parent+" swapped for a fifo", done)
@@ -610,8 +608,8 @@ func (l *issueLock) Unlock() { l.shared.holder.Store(nil); l.shared.mu.Unlock() 
 // before its own checkout, so no checkout could ever start beside this one. A provision that
 // returns while a checkout is held is no overlap either, and ends the hold. Any other hold ends
 // when the other checkout starts, however long a loaded machine takes over the other provision's
-// commands; giveUpAt, 30 s before the test binary's deadline (testwait.Bounded, read when the
-// runner is built), bounds only a jj that never returns.
+// commands; giveUpAt (testwait.Remaining, read when the runner is built) bounds only a jj that
+// never returns.
 type overlapRunner struct {
 	*recordingRunner
 	lock *sharedStoreLock
@@ -654,7 +652,7 @@ func (r *overlapRunner) Run(ctx context.Context, command Command) (Result, error
 			return Result{}, fmt.Errorf("%s's provision returned while %s's checkout waited for another to start beside it", other, issue)
 		}
 	case <-giveUp.C:
-		return Result{}, fmt.Errorf("the checkouts never overlapped: %s's checkout waited to 30 s before the test binary's deadline for another issue's", issue)
+		return Result{}, fmt.Errorf("the checkouts never overlapped: no other issue's checkout started beside %s's before its testwait bound expired", issue)
 	}
 	return r.recordingRunner.Run(ctx, command)
 }
@@ -676,7 +674,7 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 	issues := []string{"WIDGETS-42", "WIDGETS-43"}
 	run := &overlapRunner{
 		recordingRunner: base, lock: lock, issueOf: map[string]string{}, returned: make(chan string, len(issues)),
-		giveUpAt: time.Now().Add(testwait.Bounded(t, 1<<60, 30*time.Second)), overlapped: make(chan struct{}),
+		giveUpAt: time.Now().Add(testwait.Remaining(t)), overlapped: make(chan struct{}),
 	}
 	for _, issue := range issues {
 		working, err := Location(req.StateDir, req.Repo, issue)
@@ -716,8 +714,8 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 		if !strings.Contains(listed, strings.ToLower(issue)+":") {
 			t.Errorf("the clone's workspaces %q do not list %s", listed, issue)
 		}
-		if bookmark, at := commitOf(t, working.Clone, working.Bookmark), commitOf(t, working.Dir, "@"); bookmark != at {
-			t.Errorf("%s's bookmark is on %s, want its working copy %s", issue, bookmark, at)
+		if bookmark := commitOf(t, working.Clone, "present("+jjString(working.Bookmark)+")"); bookmark != "" {
+			t.Errorf("%s's bookmark is on %s, want no bookmark while origin has no issue branch", issue, bookmark)
 		}
 		runSetup(t, working.Dir, "jj", "status", "-R", working.Dir)
 	}

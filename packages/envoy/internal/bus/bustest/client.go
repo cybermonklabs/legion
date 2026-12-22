@@ -2,6 +2,7 @@ package bustest
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +19,13 @@ import (
 // bus handle on (bus.EnsureKeyValue, bus.WrapKeyValue, bus.OpenKeyValue), a registry or a
 // watcher's Rewatch: each deadline the bus arms itself for a bucket call on a connection
 // (bus.RequestTimeout) runs on the clock of the client that owns that connection, and on the wall
-// clock for one no client owns, which a raw testnats.Connect connection is.
+// clock for one no client owns, which a raw testnats.Connect connection is; and each request whose
+// context names no deadline on a jetstream handle the bus opens on the connection, a write's
+// acknowledgement among them, waits the owning client's default timeout
+// (bus.WithJetStreamDefaultTimeout), and the owning client's request wait where it set none, which
+// a connection no client owns waits too (bus.RequestTimeout), except on a
+// handle opened with a wait of its own (bus.OpenKeyValueWaiting, the known-session store's serve
+// wait), which waits that wait instead.
 func HeldClient(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	return Client(t, uri, Held(t, options...)...)
@@ -35,30 +42,26 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 	t.Helper()
 	client := started(t, uri, append([]bus.ConnectOption{bus.WithName(t.Name())}, options...))
 	t.Cleanup(func() { Close(t, client) })
-	js, err := client.Connection().JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream on the bus client's connection: %v", err)
-	}
-	testwait.Until(t, "JetStream to answer an account info on the bus client's connection", func() (error, bool) {
-		_, err := js.AccountInfo()
-		return err, err == nil
-	})
+	testnats.AwaitJetStream(t, client.Connection())
 	return client
 }
 
 // started is the client of the first start (bus.Connect) of the server at uri on options that
 // connects: a start that fails is made again, until the shared wait gives up (testwait.Until), as
-// testnats.Connect dials again until then. A start dials up to ten times, a second apart, each dial
-// and its handshake under the bus's own connect timeout (bus's connectTries, connectRetryWait and
-// connectTimeout), and then ends with the last dial's error, which a loaded machine or a server
-// still starting can cause: those are the bus's bounds, not the test's, so no start's end fails the
-// test. Each start runs on a goroutine of its own, and the wait reads its end without waiting on
-// it, so the wait gives up at its moment while a start still dials, naming the error of the last
-// start that ended, and a client that start returns after the give-up is closed. One start runs at
-// a time, each bus.Connect on options as they are, so the client returned is the one a start that
-// connected at once returns. It does not connect in the background (bus.WithConnectInBackground):
-// that client counts its first connection as a connection event its reconnect hooks run for, and
-// keeps retrying a refused credential for as long as its connection lives.
+// testnats.Connect dials again until then. uri may be a cluster's members joined by commas
+// (testnats.Cluster.URL), as testnats.Connect takes it: the start is given each member's URL
+// apart, since the bus reads a comma-joined list as one URL that names no machine and refuses it
+// as remote. A start dials up to ten times, a second apart, each dial and its handshake under the
+// bus's own connect timeout (bus's connectTries, connectRetryWait and connectTimeout), and then
+// ends with the last dial's error, which a loaded machine or a server still starting can cause:
+// those are the bus's bounds, not the test's, so no start's end fails the test. Each start runs on
+// a goroutine of its own, and the wait reads its end without waiting on it, so the wait gives up
+// at its moment while a start still dials, naming the error of the last start that ended, and a
+// client that start returns after the give-up is closed. One start runs at a time, each
+// bus.Connect on options as they are, so the client returned is the one a start that connected at
+// once returns. It does not connect in the background (bus.WithConnectInBackground): that client
+// counts its first connection as a connection event its reconnect hooks run for, and keeps
+// retrying a refused credential for as long as its connection lives.
 func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client {
 	t.Helper()
 	type start struct {
@@ -85,7 +88,7 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 		if dialling == nil {
 			dialling = make(chan start, 1)
 			go func(ended chan<- start) {
-				connected, err := bus.Connect([]string{uri}, options...)
+				connected, err := bus.Connect(strings.Split(uri, ","), options...)
 				ended <- start{client: connected, err: err}
 			}(dialling)
 		}
@@ -108,14 +111,22 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 }
 
 // Held is Answered with the client's own clock (bus.WithClock) a fake that nothing moves before the
-// test's give-up (MovedAtTheGiveUp), put before options. The bus arms its own bounds on it: the
-// RequestTimeout deadline of each bucket call on the client's connection, a start's read limits
-// and hang guard, and every other timer bus.WithClock names, so none of them ends a call the test
-// needs answered however slowly the machine runs. A client whose server the test stops and starts,
-// or a cluster's, whose start must read again a read a changing group left unanswered, keeps the
-// wall clock instead (AnsweredOnTheWallClock).
+// test's give-up (MovedAtTheGiveUp), and the default timeout of each jetstream handle the bus opens
+// on the client's connection (bus.WithJetStreamDefaultTimeout) the time left to that give-up
+// (AnsweredWait), put before options. The bus arms its own bounds on that clock: the RequestTimeout
+// deadline of each bucket call on the client's connection, a start's read limits and hang guard,
+// and every other timer bus.WithClock names, so none of them ends a call the test needs answered
+// however slowly the machine runs. The default timeout is the bound nats.go itself gives a request
+// on such a handle whose context names no deadline, a write's acknowledgement or a read of a key,
+// on the wall clock, which no clock of the client's reaches: the client's request wait, which
+// Answered sets to the same give-up, without it. A handle opened with a wait of its own (bus.OpenKeyValueWaiting, the
+// known-session store's serve wait) waits that wait instead, which wins over this one. Under
+// -timeout 0 it keeps the client's request wait, as Answered keeps the bus's own waits. A client whose server
+// the test stops and starts, or a cluster's, whose start must read again a read a changing group
+// left unanswered, keeps the wall clock instead (AnsweredOnTheWallClock).
 func Held(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
-	return Answered(t, append([]bus.ConnectOption{bus.WithClock(MovedAtTheGiveUp(t, clocktest.New(time.Now())))}, options...)...)
+	return Answered(t, append([]bus.ConnectOption{bus.WithClock(MovedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		bus.WithJetStreamDefaultTimeout(AnsweredWait(t))}, options...)...)
 }
 
 // AnsweredOnTheWallClock is Answered with the bound the bus arms itself, on the wall clock, for each

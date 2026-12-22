@@ -16,10 +16,12 @@
 #    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
 #    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
 #    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    (the dot form) in the step-level `env:` of a step whose `run:` calls the one push command
-#    (PUSH_COMMAND), `release-push.sh push-tag`, as a command and through the checkout's own copy
-#    (behind `$GITHUB_WORKSPACE/`, as below), and nothing else; the workflow's `env:` reaches every
-#    job, so the key there is never allowed.
+#    (the dot form) in the step-level `env:` of a step whose `run:` calls a push command
+#    (PUSH_COMMANDS: `release-push.sh push-tag`, which pushes a release's tag, or `push-pin`, which
+#    force-moves the branch release-pin), as a command and through the checkout's own copy
+#    (behind `$GITHUB_WORKSPACE/`, as below), and runs nothing but those, `release-push.sh tag`
+#    (KEY_COMMANDS) and an `echo` of `::warning::` lines; the workflow's `env:` reaches every job,
+#    so the key there is never allowed.
 # 2. A build job — one that runs dependency code — holds none of those five write scopes and no
 #    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
 #    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
@@ -148,12 +150,15 @@
 # workflow.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_release_credentials, and its tests as
+# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+# The caller's PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
+# (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import os
 import re
@@ -212,9 +217,17 @@ NOT_DEPENDENCY_SCRIPTS = (RELEASE_PUSH, PRIVATE_NAMES_CHECK)
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-# The one release-push.sh command a step holding the deploy key may run: a release pushes its
-# tag, and nothing else pushes.
-PUSH_COMMAND = "release-push.sh push-tag"
+# The pushes a step holding the deploy key makes, one of which it must run: a release pushes its
+# tag, and release-envoy-listener.yaml's moves the branch release-pin to that release.
+PUSH_COMMANDS = ("push-tag", "push-pin")
+# Every release-push.sh command such a step may run: the pushes and `tag`, which makes the tag
+# push-tag pushes and pushes nothing. Beside them it may run only an `echo` of `::warning::` lines,
+# which reports a push it lets fail; anything else could push with the key.
+KEY_COMMANDS = ("tag", *PUSH_COMMANDS)
+KEY_STEP = (
+    "release-push.sh push-tag or push-pin, and nothing but release-push.sh tag, push-tag and "
+    "push-pin and an echo of ::warning:: lines"
+)
 # The workflows this check reads, in this order: a workflow joins the check here.
 WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
@@ -503,18 +516,37 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
     return texts
 
 
+def release_push_of(words: list[str], commands: tuple[str, ...]) -> bool:
+    """Whether the command is the checkout's release-push.sh (from_checkout) with one of
+    `commands`."""
+    return (
+        from_checkout(words[0]) and is_release_push(words[0])
+        and len(words) > 1 and words[1] in commands
+    )
+
+
+def key_step_command(words: list[str]) -> bool:
+    """Whether a step holding the deploy key may run the command: one of KEY_COMMANDS, or an `echo`
+    whose every argument is a `::warning::` line."""
+    if words[0] == "echo":
+        return len(words) > 1 and all(word.startswith("::warning::") for word in words[1:])
+    return release_push_of(words, KEY_COMMANDS)
+
+
 def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs PUSH_COMMAND,
-    the checkout's release-push.sh (from_checkout) with `push-tag`, and nothing else: the dot form,
-    exactly, as the one value of that key."""
+    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs one of
+    PUSH_COMMANDS and no command key_step_command refuses: the dot form, exactly, as the one value
+    of that key."""
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
     run = steps[path[1]].get("run")
-    return isinstance(run, str) and any(
-        from_checkout(words[0]) and is_release_push(words[0]) and words[1:2] == ["push-tag"]
-        for words in commands_of(run)
+    if not isinstance(run, str):
+        return False
+    commands = commands_of(run)
+    return all(key_step_command(words) for words in commands) and any(
+        release_push_of(words, PUSH_COMMANDS) for words in commands
     )
 
 
@@ -647,14 +679,14 @@ def check_job(
                 f"job '{name}' holds a credential, so it must set 'cache-mode: none' to restore "
                 f"no cache ({found})",
             )
-        # 1d. The deploy key reaches only the steps that run the push command.
+        # 1d. The deploy key reaches only the steps that run a push command and nothing else.
         for key_path, line, text in key_sites:
             if not deploy_key_allowed(steps, key_path, text):
                 problem(
                     path, line,
                     f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; "
                     f"the deploy key may appear only as 'DEPLOY_KEY: ${{{{ secrets.DEPLOY_KEY }}}}' "
-                    f"in the env of a step whose run calls {PUSH_COMMAND}",
+                    f"in the env of a step whose run calls {KEY_STEP}",
                 )
 
     # A names job holds the deployment's term list: only the allow-listed actions run beside it, so

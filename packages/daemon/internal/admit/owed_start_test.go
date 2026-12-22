@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // midPhaseStart is one supervise start row of an issue, with whether a lane may run it now
@@ -112,7 +114,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 	parent := root
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: key, Tree: root, Parent: &parent, Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: key, LastDispatchSeq: 1})
-	role := phase.RoleFor(stands)
+	role := recordtest.LineRole(stands)
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)
@@ -158,9 +160,12 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
-		Clock: func() time.Time { return fixedNow }}, nil)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so its todo re-admits its tree as today.
+	confirmNeverMerged(t, pool, root)
 	tester := midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
 	implementer := midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
 
@@ -254,7 +259,7 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 	var claims []supervise.Claim
 	for child, token := range workers {
 		stands := issue(t, pool, child)
-		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: phase.RoleFor(stands.Phase),
+		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: recordtest.LineRole(stands.Phase),
 			Generation: 1, State: supervise.StateSuspended}
 		claims = append(claims, c)
 	}
@@ -269,14 +274,14 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 	})
 }
 
-// entryOf is the phase entry role's phases row of issue is on and the work that entry names.
+// entryOf is the phase entry role of issue stands on and the work that entry names: a phase
+// worker's on the run whose start raised it (entryRun), the architect's on its own phases row.
 func entryOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) (int64, string) {
 	t.Helper()
-	var entry int64
-	var task string
-	if err := pool.QueryRow(context.Background(), `select entry, entry_task from phases where issue = $1 and role = $2`,
-		issue, string(role)).Scan(&entry, &task); err != nil {
-		t.Fatalf("read the %s's entry on %s: %v", role, issue, err)
+	if role == claim.RoleArchitect {
+		row := phaseRow(t, pool, issue, role)
+		return row.Entry, row.EntryTask
 	}
-	return entry, task
+	run := entryRun(t, pool, issue, role)
+	return run.Entry.Entry, run.Entry.Task
 }

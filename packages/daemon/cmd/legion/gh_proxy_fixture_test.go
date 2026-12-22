@@ -216,7 +216,7 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 	p.requests = append(p.requests, request)
 	if p.relayAnswers != nil {
 		p.relayRequests = append(p.relayRequests, ghRelayCapturedRequest{
-			capturedRequest: request, method: r.Method, uri: r.URL.RequestURI(), headers: r.Header.Clone(),
+			capturedRequest: request, method: r.Method, uri: r.URL.RequestURI(), headers: r.Header.Clone(), body: string(body),
 		})
 	}
 	// The guard's visibility read, answered once per command (captureProxy's doc).
@@ -230,7 +230,7 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, answered := p.answers[key]
 	p.mu.Unlock()
-	if p.answerRelay(w, r) {
+	if p.answerRelay(w, r, body) {
 		return
 	}
 	if guardsRead {

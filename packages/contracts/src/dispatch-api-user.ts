@@ -16,6 +16,10 @@ export interface AuthenticatedUser {
    *  Absent where the server is configured with neither list, so the answer of a server at one
    *  address is the one it always was. */
   readonly origins?: readonly string[];
+  /** Opaque key of the verified browser principal. Absent without one, including older servers.
+   * A signing-key rotation changes this key, which only discards answers the browser kept.
+   * It reveals neither issuer nor subject and grants no authority. */
+  readonly principal_key?: string;
   /** The decimal id at or below which every event is final (committed or rolled back for good)
    *  when Dispatch answered. Every read the page makes after this answer holds every event at or
    *  below it, so the event feed resumes from it on its first
@@ -60,11 +64,12 @@ export interface AuthenticatedUser {
  *  sign-in's token. Sign-ins and personal tokens may hold `issue-create` alone or beside `person`;
  *  default personal-token mints omit both `p0` and `issue-create`. A Legion daemon's own broker
  *  token answers `["legion-status"]`, the scope that proves it for its step records, its plans and
- *  its role-holder publications. A project controller's own broker token, whose account entry the
- *  broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, answers `["issue-create"]`: where
- *  Dispatch runs with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project
- *  it names. The shared token, a verified service token and every other broker-issued token hold
- *  `[]`.
+ *  its role-holder publications. The broker token of the pod the broker's
+ *  `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod,
+ *  answers `["issue-create"]` when the trade proves its registered key and does not ask for `read`.
+ *  Where Dispatch runs with `DISPATCH_ISSUE_CREATE_SCOPE` on, that scope lets it create issues only
+ *  in the one project it names. The shared token, a verified service token and every other
+ *  broker-issued token hold `[]`.
  *  A read-only credential, a broker's or a person's, is answered
  *  `read` after the scopes it holds, never beside `approve`, `p0` or `issue-create`
  *  (`DISPATCH_TOKEN_SCOPES`), and `cut` names the past time it reads at, null for none and for

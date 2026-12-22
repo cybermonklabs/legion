@@ -2,6 +2,9 @@
  *  the fake Envoy, and the asking agent's answer, the reader's definitions and the words she
  *  asked about are the server's to keep and to keep from everyone else. */
 
+import { writeFile } from "node:fs/promises";
+
+import type { Definition } from "../web/src/api/types";
 import { agentRow, openAgents, setLiveSessions, setSessionState } from "./agents";
 import {
   createAgentMessage,
@@ -32,6 +35,7 @@ import {
   PROJECT,
   QUESTION,
   REF_LINE,
+  REWRITE_DEFINE_MODEL,
   rewriteRule,
   type Seeded,
   SURFACES,
@@ -44,7 +48,7 @@ import {
   tester,
 } from "./ask-card";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
-import { setModelRules } from "./fake-model-helpers";
+import { modelRequests, setModelRules } from "./fake-model-helpers";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
@@ -143,9 +147,23 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   expect(messages).not.toContain(SIDE_QUESTION);
 
   // The tester answers at 5 seconds, inside the side question's 60: the answer comes beside the
-  // record's, under the tester's name.
-  // The side question's answer is read on a clock the claim names: five seconds after the press.
-  await page.waitForTimeout(5_000);
+  // record's, under the tester's name. The 5 seconds are the server's, read from the definition's
+  // own time, as the popover's wait is (`until`), and no page clock moves the server's reading: so
+  // the definition is dated 5 seconds back rather than waited out, as the 61-second row below dates
+  // its own. The answer goes once the popover has read the definition again and found it still
+  // waiting, so what it shows next is what a later read brought.
+  const reread = await page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === `/api/v1/definitions/${id}`
+  );
+  expect(
+    await reread.json(),
+    "the popover read the definition again while the side question waited"
+  ).toMatchObject({ agent: { state: "waiting" } });
+  await sql(
+    `UPDATE definitions SET created_at = created_at - interval '5 seconds' WHERE id = ${sqlLiteral(id)}`
+  );
   await replyToMessageDelivery(id, { attempt: 1, body: AGENT_MEANING }, tester);
   const agent = popover(page).locator('[data-define-agent="answered"]');
   await expect(agent).toContainText(AGENT_MEANING);
@@ -182,8 +200,8 @@ async function sideQuestions() {
 }
 
 for (const surface of SURFACES) {
-  // SLOW(>=2s): a seed, a page, a definition, the tester's answer five seconds after it, and the
-  // Agents page.
+  // SLOW(>=2s): a seed, a page, a definition, the popover's next read of it, the tester's answer,
+  // and the Agents page.
   test(`Define on the ${surface} answers beside the words, and the asking agent's answer comes beside it`, async ({
     browser,
   }) => {
@@ -433,6 +451,96 @@ function nextDefinition(page: Page) {
       new URL(response.url()).pathname === "/api/v1/definitions"
   );
 }
+
+test.describe("blank Define replies", () => {
+  test.describe.configure({ retries: 0 });
+
+  // SLOW(>=2s): a real-stack seed, browser Define, and read of its saved failure.
+  test("a blank model reply ends Define with its saved failure", async ({ browser }, testInfo) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    await setLiveSessions([]);
+    await setModelRules([defineRule("", "", [])]);
+    const alice = await asUser(browser, "alice");
+    const page = await alice.newPage();
+    const evidence: Record<string, unknown> = { askId: seeded.askId, words: [WORDS] };
+    try {
+      const hand = await openSurface(page, "reading pane", seeded);
+      await expect(hand.question).toContainText(WORDS);
+      await hand.grab();
+      await selectWords(hand.question, WORDS);
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(WORDS);
+      const defined = nextDefinition(page);
+      const pressedAt = Date.now();
+      await page.keyboard.press("d");
+      const response = await defined;
+      const posted = (await response.json()) as Definition;
+      evidence.post = {
+        body: posted,
+        request: response.request().postDataJSON(),
+        status: response.status(),
+      };
+      expect(response.status()).toBe(201);
+      expect(posted.id).toEqual(expect.any(String));
+      expect(posted.id).not.toBe("");
+
+      const savedResponse = await alice.request.get(`/api/v1/definitions/${posted.id}`);
+      const saved = (await savedResponse.json()) as Definition;
+      evidence.get = { body: saved, status: savedResponse.status() };
+      expect(savedResponse.status()).toBe(200);
+      expect(response.request().postDataJSON()).toEqual({
+        ask_id: seeded.askId,
+        words: [WORDS],
+      });
+      expect(posted.words).toEqual([WORDS]);
+      expect(posted.failure).toEqual(expect.any(String));
+      expect(posted.failure?.trim().length).toBeGreaterThan(0);
+      expect(posted.definitions).toEqual([]);
+      expect(posted.calls).toEqual([
+        expect.objectContaining({
+          deployment: REWRITE_DEFINE_MODEL,
+          fault: "malformed",
+          purpose: "define",
+          served: REWRITE_DEFINE_MODEL,
+        }),
+      ]);
+      expect(posted.calls?.[0]).not.toHaveProperty("attempts");
+      // The POST's answer also names the write's recipients, which a read of the definition does not.
+      expect(saved).toEqual({ ...posted, write_recipients: undefined });
+
+      const panel = popover(page);
+      await expect(panel).toBeVisible();
+      await expect(panel).toHaveAccessibleName(`What “${WORDS}” means`);
+      await expect(panel).toContainText("Dispatch could not define these words.");
+      await expect(panel.getByText(posted.failure ?? "", { exact: true })).toBeVisible();
+      await expect(panel.getByRole("status")).toHaveCount(0);
+      await expect(hand.question).toContainText(WORDS);
+      const answerAfterMs = Date.now() - pressedAt;
+      evidence.answerAfterMs = answerAfterMs;
+      expect(answerAfterMs).toBeLessThanOrEqual(150_000);
+      expect(await callsOf(DEFINE_PROMPT)).toBe(1);
+      expect(await modelRequests()).toHaveLength(1);
+    } finally {
+      const evidencePath = testInfo.outputPath("blank-define-answers.json");
+      const screenshotPath = testInfo.outputPath("blank-define-result.png");
+      try {
+        evidence.modelRequests = await modelRequests();
+        await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
+        await testInfo.attach("blank-define-answers", {
+          contentType: "application/json",
+          path: evidencePath,
+        });
+        await page.screenshot({ path: screenshotPath });
+        await testInfo.attach("blank-define-result", {
+          contentType: "image/png",
+          path: screenshotPath,
+        });
+      } finally {
+        await alice.close();
+      }
+    }
+  });
+});
 
 /** The selection bar's actions over the selected words, each as it reads: its name, then its
  *  key. */

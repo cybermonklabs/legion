@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-
 import type { DispatchEvent } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
@@ -8,6 +7,7 @@ import { AgentName } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import type { PinnedConversationCard } from "./useMarginItems";
 
@@ -39,6 +39,7 @@ export function PinnedTab({
                   drawn as no record's and its `#id`s name nothing; an ask, a comment and a
                   message are each drawn as the record they are. */}
               <PostBody
+                taskComments={WHOLE_TEXT}
                 deleted={conversation.deleted}
                 markdown={conversation.body}
                 source={textSourceOf(

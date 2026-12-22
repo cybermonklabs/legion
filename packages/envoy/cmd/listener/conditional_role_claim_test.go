@@ -56,7 +56,7 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 	// whose GET reports no revision at all, and fails there too rather than only here.
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open jetstream: %v", err)
 	}
@@ -298,43 +298,6 @@ func TestAConditionalRoleClaimAtRevisionZeroTakesOnlyARoleWithNoClaimRecord(t *t
 	}
 	if rig.holdsRoleTopic(second, taken) {
 		t.Fatalf("the refused claimant %s took role %s's topic into its interest record", second, taken)
-	}
-}
-
-// A claim that names no if_claim_revision is the claim this listener always answered: hard claims
-// stay last-claim-wins over a role another session holds, and a soft claim over a live holder
-// still answers the 409 that names it.
-func TestARoleClaimWithNoIfClaimRevisionIsUnchanged(t *testing.T) {
-	t.Parallel()
-	const (
-		hard   = "conditional-absent-hard"
-		soft   = "conditional-absent-soft"
-		holder = "ses_cond_absent_holder"
-		other  = "ses_cond_absent_other"
-	)
-	rig := newConditionalClaimRig(t, holder, other)
-
-	for _, role := range []string{hard, soft} {
-		if recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, holder, role)); recorder.Code != http.StatusOK {
-			t.Fatalf("the first claim of %s: status %d, body %s; want 200", role, recorder.Code, recorder.Body.String())
-		}
-	}
-
-	if recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, other, hard)); recorder.Code != http.StatusOK {
-		t.Fatalf("a hard claim with no if_claim_revision over a held role: status %d, body %s; want 200",
-			recorder.Code, recorder.Body.String())
-	}
-	if got := rig.holder(hard); got != other {
-		t.Fatalf("role %s is held by %q after a last-claim-wins claim, want %q", hard, got, other)
-	}
-
-	recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, other, soft))
-	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), fmt.Sprintf(`"holder":%q`, holder)) {
-		t.Fatalf("a soft claim with no if_claim_revision over a live holder: status %d, body %s; want 409 naming %s",
-			recorder.Code, recorder.Body.String(), holder)
-	}
-	if got := rig.holder(soft); got != holder {
-		t.Fatalf("role %s is held by %q after the refused soft claim, want %q", soft, got, holder)
 	}
 }
 

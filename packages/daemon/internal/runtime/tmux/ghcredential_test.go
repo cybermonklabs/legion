@@ -41,24 +41,15 @@ func legionApp(role claim.Role) appauth.AppRole {
 	return app
 }
 
-// staticCredentialToken is the write token staticCredential renders for role: one per App, so a
-// review role's files and an implement role's differ as the two Apps' tokens do.
-func staticCredentialToken(role claim.Role) string {
-	return "ghs_" + string(legionApp(role)) + "_token"
-}
-
-// staticOwnerToken is the lease staticCredential renders for role on an owner other than the
-// pane's own: that owner's own installation lease, which a role's bundle holds at the role's
-// own permissions and no narrower (appauth.GitHubCredential, INFRA-2543).
+// staticOwnerToken is the role's installation-wide lease for owner, regardless of which
+// repository selected the bundle's default directory.
 func staticOwnerToken(role claim.Role, owner string) string {
 	return "ghs_" + string(legionApp(role)) + "_lease_" + owner
 }
 
-// staticCredential is the credential of the runtime's bundles (appauth.BundlesOf) in every test
-// that needs one: a bundle of the two owners acme and sjawhar (and repo's own, when it is
-// another), the role's App's token for repo's owner (appauth.AppRoleFor) in that owner's
-// directory — acme when repo is the zero Repository — and each other owner's own lease in its
-// own, rendered as gh's files with a fixed expiry.
+// staticCredential renders the role's App lease for each installed owner, acme and sjawhar
+// (and the repository's owner when different), with the repository selecting only the default.
+// An absent repository selects acme.
 func staticCredential(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
@@ -72,18 +63,21 @@ func staticCredential(_ context.Context, _ string, role claim.Role, repo ghrepo.
 	for _, name := range []string{"acme", "sjawhar", owner} {
 		bundle.Dirs[name] = ghconfig.Render(staticOwnerToken(role, name), string(app), staticCredentialExpiry)
 	}
-	bundle.Dirs[owner] = ghconfig.Render(staticCredentialToken(role), string(app), staticCredentialExpiry)
 	return bundle, nil
 }
 
-// staticControllerCredential is the runtime's ControllerCredential in every test that needs one:
-// the bundle staticCredential renders for the controller, whose default is the owner it is asked
-// for and acme, the first owner, when it is asked for none, as appauth.ControllerCredential
-// answers.
+// staticControllerCredential renders read-only leases for the controller's owners. Its default
+// is the requested owner, or acme when none was requested.
 func staticControllerCredential(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 	bundle, err := staticCredential(ctx, "", claim.RoleController, ghrepo.Repository{})
-	if err != nil || defaultOwner == "" {
+	if err != nil {
 		return bundle, err
+	}
+	for owner := range bundle.Dirs {
+		bundle.Dirs[owner] = ghconfig.Render("ghs_review_read_"+owner, string(appauth.Review), staticCredentialExpiry)
+	}
+	if defaultOwner == "" {
+		return bundle, nil
 	}
 	bundle.Default = strings.ToLower(defaultOwner)
 	return bundle, nil
@@ -137,7 +131,7 @@ func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, l
 	opts := Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin}, TmuxPath: filepath.Join(bin, "tmux"),
+		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin}, TmuxPath: filepath.Join(bin, "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil }, ControllerCredential: staticControllerCredential,
 		GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole, Log: log,
 	}
@@ -285,6 +279,7 @@ func logLines(logs string, what string) []string {
 // directory under the claim's secrets and tells the pane none of the six gh variables, logs no
 // written credential, and the refresher — started by Observe for every runtime — does nothing.
 func TestARuntimeWithoutACredentialFunctionSpawnsPanesWithNoGhFiles(t *testing.T) {
+	t.Parallel()
 	var logs strings.Builder
 	f := newFakeServerRuntime(t, nil, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	spec := f.spec(t, claim.RoleTester)
@@ -326,6 +321,7 @@ func TestARuntimeWithoutACredentialFunctionSpawnsPanesWithNoGhFiles(t *testing.T
 // line names the claim, role, App, expiry and owners. A mint that fails fails the launch before
 // tmux is asked anything: a pane whose gh holds no token would start unable to reach GitHub.
 func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
+	t.Parallel()
 	var logs strings.Builder
 	var asked []string
 	credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -355,7 +351,7 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 	if entries := ghDirEntries(t, root); !slices.Equal(entries, []string{"acme", ghconfig.PairsFile, "sjawhar"}) {
 		t.Errorf("the gh root holds %v, want one directory per owner, the bundle's pairs file and nothing else", entries)
 	}
-	for owner, token := range map[string]string{"acme": staticCredentialToken(claim.RoleTester), "sjawhar": staticOwnerToken(claim.RoleTester, "sjawhar")} {
+	for owner, token := range map[string]string{"acme": staticOwnerToken(claim.RoleTester, "acme"), "sjawhar": staticOwnerToken(claim.RoleTester, "sjawhar")} {
 		dir := ghconfig.Dir(root, owner)
 		for _, name := range []string{ghconfig.HostsFile, ghconfig.ConfigFile} {
 			if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode().Perm() != 0o600 {
@@ -377,7 +373,7 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 		if strings.HasSuffix(name, "_PATH") && name != "LEGION_GH_PATH" {
 			t.Errorf("the pane is told a tool path %q", pair)
 		}
-		if strings.Contains(value, staticCredentialToken(claim.RoleTester)) || strings.Contains(value, "_lease_") {
+		if strings.Contains(value, "_lease_") {
 			t.Errorf("the pane's %s carries a token", name)
 		}
 	}
@@ -411,6 +407,7 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 // New refuses a credential function without the real gh the panes' `legion gh` runs: an absolute
 // path, which the daemon resolves at boot.
 func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
+	t.Parallel()
 	bin := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -419,7 +416,7 @@ func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 		_, err := New(Options{
 			Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 			EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-			AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+			Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 			Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential), GH: gh, ClaimRepository: acmeWidgets,
 			ControllerCredential: staticControllerCredential, ClaimRole: claimNamedRole,
 		})
@@ -430,6 +427,7 @@ func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 }
 
 func TestNewRefusesGitHubBundlesWithoutClaimRole(t *testing.T) {
+	t.Parallel()
 	bin := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -437,7 +435,7 @@ func TestNewRefusesGitHubBundlesWithoutClaimRole(t *testing.T) {
 	_, err := New(Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential),
 		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
 	})
@@ -455,6 +453,7 @@ func TestNewRefusesGitHubBundlesWithoutClaimRole(t *testing.T) {
 // logged and leaves the pane's last tokens in place until the next tick, and so does a render whose
 // default is not the owner of the pane's own repository.
 func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var logs strings.Builder
 	r := &Runtime{
@@ -520,14 +519,14 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 			t.Errorf("the current pane's %s hosts.yml was rewritten (mtime %v, %v), want it left as it was", owner, info.ModTime(), err)
 		}
 	}
-	if got := readHostsToken(t, ghconfig.Dir(root(gone), "sjawhar")); got != staticCredentialToken(claim.RoleReviewer) {
-		t.Errorf("the recreated root's sjawhar hosts.yml holds %q, want %q", got, staticCredentialToken(claim.RoleReviewer))
+	if got := readHostsToken(t, ghconfig.Dir(root(gone), "sjawhar")); got != staticOwnerToken(claim.RoleReviewer, "sjawhar") {
+		t.Errorf("the recreated root's sjawhar hosts.yml holds %q, want %q", got, staticOwnerToken(claim.RoleReviewer, "sjawhar"))
 	}
 	if info, err := os.Stat(root(gone)); err != nil || info.Mode().Perm() != 0o700 {
 		t.Errorf("the recreated root stat = %v, %v; want mode 0700", info, err)
 	}
-	if got := readHostsToken(t, ghconfig.Dir(root(controller), "acme")); got != staticCredentialToken(claim.RoleController) {
-		t.Errorf("the controller's acme hosts.yml holds %q, want the review App's %q", got, staticCredentialToken(claim.RoleController))
+	if got := readHostsToken(t, ghconfig.Dir(root(controller), "acme")); got != "ghs_review_read_acme" {
+		t.Errorf("the controller's acme hosts.yml holds %q, want the review App's read-only lease", got)
 	}
 	if _, err := os.Stat(root(nameless)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the refresher made a gh directory for %s (%v)", nameless, err)
@@ -580,7 +579,7 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	if got := readHostsToken(t, ghconfig.Dir(root(stale), "sjawhar")); got != staticOwnerToken(claim.RoleTester, "sjawhar") {
 		t.Errorf("after a failed mint the pane's hosts.yml holds %q, want its last token %q", got, staticOwnerToken(claim.RoleTester, "sjawhar"))
 	}
-	for owner, want := range map[string]string{"sjawhar": staticCredentialToken(claim.RoleReviewer), "acme": staticOwnerToken(claim.RoleReviewer, "acme")} {
+	for owner, want := range map[string]string{"sjawhar": staticOwnerToken(claim.RoleReviewer, "sjawhar"), "acme": staticOwnerToken(claim.RoleReviewer, "acme")} {
 		if got := readHostsToken(t, ghconfig.Dir(root(gone), owner)); got != want {
 			t.Errorf("after a render naming another default the reviewer's %s hosts.yml holds %q, want its last token %q", owner, got, want)
 		}
@@ -612,13 +611,11 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	}
 }
 
-// The repository of a pane the runtime adopted after a restart is the daemon's own record
-// (Options.ClaimRepository), never anything under the pane's gh directory, which the pane's user
-// can write: a bundle root whose default and files were rewritten to name another owner is
-// brought back to the recorded repository's own token and the other owner's own lease. An
-// adopted controller's bundle is every owner read-only, its default the first owner, and asks the
-// record nothing. A record that cannot name the repository is logged and nothing is written.
+// An adopted pane gets its default repository from the daemon's record, never from its writable
+// gh directory. Refresh replaces tampered files with each owner's installation-wide lease. The
+// adopted controller receives read-only leases. A record error is logged and leaves no directory.
 func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var logs strings.Builder
 	var asked []claim.Token
@@ -659,9 +656,10 @@ func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.
 		}, "", ghrepo.Repository{}, "", "")
 	}
 	root := func(token claim.Token) string { return runtime.GHConfigDir(r.stateDir, token) }
-	// The pane's user rewrote its bundle to name sjawhar its default, with sjawhar's directory
-	// holding a write token: the bundle such a default would mint.
+	// The pane's user rewrote its bundle and its default to point at another owner.
 	tampered, _ := staticCredential(ctx, "", claim.RoleTester, ghrepo.MustParse("sjawhar/widgets"))
+	tampered.Dirs["acme"] = ghconfig.Render("ghs_tampered_acme", string(appauth.Review), staticCredentialExpiry)
+	tampered.Dirs["sjawhar"] = ghconfig.Render("ghs_tampered_sjawhar", string(appauth.Review), staticCredentialExpiry)
 	if _, err := ghconfig.WriteBundle(root(tester), tampered, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
@@ -671,7 +669,7 @@ func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.
 
 	r.refreshGitHubCredentials(ctx)
 
-	for owner, want := range map[string]string{"acme": staticCredentialToken(claim.RoleTester), "sjawhar": staticOwnerToken(claim.RoleTester, "sjawhar")} {
+	for owner, want := range map[string]string{"acme": staticOwnerToken(claim.RoleTester, "acme"), "sjawhar": staticOwnerToken(claim.RoleTester, "sjawhar")} {
 		if got := readHostsToken(t, ghconfig.Dir(root(tester), owner)); got != want {
 			t.Errorf("the adopted tester's %s hosts.yml holds %q, want %q", owner, got, want)
 		}
@@ -679,7 +677,7 @@ func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.
 	if entries := ghDirEntries(t, root(tester)); !slices.Equal(entries, []string{"acme", ghconfig.PairsFile, "sjawhar"}) {
 		t.Errorf("the adopted tester's gh root holds %v, want the two owners' directories and the bundle's pairs file alone", entries)
 	}
-	for owner, want := range map[string]string{"acme": staticCredentialToken(claim.RoleController), "sjawhar": staticOwnerToken(claim.RoleController, "sjawhar")} {
+	for owner, want := range map[string]string{"acme": "ghs_review_read_acme", "sjawhar": "ghs_review_read_sjawhar"} {
 		if got := readHostsToken(t, ghconfig.Dir(root(controller), owner)); got != want {
 			t.Errorf("the adopted controller's %s hosts.yml holds %q, want %q", owner, got, want)
 		}
@@ -702,6 +700,7 @@ func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.
 // asked for by repository takes its default from the first owner the project serves, which after
 // such a change is another owner than the one the pane was launched with.
 func TestAControllerPaneIsRefreshedForTheOwnerItsLaunchRecorded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var logs strings.Builder
 	var asked []string
@@ -766,9 +765,8 @@ func (leaseTokens) ReadToken(_ context.Context, _ appauth.AppRole, owner string)
 	return appauth.Lease{Token: "read-" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
-// leaseTokens also answers the owners each App is installed on, which a bundle reads at every
-// build (appauth.OwnerInstallations): the two accounts the pane's served repositories are on,
-// which is the ordinary deployment.
+// leaseTokens also answers the owners each App is installed on, independently of which
+// repositories a claim names.
 func (leaseTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{"acme", "sjawhar"}, nil
 }
@@ -783,19 +781,16 @@ func servesOneOf(repos ...ghrepo.Repository) func(ghrepo.Repository) bool {
 	}
 }
 
-// A pane whose claim the daemon records no repository for is rendered for that same absent
-// repository, at its launch and at every refresh, and never for its default owner: a tree pane
-// launched on no repository, and one the runtime adopted whose record answers the zero
-// Repository (ClaimRepository), are both of them that pane. What its directories hold is what
-// every role's bundle holds — the lease of the owner each one is named for, at the role's own
-// permissions — since what a role may do is its App's installation and not what its claim
-// records (appauth.GitHubCredential, INFRA-2543 R2). Neither pane is logged as a failure.
+// A pane launched with no repository and an adopted pane whose record names none both receive
+// every installed owner's lease, even though no repository in the claim selects those owners.
 func TestAPaneWithNoRepositoryIsRenderedForThatSameAbsentRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var logs strings.Builder
-	bundle := appauth.GitHubCredential(leaseTokens{},
-		servesOneOf(ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")),
+	served := []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}
+	bundle := appauth.GitHubCredential(leaseTokens{}, servesOneOf(served...),
 		ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.Default())
+
 	var mu sync.Mutex
 	var asked []string
 	credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -872,6 +867,7 @@ func planOf43(_ context.Context, issue string, role claim.Role) (appauth.Planned
 // launched, which recorded its issue; the prober's is one it adopted after a restart, whose
 // launch it never saw, so its issue is the one its claim's token names (claim.Token.IssueKey).
 func TestAPaneOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var logs strings.Builder
 	widgets := ghrepo.MustParse("acme/widgets")
@@ -887,6 +883,7 @@ func TestAPaneOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 		stateDir: t.TempDir(),
 		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(widgets), ghrepo.Renames{}, nil, nil,
 			appauth.RoleApps{Plan: planOf43}, slog.Default()),
+
 		controllerCredential: staticControllerCredential,
 		claimRepository:      acmeWidgets,
 		claimRole:            func(context.Context, claim.Token) (claim.Role, error) { return "prober", nil },
@@ -918,6 +915,7 @@ func TestAPaneOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 // so coder of LEGION-43 (implementation) shares the implement App's build while coder of LEGION-45
 // (review) is the review App's. Each pane holds the App its role acts as on its own issue.
 func TestAWalkBuildsARoleOfTheDeploymentOnceForEveryIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	widgets := ghrepo.MustParse("acme/widgets")
 	plans := func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
@@ -978,12 +976,14 @@ func (pairTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, e
 // rule. Held to the recorded owner instead, every refresh of the pane would be refused and its
 // tokens would expire within the hour.
 func TestAPaneRecordedOnAPairsFromKeepsRefreshing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var logs strings.Builder
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	credential := appauth.GitHubCredential(pairTokens{},
 		servesOneOf(ghrepo.MustParse("cybermonklabs/legion"), ghrepo.MustParse("sjawhar/ygo")),
 		pair, nil, nil, appauth.RoleApps{}, slog.Default())
+
 	f := newFakeServerRuntime(t, credential, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	token, err := claim.NewToken("omp", "LEGION-48", claim.RoleImplementer)
 	if err != nil {
@@ -1016,6 +1016,7 @@ func TestAPaneRecordedOnAPairsFromKeepsRefreshing(t *testing.T) {
 
 // Both a tracked launch and a pane adopted after restart use the claim's role, not its slot.
 func TestATmuxPaneOfAReroledClaimFollowsItsRole(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := ghrepo.MustParse("acme/widgets")
 	launched := claim.Token("legion-omp-legion-47-implementer")
@@ -1043,13 +1044,14 @@ func TestATmuxPaneOfAReroledClaimFollowsItsRole(t *testing.T) {
 	r.refreshGitHubCredentials(ctx)
 	for _, token := range []claim.Token{launched, adopted} {
 		dir := ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")
-		if got, want := readHostsToken(t, dir), staticCredentialToken(claim.RoleTester); got != want {
+		if got, want := readHostsToken(t, dir), staticOwnerToken(claim.RoleTester, "acme"); got != want {
 			t.Errorf("the pane for %s holds %q, want its tester role's token %q", token, got, want)
 		}
 	}
 }
 
 func TestAnOrphanSweepKeepsThePanesLaunchRoleForRefresh(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var rendered []claim.Role
 	credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -1077,14 +1079,11 @@ func TestAnOrphanSweepKeepsThePanesLaunchRoleForRefresh(t *testing.T) {
 	}
 }
 
-// One walk of the tracked panes builds one gh bundle per App role and repository
-// (appauth.Bundles): a bundle is that pair and no more, and each build opens with a live read
-// of every page of its App's installations under a fresh JWT (appauth.GitHubCredential), so
-// the panes of one issue running as one App cost the tick one read rather than one apiece. The
-// memo is the walk's own: the next walk builds afresh, which is what a bundle's directories
-// must rest on (INFRA-2543 R2). A build that fails is kept by nothing, so the walk's next pane
-// of that App asks again and its failure names its own claim.
+// This fake source has one lease per App, so each walk builds one bundle per App and repository.
+// The next walk builds afresh, and a failed build is retried for the next pane and logged for
+// each claim. Token-command sources can distinguish roles of the same App.
 func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var logs strings.Builder
 	type built struct {

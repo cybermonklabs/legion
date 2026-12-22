@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -25,6 +24,7 @@ import (
 // own and before the spec's, sorted, and its Oh My Pi overlays in PI_CONFIG_FILES, which names
 // them and the role's own and nothing else.
 func TestThePaneIsToldTheOperatorsVariablesAndOverlays(t *testing.T) {
+	t.Parallel()
 	spec := testSpec()
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
@@ -56,6 +56,7 @@ func TestThePaneIsToldTheOperatorsVariablesAndOverlays(t *testing.T) {
 // the git identity each launch sets, a provider key or its pointer, a credential-shaped name — and
 // an overlay PI_CONFIG_FILES cannot name. PATH is the operator's to set, and is in no row here.
 func TestNewRefusesAnOperatorPaneVariableTheRuntimeOwns(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		env      map[string]string
@@ -64,8 +65,6 @@ func TestNewRefusesAnOperatorPaneVariableTheRuntimeOwns(t *testing.T) {
 	}{
 		{"a tree pane's variable", map[string]string{"LEGION_ISSUE": "X-1"}, nil, "tmux runtime: pane variable LEGION_ISSUE is one the runtime sets on every pane itself"},
 		{"the controller's marker", map[string]string{"LEGION_CONTROLLER": "1"}, nil, "tmux runtime: pane variable LEGION_CONTROLLER is one the runtime sets on every pane itself"},
-		{"the session REST budget", map[string]string{ghconfig.SessionRESTBudgetVariable: "1"}, nil,
-			"tmux runtime: pane variable " + ghconfig.SessionRESTBudgetVariable + " is one the runtime sets on every pane itself"},
 		{"the git identity", map[string]string{"GIT_AUTHOR_NAME": "someone"}, nil, "tmux runtime: pane variable GIT_AUTHOR_NAME is part of the git identity each launch sets for its role"},
 		{"a credential", map[string]string{"LEDGER_TOKEN": "hunter2"}, nil, "tmux runtime: pane variable LEDGER_TOKEN is credential-shaped: a secret reaches a pane as a file (provider_keys), never as a value"},
 		{"not a variable name", map[string]string{"1X": "y"}, nil, `tmux runtime: pane variable "1X" is not an environment variable name`},
@@ -87,6 +86,7 @@ func TestNewRefusesAnOperatorPaneVariableTheRuntimeOwns(t *testing.T) {
 // A Dispatch token file whose path is not absolute is refused without its path: a made-up token
 // pasted where dispatch_token_file's path goes would print.
 func TestNewRefusesARelativeDispatchTokenFileNamingNoPath(t *testing.T) {
+	t.Parallel()
 	const pasted = "madeUpDispatchToken0123456789"
 	opts := paneEnvOptions(t, nil, nil)
 	opts.DispatchURL, opts.DispatchTokenFile = "https://dispatch.example", pasted
@@ -100,6 +100,7 @@ func TestNewRefusesARelativeDispatchTokenFileNamingNoPath(t *testing.T) {
 // which every launch would then be refused over, and a value that is a URL carrying a password:
 // each named with why, never with its value.
 func TestNewRefusesAPaneVariableThatMovesSessionsOrHoldsAPassword(t *testing.T) {
+	t.Parallel()
 	const password = "hunter2-boot"
 	for _, tc := range []struct {
 		name, value, want string
@@ -181,6 +182,7 @@ func refusedProviderKeys(names ...string) error {
 // name, so exporting a provider's key in the daemon's own shell and naming it in `provider_keys`
 // is how a deployment hands that key to Oh My Pi and to nothing else.
 func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
+	t.Parallel()
 	paneUser := paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/var/lib/legion-pane"}
 	// The word that stands where a provider's key does in the daemon's environment; no refusal
 	// may print it.
@@ -252,6 +254,7 @@ func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
 // sets none of them itself, and the operator may write all of them. Boot and `legion config
 // check` run this one rule (CheckOperatorNames).
 func TestPaneVariablesOfThePaneUsersAccountAreRefused(t *testing.T) {
+	t.Parallel()
 	account := paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/var/lib/legion-pane"}
 	for _, name := range []string{"HOME", "USER", "LOGNAME", "SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_COMMAND", "SUDO_HOME"} {
 		t.Run(name, func(t *testing.T) {
@@ -274,7 +277,7 @@ func paneEnvOptions(t *testing.T, env map[string]string, overlays []string) Opti
 	return Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: tmuxPath,
+		Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: tmuxPath,
 		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential),
 		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 		PaneEnv: env, PiConfigFiles: overlays,
@@ -284,6 +287,7 @@ func paneEnvOptions(t *testing.T, env map[string]string, overlays []string) Opti
 // A spec variable, or a secret's pointer, of a name the operator's pane variables set would have
 // one of the two silently win, so the launch is refused before tmux is asked anything.
 func TestALaunchCollidingWithAnOperatorPaneVariableIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		mutate func(*runtime.SpawnSpec)
@@ -313,16 +317,16 @@ func TestALaunchCollidingWithAnOperatorPaneVariableIsRefused(t *testing.T) {
 // variables and overlays among it (gateEnvironment, internal/daemon), which PaneEnvironment and the
 // block compose as panePairs does; a pane launched by a runtime given the block is told the same.
 func TestALaunchedPaneIsToldTheOperatorsBlock(t *testing.T) {
+	t.Parallel()
 	f := newFakeServerRuntime(t, staticCredential, nil)
 	f.operatorEnv = map[string]string{"LAKE_CACHE_DIR": "/legion/lake-cache"}
 	f.piConfigFiles = []string{"/etc/legion-operator/overlay.yml"}
-	f.gitHubSessionRESTBudget = 731
 	spec := f.spec(t, claim.RoleTester)
 	if _, err := f.Spawn(context.Background(), spec); err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
 	pairs := f.pairs(t)
-	for _, want := range []string{"LAKE_CACHE_DIR=/legion/lake-cache", "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml", ghconfig.SessionRESTBudgetVariable + "=731"} {
+	for _, want := range []string{"LAKE_CACHE_DIR=/legion/lake-cache", "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml"} {
 		if !slices.Contains(pairs, want) {
 			t.Errorf("the pane's pairs = %q, want %q", pairs, want)
 		}
@@ -363,6 +367,7 @@ runtime:
 // (CheckOperatorNames, which reads runtimeOwned), and the pane the runtime launches is told each
 // one. That is how a deployment keeps its panes' home at `<state_dir>/home`.
 func TestPaneEnvMaySetXDGConfigHome(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "legion.yaml")
 	if err := os.WriteFile(file, []byte(paneEnvXDGFile), 0o600); err != nil {
 		t.Fatal(err)
@@ -402,6 +407,7 @@ func TestPaneEnvMaySetXDGConfigHome(t *testing.T) {
 // daemon-launched controller's pane too. A pane of a role it does not name gets the very pane
 // command a daemon without the key gives it.
 func TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays(t *testing.T) {
+	t.Parallel()
 	own := map[claim.Role][]string{
 		claim.RoleTester:     {"/etc/legion-operator/fallback.yml", "/etc/legion-operator/tester.yml"},
 		claim.RoleController: {"/etc/legion-operator/fallback.yml"},
@@ -459,6 +465,7 @@ func TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays(t *testing.T) {
 // of the overlays role_config_files names for the name. The deployment's own prober, launched for
 // an issue whose plan defines no prober, names them.
 func TestAPaneOfAPlansRoleNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		plan bool
@@ -486,6 +493,7 @@ func TestAPaneOfAPlansRoleNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
 
 // New refuses a role's overlay PI_CONFIG_FILES cannot name, as it refuses the operator's.
 func TestNewRefusesARoleOverlayPIConfigFilesCannotName(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{"fallback.yml", "/etc/a:b.yml"} {
 		opts := paneEnvOptions(t, nil, nil)
 		opts.RoleConfigFiles = map[claim.Role][]string{claim.RoleMerger: {file}}
@@ -519,6 +527,7 @@ func daemonPATH(o *Options) string {
 // write for it, rather than taking it for no check named and running the rules alone. None is a
 // launch failure, since Legion installs no check on a tmux machine.
 func TestAPaneIsToldTheCheckTheDaemonResolvedOnItsOwnMachine(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// environ adds the route's names to the daemon's own environment and answers the check
@@ -683,6 +692,7 @@ func TestAPaneIsToldTheCheckTheDaemonResolvedOnItsOwnMachine(t *testing.T) {
 // are told after it and outrank it, since an operator may point a pane at another copy of the
 // check. Both are refused for a name the runtime owns, so this is what keeps them allowed.
 func TestAnOperatorsCheckAndASpecsOutrankTheResolvedOne(t *testing.T) {
+	t.Parallel()
 	if ownedNames["PUBLIC_LEAK_CHECK"] {
 		t.Fatal("PUBLIC_LEAK_CHECK is a runtime-owned name, so no pane variable and no spec Env may set it")
 	}

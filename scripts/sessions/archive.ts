@@ -430,7 +430,9 @@ function archivedRow(name: string, row: ManifestRow): ArchivedRow {
   };
 }
 
-/** `work` over every one of `items`, at most `atOnce` of them running, in the items' own order. */
+/** `work` over every one of `items`, at most `atOnce` of them running, in the items' own order.
+ *  Each worker takes the next item as its last one ends, so the results come back in the items'
+ *  order whatever order the work ends in. */
 async function mapped<T, R>(
   items: readonly T[],
   atOnce: number,
@@ -458,6 +460,7 @@ export interface Archive {
   text(row: ArchivedRow): Promise<string>;
 }
 
+/** The archive of `database` in `store`. `openArchive` builds it over a bucket or a directory. */
 function archiveOf(store: ObjectStore, database: string): Archive {
   /** Each session's manifests, `session id -> [its group's newest write, its name]`, once the
    *  whole database's manifests have been listed. */

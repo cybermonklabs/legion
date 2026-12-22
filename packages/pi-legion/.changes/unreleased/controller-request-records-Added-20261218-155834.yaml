@@ -1,0 +1,13 @@
+kind: Added
+body: >-
+  The controller's re-read of its records names each time the label `person-request` came off an
+  open issue that held it at the last read as a closed record, whether the issue holds the label
+  again now or not, from the issue's events since that read. Each record's outcome is the last
+  comment or message written while the issue held the label and after the last read, as it stood
+  when the label came off; where none was written since the last read, the record says that its
+  outcome was not read and links the issue. A label put on after the last read and taken off before
+  the next one is in no read. An issue still labelled, or closed with the label, whose events cannot
+  be read says so on its record.
+time: 2026-12-18T15:58:34Z
+custom:
+    Issue: controller-request-records

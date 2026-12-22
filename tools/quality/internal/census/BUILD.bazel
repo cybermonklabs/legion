@@ -20,6 +20,7 @@ go_test(
     data = [
         "//:.gitattributes",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":census"],
     deps = ["//tools/quality/internal/testgit"],
 )

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch result --help` and `dispatch results --help` no longer say to write each printed
+  pull-request line into the pull request body. Both commands still print the line.
+time: 2026-12-18T17:24:33Z
+custom:
+  Issue: INFRA-8778

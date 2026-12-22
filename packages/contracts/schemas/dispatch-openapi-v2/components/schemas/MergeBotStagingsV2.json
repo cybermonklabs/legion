@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "stagings": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStagingV2"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "stagings"
+  ],
+  "type": "object"
+}

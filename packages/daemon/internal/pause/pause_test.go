@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -132,6 +133,20 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	return rigOn(t, testpg.CloneStore(t, "legion_pause"), &testClock{at: pausedAt}, capable())
+}
+
+func TestAProjectPauseTakesTheFactLockInTheFactsClass(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	before := r.st.PG().ClassCounts()
+	if _, err := r.svc.Pause(pg.Track(context.Background(), pg.ClassAPI), operator, "pause the project"); err != nil {
+		t.Fatal(err)
+	}
+	after := r.st.PG().ClassCounts()
+	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
+	if facts != 1 {
+		t.Fatalf("pause fact-lock acquisitions: facts=%d, want 1", facts)
+	}
 }
 
 // rigOn is a daemon's pause service over st, built with cfg.

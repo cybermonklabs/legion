@@ -98,6 +98,7 @@ var newsHoldings = []newsHolding{
 // instead, as a task of no entry refuses a newer one under the root architect's rule (a wake's),
 // the entry's task would wait for a turn of the news first.
 func TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole(t *testing.T) {
+	t.Parallel()
 	for _, role := range newsRoles {
 		for _, held := range newsHoldings {
 			t.Run(role.name+"/"+held.name, func(t *testing.T) {
@@ -146,6 +147,7 @@ func TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole(t *testing.T) {
 // sent. So the agent is sent the two in that order: the news, then the task of no entry — a root
 // architect's wake (workflow's wakeRow), or a phase worker's resume task.
 func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
+	t.Parallel()
 	for _, role := range newsRoles {
 		t.Run(role.name, func(t *testing.T) {
 			h := newHarnessOf(t, role.claim)
@@ -185,6 +187,7 @@ func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
 // entry's work while it holds nothing else. Its retirement after that turn leaves the served entry
 // too.
 func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
+	t.Parallel()
 	queued := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	for _, role := range newsRoles {
 		t.Run(role.name, func(t *testing.T) {
@@ -218,12 +221,13 @@ func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
 // unconfirmed under the ladder's wait, and a wake's task of no entry takes that owed task's place
 // (replaceable). The sweep's start of the same entry is a row of its own, so its task is a new
 // delivery. That task carries news of the approved design, and the record moved since the first
-// start read it, so its send renders the news again under a new id (currentNews, rotateTaskID):
-// one rendering per id. Its acknowledgement records the news that resent prompt carried as the
-// copy its confirmation raises (Delivery.Carried, acked), never the first task's, and its turn's
-// confirmation carries that copy. No delivery id is prompted twice, so the shim forwards each and
-// answers none from its own record (shimwire's Dedupe): no prompt is taken twice.
+// start read it, so its send renders the news again under the id it keeps (currentNews), the first
+// prompt of that id. Its acknowledgement records the news that resent prompt carried as the copy
+// its confirmation raises (Delivery.Carried, acked, Machine.shimCopy), never the first task's, and
+// its turn's confirmation carries that copy. No delivery id is prompted twice, so the shim forwards
+// each and answers none from its own record (shimwire's Dedupe): no prompt is taken twice.
 func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
+	t.Parallel()
 	const (
 		firstNews  = `{"task":"the work of generation 2, entry 2","items":[{"issue":"LEGION-208","audience":"architect","step":"spec","artifact":"artifact-spec","from":4,"to":5}]}`
 		resentNews = `{"task":"the work of generation 2, entry 2","items":[{"issue":"LEGION-208","audience":"architect","step":"spec","artifact":"artifact-spec","from":4,"to":6}]}`
@@ -266,8 +270,8 @@ func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
 
 	prompts := h.prompts()
 	last := prompts[len(prompts)-1]
-	if last.DeliveryID == resend.ID || last.Message != resentTask {
-		t.Fatalf("the resent task was prompted %s: %q, want the news rendered again under a new id, %q", last.DeliveryID, last.Message, resentTask)
+	if last.DeliveryID != resend.ID || last.Message != resentTask {
+		t.Fatalf("the resent task was prompted %s: %q, want the news rendered again under its id %s, %q", last.DeliveryID, last.Message, resend.ID, resentTask)
 	}
 	stored := h.store.load(rootToken).Pending
 	if stored == nil || stored.ID != last.DeliveryID || !bytes.Equal(stored.Carried, []byte(resentNews)) {

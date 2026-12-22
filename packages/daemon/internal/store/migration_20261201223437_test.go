@@ -154,7 +154,8 @@ func execAll(t *testing.T, store *Store, statements ...string) {
 // generation 0, which binds no generation, and relook 0. Each issue reads its tree's generation as
 // its own generation, none of the wait's columns, no merge snapshot and no start of its working
 // copy at its branch (branch_started_generation 0). A delivery it finds starts no working copy
-// anywhere.
+// anywhere. The test reads the database at this migration's own version, since
+// 20261222013829_branch_start_mark_removed drops branch_started_generation.
 //
 // The negative control is the migration without verifying in issues_phase_check: the write of
 // verifying after it is refused, and this test fails at it.
@@ -210,8 +211,8 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 		t.Fatalf("writing verifying before the migration = %v, want issues_phase_check to refuse it", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the done-by-checks migration: %v", err)
+	if applied := migrateThrough(t, store, doneByChecksVersion); applied != 1 {
+		t.Fatalf("migrate through the done-by-checks migration applied %d migrations, want this one", applied)
 	}
 
 	if after := rowsAsText(t, store, kept); !reflect.DeepEqual(after, before) {
@@ -371,9 +372,9 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // a rollback leaves its index and its version row standing, and the release before reads and
 // writes pod_releases the same with the index in place. The sign-off wake's way back leaves its
 // columns and check standing too, which the release before names in no statement; the comparison
-// leaves out their sign_off_ lines. Block B otherwise leaves exactly the store of every migration
-// below this one with the claims_reads column and indexes and the pod_releases_issue_suspending
-// index beside them: each column, constraint, function, index and version recorded.
+// leaves out their sign_off_ lines. Block B otherwise leaves the store of every migration below
+// this one with the claims_reads column and indexes, the pod_releases_issue_suspending index and
+// the answer records beside it: each column, constraint, function, index and version recorded.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before
 // does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
@@ -423,7 +424,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 
 	before := emptyStore(t)
-	migrateThrough(t, before, doneByChecksVersion-1)
+	migrateThroughKeepingTheAnswerRecords(t, before, doneByChecksVersion-1)
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
@@ -455,9 +456,6 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, and seeded runs the way back of each above this one first,
-	// newest first, as a rollback past them runs them (runTheWaysBack). This test compares the
-	// store only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
@@ -544,7 +542,8 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
 // version recorded. The migrations it lacks are this one and each migration above it, and the
-// upgrade applies them in version order, as a fresh database does. The test of a migration above
+// upgrade applies them in version order, as a fresh database does. Both then build the indexes of
+// claims the daemon builds once it serves (Store.BuildClaimIndexes). The test of a migration above
 // this one that builds a database through the version below it and migrates it is in that
 // migration's own file (migration_<version>_test.go).
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
@@ -554,6 +553,9 @@ func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	migrateThrough(t, upgraded, doneByChecksVersion-1)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database of every migration below 20261201223437: %v", err)
+	}
+	if err := upgraded.BuildClaimIndexes(t.Context()); err != nil {
+		t.Fatalf("build the indexes of claims the daemon builds once it serves: %v", err)
 	}
 	if got, want := schemaShape(t, upgraded), schemaShape(t, fresh); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)

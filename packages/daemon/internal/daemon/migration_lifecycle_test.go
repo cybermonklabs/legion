@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -31,10 +32,10 @@ func TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds(t *te
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// A root whose architect is writing the spec, with a child a person parked, and no
 		// lifecycle row of its own.
-		if err := records.PutIssue(ctx, tx, bootIssue(fresh, fresh, "in_progress", phase.Admitted)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(fresh, fresh, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, bootIssue(parked, fresh, "backlog", phase.Done)); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, bootIssue(parked, fresh, "backlog", phase.Done), phase.Done); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)
@@ -42,7 +43,7 @@ func TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds(t *te
 			return err
 		}
 		// A second running tree, whose lifecycle row an earlier epoch already wrote.
-		if err := records.PutIssue(ctx, tx, bootIssue(known, known, "in_progress", phase.Implementing)); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, bootIssue(known, known, "in_progress", phase.Implementing), phase.Implementing); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority)

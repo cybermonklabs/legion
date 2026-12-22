@@ -9,16 +9,17 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // checkRunCommit is the commit the check runs below were made for.
 const checkRunCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// CheckRun reads one check run by its id and answers its id, its name and its commit, the three
-// facts a job's result is held to.
+// CheckRun reads one check run by its id, including the App that created it.
 func TestCheckRunReadsTheNameAndCommitOfOneRun(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"id":97,"name":"go-checks (linux, 1.27)","head_sha":%q,"status":"in_progress"}`, checkRunCommit)
+		fmt.Fprintf(w, `{"id":97,"name":"go-checks (linux, 1.27)","head_sha":%q,"status":"in_progress","app":{"id":15368}}`, checkRunCommit)
 	})
 
 	run, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97)
@@ -28,8 +29,21 @@ func TestCheckRunReadsTheNameAndCommitOfOneRun(t *testing.T) {
 	if sent := fake.last(t); sent.method != http.MethodGet || sent.path != "/repos/acme/web/check-runs/97" || sent.query != "" {
 		t.Fatalf("CheckRun asked for %s %s?%s, want GET /repos/acme/web/check-runs/97", sent.method, sent.path, sent.query)
 	}
-	if want := (CheckRun{ID: 97, Name: "go-checks (linux, 1.27)", HeadSHA: checkRunCommit}); run != want {
+	if want := (CheckRun{ID: 97, Name: "go-checks (linux, 1.27)", HeadSHA: checkRunCommit, AppID: 15368}); run != want {
 		t.Fatalf("CheckRun = %+v, want %+v", run, want)
+	}
+}
+
+func TestCheckRunWithoutAnAppAnswersZeroAppID(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"id":97,"name":"go-checks","head_sha":%q,"app":null}`, checkRunCommit)
+	})
+	run, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.AppID != 0 {
+		t.Fatalf("AppID = %d, want 0", run.AppID)
 	}
 }
 
@@ -142,5 +156,102 @@ func TestCheckRunWritesRefused(t *testing.T) {
 	})
 	if err := client.UpdateCheckRunOutput(context.Background(), "installation-token", "acme", "web", 4242, "t", "s"); err == nil || !strings.Contains(err.Error(), "status 404") {
 		t.Fatalf("UpdateCheckRunOutput of a run GitHub cannot find: %v, want an error naming status 404", err)
+	}
+}
+
+func TestCreateCheckRunPostsCompletedWhenNoStatusIsGiven(t *testing.T) {
+	TestCheckRunWritesSendTheRunAndItsOutput(t)
+}
+
+func TestCreateCheckRunPostsInProgressWithNoConclusion(t *testing.T) {
+	var body map[string]any
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprint(w, `{"id":501}`)
+	})
+	id, err := client.CreateCheckRun(t.Context(), "token", "acme", "web", CheckRunPost{
+		Name: "merge-bot", HeadSHA: checkRunCommit, Status: "in_progress", Conclusion: "failure", ExternalID: "intent",
+	})
+	if err != nil || id != 501 {
+		t.Fatalf("create = %d, %v", id, err)
+	}
+	if body["status"] != "in_progress" {
+		t.Fatalf("status = %v, want in_progress", body["status"])
+	}
+	for _, key := range []string{"conclusion", "completed_at"} {
+		if _, present := body[key]; present {
+			t.Fatalf("in_progress posted %s: %v", key, body)
+		}
+	}
+}
+
+func TestCompleteCheckRunPatchesStatusConclusionAndOutput(t *testing.T) {
+	var body map[string]any
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fmt.Fprint(w, `{"id":501}`)
+	})
+	if err := client.CompleteCheckRun(t.Context(), "token", "acme", "web", 501, "failure", "CI failed", "see the run"); err != nil {
+		t.Fatal(err)
+	}
+	sent := fake.last(t)
+	if sent.method != http.MethodPatch || sent.path != "/repos/acme/web/check-runs/501" ||
+		body["status"] != "completed" || body["conclusion"] != "failure" || body["completed_at"] == nil ||
+		!reflect.DeepEqual(body["output"], map[string]any{"title": "CI failed", "summary": "see the run"}) {
+		t.Fatalf("patch %v: %v", sent, body)
+	}
+}
+
+func TestCheckRunsAtReadsEachRunsExternalID(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/web/commits/"+checkRunCommit+"/check-runs" || r.URL.Query().Get("check_name") != "merge-bot" {
+			t.Errorf("read %s", r.URL)
+		}
+		_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"external_id":"one"},{"id":502,"name":"merge-bot","head_sha":%q,"external_id":"two"}]}`, checkRunCommit, checkRunCommit)
+	})
+	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
+	if err != nil || len(runs) != 2 || runs[0].ExternalID != "one" || runs[1].ExternalID != "two" {
+		t.Fatalf("runs = %+v, %v", runs, err)
+	}
+}
+
+func TestCheckRunsAtReadsLargeCheckOutputs(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"total_count":9,"check_runs":[`)
+		for i := range 9 {
+			if i != 0 {
+				_, _ = fmt.Fprint(w, ",")
+			}
+			_, _ = fmt.Fprintf(w, `{"id":%d,"name":"merge-bot","head_sha":%q,"external_id":"intent","output":{"summary":%q,"text":%q}}`, i+1, checkRunCommit, strings.Repeat("s", 65535), strings.Repeat("t", 65535))
+		}
+		_, _ = fmt.Fprint(w, `]}`)
+	})
+	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
+	if err != nil || len(runs) != 9 {
+		t.Fatalf("runs=%d err=%v, want all 9 runs", len(runs), err)
+	}
+}
+
+func TestCheckRunsAtReadsStatusAndConclusionOnEveryPage(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			githubtest.LinkNextPage(w, r, 2)
+			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"status":"in_progress","external_id":"intent"}]}`, checkRunCommit)
+		case "2":
+			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":502,"name":"merge-bot","head_sha":%q,"status":"completed","conclusion":"success","external_id":"intent"}]}`, checkRunCommit)
+		default:
+			t.Errorf("unexpected page %s", r.URL)
+			w.WriteHeader(400)
+		}
+	})
+	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
+	if err != nil || len(runs) != 2 || runs[0].Status != "in_progress" || runs[1].Status != "completed" || runs[1].Conclusion != "success" {
+		t.Fatalf("runs=%+v err=%v", runs, err)
 	}
 }

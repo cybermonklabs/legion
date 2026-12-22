@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -134,7 +135,7 @@ func TestTheBuiltBinary(t *testing.T) {
 	})
 	t.Run("entries that are not notes are warnings", func(t *testing.T) {
 		t.Parallel()
-		dir := filepath.Join(testdata, "mixed")
+		dir := notestest.MixedSet(t, testdataDir(t, "mixed"))
 		expect(t, runBinary(t, binary, "", dir), result{
 			stdout: "architecture-check: " + dir + ": 2 notes, the set is valid\n",
 			stderr: "architecture-check: warning: " + dir + "/link.md: not a note (symbolic link); the importer passes over it\n" +
@@ -297,8 +298,8 @@ func expectNoCommand(t *testing.T, stream, out string) {
 }
 
 // testdataDir is the absolute path of name under the notes package's testdata directory, the note
-// sets notes.ReadSet's own tests read: the checkout's copy, since under Bazel each file of the
-// runfiles tree is a link, which ReadSet refuses.
+// sets notes.ReadSet's own tests read: under Bazel the copy in the tree of the target's declared
+// files (testcheckout), since each file of the runfiles tree is a link, which ReadSet refuses.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
 	return testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))

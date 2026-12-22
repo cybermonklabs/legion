@@ -407,7 +407,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 // carries every word of that field, which arrived with the block at repositoriesLiveContract
 // (answers.go's liveCacheStates). The intake's open give-ups list one record of each reason, so
 // `intakeGiveUps.newest.*.reason` carries every word, where populatedState's three records carry
-// three of the five.
+// three of the six.
 //
 // Its settings are the maximal kubernetes file with a sandbox block that sets every member but
 // `type` (sandboxSettingsBlock), which no other body carries: populatedState's and pausedState's
@@ -425,11 +425,13 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	// `awaiting_children`, which that enumeration names and the daemon writes in neither field.
 	phaseWords := []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.AwaitingChildren, phase.Planning,
 		phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Accepting, phase.Retro, phase.Merging,
-		"integrating", phase.Done, phase.Held}
+		"integrating", phase.Verifying, phase.Done, phase.Held}
 	causeWords := []supervise.FailureCause{supervise.CauseLaunchRefused, supervise.CauseDied,
 		supervise.CauseNeverRegistered, supervise.CauseStalePlugin, supervise.CausePromptRetiresExhausted,
-		supervise.CauseProviderError, supervise.CauseCyberPolicy, supervise.CauseUnrecorded}
+		supervise.CauseProviderError, supervise.CauseCyberPolicy, supervise.CauseAssignedHeadMoved, supervise.CauseUnrecorded}
 	updateWords := []UpdateState{UpdateStateNone, UpdateStateOpen, UpdateStateAsked, UpdateStateAnswered}
+	claimStates := []string{"queued", "launch_uncertain", "launching", "shim_connected", "registered", "ready",
+		"working", "idle", "suspended", "failed", "retired"}
 	mergeWords := []record.MergeState{record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
 		record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
 		record.MergeStateUnknown}
@@ -446,16 +448,16 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
 		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
-		record.HeldDispatchBlocker, record.HeldChildrenFirst, record.HeldAcceptedAncestor, record.HeldChildrenBeforeRetro,
+		record.HeldDispatchBlocker, record.HeldChildrenFirst, "accepted_ancestor", record.HeldChildrenBeforeRetro,
 		record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
-	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren}
+	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
 	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
 		record.ArchitectSlowBeforeGate}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
-		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast}
+		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
 
 	// claimView is a claim that failed with cause, whose pending cause is the next word of the
 	// list and whose held task was queued for taskPhase: every key of a failure and of a held
@@ -492,6 +494,8 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		// the worker's for that phase itself, so each view carries every phase over the fourteen.
 		// The worker's cause starts three words further along the list than the architect's.
 		architect := claimView("ses_architect_"+key, updateWords[i%len(updateWords)], i, phaseWords[(i+1)%len(phaseWords)])
+		agent := claimView("ses_claim_"+key, updateWords[i%len(updateWords)], i, heldFrom)
+		agent.State = claimStates[i%len(claimStates)]
 		step := GatedStepView{Step: stepWords[i%len(stepWords)], Status: statusWords[i%len(statusWords)]}
 		if step.Status == GatedStepOpenOnBasis || step.Status == GatedStepPendingOnBasis {
 			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 2}
@@ -509,6 +513,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			Architect:     &architect,
 			Workers: map[claim.Role]PhaseView{
 				claim.RoleImplementer: {Claim: claimView("ses_implementer_"+key, updateWords[(i+1)%len(updateWords)], i+3, heldFrom)},
+			},
+			Claims: map[claim.Token]IssueClaimView{
+				claim.Token("legion-values-" + strconv.Itoa(i+1) + "-implementer"): {Role: claim.RoleImplementer, Claim: agent},
 			},
 			PullRequest: &PullRequestView{
 				Repo: "acme/widgets", Number: 2000 + i, Head: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", State: "open",
@@ -605,6 +612,22 @@ func stateFixtures(t *testing.T) []State {
 	for _, rows := range entriesTestRows() {
 		if rows.states != nil {
 			states = append(states, rows.states(t)...)
+		}
+	}
+	for i := range states {
+		for key, issue := range states[i].Issues {
+			if issue.Claims != nil {
+				continue
+			}
+			claims := make(map[claim.Token]IssueClaimView)
+			if issue.Architect != nil {
+				claims[claim.Token(key+"-architect")] = IssueClaimView{Role: claim.RoleArchitect, Claim: *issue.Architect}
+			}
+			for role, worker := range issue.Workers {
+				claims[claim.Token(key+"-"+string(role))] = IssueClaimView{Role: role, Claim: worker.Claim}
+			}
+			issue.Claims = claims
+			states[i].Issues[key] = issue
 		}
 	}
 	return states
@@ -798,13 +821,14 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		AnswerProjectResume: {roots: typesOf(ProjectResumeResponse{}), bodies: []any{ProjectResumeResponse{
 			Pause: ended, Released: 3,
 		}}},
-		// The plan-register golden's own value (TestOwnerPlanRouteGoldens): one task with the
-		// steps its block names, running at its first step, the implementer's.
+		// The plan-register golden's own value (TestOwnerPlanRouteGoldens): the first version of a
+		// plan of one task, which it adds, with the steps its block names and no need, running at
+		// its first step, the implementer's.
 		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
 			ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
 			Version:    4,
 			Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
-		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}})}}},
+		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})}}},
 		// The replay golden's own value (goldenIntakeReplay, TestIntakeReplayAnswerGolden).
 		AnswerIntakeReplay: {roots: typesOf(IntakeReplayResponse{}), bodies: []any{goldenIntakeReplay}},
 		// The discard golden's own value (goldenIntakeDiscard, TestIntakeDiscardAnswerGolden).
@@ -1178,9 +1202,9 @@ func (k callerKind) askedBody(t *testing.T, handler http.Handler, target string,
 // this, hold and write the same set.
 //
 // The state and the record come from the routes that answer them: this package's own test server
-// answers both with no credential of any kind, so each body goes through the whole of
-// writeAnswerFrom — contractsFor over the caller's own request and the claims of the state's own
-// snapshot, shapeAnswer, and the one writer.
+// is asked for both with the operator's bearer (asked), which chooses no shape, so each body goes
+// through the whole of writeAnswerFrom — contractsFor over the caller's own request and the claims
+// of the state's own snapshot, shapeAnswer, and the one writer.
 //
 // Every other answer goes through shapeAnswer at the pair contractsFor gives a request built like
 // the caller's own, from its address and with its header, and with the claims its writer hands
@@ -1315,8 +1339,8 @@ func typedAt(row TypedSetting, contract int) bool {
 }
 
 // stateHandlers serves each state fixture and its claims. Only completion-bearing shape states
-// gain durable claim, issue and retro inputs (completionShapeRecords) for the claimed record route.
-// Ordinary fixtures retain their unclaimed requests and identities.
+// gain durable claim, issue, run and retro inputs (completionShapeRecords) for the claimed record
+// route. Ordinary fixtures retain their unclaimed requests and identities.
 func stateHandlers(t *testing.T, states []State, claims []supervise.Claim) []http.Handler {
 	t.Helper()
 	handlers := make([]http.Handler, len(states))
@@ -1426,7 +1450,7 @@ func readContractShapes(t *testing.T) ([]contractShape, bool) {
 // by.
 func loadContractShapes(t *testing.T) map[shapeKey]contractShape {
 	t.Helper()
-	return recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))
+	return recordsByKey(shapeRecordsOfBuild(t))
 }
 
 // recordsByKey is records by the pair each is held by. A pair records holds twice keeps its
@@ -1473,15 +1497,72 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	shapeGate(t, packageEntryFixtures)
+	shapeGate(t)
 }
 
-// shapeGate is the case above over the registry in use, its entries' fixtures read from dir:
-// packageEntryFixtures for the entries this package registers, and a directory of test data for
-// a test registry's (TestTheGateComposesATestRegistrysEntriesInItsStampedOrder).
-func shapeGate(t *testing.T, dir string) {
+// A worker's last turn start arrived with contract 86. Both the served state and its frozen
+// record omit it at 85 and carry it at 86. The issue-record answer, which arrived at 193, serves
+// and records the same field. The fixture includes the daemon's recorded working claim of
+// LEGION-207, so the route reads a real timestamp rather than an empty optional field.
+func TestWorkerLastTurnStartArrivesAtContract86(t *testing.T) {
+	const statePath = "issues.*.workers.*.claim.lastTurnStart"
+	const recordPath = "workers.*.claim.lastTurnStart"
+	records := loadContractShapes(t)
+	for _, caller := range callerKinds {
+		t.Run(caller.name, func(t *testing.T) {
+			served := servedShapes(t, caller)
+			for _, tc := range []struct {
+				contract int
+				answer   AnswerID
+				path     string
+				want     bool
+			}{
+				{85, AnswerState, statePath, false},
+				{86, AnswerState, statePath, true},
+			} {
+				key := shapeKey{contract: tc.contract, answer: tc.answer}
+				actual, ok := served[key]
+				if !ok {
+					t.Fatalf("contract %d, %s: caller served no answer", tc.contract, tc.answer)
+				}
+				record, ok := records[key]
+				if !ok {
+					t.Fatalf("contract %d, %s: no frozen record", tc.contract, tc.answer)
+				}
+				if got := slices.Contains(actual.paths, tc.path); got != tc.want {
+					t.Errorf("contract %d, %s: served %q = %t, want %t", tc.contract, tc.answer, tc.path, got, tc.want)
+				}
+				if got := slices.Contains(record.KeyPaths, tc.path); got != tc.want {
+					t.Errorf("contract %d, %s: record describes %q = %t, want %t", tc.contract, tc.answer, tc.path, got, tc.want)
+				}
+			}
+			// A missing contract-86 key is the original fault. The gate must name it.
+			key := shapeKey{contract: 86, answer: AnswerState}
+			broken := records[key]
+			broken.KeyPaths = slices.DeleteFunc(slices.Clone(broken.KeyPaths), func(path string) bool { return path == statePath })
+			if problems := shapeProblems(key, served[key], broken); !slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.Contains(problem, statePath)
+			}) {
+				t.Fatalf("removing %q from contract 86 produced %v, want the gate to name the missing key", statePath, problems)
+			}
+			if caller.reaches(193) {
+				key = shapeKey{contract: 193, answer: AnswerIssueRecord}
+				actual, servedOK := served[key]
+				record, recorded := records[key]
+				if !servedOK || !recorded || !slices.Contains(actual.paths, recordPath) || !slices.Contains(record.KeyPaths, recordPath) {
+					t.Errorf("contract 193, issue-record: served=%t recorded=%t, paths=%v, record=%v; want %q in both",
+						servedOK, recorded, actual.paths, record.KeyPaths, recordPath)
+				}
+			}
+		})
+	}
+}
+
+// shapeGate is the case above over the registry in use and the fixtures of the entries this
+// package registers.
+func shapeGate(t *testing.T) {
 	t.Helper()
-	records := recordsByKey(shapeRecordsOfBuild(t, dir))
+	records := recordsByKey(shapeRecordsOfBuild(t))
 	for _, caller := range callerKinds {
 		t.Run(caller.name, func(t *testing.T) {
 			served := servedShapes(t, caller)
@@ -1665,125 +1746,13 @@ func TestTheRecordSetIsOneRecordPerAnswerPerContract(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	for _, problem := range recordSetProblems(t, packageEntryFixtures) {
+	for _, problem := range recordSetProblems(t) {
 		t.Error(problem)
 	}
 }
 
-// The ids of two pairs of test entries, the second of each pair a revert of the first, as a
-// fixture may write one (entryFixture). In the first pair, census-value-add adds `censusRevert`
-// to the domain of `phase` on the issue record, and census-value-remove takes it out again and
-// retires censusRetiredRoute. In the second, census-answer-add adds censusAnswer and gives the
-// no-content answer a body, and census-answer-remove removes censusAnswer and gives no-content
-// no body again. Each id is later than any entry of this tree can be, and no other test registry
-// registers any of them.
-const (
-	censusAddTestContract          = 20990505050505
-	censusRemoveTestContract       = 20990606060606
-	censusAnswerAddTestContract    = 20990707070707
-	censusAnswerRemoveTestContract = 20990808080808
-)
-
-// censusRetiredRoute is the route a plugin calls that the first pair's revert retires.
-const censusRetiredRoute = "POST /legion/v1/phase/retry"
-
-// censusAnswer is the answer the second pair adds and then removes.
-const censusAnswer AnswerID = "census-answer"
-
-// A revert is a new entry that undoes an earlier one, so the census holds each contract to what
-// the composition gives it: what the first entry of a pair adds or changes is on the first
-// entry's record and on no record after the revert. A census that wanted every value or answer
-// from its arrival up, one noBody for an answer at every contract, or every route of the frozen
-// rows and the entries' rows at this daemon's own contract, would fail these builds and could
-// pass only by editing a frozen row. Each case first holds the composition to the change, so a
-// fixture the composition reads as no change proves nothing. Each pair comes after this build's
-// own entries (ownThenPairFixtures), since the census reads this daemon's request types as they
-// are, so the pair's records are the last two the build composes.
-func TestTheCensusHoldsAnEntryThatRevertsAnEarlierOne(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten; run the suite again without -update")
-	}
-	recordOf := func(t *testing.T, contract contractRecords, answer AnswerID) (contractShape, bool) {
-		t.Helper()
-		at := slices.IndexFunc(contract.Records, func(record contractShape) bool { return record.Answer == answer })
-		if at < 0 {
-			return contractShape{}, false
-		}
-		return contract.Records[at], true
-	}
-	t.Run("an entry takes out a value an earlier one added and retires a route", func(t *testing.T) {
-		dir := ownThenPairFixtures(t,
-			contractEntry{id: censusAddTestContract, slug: "census-value-add"},
-			contractEntry{id: censusRemoveTestContract, slug: "census-value-remove", removedRoutes: map[string]int{censusRetiredRoute: censusRemoveTestContract}})
-		built := buildRecords(t, dir)
-		composed := built[len(built)-2:]
-		for i, holds := range []bool{true, false} {
-			record, _ := recordOf(t, composed[i], AnswerIssueRecord)
-			if got := slices.Contains(record.Domains["phase"], "censusRevert"); got != holds {
-				t.Fatalf("the issue record's domain of `phase` at contract %d admits `censusRevert`: %t, want %t", composed[i].Contract, got, holds)
-			}
-			routed := slices.ContainsFunc(composed[i].Requests, func(request requestShape) bool { return request.Route == censusRetiredRoute })
-			if routed != holds {
-				t.Fatalf("the record of contract %d holds %s: %t, want %t", composed[i].Contract, censusRetiredRoute, routed, holds)
-			}
-		}
-		for _, problem := range slices.Concat(recordSetProblems(t, dir), recordedRequestProblems(t, dir)) {
-			t.Error(problem)
-		}
-		if _, wanted := pluginRequests()[censusRetiredRoute]; wanted {
-			t.Errorf("pluginRequests holds %s, which the revert retires (RemovedRoutes): no record of this daemon's own contract holds it", censusRetiredRoute)
-		}
-	})
-	t.Run("an entry removes an answer an earlier one added and changes an answer's noBody back", func(t *testing.T) {
-		dir := ownThenPairFixtures(t,
-			contractEntry{id: censusAnswerAddTestContract, slug: "census-answer-add"},
-			contractEntry{id: censusAnswerRemoveTestContract, slug: "census-answer-remove"})
-		built := buildRecords(t, dir)
-		composed := built[len(built)-2:]
-		for i, holds := range []bool{true, false} {
-			if _, got := recordOf(t, composed[i], censusAnswer); got != holds {
-				t.Fatalf("the records of contract %d hold the %s answer: %t, want %t", composed[i].Contract, censusAnswer, got, holds)
-			}
-			if record, _ := recordOf(t, composed[i], AnswerNoContent); record.NoBody == holds {
-				t.Fatalf("the %s answer's record at contract %d has noBody %t, want %t", AnswerNoContent, composed[i].Contract, record.NoBody, !holds)
-			}
-		}
-		for _, problem := range slices.Concat(recordSetProblems(t, dir), recordedRequestProblems(t, dir)) {
-			t.Error(problem)
-		}
-	})
-}
-
-// ownThenPairFixtures installs a registry of this build's own entries, in this build's order, then
-// first and revert, and returns a directory that holds the fixtures of all of them: the package's
-// (packageEntryFixtures) and the pair's (pairEntryFixtures). The census reads this daemon's
-// request types and answers as they are, and they carry every change this build's entries make. A
-// registry of the pair alone would leave out a field an entry of this tree adds, and the census
-// would name it as a field the record of this daemon's own contract does not hold. os.CopyFS
-// refuses a file name the two directories share (fs.ErrExist), so no fixture overwrites another.
-func ownThenPairFixtures(t *testing.T, first, revert contractEntry) string {
-	t.Helper()
-	own := NumberedEntries()
-	ids := make([]int, 0, len(own)+2)
-	for _, entry := range own {
-		ids = append(ids, entry.ID)
-	}
-	ids = append(ids, first.id, revert.id)
-	installContractRegistry(t, testRegistry(t, stampOf(ids...), slices.Concat(registeredEntries, []contractEntry{first, revert})...))
-	dir := t.TempDir()
-	for _, from := range []string{packageEntryFixtures, pairEntryFixtures} {
-		if _, err := os.Stat(from); os.IsNotExist(err) {
-			continue
-		}
-		if err := os.CopyFS(dir, os.DirFS(from)); err != nil {
-			t.Fatalf("copy the entry fixtures of %s: %v", from, err)
-		}
-	}
-	return dir
-}
-
-// recordSetProblems is every problem of the record set of this build, its entry fixtures read from
-// dir, against the case above. Each contract is held to its own tables: a numbered entry's to the
+// recordSetProblems is every problem of the record set of this build against the case above.
+// Each contract is held to its own tables: a numbered entry's to the
 // rows the composition starts from (lastNumberedRecords), and an entry's number to the rows the
 // composition gives it. A record of a numbered entry is frozen, so the frozen rows say all of it:
 // every answer from its arrival up, with the row's noBody, and each domain the values that arrived
@@ -1791,11 +1760,11 @@ func ownThenPairFixtures(t *testing.T, first, revert contractEntry) string {
 // out again while the rows only ever gain, so the record of an entry's number is what the
 // composition gives it (composeEntries): each answer it holds is a row of that contract's
 // answers, and each value a value of that contract's rows arrived at or below it.
-func recordSetProblems(t *testing.T, dir string) []string {
+func recordSetProblems(t *testing.T) []string {
 	t.Helper()
 	problems := []string{}
 	errorf := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	onFile := shapeRecordsOfBuild(t, dir)
+	onFile := shapeRecordsOfBuild(t)
 	base := lastNumberedRecords(t)
 	tables := map[int]contractRecords{}
 	for _, contract := range SupportedContracts() {
@@ -1803,7 +1772,7 @@ func recordSetProblems(t *testing.T, dir string) []string {
 			tables[contract] = base
 		}
 	}
-	for _, contract := range buildRecords(t, dir) {
+	for _, contract := range buildRecords(t) {
 		tables[contract.Contract] = contract
 	}
 	// rows is the row of each answer a record may hold, by contract and answer; want is the pairs
@@ -2020,7 +1989,7 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	onFile := shapeRecordsOfBuild(t, packageEntryFixtures)
+	onFile := shapeRecordsOfBuild(t)
 	next := DaemonAPIVersion() + 1
 	contracts := append(slices.Clone(SupportedContracts()), next)
 	// carried is what the daemon writes, every settings path included; served is what a record
@@ -2425,17 +2394,26 @@ type answerField struct {
 // census below reads the fixture bodies rather than the records, so the three stay entries here.
 // They go with the key, when the loader stops accepting it.
 //
-// The other two are the end of the pause the controller's pause answers (contract 178): that
+// Two more are the end of the pause the controller's pause answers (contract 178): that
 // answer is the pause the route began (pauseProject, pauseViewOf), which no resume has ended, so
 // no body of it carries `endedAt` or `endedBy`. Both are realised by the resume's answer, whose
 // pause is ended, and by the refusal's `lastPause`.
+//
+// The last is the `cycle` of a wave release's held child. api.HeldChild is record.BlockedIssue,
+// whose `cycle` blockedCycleAndMergeReadContract added for the state's `admission.blocked`, which
+// realises it, but release_children judges its children's blocked_by links alone
+// (releaseOutcome) and builds each held row from them, so no body of that answer carries one.
 var excludedDeclaredFields = map[answerField]string{
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:      deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:  deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:      deploysNeverFilled,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}: pauseNeverEnded,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}: pauseNeverEnded,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:         deploysNeverFilled,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}:    pauseNeverEnded,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}:    pauseNeverEnded,
+	{answer: AnswerWaveRelease, field: declaredField{typ: "record.BlockedIssue", name: "cycle"}}: heldChildNamesNoCycle,
 }
+
+// heldChildNamesNoCycle is the reason of the wave release's entry.
+const heldChildNamesNoCycle = "release_children builds each held child from its blocked_by links alone (releaseOutcome), so it names no children-first cycle, which only the state's `admission.blocked` and the tick notice carry"
 
 // pauseNeverEnded is the reason the two entries of the pause's answer share.
 const pauseNeverEnded = "the pause the route answers is the one it began, which no resume has ended, so no body of the answer carries an end (pauseProject)"

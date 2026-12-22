@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A push candidate's deliver subject is a reply inbox of the adopting connection's own inbox prefix
@@ -31,7 +31,7 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	js, err := jetstream.New(owner.Connection())
+	js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,10 +62,10 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 			}
 			t.Cleanup(client.Close)
 			name := fmt.Sprintf("adoption-inbox-%d", i)
-			if _, err := js.CreatePushConsumer(context.Background(), Stream, push(name, c.held)); err != nil {
+			if _, err := js.CreatePushConsumer(testwait.Context(t), Stream, push(name, c.held)); err != nil {
 				t.Fatalf("create %s delivering to %s: %v", name, c.held, err)
 			}
-			err = client.ConsumerAdoptable(context.Background(), name, push(name, client.Connection().NewInbox()))
+			err = client.ConsumerAdoptable(testwait.Context(t), name, push(name, client.Connection().NewInbox()))
 			if c.adopted {
 				if err != nil {
 					t.Fatalf("the adoption of %s delivering to %s, by a client of prefix %q = %v; want it adopted", name, c.held, c.prefix, err)

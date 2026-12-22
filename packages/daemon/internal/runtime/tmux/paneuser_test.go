@@ -62,6 +62,7 @@ func quietLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
 // would read its panes as running as a pane user while every act stayed in this process. A nil
 // one is the daemon's own user.
 func TestNewRefusesAPaneUserItWasNotHandedWhole(t *testing.T) {
+	t.Parallel()
 	opts := tmuxPathOptions(t.TempDir(), "/usr/bin/tmux")
 	opts.PaneUser = &paneuser.Deployment{}
 	if _, err := New(opts); err == nil {
@@ -167,6 +168,7 @@ func paneUserMode(t *testing.T, rel string) (fs.FileMode, bool) {
 // `argv` and `environment` subtests read the pane's command and what it is told; `walk` reads
 // what the launch left on the disk.
 func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
+	t.Parallel()
 	// The sudo an operator's rule admits. Nothing here runs it: what the row reads is the command
 	// the daemon writes for the pane's shell, which the live run under a real sudo is the Job's
 	// (paneuser_real_test.go).

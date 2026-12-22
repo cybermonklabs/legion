@@ -1,14 +1,14 @@
 /**
  * The reading list's walk (`e2e/reading-rows.ts`) over what a person wrote on an
- * ask or in a thread and reads back on their own pages: the Answers page's four texts - the
- * question a row answers, the label of an option the answer chose, the answer written on it, and
- * a reply written in its thread - and the subject line the Inbox's reading column opens a Reply
- * thread under, which is where `/replies` lands. Each is a stored record, and each draws every
- * form a text names a node by through the one renderer (R6): as its node's current name, the
- * party as `@` and the session's name, and none left as the characters written. None of the
- * five hosts is a link or a button - an Answers row's Open is a link beside its texts, never
- * around them, a chosen option is a pill, and the reading column's subject line is a heading -
- * so each reference is a link there.
+ * ask or in a thread and reads back on their own pages: Done's four texts - the question an
+ * answered ask's row names, and in the record its opened pane holds the label of an option the
+ * answer chose, the answer written on it, and a reply written in its thread - and the subject
+ * line the Inbox's reading column opens a Reply thread under, which is where `/replies` lands.
+ * Each is a stored record, and each draws every form a text names a node by through the one
+ * renderer (R6): as its node's current name, the party as `@` and the session's name, and none
+ * left as the characters written. None of the five hosts is a link or a button - the row's owner
+ * link stands beside its question, never around it, a chosen option is a pill, and the reading
+ * column's subject line is a heading - so each reference is a link there.
  *
  * Each row writes `readingText` into the one record its surface shows and plain words into any
  * other record the surface needs: the question the reading session asks and the options it
@@ -16,12 +16,12 @@
  * starts and the session answers.
  *
  * @stack real every row writes a record through the API and reads it back on a page the server
- * builds from that write - the Answers rows are its `/me/answers` over the asks alice answered and
- * replied on, the Reply thread is its `/me/replies` - and each key, address and party draws with
- * the title and name the server's issue summaries and agent registry answer
+ * builds from that write - Done's answered asks are its `/me/answers` over the asks alice
+ * answered and replied on, the Reply thread is its `/me/replies` - and each key, address and
+ * party draws with the title and name the server's issue summaries and agent registry answer
  */
 import { answerAsk, createAsk, createComment } from "./api";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { answerEntries, DONE, inboxPane, openAnswered, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import {
   expectReadsReferences,
@@ -31,7 +31,7 @@ import {
   seedReadingWorld,
 } from "./reading-rows";
 import { answeredQuestionPreview, answeredReplyPreview, RENDERED_BODY } from "./reference-surfaces";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, test } from "./test";
 
 /** The reading session as an author: it asks every question here and answers alice's thread,
  *  as an agent session writes. */
@@ -47,17 +47,12 @@ const OPTIONS = [{ label: "Yes" }, { label: "No" }];
  *  text in the row that names anything is the one the row reads. */
 const PLAIN_QUESTION = "Which one goes first?";
 
-/** The rows of the Answers page that name one ask. */
-function answerRow(page: Page, askId: string): Locator {
-  return page.locator(`[data-answer-row="${askId}"]`);
-}
-
-// SLOW(>=2s): the reading world, an ask asked and answered, and the Answers page drawn.
-test("answers-subject: an Answers row's question draws every form of a stored reference through the renderer", async ({
+// SLOW(>=2s): the reading world, an ask asked and answered, and Done drawn.
+test("answers-subject: an answered ask's row in Done draws every form of a stored reference in its question through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  // The session asks and alice answers: that is what puts the ask on her Answers page, under the
+  // The session asks and alice answers: that is what puts the ask in her Done, under the
   // question the session wrote.
   const ask = await createAsk(
     world.host.key,
@@ -66,15 +61,15 @@ test("answers-subject: an Answers row's question draws every form of a stored re
   );
   await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
 
-  await page.goto("/answers");
-  // The row's subject line is the question's preview, drawn in the row itself rather than in its
-  // Open link, so its references are links.
+  await page.goto(DONE);
+  // The row's question is the question's preview, drawn in the row itself rather than in its
+  // owner link, so its references are links.
   await expectReadsReferences(answeredQuestionPreview(page, ask.id), world, "link");
 });
 
 // SLOW(>=2s): the reading world, an ask asked and answered with one of its options, and the
-// Answers page drawn.
-test("answers-chosen-options: an Answers row's chosen option draws every form of a stored reference through the renderer", async ({
+// ask opened in Done.
+test("answers-chosen-options: an answer's chosen option in Done draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
@@ -86,16 +81,20 @@ test("answers-chosen-options: an Answers row's chosen option draws every form of
   );
   await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
 
-  await page.goto("/answers");
-  // The answer chose that option and wrote no text, so the row's one rendered body is the
-  // option's pill, below the question's preview: its label is drawn from the tree the row
-  // carries beside it, in the row itself rather than in its Open link, so its references are
+  await openAnswered(page, ask.id);
+  // The answer chose that option and wrote no text, so its entry in the record the opened ask's
+  // pane holds draws one rendered body, the option's pill: its label is drawn from the tree the
+  // entry carries beside it, in the entry itself rather than in a link, so its references are
   // links.
-  await expectReadsReferences(answerRow(page, ask.id).locator(RENDERED_BODY), world, "link");
+  await expectReadsReferences(
+    answerEntries(page, ask.id, "answer").locator(RENDERED_BODY),
+    world,
+    "link"
+  );
 });
 
-// SLOW(>=2s): the reading world, an ask asked and answered, and the Answers page drawn.
-test("answers-answer: an Answers row's answer draws every form of a stored reference through the renderer", async ({
+// SLOW(>=2s): the reading world, an ask asked and answered, and the ask opened in Done.
+test("answers-answer: an answer's text in Done draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
@@ -104,7 +103,7 @@ test("answers-answer: an Answers row's answer draws every form of a stored refer
     { options: OPTIONS, question: PLAIN_QUESTION },
     asReadingSession
   );
-  // The answer chooses no option, so no option's pill is a second rendered body in its row
+  // The answer chooses no option, so no option's pill is a second rendered body in its entry
   // (`answers-chosen-options` reads that one).
   await answerAsk(ask.id, {
     expected_edited_at: null,
@@ -112,14 +111,17 @@ test("answers-answer: an Answers row's answer draws every form of a stored refer
     text: readingText(world),
   });
 
-  await page.goto("/answers");
-  // An answer's row draws one rendered body, the text written with the answer, below the
-  // question's preview.
-  await expectReadsReferences(answerRow(page, ask.id).locator(RENDERED_BODY), world, "link");
+  await openAnswered(page, ask.id);
+  // An answer's entry in the record draws one rendered body, the text written with the answer.
+  await expectReadsReferences(
+    answerEntries(page, ask.id, "answer").locator(RENDERED_BODY),
+    world,
+    "link"
+  );
 });
 
-// SLOW(>=2s): the reading world, an ask and a reply in its thread, and the Answers page drawn.
-test("answers-reply: an Answers row's reply draws every form of a stored reference through the renderer", async ({
+// SLOW(>=2s): the reading world, an ask and a reply in its thread, and the ask opened in Done.
+test("answers-reply: a reply in Done draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
@@ -128,14 +130,13 @@ test("answers-reply: an Answers row's reply draws every form of a stored referen
     { options: OPTIONS, question: PLAIN_QUESTION },
     asReadingSession
   );
-  // A comment alice writes in the ask's thread is a reply of hers on it, which the Answers page
-  // lists as a row of its own although she gave no answer.
+  // A comment alice writes in the ask's thread is a reply of hers on it, which puts the ask in
+  // her Done and an entry of its own in its record although she gave no answer.
   await createComment(world.host.key, { ask_id: ask.id, body: readingText(world) });
 
-  await page.goto("/answers");
-  const row = answerRow(page, ask.id);
-  await expect(row).toContainText("Replied:");
-  await expectReadsReferences(answeredReplyPreview(row), world, "link");
+  await openAnswered(page, ask.id);
+  await expect(answerEntries(page, ask.id, "reply")).toContainText("Replied:");
+  await expectReadsReferences(answeredReplyPreview(page, ask.id), world, "link");
 });
 
 // SLOW(>=2s): the reading world, a comment thread and its reply for each group of forms a first

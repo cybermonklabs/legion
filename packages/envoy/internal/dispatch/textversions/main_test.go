@@ -28,8 +28,8 @@ import (
 // rows' whole vectors, and 1 s the other four together, the three issues' events, their fill, the
 // marks an earlier build's reset left and the kept-key round's issue, of which about 0.08 s each
 // is the template's copy and storetest's checks of it, whatever it holds. That is paid by a run of
-// other tests by name too, such as the run of the two hold tests alone in CI's step "Test the rows
-// whose bound is on time, alone" (.github/workflows/ci-job-envoy-go.yaml).
+// other tests by name too, such as the run of the two hold tests alone in textversions_alone_test
+// (BUILD.bazel).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.MainEager(m, kindsTemplate, sweepTemplate, sizeTemplate, sweptSizeTemplate,

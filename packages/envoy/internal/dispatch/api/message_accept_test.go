@@ -182,14 +182,14 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 }
 
 func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
-	// Not parallel: it swaps the default logger.
-	logged := captureLog(t)
+	t.Parallel()
+	logged, logger := serverLog()
 	registry := metrics.New()
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry})
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry, logger: logger})
 	const body = "The private body of the test Send"
 	var sum float64
 	const storedAt = "2026-12-03T04:05:06.123456789Z"
@@ -291,13 +291,13 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 }
 
 func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
-	// Not parallel: it swaps the default logger.
-	logged := captureLog(t)
+	t.Parallel()
+	logged, logger := serverLog()
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, logger: logger})
 	web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(contracts.DispatchTimingHeader, "1")
 		r.Header.Set(contracts.DispatchMessageSourceHeader, contracts.DispatchLiveViewMessageSource)

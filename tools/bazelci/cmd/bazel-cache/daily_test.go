@@ -89,6 +89,13 @@ func runDaily(t *testing.T, cached, fresh []byte, labels ...string) (result, str
 
 func dailyPair(t *testing.T, artifacts, label string, match bool) (dailyEvidence, dailyEvidence) {
 	t.Helper()
+	cached, fresh, _ := dailyRecord(t, artifacts, label, match)
+	return cached, fresh
+}
+
+// dailyRecord reads a target's kept pair and its comparison.json, and checks the envelope.
+func dailyRecord(t *testing.T, artifacts, label string, match bool) (dailyEvidence, dailyEvidence, dailyComparison) {
+	t.Helper()
 	rel, err := dailyTargetPath(label)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +115,9 @@ func dailyPair(t *testing.T, artifacts, label string, match bool) (dailyEvidence
 	if comparison.Match != match || comparison.Target != label || comparison.Suite != "daily-suite" || (len(comparison.Problems) == 0) != match {
 		t.Fatalf("comparison = %+v, want match %t for %s", comparison, match, label)
 	}
+	if match != (comparison.Result == dailySame) {
+		t.Fatalf("comparison result %q disagrees with match %t", comparison.Result, match)
+	}
 	if comparison.CachedConfiguration != cached.Configuration || comparison.FreshConfiguration != fresh.Configuration {
 		t.Fatalf("comparison lost native configuration identities: %+v", comparison)
 	}
@@ -116,7 +126,69 @@ func dailyPair(t *testing.T, artifacts, label string, match bool) (dailyEvidence
 			t.Fatalf("incomplete artifact envelope: %+v", e)
 		}
 	}
-	return cached, fresh
+	return cached, fresh, comparison
+}
+
+// The comparison names its result and where the first side's results came from as fields, so a
+// reader never parses the problems' wording.
+func TestDailyResultAndCachedOrigin(t *testing.T) {
+	t.Parallel()
+	pass := dailyPass(t)
+	served := func(e map[string]any) {
+		if nativeID(e, "testResult") != nil {
+			e["testResult"].(map[string]any)["executionInfo"].(map[string]any)["cachedRemotely"] = true
+		}
+	}
+	remote := alterNative(t, pass, func(e map[string]any) bool {
+		served(e)
+		return true
+	})
+	local := alterNative(t, pass, func(e map[string]any) bool {
+		if nativeID(e, "testResult") != nil {
+			e["testResult"].(map[string]any)["cachedLocally"] = true
+		}
+		return true
+	})
+	sharded := nativeFixture(t, "sharded")
+	first := true
+	mixed := alterNative(t, sharded, func(e map[string]any) bool {
+		if nativeID(e, "testResult") != nil && first {
+			served(e)
+			first = false
+		}
+		return true
+	})
+	for _, test := range []struct {
+		name, label           string
+		cached, fresh         []byte
+		status                int
+		result, origin        string
+		cachedStat, freshStat string
+	}{
+		{"served remotely, the same", "//:pass_test", remote, dailyOtherInvocation(t, pass), 0, dailySame, dailyFromCache, "PASSED", "PASSED"},
+		{"served locally, the same", "//:pass_test", local, dailyOtherInvocation(t, pass), 0, dailySame, dailyFromCache, "PASSED", "PASSED"},
+		{"both executed, the same", "//:pass_test", pass, dailyOtherInvocation(t, pass), 0, dailySame, dailyExecuted, "PASSED", "PASSED"},
+		{"some shards served", "//:sharded_test", mixed, dailyOtherInvocation(t, sharded), 0, dailySame, dailyMixed, "PASSED", "PASSED"},
+		{"served, then differs", "//:pass_test", remote, dailyStatus(t, dailyOtherInvocation(t, pass), "FAILED"), 1, dailyDiffers, dailyFromCache, "PASSED", "FAILED"},
+		{"equal failures, executed", "//:fail_test", nativeFixture(t, "failure"), dailyOtherInvocation(t, nativeFixture(t, "failure")), 0, dailySame, dailyExecuted, "FAILED", "FAILED"},
+		{"fresh reused: evidence, not a difference", "//:pass_test", pass, dailyOtherInvocation(t, remote), 1, dailyUnknown, dailyExecuted, "PASSED", "PASSED"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, artifacts := runDaily(t, test.cached, test.fresh, test.label)
+			r.require(t, test.status)
+			_, _, c := dailyRecord(t, artifacts, test.label, test.result == dailySame)
+			if c.Result != test.result || c.CachedOrigin != test.origin || c.CachedStatus != test.cachedStat || c.FreshStatus != test.freshStat {
+				t.Fatalf("comparison = %+v, want result %q, origin %q, statuses %q/%q", c, test.result, test.origin, test.cachedStat, test.freshStat)
+			}
+		})
+	}
+	// A target neither side holds: no result, no origin, and unknown rather than a difference.
+	r, artifacts := runDaily(t, pass, dailyOtherInvocation(t, pass), "//:pass_test", "//:missing_test")
+	r.require(t, 1)
+	_, _, c := dailyRecord(t, artifacts, "//:missing_test", false)
+	if c.Result != dailyUnknown || c.CachedOrigin != "" {
+		t.Fatalf("missing target comparison = %+v, want unknown with no origin", c)
+	}
 }
 
 func TestDailyAgreement(t *testing.T) {

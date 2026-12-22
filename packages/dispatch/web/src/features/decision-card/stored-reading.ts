@@ -1,4 +1,5 @@
 import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
+import { taskCheckOutsideItemFromMarkdown } from "@legion/proof-editor/task-check-outside-item";
 import { fromMarkdown, type Options } from "mdast-util-from-markdown";
 import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
 import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
@@ -58,6 +59,11 @@ type ParsedRow = Extract<Parsed, { type: "tableRow" }>;
  * as that markup. The server's reading, which reads bare addresses as the engine does
  * (`pmdoc/linkify.go`), then keeps those characters as written.
  *
+ * One extension of the engine's is applied here, right after GFM's task list item, as the engine
+ * applies it: a task box that opens no list item's first block, such as the box opening the
+ * paragraph right after an empty list item, reads as its own text and makes no task, as the
+ * server reads it (`@legion/proof-editor/task-check-outside-item`).
+ *
  * The engine's other extensions on top of that base are not applied here; among them, a container
  * directive (a typed block such as `:::ask`) reads as its literal fence lines and the content
  * between them, and a Proof mark span (`<span data-proof=…>`) reads as HTML around its text. The
@@ -76,6 +82,7 @@ const STORED_TEXT_PARSE: Options = {
     gfmStrikethroughFromMarkdown(),
     gfmTableFromMarkdown(),
     gfmTaskListItemFromMarkdown(),
+    taskCheckOutsideItemFromMarkdown(),
     frontmatterFromMarkdown(["yaml"]),
   ],
 };

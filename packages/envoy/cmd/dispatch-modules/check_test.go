@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -122,8 +123,13 @@ func requireFailure(t *testing.T, r checkResult, want ...string) {
 	}
 }
 
-// editSections rewrites the fixture's generated sections with edit applied to the rules and the
-// exclusions that are committed there, printed as write prints them.
+// committedLine is check's failure for a section of the lint file that holds a line.
+func committedLine(s section) string {
+	return fmt.Sprintf("%s: %s holds a line, and `go run ./cmd/dispatch-modules lint` fills that section in the copy it lints with", lintFile, s.name)
+}
+
+// editSections commits, between the fixture's markers, edit applied to the rules and the
+// exclusions that lint fills there (mustConfig), printed as lint prints them.
 func editSections(t *testing.T, root string, edit func(rules []rule, exclusions []exclusion) ([]rule, []exclusion)) {
 	t.Helper()
 	file := filepath.Join(root, filepath.FromSlash(fixtureLint))
@@ -131,7 +137,7 @@ func editSections(t *testing.T, root string, edit func(rules []rule, exclusions 
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := readSections(lintFile, data)
+	read, err := readSections(lintFile, mustConfig(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,14 +199,12 @@ func writePastRefusal(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outputs, err := outputsOf(repo, m)
+	outputs, err := outputsOf(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, out := range outputs {
-		if err := os.WriteFile(filepath.Join(repo.envoy, filepath.FromSlash(out.name)), out.data, 0o644); err != nil {
-			t.Fatal(err)
-		}
+	if err := putOutputs(repo, outputs, io.Discard); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -216,30 +220,6 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 	put := func(files map[string]string) func(*testing.T, string) {
 		return func(t *testing.T, root string) { putFiles(t, root, files) }
 	}
-	sections := func(edit func(*testing.T) func([]rule, []exclusion) ([]rule, []exclusion)) func(*testing.T, string) {
-		return func(t *testing.T, root string) { editSections(t, root, edit(t)) }
-	}
-	replaceDeny := func(name, from, to string) func(*testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
-		return func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
-			return editRule(t, name, func(r *rule) {
-				i := slices.Index(r.Deny, from)
-				if i < 0 {
-					t.Fatalf("%s denies no %s: %v", name, from, r.Deny)
-				}
-				if to == "" {
-					r.Deny = slices.Delete(r.Deny, i, i+1)
-				} else {
-					r.Deny[i] = to
-				}
-			})
-		}
-	}
-	addFiles := func(name string, entries ...string) func(*testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
-		return func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
-			return editRule(t, name, func(r *rule) { r.Files = append(entries, r.Files...) })
-		}
-	}
-	origins := "!**/" + dispatchDir + "/text/origins.go"
 
 	for _, tc := range []struct {
 		name string
@@ -275,44 +255,16 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		{name: "two notes on one path", order: true,
 			after: put(map[string]string{tables.ArchitectureDir + "/dispatch-zztwo.md": noteText("dispatch-graph", nil, dispatchDir+"/asks")}),
 			want:  []string{fmt.Sprintf("%q is claimed by both dispatch-asks.md and dispatch-zztwo.md", dispatchDir+"/asks")}},
-		{name: "an edited deny entry", after: sections(replaceDeny(orderPrefix+"asks", own+"access$", own+"text$")),
-			want: []string{
-				"the committed rule dispatch-module-order-asks holds the deny entry " + own + "text$, and write's rule does not",
-				"the package " + dispatchDir + "/access has no entry " + own + "access$ in the committed dispatch-module-order-asks's deny list",
-			}},
-		{name: "a deny entry removed", after: sections(replaceDeny(orderPrefix+"asks", own+"model$", "")),
-			want: []string{"the package " + dispatchDir + "/model has no entry " + own + "model$ in the committed dispatch-module-order-asks's deny list"}},
-		{name: "a deny entry written as a prefix", after: sections(replaceDeny(orderPrefix+"asks", own+"access$", own+"access")),
-			want: []string{
-				fmt.Sprintf("the rule dispatch-module-order-asks holds the deny entry %q, of no form that write prints", own+"access"),
-				"the committed rule dispatch-module-order-asks holds the deny entry " + own + "access, and write's rule does not",
-			}},
-		{name: "an allow entry that no file imports", after: sections(func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
-			return editRule(t, orderPrefix+"lib", func(r *rule) { r.Allow = append(r.Allow, "net/http/fcgi$") })
-		}), want: []string{"the committed rule dispatch-module-order-lib holds the allow entry net/http/fcgi$, and write's rule does not"}},
-		{name: "a ! entry that matches a file of the rule", after: sections(addFiles(orderPrefix+"lib", origins)),
-			want: []string{"write's rule dispatch-module-order-lib matches " + dispatchDir + "/text/origins.go, and the committed rule does not"}},
-		{name: "a ! entry of a glob that matches a file of the rule", after: sections(addFiles(orderPrefix+"lib", "!**/"+dispatchDir+"/text/origin?.go")),
-			want: []string{"write's rule dispatch-module-order-lib matches " + dispatchDir + "/text/origins.go, and the committed rule does not"}},
-		{name: "two ! entries that each match one file of the rule", after: sections(addFiles(orderPrefix+"lib", origins, "!**/"+dispatchDir+"/text/origin?.go")),
-			want: []string{"write's rule dispatch-module-order-lib matches " + dispatchDir + "/text/origins.go, and the committed rule does not"}},
-		{name: "the wire rule's files cut to !$test", after: sections(func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
-			return editRule(t, wireRule, func(r *rule) { r.Files = []string{"!$test"} })
-		}), want: []string{"the rule dispatch-wire-families has no positive files entry, and depguard matches such a rule to every file"}},
-		{name: "an exclusion whose text is widened to two imports", after: func(t *testing.T, root string) {
-			putFiles(t, root, map[string]string{dispatchDir + "/access/second.go": "package access\n\nimport _ \"" + own + "graphstore\"\n"})
-			editSections(t, root, func(rules []rule, exclusions []exclusion) ([]rule, []exclusion) {
-				exclusions[0].Text = `^import 'example\.com/fixture/internal/dispatch/(model|graphstore)' is not allowed from list 'dispatch-module-order-projects'`
-				return rules, exclusions
-			})
-		}, want: []string{"a committed exclusion drops the finding \"import '" + own + "graphstore' is not allowed from list 'dispatch-module-order-projects'\" in internal/dispatch/access/second.go, which write's exclusions keep"}},
-		{name: "an entry of a form write does not make", after: sections(addFiles(orderPrefix+"lib", "internal/dispatch/text/*.go")),
-			want: []string{`the rule dispatch-module-order-lib holds the files entry "internal/dispatch/text/*.go", of no form that write prints`}},
+		{name: "the lint file committed with its sections filled", after: func(t *testing.T, root string) {
+			putFiles(t, root, map[string]string{fixtureLint: string(mustConfig(t, root))})
+		}, want: []string{committedLine(rulesSection), committedLine(exclusionsSection)}},
 		{name: "a list without the pattern of a package that no other line covers",
 			after: func(t *testing.T, root string) {
-				editText(t, root, fixtureList, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
+				editList(t, root, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
 			},
-			want: []string{tables.EnvoyTree + "/internal/cistore: the second list covers it and the first does not"}},
+			want: []string{tables.EnvoyTree + "/internal/cistore: the second list covers it and the first does not", "\nthe remedy: " + remedy}},
+		{name: "the list that the markers replace, kept", after: put(map[string]string{oldListFile: "./internal/dispatch/...\n"}),
+			want: []string{oldListFile + ": no program reads it, since each pattern is a marker of " + lintPackagesDir}},
 		{name: "a file that no module holds", after: put(map[string]string{dispatchDir + "/zzorphan/orphan.go": "package zzorphan\n"}),
 			want: []string{dispatchDir + "/zzorphan/orphan.go: no module holds the file"}},
 		{name: "a non-test file whose name starts with _", after: put(map[string]string{dispatchDir + "/asks/_part.go": "package asks\n"}),
@@ -321,18 +273,17 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			want: []string{dispatchDir + `/asks/.part.go: the Go file's name starts with "."`}},
 		{name: `a non-test file that imports "C"`, after: put(map[string]string{dispatchDir + "/asks/zzcgo.go": "package asks\n\nimport \"C\"\n"}),
 			want: []string{dispatchDir + `/asks/zzcgo.go: the Go file imports "C"`}},
-		{name: "a stale exact entry under a prefix entry of its list", after: sections(func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
-			return editRule(t, libEnvoyRule, func(r *rule) { r.Deny = append(r.Deny, fixtureMod+"/internal/zzgone$") })
-		}), want: []string{
-			"the rule dispatch-lib-envoy-packages: the entry " + fixtureMod + "/internal/zzgone$ of its deny list sorts under its prefix entry " + fixtureMod + "/",
-			"the committed rule dispatch-lib-envoy-packages holds the deny entry " + fixtureMod + "/internal/zzgone$, and write's rule does not",
-		}},
-		{name: "an extra exact entry for a live package outside the walk", after: sections(func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
-			return editRule(t, libEnvoyRule, func(r *rule) { r.Allow = append(r.Allow, fixtureMod+"/internal/cistore$") })
-		}), want: []string{"the committed rule dispatch-lib-envoy-packages holds the allow entry " + fixtureMod + "/internal/cistore$, and write's rule does not"}},
 		{name: "the markers of the rules section swapped", after: func(t *testing.T, root string) {
 			editText(t, root, fixtureLint, strings.NewReplacer(rulesSection.begin, rulesSection.end, rulesSection.end, rulesSection.begin).Replace)
 		}, want: []string{fmt.Sprintf("%s: the marker line %q comes before %q", lintFile, rulesSection.end, rulesSection.begin)}},
+		{name: "the end marker of the exclusions section removed", after: func(t *testing.T, root string) {
+			editText(t, root, fixtureLint, func(text string) string { return strings.Replace(text, exclusionsSection.end+"\n", "", 1) })
+		}, want: []string{fmt.Sprintf("%s: the marker line %q is absent", lintFile, exclusionsSection.end)}},
+		{name: "a rule written by hand with the name of a rule that lint fills in", after: func(t *testing.T, root string) {
+			editText(t, root, fixtureLint, func(text string) string {
+				return strings.Replace(text, "        hand-written-before:\n", "        "+orderPrefix+"lib:\n", 1)
+			})
+		}, want: []string{lintFile + " does not read as YAML once written", orderPrefix + "lib"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -393,27 +344,15 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		root := writeRepo(t, moduleRepo(checkModules(), checkFiles()))
 		mustWrite(t, root)
 		putFiles(t, root, map[string]string{dispatchDir + "/graphstore/zznew/zznew.go": "package zznew\n"})
+		// No committed line names the package, so it needs no write: check passes, and lint's
+		// copy holds the package's entry in each rule that write's model gives it.
 		check, exact := checkBoth(t, root)
-		rules := mustWrite(t, root)
+		requirePasses(t, check)
+		requirePasses(t, exact)
+		rules, _ := readConfig(t, root)
 		entry := own + "graphstore/zznew$"
-		lacking := entriesNaming(rules, entry)
-		if len(lacking) < 2 {
-			t.Fatalf("write gives %s to %v; want the rules of the modules outside graph's closure", entry, lacking)
-		}
-		for _, result := range []checkResult{check, exact} {
-			if result.status != 1 || !strings.Contains(result.stderr, "the package "+dispatchDir+"/graphstore/zznew has no entry "+entry+" in the committed ") ||
-				!strings.Contains(result.stderr, "write has not run since the package was added") {
-				t.Errorf("%s; want 1, naming the package", result)
-			}
-			for _, name := range lacking {
-				list := "deny"
-				if name == libEnvoyRule {
-					list = "allow"
-				}
-				if !strings.Contains(result.stderr, name+"'s "+list+" list") {
-					t.Errorf("%s; want %s named as a rule that lacks %s", result, name, entry)
-				}
-			}
+		if lacking := entriesNaming(rules, entry); len(lacking) < 2 {
+			t.Errorf("lint's copy gives %s to %v; want the rules of the modules outside graph's closure", entry, lacking)
 		}
 	})
 
@@ -424,11 +363,12 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		root := writeRepo(t, moduleRepo(checkModules(), files))
 		mustWrite(t, root)
 		putFiles(t, root, map[string]string{tables.EnvoyTree + "/internal/newtest/newtest.go": "package newtest\n"})
-		// check alone, as a pull request's lint step runs it: the failure names the package and the
-		// rule that lacks it, and the remedy.
 		check, _ := checkBoth(t, root)
-		requireFailure(t, check, "the package "+tables.EnvoyTree+"/internal/newtest has no entry "+fixtureMod+"/internal/newtest$ in the committed "+testSupportRule+"'s deny list",
-			"write has not run since the package was added", "\nthe remedy: "+remedy)
+		requirePasses(t, check)
+		rules, _ := readConfig(t, root)
+		if entry := fixtureMod + "/internal/newtest$"; !slices.Contains(rules[testSupportRule].Deny, entry) {
+			t.Errorf("lint's copy gives %s the deny list %v; want %s in it", testSupportRule, rules[testSupportRule].Deny, entry)
+		}
 	})
 
 	t.Run("outputs that write made", func(t *testing.T) {
@@ -436,8 +376,6 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		root := writeRepo(t, moduleRepo(checkModules(), checkFiles()))
 		mustWrite(t, root)
 		base, baseExact := checkBoth(t, root)
-		// No wire family exists, and the wire rule that both sides hold and that matches no file
-		// decides nothing, so neither warns.
 		for _, result := range []checkResult{base, baseExact} {
 			requirePasses(t, result)
 		}
@@ -473,22 +411,10 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			// exact is check --exact's status: a byte differs from write's but in the last row.
 			exact int
 		}{
-			{"a stale exact entry", "warning: stale entry: " + lintFile + ", the rules section: the committed rule dispatch-module-order-asks holds the deny entry " +
-				own + "zzgone$, and " + dispatchDir + "/zzgone holds no importable package", func(t *testing.T, root string) {
-				putFiles(t, root, map[string]string{dispatchDir + "/zzgone/only_test.go": "package zzgone\n"})
-				editSections(t, root, editRule(t, orderPrefix+"asks", func(r *rule) { r.Deny = append(r.Deny, own+"zzgone$") }))
-			}, 1},
-			{"a rule that write makes, that the committed section lacks and that matches no file",
-				"warning: unused rule: " + lintFile + ", the rules section: write makes the rule dispatch-wire-families, which the committed section lacks, and it matches no file",
-				func(t *testing.T, root string) {
-					editSections(t, root, func(rules []rule, exclusions []exclusion) ([]rule, []exclusion) {
-						return slices.DeleteFunc(rules, func(r rule) bool { return r.Name == wireRule }), exclusions
-					})
-				}, 1},
 			{"a committed pattern that covers no package",
-				"warning: pattern of no package: " + lintPackagesFile + " holds ./internal/dispatch/zzgone/..., which covers no package that the lint must load",
+				"warning: pattern of no package: " + lintPackagesDir + " holds ./internal/dispatch/zzgone/..., which covers no package that the lint must load",
 				func(t *testing.T, root string) {
-					editText(t, root, fixtureList, func(text string) string { return text + "./internal/dispatch/zzgone/...\n" })
+					editList(t, root, func(text string) string { return text + "./internal/dispatch/zzgone/...\n" })
 				}, 1},
 			{"a literal claim of an absent file", "warning: claim of no file: dispatch-asks.md claims " + dispatchDir + "/asks/zz_{key}.go, which names no file",
 				func(t *testing.T, root string) {
@@ -515,17 +441,11 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			name, want string
 			edit       func(t *testing.T, root string)
 		}{
-			{"a section with two rules swapped", lintFile + ": the rules section differs from the bytes that write prints there", func(t *testing.T, root string) {
-				editSections(t, root, func(rules []rule, exclusions []exclusion) ([]rule, []exclusion) {
-					rules[0], rules[1] = rules[1], rules[0]
-					return rules, exclusions
-				})
+			{"a list with two lines swapped", lintPackagesDir + "/cmd--dispatch differs from the marker that write writes, which holds ./cmd/dispatch/...", func(t *testing.T, root string) {
+				swapMarkers(t, root)
 			}},
-			{"a list with two lines swapped", lintPackagesFile + " differs from the list that write writes", func(t *testing.T, root string) {
-				editText(t, root, fixtureList, swapLines)
-			}},
-			{"a list without a pattern that another line covers", lintPackagesFile + " differs from the list that write writes", func(t *testing.T, root string) {
-				editText(t, root, fixtureList, func(text string) string {
+			{"a list without a pattern that another line covers", lintPackagesDir + "/internal--dispatch--asks, the marker of ./internal/dispatch/asks/... that write writes, is absent", func(t *testing.T, root string) {
+				editList(t, root, func(text string) string {
 					if !strings.Contains(text, "./internal/dispatch/asks/...\n") || !strings.Contains(text, "./internal/dispatch/...\n") {
 						t.Fatalf("the list %q holds no ./internal/dispatch/asks/... under ./internal/dispatch/...", text)
 					}
@@ -554,6 +474,50 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestCheckRefusesALineCommittedBetweenTheMarkers plants a line between each pair of markers of the
+// fixture's lint file, whose sections lint fills in its copy, and holds that check and check
+// --exact fail, naming that section alone; a blank line there passes.
+func TestCheckRefusesALineCommittedBetweenTheMarkers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		section, other section
+		line           string
+	}{
+		{"a rule between the rules markers", rulesSection, exclusionsSection, "        zz-committed-rule:\n          files: ['$all']\n"},
+		{"a comment between the rules markers", rulesSection, exclusionsSection, "        # a note\n"},
+		{"an exclusion between the exclusions markers", exclusionsSection, rulesSection, "      - linters: [depguard]\n        path: ^zz/[^/]+\\.go$\n        text: ^import 'zz'\n"},
+		{"a comment between the exclusions markers", exclusionsSection, rulesSection, "      # a note\n"},
+		{"a blank line between the rules markers", rulesSection, exclusionsSection, "\n"},
+		{"a line of spaces between the exclusions markers", exclusionsSection, rulesSection, "      \n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := writeRepo(t, moduleRepo(checkModules(), checkFiles()))
+			mustWrite(t, root)
+			editText(t, root, fixtureLint, func(text string) string {
+				i := strings.Index(text, tc.section.begin+"\n")
+				if i < 0 {
+					t.Fatalf("the fixture's lint file holds no line %q", tc.section.begin)
+				}
+				after := i + len(tc.section.begin) + 1
+				return text[:after] + tc.line + text[after:]
+			})
+			check, exact := checkBoth(t, root)
+			for _, result := range []checkResult{check, exact} {
+				if strings.TrimSpace(tc.line) == "" {
+					requirePasses(t, result)
+					continue
+				}
+				requireFailure(t, result, committedLine(tc.section))
+				if strings.Contains(result.stderr, committedLine(tc.other)) {
+					t.Errorf("%s; want %s unnamed", result, tc.other.name)
+				}
+			}
+		})
+	}
 }
 
 // baselineModules are the module notes of the fixtures of check's baseline and parsing tests: lib

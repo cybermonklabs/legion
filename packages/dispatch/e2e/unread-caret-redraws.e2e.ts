@@ -11,6 +11,7 @@ import {
   putDocumentRead,
 } from "./api";
 import { documentEditor, marginCard, markSpan, openSpec, placeCaret } from "./editor";
+import { type HeldReads, holdReads } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import {
   type Carets,
@@ -53,11 +54,6 @@ const keys = [
 ] as const;
 
 type RedrawPath = (typeof paths)[number];
-
-interface HeldAnswer {
-  release(): void;
-  requested: Promise<void>;
-}
 
 /** The comment whose margin card the margin-hover rows hover, and its mark in the document. */
 interface MarginComment {
@@ -103,19 +99,6 @@ async function installPulseHold(page: Page): Promise<void> {
       return realSetTimeout(handler, delay, ...args);
     };
   });
-}
-
-/** Holds the matching read, not the document's text or socket. `requested` proves that the page
- *  reached this path before the row moves its caret. */
-async function holdAnswer(page: Page, matches: (url: URL) => boolean): Promise<HeldAnswer> {
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
-  const { promise: requested, resolve: sawRequest } = Promise.withResolvers<void>();
-  await page.route(matches, async (route) => {
-    sawRequest();
-    await held;
-    await route.continue();
-  });
-  return { release, requested };
 }
 
 /** Positions in the paragraph's ProseMirror content, not text-character counts: the hard break
@@ -179,18 +162,19 @@ for (const path of paths) {
         title: "A redraw after an unread caret move",
       });
       const artifactId = issue.primary_artifact_id;
-      let answer: HeldAnswer | undefined;
+      let answer: HeldReads | undefined;
       let margin: MarginComment | undefined;
       if (path === "pulse end") {
         await installPulseHold(page);
       } else if (path === "reference title") {
         const reference = await createIssue({ project: "CORE", title: REFERENCE_TITLE });
         expect(reference.key, "the issue the reference paragraph names").toBe(REFERENCE_KEY);
-        // Only CORE-2's title/status summary is held. CORE-1's issue, document text and document
-        // room still load; DocumentReferences resolves this other issue through issueSummaryQuery.
-        answer = await holdAnswer(
+        // Only the requests that carry CORE-2's title/status summary are held: DocumentReferences
+        // resolves this other issue through issueSummaryQuery, which the document view sends
+        // inside its read of several. CORE-1's issue, document text and document room still load.
+        answer = await holdReads(
           page,
-          (url) => url.pathname === `/api/v1/issues/${REFERENCE_KEY}/summary`
+          (read) => read.pathname === `/api/v1/issues/${REFERENCE_KEY}/summary`
         );
       } else if (path === "spec marks") {
         expect(await latestVersion(artifactId), "the fresh spec's version").toBe(1);
@@ -202,12 +186,12 @@ for (const path of paths) {
         // Hold only useSpecMarks' part_of read of this spec, not /artifacts/<id>/blocks, which
         // ProofDocument also uses for its reference panel. The picker is closed, so no other
         // surface here reads these parts; the text, block listing and document room still load.
-        answer = await holdAnswer(
+        answer = await holdReads(
           page,
-          (url) =>
-            url.pathname === "/api/v1/references" &&
-            url.searchParams.get("kind") === "part_of" &&
-            url.searchParams.get("to") === `dispatch://${issue.key}/spec`
+          (read) =>
+            read.pathname === "/api/v1/references" &&
+            read.searchParams.get("kind") === "part_of" &&
+            read.searchParams.get("to") === `dispatch://${issue.key}/spec`
         );
       } else if (path === "margin hover") {
         const comment = await createComment(issue.key, {
@@ -239,6 +223,7 @@ for (const path of paths) {
         expect(lines[1], "the hard break draws the second line below the first").toBeGreaterThan(
           lines[0]
         );
+        // `requested` proves that the page reached this path before the row moves its caret.
         if (answer !== undefined) await answer.requested;
         if (margin !== undefined) {
           await expect(

@@ -37,9 +37,21 @@ type parentReadProbe struct {
 	req        PushRequest
 	stderr     *testlog.Buffer
 	processTmp string
-	p3         string
-	p1Report   string
-	p2Report   string
+	// heldReadBound, where it is not 0, is the held-read bound of each guard the probe builds.
+	heldReadBound time.Duration
+	p3            string
+	p1Report      string
+	p2Report      string
+}
+
+// guard is a guard of the probe's options whose stand-in for this process's temporary directory
+// is processTmp (Guard.processTempDir), which parentScratch takes only where Env names no TMPDIR:
+// a directory of the test's own, and deliberately not Env's TMPDIR, so a scratch made there in
+// place of Env's shows.
+func (p *parentReadProbe) guard() *Guard {
+	g := New(p.opts)
+	g.processTempDir, g.heldReadBound = p.processTmp, p.heldReadBound
+	return g
 }
 
 // newParentReadProbe branches the clean push from P2 after publishing P1's tag and P3's main.
@@ -61,11 +73,8 @@ func newParentReadProbe(t *testing.T, format string) *parentReadProbe {
 	h.commit(t, h.clone, "push.md", "a clean line\n")
 	opts, stderr := h.options(t), new(testlog.Buffer)
 	opts.Stderr = stderr
-	// Keep anonymous Git's HOME in the test too. This is deliberately not Options.Env's TMPDIR.
-	processTmp := t.TempDir()
-	t.Setenv("TMPDIR", processTmp)
 	return &parentReadProbe{
-		forkHarness: h, opts: opts, req: h.request(), stderr: stderr, processTmp: processTmp,
+		forkHarness: h, opts: opts, req: h.request(), stderr: stderr, processTmp: t.TempDir(),
 		p3: tip, p1Report: p1Report, p2Report: p2Report,
 	}
 }
@@ -169,6 +178,7 @@ const forkReadSleeper = `exec sleep 20`
 // TestAReadOfTheParentThatFailsRefusesNothing checks each failure against the same push. A
 // failure never becomes a setup failure. The report says whether any parent tips still count.
 func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
+	t.Parallel()
 	type setupResult struct {
 		extraWords   []string
 		otherReports []string
@@ -308,6 +318,7 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			if row.consequence == parentReadRemoved && os.Geteuid() == 0 {
 				t.Skip("root can remove entries from an unwritable scratch directory")
 			}
@@ -328,7 +339,7 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 			if row.boundAt != "" {
 				err = p.pushWithStalledParentRead(t, row.boundAt)
 			} else {
-				err = New(p.opts).Push(bound(t), p.req)
+				err = p.guard().Push(bound(t), p.req)
 			}
 			if format == "sha256" && len(p.calls(t, "curl")) != 0 {
 				t.Error("the SHA-256 clone ran the lookup")
@@ -366,6 +377,7 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 // TestADestinationWithNoPublicParentReadsAsAtMain checks that a non-fork, private parent or
 // internal parent adds neither an exclusion nor a warning, and never starts a parent Git read.
 func TestADestinationWithNoPublicParentReadsAsAtMain(t *testing.T) {
+	t.Parallel()
 	for _, capture := range []string{"not-a-fork.http", "fork-of-a-private-parent.http", "fork-of-an-internal-parent.http"} {
 		t.Run(capture, func(t *testing.T) {
 			p := newParentReadProbe(t, "sha1")
@@ -373,7 +385,7 @@ func TestADestinationWithNoPublicParentReadsAsAtMain(t *testing.T) {
 				p.req.URL = forkLibraryURL
 			}
 			p.stubCurl(t, readForkCapture(t, capture), "")
-			p.wantParentReadOutcome(t, New(p.opts).Push(bound(t), p.req), parentReadAsAtMain)
+			p.wantParentReadOutcome(t, p.guard().Push(bound(t), p.req), parentReadAsAtMain)
 			if p.stderr.Len() != 0 {
 				t.Errorf("stderr = %q, want nothing", p.stderr.String())
 			}
@@ -395,6 +407,7 @@ func TestADestinationWithNoPublicParentReadsAsAtMain(t *testing.T) {
 // TestNoConfigurationOfTheCloneChangesWhichParentIsRead checks that settings Git follows in the
 // clone change neither of the parent's Git reads. The decoy holds the shared base but not P1 or P2.
 func TestNoConfigurationOfTheCloneChangesWhichParentIsRead(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		setup func(t *testing.T, p *parentReadProbe, key, parent string, config func(string) string)
@@ -470,7 +483,7 @@ func TestNoConfigurationOfTheCloneChangesWhichParentIsRead(t *testing.T) {
 			if got := control.Run(p.clone, p.git, "ls-remote", parent); !slices.Contains(strings.Split(got, "\n"), p.base+"\trefs/heads/main") {
 				t.Fatalf("plain Git listed %q, want the decoy's main at %s", got, p.base)
 			}
-			wantReport(t, New(p.opts).Push(bound(t), p.req))
+			wantReport(t, p.guard().Push(bound(t), p.req))
 			for _, verb := range []string{"ls-remote", "fetch"} {
 				wantAnonymousParentCall(t, p.oneParentGitCall(t, verb), verb, home)
 			}
@@ -553,6 +566,7 @@ func wantAnonymousParentCall(t *testing.T, call forkCall, verb, callerHome strin
 // TestTheParentIsReadWithNoCredential puts credentials in .netrc, the clone's config and the
 // caller's Git variables. The stand-in records the anonymous read before Git sees a file URL.
 func TestTheParentIsReadWithNoCredential(t *testing.T) {
+	t.Parallel()
 	for _, verb := range []string{"ls-remote", "fetch"} {
 		t.Run("the "+verb, func(t *testing.T) {
 			p := newParentReadProbe(t, "sha1")
@@ -564,16 +578,55 @@ func TestTheParentIsReadWithNoCredential(t *testing.T) {
 				"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=!invented-env-helper",
 				"GIT_CONFIG_PARAMETERS="+shQuote("http.extraHeader")+"="+shQuote("Authorization: Bearer env-header-not-a-secret"),
 			)
-			err := New(p.opts).Push(bound(t), p.req)
+			err := p.guard().Push(bound(t), p.req)
 			wantAnonymousParentCall(t, p.oneParentGitCall(t, verb), verb, home)
 			wantReport(t, err)
 		})
 	}
 }
 
+// TestTheParentIsReadAtTheOriginOfTheGuardsReadsWithNoCredential checks that the parent's ls-remote
+// and the fetch of the tip the clone lacks ask the parent at Options.LsRemoteOrigin, as the
+// visibility read does, so a test that names an origin no network serves reaches no github.com
+// through a fork's parent either. The origin here serves the parent as acme/sample-project.git, so
+// the parent's history still counts as held and the push of a clean line passes.
+func TestTheParentIsReadAtTheOriginOfTheGuardsReadsWithNoCredential(t *testing.T) {
+	t.Parallel()
+	h := newForkHarness(t)
+	h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+leakguardtest.RulesHost+"\n")
+	h.publishParentMain(t)
+	h.commit(t, h.clone, "push.md", "a clean line\n")
+	origin := t.TempDir()
+	if err := os.Mkdir(filepath.Join(origin, "acme"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(h.parent, filepath.Join(origin, "acme", "sample-project.git")); err != nil {
+		t.Fatal(err)
+	}
+	opts := h.options(t)
+	opts.LsRemoteOrigin = forkFileURL(origin)
+	wantReport(t, New(opts).Push(bound(t), h.request()))
+	parent := opts.LsRemoteOrigin + "/acme/sample-project.git"
+	asked := map[string]int{}
+	for _, call := range h.calls(t, "git") {
+		if slices.ContainsFunc(call.Argv, func(arg string) bool { return strings.Contains(arg, forkParentURL) }) {
+			t.Errorf("a git call named the parent at github.com: %q", call.Argv)
+		}
+		for _, verb := range []string{"ls-remote", "fetch"} {
+			if slices.Contains(call.Argv, verb) && (slices.Contains(call.Argv, parent) || slices.Contains(call.Argv, "remote.parent.url="+parent)) {
+				asked[verb]++
+			}
+		}
+	}
+	if asked["ls-remote"] != 1 || asked["fetch"] != 1 {
+		t.Errorf("the parent was read at %s by %d ls-remote and %d fetch calls, want one of each", parent, asked["ls-remote"], asked["fetch"])
+	}
+}
+
 // TestAParentTagTheCloneLacksIsNotFetched checks that missing tag-only ids neither put blobs
 // in the scratch nor hide commits from the rule pass.
 func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
+	t.Parallel()
 	t.Run("a blob tag beside a missing branch tip", func(t *testing.T) {
 		h := newForkHarness(t)
 		line, _ := parentProbeLine("parent-base.md", "the parent's push base")
@@ -688,6 +741,7 @@ func forkGitDir(call forkCall) string {
 // TestTheParentReadLeavesTheCloneAsItWas checks scratch removal on each kind of Push return.
 // A full clone separates effects of the parent fetch from permissible lazy fetches of push diffs.
 func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		setup func(t *testing.T, p *parentReadProbe, ctx context.Context) (context.Context, func(error))
@@ -743,7 +797,7 @@ func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
 			before := p.cloneState(t)
 			var err error
 			answered(t, "the parent read to return before checking the clone", func() {
-				err = New(p.opts).Push(ctx, p.req)
+				err = p.guard().Push(ctx, p.req)
 			})
 			fetch := p.oneParentGitCall(t, "fetch")
 			dir := forkGitDir(fetch)
@@ -770,9 +824,10 @@ func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
 // TestTheLookupCarriesTheTokenTheGuardsCurlReadCarries checks the path and the one authorization
 // header, with a different GITHUB_TOKEN present to distinguish the selected credential.
 func TestTheLookupCarriesTheTokenTheGuardsCurlReadCarries(t *testing.T) {
+	t.Parallel()
 	p := newParentReadProbe(t, "sha1")
 	p.opts.Env = append(p.opts.Env, "GITHUB_TOKEN=other-token-not-a-secret")
-	err := New(p.opts).Push(bound(t), p.req)
+	err := p.guard().Push(bound(t), p.req)
 	calls := p.calls(t, "curl")
 	if len(calls) != 1 {
 		t.Fatalf("got %d curl runs for the parent lookup, want one", len(calls))
@@ -801,13 +856,14 @@ func TestTheLookupCarriesTheTokenTheGuardsCurlReadCarries(t *testing.T) {
 // TestEachPushReadsGitHubsAnswerAgain checks that the visibility cache does not keep a parent
 // answer. GitHub reports a public parent on the first push and a private one on the second.
 func TestEachPushReadsGitHubsAnswerAgain(t *testing.T) {
+	t.Parallel()
 	p := newParentReadProbe(t, "sha1")
 	p.opts.Env = append(p.opts.Env, "XDG_STATE_HOME="+t.TempDir())
 	p.opts.Visibility = func(context.Context, string) (Visibility, error) {
 		t.Error("the guard ignored the kept public visibility")
 		return Public, nil
 	}
-	g := New(p.opts)
+	g := p.guard()
 	g.keepVisibility(forkDestinationSlug, Public)
 	if got, ok := g.keptVisibility(forkDestinationSlug); !ok || got != Public {
 		t.Fatalf("the fixture kept visibility %q, %t; want public", got, ok)
@@ -826,7 +882,7 @@ func TestEachPushReadsGitHubsAnswerAgain(t *testing.T) {
 func (p *parentReadProbe) pushWithStalledParentRead(t *testing.T, stage string) error {
 	t.Helper()
 	const limit = 3 * time.Second // CurlGet needs its 1.5 s of minimum time and margin.
-	shorten(t, &heldReadBound, limit)
+	p.heldReadBound = limit
 	switch stage {
 	case "curl":
 		p.stubCurl(t, nil, forkReadSleeper)
@@ -841,7 +897,7 @@ func (p *parentReadProbe) pushWithStalledParentRead(t *testing.T, stage string) 
 	t.Cleanup(cancel)
 	var err error
 	answered(t, "the push whose parent "+stage+" never answers", func() {
-		err = New(p.opts).Push(ctx, p.req)
+		err = p.guard().Push(ctx, p.req)
 	})
 	line := p.stderr.String()
 	if said := parentReadStop.FindStringSubmatch(line); said == nil {
@@ -868,12 +924,14 @@ var parentReadStop = regexp.MustCompile(`was stopped by its bound of ` + saidTim
 // TestEachReadOfTheParentStopsAtItsBound checks the distinct time limits and what each stop
 // leaves held. A stop during fetch must keep the tag that the clone already has.
 func TestEachReadOfTheParentStopsAtItsBound(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct{ name, stage, consequence string }{
 		{"the lookup", "curl", parentReadAsAtMain},
 		{"the ls-remote", "ls-remote", parentReadAsAtMain},
 		{"the fetch", "fetch", parentReadCloneTips},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			err := p.pushWithStalledParentRead(t, row.stage)
 			p.wantParentReadLine(t, row.consequence, row.stage, "stopped by its bound")

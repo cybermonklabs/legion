@@ -136,7 +136,7 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true}
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(base, transport), now: func() time.Time { return now }}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(base, transport), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 		t.Fatal("the first request did not claim its key")
 	}
 	transport := &messageKeyTransport{base: dispatch.BearerTransport(d.token, nil)}
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, transport), now: func() time.Time { return now }}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, transport), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,8 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
-	base, token := startScratchDispatchWithNATS(t, natsURL)
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
+	base, token := scratch.base, scratch.token
 	issue := createScratchDispatchIssue(t, base)
 	target, err := url.Parse(base)
 	if err != nil {
@@ -292,6 +293,7 @@ func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing
 		_, _ = io.Copy(w, response.Body)
 	}))
 	defer server.Close()
+	scratch.acceptProofsAt(server.URL)
 	cfg := workflowConfig(t, natsURL)
 	cfg.Project = "LEGION"
 	cfg.Projects = map[string]config.Project{"LEGION": {}}
@@ -359,7 +361,7 @@ func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
 	now := time.Now().UTC()
 	row := record.OutboxRow{ID: 42, Issue: issue, Kind: record.OutboxKindDispatchMessage, CreatedAt: now}
 	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true, refuseArtifact: true}
-	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, transport), log: quietLogger()}
+	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, transport), log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	payload := record.MessagePost{Body: "Original message.", Artifact: &record.MessageArtifact{Name: "full-list", Content: "A full list."}}
 	if err := runner.message(context.Background(), row, payload); err == nil {
 		t.Fatal("the first reply was not dropped")

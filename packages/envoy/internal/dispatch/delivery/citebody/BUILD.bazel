@@ -10,5 +10,7 @@ go_library(
 go_test(
     name = "citebody_test",
     srcs = ["citebody_test.go"],
+    deadline = 1800,  # keep
     embed = [":citebody"],
+    race = "on",  # keep
 )

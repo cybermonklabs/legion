@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,7 +41,7 @@ const searchAtCutQuery = "wibbleflorp"
 // (textversions.FillToHorizon): every event committed before the call has its rows after it.
 func fillTextVersions(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 }
@@ -377,149 +378,95 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	}
 }
 
-// TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut (D1): at a cut, the meaning arms keep a
-// window only when its item did not change after the cut and the window was embedded at or
-// before the cut. A comment edited after the cut, whose window from before the edit is still
-// stored, is found by the keyword arm alone, ranking as a keyword-only search ranks it; a comment
-// whose window was embedded after the cut is not found by meaning; a comment the cut left alone is
-// found by meaning. A search at a later cut, after the edit and the late embedding, finds all
-// three by meaning, the edited comment ranking above its keywords alone, so the earlier cut is
-// what leaves them out. The control is a cut and not the present: the present finds no comment
-// by meaning alone (searchMeaningUnindexedKinds), and a cut's comment arm does.
+// A later cut proves that the changed text and late embedding, rather than their vectors, keep
+// these message windows out of the earlier cut. "rope" also checks that the changed message keeps
+// its keyword rank without a meaning contribution.
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASME", "Rig the schooner", "The rigging plan.")
 	w.embedder.vectors["rope"] = queryVector()
-	unchanged := w.comment(t, "The keel needs fresh varnish.")
-	changed := w.comment(t, "The mast needs new rope.")
-	w.embedPost(t, "comment", unchanged, angledVector(0.9, 2))
-	w.embedPost(t, "comment", changed, angledVector(0.85, 3))
+	unchanged := w.message(t, "The keel needs fresh varnish.")
+	changed := w.message(t, "The mast needs new rope.")
+	w.embedPost(t, "message", unchanged, angledVector(0.9, 2))
+	w.embedPost(t, "message", changed, angledVector(0.85, 3))
 	processAllPending(t, w.database, w.embedder)
-	late := w.comment(t, "The hull needs caulking.")
-	w.embedPost(t, "comment", late, angledVector(0.8, 4)) // windowed, not embedded, at the cut
+	late := w.message(t, "The hull needs caulking.")
+	w.embedPost(t, "message", late, angledVector(0.8, 4))
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
 
-	// The edit leaves the comment's windows as they were, embedded before the cut, until the
-	// block-index tick windows its new text; the embedder takes the late comment's window now.
-	w.edit(t, "/api/v1/comments/"+changed, "The mast needs new rope and tar.")
+	// The edit leaves the old windows until the block-index tick; the late window is embedded now.
+	w.edit(t, "/api/v1/messages/"+changed, "The mast needs new rope and tar.")
 	processAllPending(t, w.database, w.embedder)
-	// The later cut stands after every write of the test: its comment arm walks the same stored
-	// windows as the earlier cut's, and no comment changed after it.
 	later := w.cut(t)
 	w.fill(t, later)
 
 	after := w.searchAt(t, meaning(searchAtCutQuery), later)
 	for _, id := range []string{unchanged, changed, late} {
-		if after.hit("comment", id) == nil {
-			t.Fatalf("the meaning search at the later cut misses the comment %s: %+v", id, after.Results)
+		if after.hit("message", id) == nil {
+			t.Fatalf("the meaning search at the later cut misses the message %s: %+v", id, after.Results)
 		}
 	}
-	// "rope" matches the edited comment's words at both cuts, and its window by meaning at the
-	// later cut: at the earlier cut it ranks as the keyword arm alone ranks it.
 	laterRope := w.searchAt(t, meaning("rope"), later)
 	laterKeywords := w.searchAt(t, keywords("rope"), later)
-	if laterRope.hit("comment", changed) == nil || laterKeywords.hit("comment", changed) == nil ||
-		laterRope.hit("comment", changed).Rank <= laterKeywords.hit("comment", changed).Rank {
-		t.Fatalf("at the later cut the edited comment's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
+	if laterRope.hit("message", changed) == nil || laterKeywords.hit("message", changed) == nil ||
+		laterRope.hit("message", changed).Rank <= laterKeywords.hit("message", changed).Rank {
+		t.Fatalf("at the later cut the edited message's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
 	}
 
 	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
 	if at.Degraded != "" {
 		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
 	}
-	if at.hit("comment", unchanged) == nil {
-		t.Errorf("the meaning search at the cut misses the comment the cut left alone: %+v", at.Results)
+	if at.hit("message", unchanged) == nil {
+		t.Errorf("the meaning search at the cut misses the message the cut left alone: %+v", at.Results)
 	}
-	if at.hit("comment", changed) != nil {
-		t.Errorf("the meaning search at the cut finds the comment edited after the cut by its window")
+	if at.hit("message", changed) != nil {
+		t.Errorf("the meaning search at the cut finds the message edited after the cut by its window")
 	}
-	if at.hit("comment", late) != nil {
-		t.Errorf("the meaning search at the cut finds the comment whose window was embedded after the cut")
+	if at.hit("message", late) != nil {
+		t.Errorf("the meaning search at the cut finds the message whose window was embedded after the cut")
 	}
 
 	atRope := w.searchAt(t, meaning("rope"), cut)
 	atKeywords := w.searchAt(t, keywords("rope"), cut)
-	byMeaning, byKeyword := atRope.hit("comment", changed), atKeywords.hit("comment", changed)
+	byMeaning, byKeyword := atRope.hit("message", changed), atKeywords.hit("message", changed)
 	switch {
 	case byMeaning == nil || byKeyword == nil:
-		t.Errorf("the search at the cut for \"rope\" misses the comment whose words held it then: %+v, %+v", atRope.Results, atKeywords.Results)
+		t.Errorf("the search at the cut for \"rope\" misses the message whose words held it then: %+v, %+v", atRope.Results, atKeywords.Results)
 	case byMeaning.Rank != byKeyword.Rank:
-		t.Errorf("the edited comment ranks %v at the cut with its meaning arms and %v with its keywords alone: its window counted", byMeaning.Rank, byKeyword.Rank)
+		t.Errorf("the edited message ranks %v at the cut with its meaning arms and %v with its keywords alone: its window counted", byMeaning.Rank, byKeyword.Rank)
 	}
-	if atRope.hit("comment", unchanged) == nil {
-		t.Errorf("the search at the cut for \"rope\" misses the comment the cut left alone, which its window finds")
+	if atRope.hit("message", unchanged) == nil {
+		t.Errorf("the search at the cut for \"rope\" misses the message the cut left alone, which its window finds")
 	}
-	if atRope.hit("comment", late) != nil {
-		t.Errorf("the search at the cut for \"rope\" finds the comment whose window was embedded after the cut")
+	if atRope.hit("message", late) != nil {
+		t.Errorf("the search at the cut for \"rope\" finds the message whose window was embedded after the cut")
 	}
 }
 
-// TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee holds the comment, message,
-// ask, document and issue arms of a meaning search at a past time to the test each makes of its
-// windows' items against the set of the hidden nodes of their kind (searchAsOfVisibleItem), which
-// the ask and message arms make twice, in their walk before its sort and in their item map. The
-// document arm tests two sets: one in its walk's middle level, over the document's id against the
-// ids of the hidden documents (searchAsOfVisibleDocument), and one in its test, over the
-// document's ref_key. In each arm one item is reserved for its author, alice
-// (reserveForItsAuthor): a private item, which a search of hers finds, and a hidden item to bob,
-// who may not see it, which no search of his finds. The kinds the arms meet in bind the reader's
-// visibility predicate over every hit as well (searchKindsCTE), so what the arm's own test adds is
-// that a hidden item takes no place of the arm's window limit, however many of its windows come
-// before the next item the reader may see.
-//
-// So in the comment, message, ask and document arms a filler item's windows take every place of the
-// limit but reservedNearest ahead of the reserved item's reservedNearest+reservedPast windows, and a
-// target item lies past those: alice fills her limit with the reserved item's windows and does not
-// find the target, and bob, past every hidden window, does. The issue arm keeps one window of each
-// issue and contracts.SearchKindDepth issues ($7), which no fixture of this size crowds through the
-// route, where both readers find its target, an issue farther from the query than the reserved one.
-// So the test reads the issue arm's limit on the meaning statement the search at the cut sent,
-// run through the production scanner (cutReadResponse) with $7 at one: the reserved issue fills
-// alice's limit, and bob's holds the target.
-//
-// Each case has its control on that statement, run as bob with each set of each arm made empty by
-// a test no node passes, both sets of an arm that tests two: the reserved item's windows then take
-// their places, and bob finds no target, so an arm whose sets refused nothing would fail its case.
-// A second control, run as bob too, makes the document arm's test of a window's document by its
-// ref_key (searchAsOfVisibleItem) true, by its text, as an empty set would, and leaves the walk's
-// set of hidden documents (searchAsOfVisibleDocument) as it is: bob still finds the target, so
-// that set alone refuses the reserved document's windows, and a set that refused nothing would
-// leave them their places ahead of the target.
-// Last, the test holds each arm's reads of graph_nodes, the reads of both sets of an arm that tests
-// two among them, in the statement of a search of every project and of one, to graph_nodes_hidden
-// (cutHiddenSetReads), with main's statement, whose arms probe graph_nodes by its primary key
-// (refs.VisibleKind), as the control.
+// The reserved windows crowd the ask and message limits for their author but not for another
+// reader. A depth of one gives the issue arm the same control without thousands of issues.
+// Emptying each hidden-node set must crowd the targets out for the other reader too; main's
+// per-window probes must fail the hidden-set index check in both project scopes.
 func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	const project = "ASVI"
 	const reservedNearest, reservedPast = 2, 3
 	statements := &statementCounter{}
-	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, project, "Rig the schooner", "The rigging plan.")
-	refKeys := map[string]string{}
-	document := func(name, body string) string {
-		made := asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, name, "# Notes\n\n"+body+"\n")
-		refKeys[made.ID] = made.RefKey
-		return made.ID
-	}
+	// The test reads its searches' answers and statements, not their speed, so the meaning statement's
+	// 9 s share of the bound at a cut is a product bound it does not mean to race: it takes a value
+	// past any run.
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements, cutStatementBound: pastTheRun}, project, "Rig the schooner", "The rigging plan.")
 	issue := func(title, spec string) string {
 		return asOfIssue(t, w.handler, map[string]any{"project": project, "title": title, "spec": spec}).Key
-	}
-	// node is the kind and the id graph_nodes keys the item id of the arm of kind by.
-	node := func(kind, id string) (string, string) {
-		if kind == "document" {
-			return "artifact", refKeys[id]
-		}
-		return kind, id
 	}
 	// An arm with no filler is not crowded: the issue arm.
 	type arm struct{ kind, filler, reserved, target string }
 	arms := []arm{
-		{"comment", w.comment(t, "The deck needs scrubbing."), w.comment(t, "The mast needs new rope."), w.comment(t, "The keel needs fresh varnish.")},
 		{"message", w.message(t, "The hold is dry."), w.message(t, "The anchor chain is rusted."), w.message(t, "The sails are mended.")},
 		{"ask", createSearchAsk(t, w.handler, w.issue, "Is the bilge pumped?"), createSearchAsk(t, w.handler, w.issue, "Is the rudder sound?"),
 			createSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")},
-		{"document", document("deck.md", "The deck plan."), document("mast.md", "The mast plan."), document("keel.md", "The keel plan.")},
 		{"issue", "", issue("Caulk the hull", "The caulking plan."), issue("Tar the shrouds", "The tarring plan.")},
 	}
 	w.settle(t)
@@ -543,8 +490,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	processAllPending(t, w.database, w.embedder)
 	w.settle(t)
 	for index, items := range arms {
-		kind, id := node(items.kind, items.reserved)
-		reserveForItsAuthor(t, w.database, kind, id)
+		reserveForItsAuthor(t, w.database, items.kind, items.reserved)
 		crowd := func(item string, rows int, similarity float64) {
 			crowdOneItemsWindows(t, w.database, w.embedder, items.kind, cutItem{kind: items.kind, id: item}.owner(), project, rows,
 				angledVector(similarity, 1+20*index))
@@ -588,21 +534,16 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	// Each set of hidden nodes of a kind opens its where clause with the same test of the kind
 	// (searchAsOfHiddenNode), which the control plants on. A set the control did not empty would
 	// still refuse the reserved item's windows.
-	sets := map[string]int{"issue": 1, "comment": 1, "document": 2, "ask": 2, "message": 2}
+	sets := map[string]int{"issue": 1, "ask": 2, "message": 2}
 	emptied := every.SQL
 	for _, items := range arms {
-		kind, _ := node(items.kind, items.reserved)
+		kind := items.kind
 		set := "where item_node.kind = '" + kind + "'"
 		if held := strings.Count(emptied, set); held != sets[items.kind] {
 			t.Fatalf("the meaning statement holds %d sets of the %s nodes (%q), want %d, the sets its %s arm tests: the control plants on each", held, kind, set, sets[items.kind], items.kind)
 		}
 		emptied = strings.ReplaceAll(emptied, set, "where false and item_node.kind = '"+kind+"'")
 	}
-	perWindow := searchAsOfVisibleItem("artifact", "a.ref_key", searchMeaningSeenParam)
-	if held := strings.Count(every.SQL, perWindow); held != 1 {
-		t.Fatalf("the meaning statement holds %d of the document arm's test of a window's document by its ref_key (%q), want 1: the control plants on it", held, perWindow)
-	}
-	walkSetAlone := strings.Replace(every.SQL, perWindow, "true", 1)
 	for _, depth := range []int{contracts.SearchKindDepth, 1} {
 		for _, side := range []struct {
 			reader, name, sql string
@@ -611,12 +552,12 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 			{"alice", "the meaning statement the search at the cut sent", every.SQL, true, false},
 			{"bob", "the meaning statement the search at the cut sent", every.SQL, false, true},
 			{"bob", "the same statement with the set of each arm's kind made empty", emptied, false, false},
-			{"bob", "the same statement with the document arm's test by the ref_key made true", walkSetAlone, false, true},
 		} {
 			args := slices.Clone(every.Args)
 			args[cutArgDepth] = depth
-			// The acting credential, which the caller's viewer follows (searchMeaningQueryArguments).
-			args[len(args)-2] = refs.VisibilityArg(model.Actor{Kind: "user", ID: side.reader})
+			// The acting credential, which the caller's viewer and the snippet-origin flag and cut
+			// follow (searchMeaningQueryArguments).
+			args[searchMeaningSeenParam-1] = refs.VisibilityArg(model.Actor{Kind: "user", ID: side.reader})
 			run := searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: side.sql, Args: args}, 0)}
 			for _, items := range arms {
 				if crowded := items.filler != ""; crowded != (depth == contracts.SearchKindDepth) {
@@ -652,7 +593,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		scope meaningProjectScope
 	}{{"every project", meaningEveryProject}, {"one project", meaningOneProject}} {
 		_, head := cutHiddenSetReads(t, w.database, sent[scope.scope], "the statement of a search of "+scope.name+" at the cut")
-		for _, kind := range searchIndexedKinds {
+		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			for _, problem := range head[kind] {
 				t.Error(problem)
 			}
@@ -663,7 +604,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		}
 		what := "main's statement of a search of " + scope.name + " at the cut"
 		plan, main := cutHiddenSetReads(t, w.database, explaintest.Statement{SQL: mainSQL, Args: sent[scope.scope].Args}, what)
-		for _, kind := range searchIndexedKinds {
+		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			explaintest.RequireControlFails(t, what, "its "+kind+" arm, which probes graph_nodes by its primary key (refs.VisibleKind)",
 				"a read of the set through "+hiddenNodesIndex+" from that probe", plan, func(tb testing.TB) {
 					for _, problem := range main[kind] {
@@ -685,8 +626,7 @@ const hiddenNodesIndex = "graph_nodes_hidden"
 // read of graph_nodes in the arm that is not through hiddenNodesIndex, one phrase each that names
 // the arm, the read and what (the statement), or a phrase that the arm reads no graph_nodes at
 // all. An arm at a cut reads graph_nodes for its sets of hidden nodes alone (searchAsOfHiddenNode),
-// and every such read in the arm is judged, the document arm's set of hidden documents
-// (searchAsOfVisibleDocument) among them.
+// and every such read in the arm is judged.
 // A Bitmap Heap Scan is judged by the Bitmap Index Scans under it, which name the index it reads.
 func cutHiddenSetReads(t *testing.T, database *store.Store, statement explaintest.Statement, what string) (json.RawMessage, map[string][]string) {
 	t.Helper()
@@ -698,7 +638,7 @@ func cutHiddenSetReads(t *testing.T, database *store.Store, statement explaintes
 		t.Fatalf("the plan of %s holds no kinds union:\n%s", what, explaintest.Outline(t, plan))
 	}
 	problems := map[string][]string{}
-	for _, kind := range searchIndexedKinds {
+	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		nodes, planned := arms[searchMeaningArmKinds[kind]]
 		if !planned {
 			t.Fatalf("the plan of %s holds no %s arm:\n%s", what, kind, explaintest.Outline(t, plan))
@@ -783,11 +723,8 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 	return response
 }
 
-// TestAPastTimeSearchFindsNoPostDeletedAfterTheCut (decision 14): a comment and an issue message
-// their author deletes after the cut give no hit and no snippet at the cut, by keyword or by
-// meaning, though the same searches at the cut, read before the deletes, found them; the fill
-// read both deletes. The control is the search at the cut and not one of the present, which
-// finds no comment by meaning alone (searchMeaningUnindexedKinds).
+// The pre-delete searches distinguish removal from a fixture that never matched: keywords find
+// both posts, and the retained message meaning arm finds the message without matching words.
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASDL", "Count the shorebirds", "The count's notes.")
@@ -803,7 +740,7 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 		then[q.Encode()] = w.searchAt(t, q, cut)
 	}
 	if then[keywords("zebrafinch").Encode()].hit("comment", comment) == nil || then[keywords("kingfisher").Encode()].hit("message", message) == nil ||
-		then[meaning(searchAtCutQuery).Encode()].hit("comment", comment) == nil || then[meaning(searchAtCutQuery).Encode()].hit("message", message) == nil {
+		then[meaning(searchAtCutQuery).Encode()].hit("message", message) == nil {
 		t.Fatalf("the search at the cut, read before the deletes, misses a post it must find: %+v", then)
 	}
 	awaitDatabasePast(t, w.database, cut.Time())
@@ -870,44 +807,40 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 	}
 }
 
-// TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch: an edit after the cut that changes
-// only case and punctuation keeps the comment's search vector, but its text is not the text at
-// the cut, so the meaning search at the cut uses none of its windows, though its window was
-// embedded before the cut and a search at a later cut, after the edit, finds the comment by it.
-// The keyword search at the cut still finds it by its words then. The control is a cut and not
-// the present, which finds no comment by meaning alone (searchMeaningUnindexedKinds).
+// Equal search vectors do not prove equal historical text: case and punctuation changes must
+// reject a message's old window, while its historical keyword hit keeps the original snippet.
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")
-	comment := w.comment(t, "The keel needs fresh varnish")
-	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
+	message := w.message(t, "The keel needs fresh varnish")
+	w.embedPost(t, "message", message, angledVector(0.9, 2))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
-	w.edit(t, "/api/v1/comments/"+comment, "the keel needs fresh varnish!")
+	w.edit(t, "/api/v1/messages/"+message, "the keel needs fresh varnish!")
 	later := w.cut(t)
 	w.fill(t, later)
-	if after := w.searchAt(t, meaning(searchAtCutQuery), later); after.hit("comment", comment) == nil {
-		t.Fatalf("the meaning search at a cut after the edit misses the comment by its window: %+v", after.Results)
+	if after := w.searchAt(t, meaning(searchAtCutQuery), later); after.hit("message", message) == nil {
+		t.Fatalf("the meaning search at a cut after the edit misses the message by its window: %+v", after.Results)
 	}
 
 	var sameVector, embeddedBefore bool
 	if err := w.database.Pool.QueryRow(t.Context(), `
-		select (select c.search from comments c where c.id = $1::text::uuid)
-		         = (select v.search from search_text_versions v where v.kind = 'comment' and v.id = $1::text order by v.event_seq limit 1),
-		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || $1::text)`,
-		comment, cut.Time()).Scan(&sameVector, &embeddedBefore); err != nil {
-		t.Fatalf("read the comment's vector and windows: %v", err)
+		select (select m.search from messages m where m.id = $1::text::uuid)
+		         = (select v.search from search_text_versions v where v.kind = 'message' and v.id = $1::text order by v.event_seq limit 1),
+		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $1::text)`,
+		message, cut.Time()).Scan(&sameVector, &embeddedBefore); err != nil {
+		t.Fatalf("read the message's vector and windows: %v", err)
 	}
 	if !sameVector || !embeddedBefore {
-		t.Fatalf("the edit changed the comment's vector (%t the same) or its windows' embedding time (%t before the cut): the test needs neither", sameVector, embeddedBefore)
+		t.Fatalf("the edit changed the message's vector (%t the same) or its windows' embedding time (%t before the cut): the test needs neither", sameVector, embeddedBefore)
 	}
-	if at := w.searchAt(t, meaning(searchAtCutQuery), cut); at.hit("comment", comment) != nil {
-		t.Errorf("the meaning search at the cut finds the comment whose case and punctuation changed after the cut")
+	if at := w.searchAt(t, meaning(searchAtCutQuery), cut); at.hit("message", message) != nil {
+		t.Errorf("the meaning search at the cut finds the message whose case and punctuation changed after the cut")
 	}
 	at := w.searchAt(t, keywords("varnish"), cut)
-	if hit := at.hit("comment", comment); hit == nil || strings.Contains(hit.Snippet, "!") {
-		t.Errorf("the keyword search at the cut finds the comment as %+v, want it by its words with its text at the cut", hit)
+	if hit := at.hit("message", message); hit == nil || strings.Contains(hit.Snippet, "!") {
+		t.Errorf("the keyword search at the cut finds the message as %+v, want it by its words with its text at the cut", hit)
 	}
 }
 

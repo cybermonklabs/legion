@@ -117,10 +117,12 @@ type Deps struct {
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
-	// held pending, by that holder's state (countRoleForwardHeld). cmd/dispatch registers both
-	// on the process's metrics registry, so a denied or refused destination shows on /metrics
-	// rather than only in the log, and a holder that stopped answering is read as the wait it is
-	// rather than paging whoever alerts on publish failures.
+	// held pending, an event's or an expired copy's, by that holder's state
+	// (countRoleForwardHeld). cmd/dispatch registers both on the process's metrics registry, so a
+	// denied or refused destination shows on /metrics rather than only in the log, and an event
+	// held for a holder that stopped answering is read as the wait it is rather than paging whoever
+	// alerts on publish failures; a mention's fallback copy held so counts as a failure, reason
+	// "holder".
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
@@ -138,6 +140,15 @@ type Deps struct {
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
 	// clock below).
 	Clock clock.Clock
+	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
+	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
+	// not read or decode; the INFO line of one it backs off to wait for its role's holder
+	// (waitForHolders); the ERROR line of a back-off that reaches the dead-letter threshold
+	// (backOffAttempt); the INFO line of one it releases; and the DEBUG line of one that waits on a
+	// mention's delivery. Nil means each line goes to the handler slog.Default() has when the line
+	// is written, as cmd/dispatch runs it; every other line of the outbox goes there whatever Logger
+	// is. A test that reads those lines passes one of its own, so it runs beside the others.
+	Logger *slog.Logger
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
 	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
@@ -175,13 +186,25 @@ func (d Deps) now() time.Time {
 	return time.Now()
 }
 
+// log is the logger a line of the outbox written through Logger goes to: Logger, or the default
+// logger as it is now when that is nil. Nothing keeps its answer, so a nil Logger writes where the
+// default points at each line.
+func (d Deps) log() *slog.Logger {
+	if d.Logger == nil {
+		return slog.Default()
+	}
+	return d.Logger
+}
+
 // countPublishFailure counts one destination of a publish attempt that did not reach it, under
 // reason: "denied" for a send the server refused under this connection's own publish permissions,
-// "refused" for one NATS refuses however often it is retried, "unanswered" for a forward NATS
+// "refused" for one NATS refuses however often it is retried, "holder" for a fallback copy whose
+// role forward its holder's resolution held pending (judgeSend), "unanswered" for a forward NATS
 // took whose stored copy the stream did not acknowledge (roleForward.forward), and "failed" for
-// every other failure (sendChains). A role forward held pending is counted by
-// countRoleForwardHeld and under none of these. Every increment goes through here: a Deps built
-// without a counter - the package's own tests - then counts nothing instead of dereferencing nil.
+// every other failure (sendChains). A batch's role forward held pending, and an expired copy's,
+// are counted by countRoleForwardHeld and under none of these. Every increment goes through here:
+// a Deps built without a counter - the package's own tests - then counts nothing instead of
+// dereferencing nil.
 func (d Deps) countPublishFailure(reason string) {
 	if d.PublishFailures == nil {
 		return
@@ -380,7 +403,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				})
 				continue
 			}
-			event.outcome = settleEvent(event, releaseUnacknowledged)
+			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
@@ -726,10 +749,10 @@ type refusedDestination struct {
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
-func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
+func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	result := outcome{id: event.event.ID}
 	if event.failure != nil {
-		return backOff(result, event.pendingEvent, event.failureLog, event.failure)
+		return d.backOff(result, event.pendingEvent, event.failureLog, event.failure)
 	}
 	var failures []error
 	// holds are the forwards behind those failures that are a holder's hold and nothing else: an
@@ -763,19 +786,19 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	}
 	switch {
 	case release:
-		slog.Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
+		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
 	case len(failures) > 0:
 		if len(holds) == len(failures) {
-			return waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
+			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
 		}
-		return backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
+		return d.backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
 	case len(blockers) > 0 || event.mentionPending:
 		if len(blockers) > 0 {
 			result = holdBack(result, blockers)
 		} else {
-			slog.Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
+			d.log().Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
 			result.state = blocked
 		}
 		if event.mentionPending && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
@@ -787,9 +810,11 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	return result
 }
 
-func backOff(result outcome, item pendingEvent, what string, cause error) outcome {
-	slog.Error(what, "event_id", item.event.ID, "error", cause)
-	return backOffAttempt(result, item, cause)
+// backOff logs the event's failure at ERROR under what, to the outbox's logger (Deps.Logger), and
+// backs it off (backOffAttempt).
+func (d Deps) backOff(result outcome, item pendingEvent, what string, cause error) outcome {
+	d.log().Error(what, "event_id", item.event.ID, "error", cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // waitForHolders reports an event every failure of which is a role forward its holder's
@@ -798,27 +823,27 @@ func backOff(result outcome, item pendingEvent, what string, cause error) outcom
 // the holders and the states they were held on, and an operator who greps ERROR or alerts on the
 // publish-failure counter is not paged for an agent that stopped typing (dispatch://INFRA-392).
 // An event with one hold and one real failure is a failure and goes through backOff.
-func waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
+func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
 		holders = append(holders, hold.holder)
 		states = append(states, hold.heldState)
 	}
-	slog.Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
+	d.log().Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
 		"holder", strings.Join(holders, ","), "holder_state", strings.Join(states, ","), "error", cause)
-	return backOffAttempt(result, item, cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
 // record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
 // however the attempt itself was reported: an event given up on is a failure, one held for a
 // holder that never answered among them.
-func backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
+func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
 	result.state = backedOff
 	result.attempts = item.attempts + 1
 	if result.attempts == retry.DeadLetterAttempts {
-		slog.Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
+		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
 	}
 	result.delay = new(retry.Delay(result.attempts))
 	result.failure = cause.Error()
@@ -1090,7 +1115,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // short transaction of its own, and each takes the gate the lookups take for the whole of its own
 // run (lanes.statement): they share the scan's one mark of the pool's one-connection-per-caller
 // rule with every other batch, and a settle waiting on the comment owner's lock would otherwise
-// refuse, or be refused by, whatever another batch runs beside it (store.ErrNestedAcquire). The
+// refuse, or be refused by, whatever another batch runs beside it (poolguard.ErrNestedAcquire). The
 // first pass, which answers nothing, writes nothing.
 //
 // It answers the roles it resolved for those attempts, which the batch's own role routes read
@@ -1103,7 +1128,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		if event.failure != nil || event.owner == "" {
 			continue
 		}
-		item, err := envelope(event.event, event.slug)
+		item, err := envelope(event.event, event.slug, event.record)
 		if err == nil {
 			if err = item.Validate(); err != nil {
 				err = fmt.Errorf("validate envelope: %w", err)
@@ -1320,11 +1345,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
 	if _, collecting := look.(*wanted); !collecting {
-		ownerTopic := item.item.Topic
-		d.add(ownerTopic, "publish owner topic", ownerTopic)
-		// A row without a stored project still reaches its legacy issue topic.
-		if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-			subject := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+		for _, subject := range ownerSubjects(event, item.item) {
 			d.add(subject, "publish owner topic", subject)
 		}
 	}
@@ -1905,27 +1926,75 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 	return delivered
 }
 
+// Envelope is the envelope the outbox publishes event under and each subject it publishes it on
+// for whoever follows its owner (ownerSubjects), slug naming the document of a document's event.
+// A reader of the bus that must be handed what the outbox sends, the event store's tests
+// (internal/dispatch/telemetry), builds both here rather than copy the outbox's rule. event is as
+// the bus carries it: a Legion record (a type of model.RecordEventTypes) names the issue its
+// payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
+// Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
+// a row whose issue the join cannot find has none.
+func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
+	var record *recordIssue
+	if slices.Contains(model.RecordEventTypes, event.Type) {
+		if event.IssueKey == nil {
+			return contracts.Envelope{}, nil, fmt.Errorf("a %s names no issue, which its envelope carries", event.Type)
+		}
+		record = &recordIssue{key: *event.IssueKey, project: event.Project}
+		event.IssueKey, event.Project = nil, ""
+	}
+	item, err := envelope(event, slug, record)
+	if err != nil {
+		return contracts.Envelope{}, nil, err
+	}
+	return item, ownerSubjects(event, item), nil
+}
+
+// ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
+// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
+// names its project, the project's form of the issue's subject too. A row without a stored
+// project still reaches its legacy issue topic.
+func ownerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
+		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
+	}
+	return []string{item.Topic}
+}
+
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
 // event log does not hold: `quiet` (events.Quiet), whether the event carries nothing for a
 // reader following its owner topic. A reader takes it as the whole answer, where `notify` says
 // only whether the event wakes the route, so an agent's comment on an issue reaches the sessions
 // that subscribed to that issue's topic.
 //
+// A Legion record row (record, from readBatchSQL; nil for every other row) goes out on the record
+// family alone (contracts.DispatchRecordSubject), and the event it carries states the issue the
+// record is about as issue_key and project, which its row leaves null because no issue owns it.
+//
 // Every destination the event reaches carries the event id and the dedupe key dispatch-<event
 // id>, so a host handed one event on several subjects shows it once - except the copy of a new
 // comment sent to a session whose mention failed, which carries that mention's dedupe key
 // instead, whether that session is a destination of its own or the holder a role route reaches
 // (destinations.addSession, roleFallbackKey, destination.dedupeKey).
-func envelope(event model.Event, slug string) (contracts.Envelope, error) {
+func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
+	carried := event
+	if record != nil {
+		carried.IssueKey, carried.Project = &record.key, record.project
+	}
 	payload, err := json.Marshal(struct {
 		model.Event
 		Quiet bool `json:"quiet"`
-	}{Event: event, Quiet: events.Quiet(event)})
+	}{Event: carried, Quiet: events.Quiet(event)})
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}
 	var topic string
-	if event.ArtifactID != nil {
+	if record != nil {
+		if !slices.Contains(model.RecordEventTypes, event.Type) {
+			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)
+		}
+		topic = contracts.DispatchRecordSubject(record.project, record.key, event.Type)
+	} else if event.ArtifactID != nil {
 		if event.Project == "" || slug == "" {
 			return contracts.Envelope{}, fmt.Errorf("document event requires project and slug")
 		}
@@ -1945,7 +2014,7 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 		Topic:          topic,
 		DedupeKey:      eventID,
 		IssuedAt:       event.CreatedAt.UnixMilli(),
-		PayloadSummary: payloadSummary(event, slug),
+		PayloadSummary: payloadSummary(carried, slug),
 		Payload:        string(payload),
 		TraceID:        eventID,
 	}
@@ -1985,6 +2054,10 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 	return item, nil
 }
 
+// deliveryRankCutoverSummary names the one rule in the human-readable summary of each envelope
+// the outbox publishes for a delivery-rank cutover event (payloadSummary).
+const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
+
 func payloadSummary(event model.Event, slug string) string {
 	kind := strings.ReplaceAll(event.Type, ".", " ")
 	detail := ""
@@ -2003,6 +2076,16 @@ func payloadSummary(event model.Event, slug string) string {
 		// body: the event carries none.
 		values, _ := event.Payload.(map[string]any)
 		detail = fmt.Sprintf("%v version %v", values["phase"], values["version"])
+	case event.Type == "step.recorded":
+		detail = stepSummary(event.Payload)
+	case event.Type == "plan.recorded":
+		// The run the plan is of and its source, with the owner's version where it has one. A
+		// JSON number decodes to float64, which %v prints as 2.
+		values, _ := event.Payload.(map[string]any)
+		detail = fmt.Sprintf("generation %v %v", values["generation"], values["source"])
+		if version, holds := values["version"]; holds && version != nil {
+			detail += fmt.Sprintf(" version %v", version)
+		}
 	case strings.HasPrefix(event.Type, "ask."):
 		detail = text.HeadRunes(payloadString(event.Payload, "question"), 120)
 	case event.Type == "message.created", event.Type == "message.answered",
@@ -2010,6 +2093,10 @@ func payloadSummary(event model.Event, slug string) string {
 		detail = payloadString(event.Payload, "body")
 	case strings.HasPrefix(event.Type, "comment."), strings.HasPrefix(event.Type, "suggestion."):
 		detail = payloadString(event.Payload, "body")
+	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
+		// The delivery-rank cutover's event carries the project row as every project.updated does,
+		// so its summary names the rule that changed (api.DeliveryRankCutover).
+		detail = deliveryRankCutoverSummary
 	}
 	owner := ""
 	if event.ArtifactID != nil {
@@ -2022,6 +2109,30 @@ func payloadSummary(event model.Event, slug string) string {
 		summary += ": " + detail
 	}
 	return text.HeadRunes(strings.Join(strings.Fields(summary), " "), 160)
+}
+
+// stepSummary is what a step.recorded's summary says of the run: its role and place, or its kind
+// for a retro or a merge, which no plan places, and what this write moved of it: its start, or its
+// result with the step a failed or stopped run returned its task to. A JSON number decodes to
+// float64, which %v prints as 2. The names changed carries are workflowstore's attributes, which
+// this package may not import; TestAStepSummaryReadsChangedAsTheStoreNamesIt holds them to it.
+func stepSummary(payload any) string {
+	values, _ := payload.(map[string]any)
+	run := fmt.Sprintf("%v step %v", values["role"], values["step"])
+	if kind, _ := values["kind"].(string); kind != "step" {
+		run = kind
+	}
+	changed, _ := values["changed"].([]any)
+	switch {
+	case slices.Contains(changed, any("result")):
+		run += fmt.Sprintf(" %v", values["result"])
+		if back, holds := values["returned_to"]; holds && back != nil {
+			run += fmt.Sprintf(", back to step %v", back)
+		}
+	case slices.Contains(changed, any("started_at")):
+		run += " started"
+	}
+	return run
 }
 
 func payloadString(payload any, key string) string {
@@ -2054,33 +2165,14 @@ func payloadStrings(payload any, key string) []string {
 	return found
 }
 
-// askAnswerText renders an ask's answer as one line: the text alone, the selected options
-// alone, or "<options> - <text>" when a human did both (the same rendering the TS delivery uses).
+// askAnswerText is the answer an ask.answered event's payload carries, as its one line
+// (model.AskAnswer.Line): the labels it selected, then its text. The payload's answer is read
+// for those two fields alone, by the readers every payload field goes through (payloadStrings,
+// payloadString), so a label that is no string and a text that is none read as absent, as a
+// payload written before a field existed reads; Line reads an empty text as none.
 func askAnswerText(payload any) string {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return ""
-	}
-	answer, ok := values["answer"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	var selected []string
-	if options, ok := answer["selected"].([]any); ok {
-		for _, option := range options {
-			if label, ok := option.(string); ok {
-				selected = append(selected, label)
-			}
-		}
-	}
-	text, _ := answer["text"].(string)
-	joined := strings.Join(selected, ", ")
-	switch {
-	case text == "":
-		return joined
-	case joined == "":
-		return text
-	default:
-		return joined + " - " + text
-	}
+	values, _ := payload.(map[string]any)
+	answer := values["answer"]
+	written := payloadString(answer, "text")
+	return model.AskAnswer{Selected: payloadStrings(answer, "selected"), Text: &written}.Line()
 }

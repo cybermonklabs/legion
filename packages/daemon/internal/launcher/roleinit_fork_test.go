@@ -18,6 +18,7 @@ import (
 // process, so in a pod nothing forks beside it; RunsBeside's forks stand in for a process that
 // does. Each run makes a role's config home and runs the program in it as soon as it is made.
 func TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	shared := filepath.Join(dir, "shared")
 	if err := os.MkdirAll(filepath.Join(shared, "bin"), 0o755); err != nil {

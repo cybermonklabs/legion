@@ -20,9 +20,9 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-grants.sh` | The browser gate's existing service-holder self reads and safe revoke probe; run alone, the same read is a 0/1/2 preflight. It also holds the independent sweep's full-token helpers. |
 | `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
 | `outside-path-reach.sh` | The TCP reach check that row P9 runs. |
-| `../__tests__/outside-agent-acceptance.test.ts` | Eight credential-protection cases against stand-ins, three of them families of rows: workflow inputs on stdin in private or internal repositories, the full member's agent token and helper login revoked on the normal path, the helper login revoked on TERM, failed-preparation cleanup, invitation links absent from `workflow-args` (argv) in the owner-command run, links absent from stdout/stderr in all three browser runs (owner-command, already-listed address and the owner's browser session), the grants probe read only from an existing holder's own metadata, which rejects every unsafe or changed holder read, and no probe id submitted when no grant is safe. |
+| `../__tests__/outside-agent-acceptance.test.ts` | Eight credential-protection cases against stand-ins, three of them families of rows: workflow inputs on stdin in private or internal repositories, the full member's agent token and helper login revoked on the normal path, the helper login revoked on TERM, failed-preparation cleanup, invitation links absent from `workflow-args` (argv) in the owner-command run, links absent from stdout/stderr in all three browser runs (owner-command, already-listed address and the owner's browser session), the grants probe read only from an existing holder's own metadata, which rejects every unsafe or changed holder read, and no probe id submitted when no grant is safe. One more case runs the leg under a `TMPDIR` of 120 bytes or more, where the stand-in helper, as the Go helper does, refuses a socket path past 107 bytes, and its helpers' rows still pass. |
 | `../__tests__/outside-agent-fixture.ts` | Helpers the credential-protection test and its stand-ins share: where the tailnet leg is, the public leg's P and C rows, and the helpers that copy a leg, give it `HOME` and `TMPDIR`, read its TSV, and select an executable, whitespace-free directory for scripts named in blank-split command lines (`blankFreeScratch`). |
-| `../__tests__/outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
+| `../__tests__/outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. It also runs each prepared leg (`runPreparedLeg`), a bounded child under the `tailnetLeg` bound of `../__tests__/bounded-subprocess.ts`, whose header holds the reading behind it: a leg run is no `short` child, since it starts a few hundred processes one after another. |
 | `../__tests__/outside-agent-stand-in-dispatch.ts` | The stand-in Dispatch those tests run in a process of its own, so no test worker's busy event loop holds its answers. It binds a port of the kernel's choosing and writes it to its state directory, and answers `/_ready` with a nonce the test passed it, so no other process can take its port first and no other run's stand-in passes for it. The closed ports the tests name are `outside-path-reach-fixtures.ts`'s `closedPort`: each held bound and never listening by the test process, so no other process can take one. |
 
 ## What each leg prints
@@ -124,7 +124,9 @@ The tailnet leg does these steps, in this order:
 3. It starts a scratch `agent-secrets-helper serve` in a `mktemp -d` directory, with its own HOME,
    XDG directories and `AGENT_SECRETS_*` paths, the test person in its operator file, and the
    broker's private origin as `AGENT_SECRETS_URL`. It runs `agent-secrets machine login` there and
-   reads the code.
+   reads the code. The directory is under `TMPDIR`, or under `/tmp` when the helpers' and the
+   peer's sockets would not fit the 107 bytes a socket path holds (103 on macOS) under `TMPDIR`,
+   which the leg says on stderr.
 4. It starts the peer at the edge listener, with the box's own identity and a token that names the
    project. By default (`OUTSIDE_PEER=omp`) the peer is an Oh My Pi session in tmux whose model
    answers the public side. Its input is Envoy cards from any session the edge admits into the
@@ -539,7 +541,9 @@ repository, a visibility that could not be read and a `gh repo view` that exits 
 and an undeclared input is refused 422 and makes T1 UNKNOWN at once. The successful run checks
 that the full member's agent token and helper login are both revoked. A TERM after the full
 member's helper is approved revokes that helper's login, and a preparation that fails stops its
-stand-in Dispatch and those of the runs prepared before it.
+stand-in Dispatch and those of the runs prepared before it. Under a `TMPDIR` of 120 bytes or more,
+where the stand-in helper refuses a socket path past 107 bytes as the Go helper does, rows T1-T4
+still pass: the leg made its scratch directory under `/tmp`.
 
 It runs the browser gate against stand-ins of the owner commands, `dispatch`, an existing service
 holder's self adapter and the workflow's run: the workflow gets the owner's one link and the

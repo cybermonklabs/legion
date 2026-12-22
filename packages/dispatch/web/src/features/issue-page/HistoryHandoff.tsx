@@ -18,6 +18,7 @@ import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageMarkBg, pageRowAct } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";
 import { type HandoffBodyLoader, handoffBodyQuery } from "./handoff-body-loader";
@@ -248,9 +249,7 @@ function HandoffFields({
       </span>
     );
   }
-  // Each text is drawn from the reading the server sent beside the body (`field_trees`); an
-  // answer whose first entry alone passes the bodies' limit carries no trees, and the renderer
-  // reads that one body itself.
+  // Each text is drawn from the reading the server sent beside the body (`field_trees`).
   const trees = body.field_trees;
   if (fields === undefined) {
     return (
@@ -263,6 +262,7 @@ function HandoffFields({
         {...authorText}
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={body.body}
           surface="issue-page-history-handoff-body"
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
@@ -300,6 +300,7 @@ function HandoffFields({
               {row.shape === "prose" ? (
                 <div className="min-w-0 [overflow-wrap:anywhere]" data-node-words="">
                   <MarkdownBody
+                    taskComments={WHOLE_TEXT}
                     markdown={row.text}
                     surface="issue-page-history-handoff-body"
                     tree={

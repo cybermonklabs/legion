@@ -59,9 +59,9 @@ export function codeHighlightingPlugin(highlightCode?: CodeHighlighter) {
           const pending = new Map<ProseMirrorNode, { cancel: () => void }>();
           let destroyed = false;
           let redrawQueued = false;
-          // The redraw has ProseMirror write the editor's selection over the page's, so it first
-          // reads a caret move the page holds unread (`readThePage`), where `canReadTheCaret`
-          // allows, and then writes the caret the page already shows.
+          // A redraw rewrites a code block's DOM, so ProseMirror writes its own selection over the
+          // reader's unread one. Read the page's caret first (`canReadTheCaret` covers read-only
+          // views too), so the redraw writes the caret the page already shows.
           function redraw(): void {
             if (redrawQueued) return;
             redrawQueued = true;

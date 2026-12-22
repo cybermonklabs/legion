@@ -11,6 +11,7 @@
  * resumes.
  */
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { committed, settled } from "@legion/proof-editor/indexed-db";
 
 const DATABASE = "dispatch-kept-files";
 const STORE = "files";
@@ -78,21 +79,6 @@ export interface KeptFiles {
   delete(key: string): Promise<void>;
   /** Deletes every row but `login`'s from within the last day; every row, for `undefined`. */
   keepOnly(login: string | undefined, now?: number): Promise<void>;
-}
-
-function settled<T>(request: IDBRequest<T>): Promise<T> {
-  const { promise, resolve, reject } = Promise.withResolvers<T>();
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-  return promise;
-}
-
-function committed(transaction: IDBTransaction): Promise<void> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  transaction.oncomplete = () => resolve();
-  transaction.onerror = () => reject(transaction.error);
-  transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB aborted a write"));
-  return promise;
 }
 
 /** The database, or `undefined` when this browser has no IndexedDB or refuses to open it (a

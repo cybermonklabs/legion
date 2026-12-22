@@ -459,7 +459,7 @@ func TestTheCacheTreatsMissingStorageAsANonfatalMiss(t *testing.T) {
 			if second.code != 0 || second.stdout != ghRelayBody || len(requests) != 1 || requests[0].headers.Get("If-None-Match") != "" {
 				t.Errorf("trimmer deletion did not become a nonfatal miss: exit=%d stdout=%q requests=%+v", second.code, second.stdout, requests)
 			}
-			ghRelayWantTotals(t, second.lines(t), 1, 0, 0)
+			ghRelayWantTotals(t, second.lines(t), 1, 0)
 			for _, line := range second.lines(t) {
 				if line["cache_errors"] != float64(0) {
 					t.Errorf("missing storage is not a cache error: %v", line)
@@ -502,7 +502,7 @@ func TestTheCacheCountsUnwritableStorageWithoutFailingTheCall(t *testing.T) {
 			if cacheErrors == 0 {
 				t.Error("cache failure was not counted")
 			}
-			ghRelayWantTotals(t, run.lines(t), 1, 0, 0)
+			ghRelayWantTotals(t, run.lines(t), 1, 0)
 		})
 	}
 }
@@ -521,7 +521,7 @@ func TestAnUnansweredRevalidationKeepsTheStoredAnswer(t *testing.T) {
 	if failed.code == 0 {
 		t.Fatal("unanswered upstream request succeeded")
 	}
-	ghRelayWantTotals(t, failed.lines(t), 0, 0, 0)
+	ghRelayWantTotals(t, failed.lines(t), 0, 0)
 	for path, before := range entries {
 		after, err := os.ReadFile(path)
 		if err != nil || !bytes.Equal(before, after) {
@@ -535,7 +535,7 @@ func TestAnUnansweredRevalidationKeepsTheStoredAnswer(t *testing.T) {
 	if run.code != 0 || run.stdout != ghRelayBody || len(requests) != 1 || requests[0].headers.Get("If-None-Match") != ghRelayETag {
 		t.Errorf("the cached validator was lost after a failed request: exit=%d stdout=%q requests=%+v", run.code, run.stdout, requests)
 	}
-	ghRelayWantTotals(t, run.lines(t), 0, 1, 0)
+	ghRelayWantTotals(t, run.lines(t), 0, 1)
 }
 
 // The relay stores an answer only after it has streamed the whole body to gh, under the
@@ -683,8 +683,9 @@ func TestALookupKeepsAnEntryPublishedAfterItsOpen(t *testing.T) {
 // A lookup that opens an entry another call then replaces, renaming its own answer over the key
 // before the open's check reads the path, is a miss: it counts no cache error and leaves the new
 // answer at the key, as for a key another call publishes after the open found it absent.
+//
+//nolint:paralleltest // it replaces ghOpenAt to rename another answer over the entry it opens.
 func TestALookupMissesAnEntryReplacedAfterItsOpen(t *testing.T) {
-	// Not parallel: it replaces ghOpenAt to rename another answer over the entry it opens.
 	const uri = "/repos/acme/widgets/pulls"
 	const replacedBody = `{"replaced":true}`
 	cache := ghCacheBoundary(t)

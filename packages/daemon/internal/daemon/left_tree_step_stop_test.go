@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -51,18 +51,18 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		version := record.PlanVersion{Issue: childKey, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: owner, GivenAt: start.Add(-time.Hour)}
 		task := record.PlanTask{Issue: childKey, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
+			State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: childKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: childKey, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
-		for _, put := range []error{
-			records.PutIssue(ctx, tx, root),
-			records.PutIssue(ctx, tx, child),
-			records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
-		} {
-			if put != nil {
-				return put
+		// The child's plan first, so its seed finds its task where the plan puts it.
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		for _, seeded := range []record.Issue{root, child} {
+			if _, err := seedIssueAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -72,7 +72,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	trees := outboxTreeStore(t, pool, rootKey)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
 	runner := &outbox{
@@ -85,31 +85,22 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
 		applyFact(t, pool, "dispatch", id, fact, engine, admission)
 	}
 
-	// The child's implementer runs the first step of task a, in the root's tree.
+	// The child's implementer runs the first step of task a, in the root's tree: the seed opened
+	// that step's run, as the entry into implementing opens it.
 	implementer := launchedClaim(t, sup, rootKey, childKey, claim.RoleImplementer)
 	machine, _ := sup.Machine(implementer)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		ctx = engine.OpenFact(ctx)
-		if err := engine.StartStepRecord(ctx, tx, child); err != nil {
-			return fmt.Errorf("start the implementer's step: %w", err)
-		}
-		if err := engine.SettleFact(ctx, tx); err != nil {
-			return fmt.Errorf("settle the step's start: %w", err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 	stepRun := func() string {
 		t.Helper()
 		var run string
-		if err := pool.QueryRow(ctx, `select run from step_starts where issue = $1 and task = 'a' and kind = 'step' and place = 1`, childKey).Scan(&run); err != nil {
+		if err := pool.QueryRow(ctx, `select run from step_starts where issue = $1 and task = 'a' and kind = 'step' and place = 1
+			order by starts desc limit 1`, childKey).Scan(&run); err != nil {
 			t.Fatalf("read the implementer's step run: %v", err)
 		}
 		return run
@@ -135,12 +126,14 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("the step records queued %d ends of task a's step 1, stopped, %v; want one", ended, err)
 	}
 
-	// Before the outbox runs the stop, the root finishes and lingers, and its hand-over at the
-	// linger's expiry carries the child into a tree of its own.
-	until := start.Add(time.Hour)
+	// Before the outbox runs the stop, the root finishes, its linger runs out, and its hand-over at
+	// the linger's expiry carries the child into a tree of its own. The hand-over row stands only
+	// once the linger has ended (workflow's lingerExpired), so the deadline is the outbox's clock at
+	// start, which the engine's wall clock has passed too.
+	until := start
 	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
 		return records.PutHandover(ctx, tx, record.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
@@ -155,7 +148,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		if carried, err = records.Issue(ctx, tx, childKey); err != nil || carried == nil {
 			return err
 		}
-		stopped, err = workflow.StoppedStepRole(ctx, records, tx, *carried)
+		stopped, err = workflow.StoppedStepRole(ctx, records, tx, *carried, "")
 		return err
 	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || stopped != claim.RoleImplementer {
 		t.Fatalf("the handed-over child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, held for its stopped task", carried, stopped, err)

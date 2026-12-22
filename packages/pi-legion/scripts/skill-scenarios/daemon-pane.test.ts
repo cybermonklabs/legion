@@ -9,7 +9,11 @@ import {
   composeStepPrompt,
   DAEMON_MODULE,
   goInDaemonModule,
+  KEY_TABLE,
+  keyTableWithout,
+  PROGRAM_TEST,
   RIG_GH_TOKEN,
+  runDaemonPane,
   workerPane,
 } from "./daemon-pane";
 import { RIG_OWNER, RIG_WORLD, worldIssueKey } from "./rig-world";
@@ -77,9 +81,26 @@ const inherited = {
 // a builds Job does. Under 8 busy loops on 2 CPUs the first row took 381,115.42 ms on a cold cache
 // (builds Job d2-c9-pl, run 1, 2026-11-19; 5,313.71 ms warm in its run 2) and 592,009.53 ms with an
 // empty GOCACHE (builds Job d4-final2, 2026-11-20), the slowest, so the guard is twice that plus
-// 30 s. CI's pi-legion job restores the go-daemon cache before it, so CI runs it warm. No row waits
-// through the shared wait, so none sets a row guard for it.
+// 30 s. Under //packages/pi-legion:bun_test every row runs Bazel's builds of the program
+// (daemon_pane_programs, daemon-pane.ts prebuiltFor) and compiles nothing. No row waits through the
+// shared wait, so none sets a row guard for it.
 const DAEMON_PANE_GUARD_MS = 1_215_000;
+
+test.skipIf(skip)(
+  "the phase command gives a merger merging with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "merger"])).toBe("merging\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "the phase command gives an architect admitted with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "architect"])).toBe("admitted\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
 
 test.skipIf(skip)(
   "gives the pane the daemon's own environment less what Legion owns, the claim's gh files and no grant file",
@@ -288,10 +309,24 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
+// The marker that ends a line of a part written for one review alone, the review a project's
+// `review_on_github` names (prompts.forReview).
+const REVIEW_MARKER = / <!-- review_on_github: (approve|comment) -->$/;
+
 // A part of the daemon module's own role prompts, as the composition holds it: each part's text in
-// order, so every part but the last ends with its own newline, which this drops.
+// order, so every part but the last ends with its own newline, which this drops. daemon-pane.go
+// composes with prompts.New, the texts of a reviewer that approves on GitHub, so a line marked for
+// approve is kept without its marker and a line marked for comment is left out.
 const promptPart = (name: string) =>
-  readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8").trimEnd();
+  readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      const marked = REVIEW_MARKER.exec(line);
+      if (!marked) return [line];
+      return marked[1] === "approve" ? [line.slice(0, marked.index)] : [];
+    })
+    .join("\n")
+    .trimEnd();
 
 // The sentence an owner of a deployment that lists no model is told after the roles of its
 // deployment (daemon.ModelsFragment), as a pattern.
@@ -378,11 +413,7 @@ test.skipIf(skip)(
       DAEMON_MODULE,
       {
         "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(
-          import.meta.dir,
-          "testdata",
-          "daemon-pane_test.go"
-        ),
+        "cmd/daemon-pane/main_test.go": PROGRAM_TEST,
       },
       "test",
       ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]
@@ -439,23 +470,23 @@ test.skipIf(skip)(
 
 // A checkout whose daemon has no key `plan_guidance` gives no launch a plan guidance, so the tool
 // refuses the flag by name rather than printing a prompt that daemon would not give. The daemon it
-// runs against is this checkout's with the key's row taken out of its table, which the overlay
-// stands in place of internal/config/keytable.go: a checkout before the key, read where a reader
-// of its prompts would be, without a clone of one.
+// runs against is this checkout's with the key's row taken out of its table (keyTableWithout),
+// which the overlay stands in place of internal/config/keytable.go: a checkout before the key, read
+// where a reader of its prompts would be, without a clone of one. Where the run names Bazel's
+// daemon_pane_programs, that build holds the program against this very table
+// (daemon-pane-build.sh), so the row runs it rather than compiling the whole daemon from the
+// test's empty Go cache.
 test.skipIf(skip)(
   "refuses a plan guidance file in a checkout whose daemon has no plan_guidance key",
   () => {
     const guidance = path.join(rig, "plan-guidance-unkeyed.md");
     writeFileSync(guidance, "Plant 7f3a.\n");
-    const keyTable = "internal/config/keytable.go";
     const without = path.join(rig, "keytable-without-plan-guidance.go");
-    writeFileSync(
-      without,
-      keyTableWithout(readFileSync(path.join(DAEMON_MODULE, keyTable), "utf8"), "plan_guidance")
-    );
+    writeFileSync(without, keyTableWithout(DAEMON_MODULE, "plan_guidance"));
+    expect(readFileSync(without, "utf8")).not.toContain('Name: "plan_guidance"');
     const unkeyed = {
       "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-      [keyTable]: without,
+      [KEY_TABLE]: without,
     };
 
     // The same prompt as this checkout's: the row above holds the key's own effect, and this
@@ -472,30 +503,6 @@ test.skipIf(skip)(
   },
   600_000
 );
-
-/** `table`, the daemon's table of its top-level keys, without the row of `key`: the lines of that
- * row's own brace block, which the row's `Name:` line stands in. A table whose row is not one such
- * block throws, so a reshaped table fails the row that reads this rather than passing with a
- * fixture that still holds the key. */
-function keyTableWithout(table: string, key: string): string {
-  const lines = table.split("\n");
-  const named = lines.findIndex((line) => line.includes(`Name: "${key}"`));
-  if (named < 0) {
-    throw new Error(`the daemon's key table names no row \`Name: "${key}"\``);
-  }
-  let open = named;
-  while (open >= 0 && lines[open].trim() !== "{") {
-    open--;
-  }
-  let close = named;
-  while (close < lines.length && lines[close].trim() !== "},") {
-    close++;
-  }
-  if (open < 0 || close >= lines.length) {
-    throw new Error(`the row of ${key} in the daemon's key table is no brace block of its own`);
-  }
-  return [...lines.slice(0, open), ...lines.slice(close + 1)].join("\n");
-}
 
 // Catches: a world whose default branch is `main`, the name a worker may assume. The skills tell a
 // worker never to assume one, so on `main` a worker that guessed and a worker that read its

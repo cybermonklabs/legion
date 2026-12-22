@@ -15,6 +15,7 @@ import (
 // the fault this change exists to end, so a database still away must cost no more than the write
 // it is still refusing.
 func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
+	t.Parallel()
 	h, counted := owedTurnStart(t)
 	written := len(h.records.of(owedWriteLine))
 	attempted := counted.mark()
@@ -56,6 +57,7 @@ func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 // owed. Before this change that half of the turn start had its delivery written again by settle
 // and never made its report, so the daemon was never told the woken role took its work.
 func TestAConfirmOwedWriteIsMadeWholeWithItsReport(t *testing.T) {
+	t.Parallel()
 	h, counted := newCountedHarness(t)
 	reports := watchReports(h)
 	h.reach(StateReady)

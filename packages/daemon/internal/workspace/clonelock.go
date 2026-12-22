@@ -116,9 +116,13 @@ func flockFD(fd, how int) error {
 	}
 }
 
-// Unlock closes the descriptor the flock was taken through, which lets the flock go.
+// Unlock gives back the flock with LOCK_UN, then closes the descriptor it was taken through. A
+// close alone would leave the flock held while a child that any goroutine forked still holds a copy
+// of the descriptor, until its exec closes it, and the next TryLock would find the clone locked by
+// no holder.
 func (l *CloneLocker) Unlock() {
 	if l.fd >= 0 {
+		_ = flockFD(l.fd, unix.LOCK_UN)
 		_ = unix.Close(l.fd)
 		l.fd = -1
 	}

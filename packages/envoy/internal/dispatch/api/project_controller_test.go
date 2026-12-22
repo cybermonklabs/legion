@@ -62,9 +62,102 @@ func (rig *controllerAPIRig) publishRevision(t *testing.T, project string, sessi
 }
 
 type controllerAPIRecord struct {
-	Session   *string    `json:"session"`
-	WrittenAt *time.Time `json:"written_at"`
-	Revision  *int64     `json:"revision"`
+	Session       *string    `json:"session"`
+	StatusSession *string    `json:"status_session"`
+	WrittenAt     *time.Time `json:"written_at"`
+	Revision      *int64     `json:"revision"`
+}
+
+func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.T) {
+	t.Parallel()
+	const project, session, other = brokerTestProject, brokerTestSession, "other-controller-session"
+	rig := newControllerAPIRig(t, testServerOptions{parentStatusRuleProjects: []string{project}})
+	rig.saySession("controller", project, session)
+	rig.saySession("other", project, other)
+	parent := rig.issue(t, project, "Maintain the compiler", nil)
+	child := rig.issue(t, project, "Update the parser", map[string]any{"parent": parent.Key})
+	childPath := "/api/v1/issues/" + child.Key
+	closeChild := func(t *testing.T) {
+		t.Helper()
+		requireTaken(t, "close child", rig.asPerson(t, http.MethodPatch, childPath, map[string]any{"status": "done"}), http.StatusOK)
+	}
+	closeChild(t)
+	publish := func(t *testing.T, token string, body map[string]any, status int, code string) {
+		t.Helper()
+		reply := rig.send(t, token, http.MethodPut, controllerAPIPath(project), body)
+		if status == http.StatusOK {
+			requireTaken(t, "publish controller", reply, status)
+		} else {
+			requireRefused(t, reply, status, code)
+		}
+	}
+	reopen := func(t *testing.T, token string, allowed bool) {
+		t.Helper()
+		reply := rig.send(t, token, http.MethodPatch, childPath, map[string]any{"status": "todo"})
+		if allowed {
+			requireTaken(t, "reopen child", reply, http.StatusOK)
+			closeChild(t)
+		} else {
+			requireRefused(t, reply, http.StatusForbidden, apicode.StatusWriteNotPermitted.V1Name())
+		}
+	}
+	p0 := func(t *testing.T, allowed bool) {
+		t.Helper()
+		path := "/api/v1/issues/" + parent.Key
+		reply := rig.send(t, "controller", http.MethodPatch, path, map[string]any{"priority": 0})
+		if allowed {
+			requireTaken(t, "set P0", reply, http.StatusOK)
+			requireTaken(t, "clear P0 for the next check", rig.asPerson(t, http.MethodPatch, path, map[string]any{"priority": nil}), http.StatusOK)
+		} else {
+			requireRefused(t, reply, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+		}
+	}
+	daemon := "daemon-" + project
+	statusOnly := map[string]any{"session": nil, "status_session": session, "revision": 1}
+	publish(t, "controller", statusOnly, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+	publish(t, "daemon-"+otherControllerProject, statusOnly, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+	publish(t, daemon, map[string]any{"session": nil, "status_session": session, "revision": 0}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+	publish(t, daemon, map[string]any{"session": session, "status_session": other, "revision": 1}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+	reopen(t, "controller", false)
+
+	publish(t, daemon, statusOnly, http.StatusOK, "")
+	if got := rig.readController(t, project); got.Session != nil || deref(got.StatusSession) != session || got.Revision == nil || *got.Revision != 1 {
+		t.Fatalf("status-only publication read back as %+v, want %s without P0 at revision 1", got, session)
+	}
+	reopen(t, "controller", true)
+	reopen(t, "other", false)
+	p0(t, false)
+	publish(t, daemon, map[string]any{"session": nil, "status_session": other, "revision": 1}, http.StatusOK, "")
+	reopen(t, "controller", true)
+	reopen(t, "other", false)
+
+	legacy := map[string]any{"session": session, "revision": 2}
+	publish(t, daemon, legacy, http.StatusOK, "")
+	reopen(t, "controller", true)
+	p0(t, true)
+	requireTaken(t, "clear both bindings", rig.asPerson(t, http.MethodPut, controllerAPIPath(project), map[string]any{"session": nil}), http.StatusOK)
+	reopen(t, "controller", false)
+	p0(t, false)
+
+	publish(t, daemon, map[string]any{"session": nil, "status_session": session, "revision": 2}, http.StatusOK, "")
+	reopen(t, "controller", false)
+	p0(t, false)
+	publish(t, daemon, legacy, http.StatusOK, "")
+	reopen(t, "controller", true)
+	p0(t, true)
+
+	statusOnly["revision"] = 3
+	publish(t, daemon, statusOnly, http.StatusOK, "")
+	requireTaken(t, "clear the status-only binding", rig.asPerson(t, http.MethodPut, controllerAPIPath(project), map[string]any{"session": nil}), http.StatusOK)
+	reopen(t, "controller", false)
+	publish(t, daemon, statusOnly, http.StatusOK, "")
+	reopen(t, "controller", true)
+	p0(t, false)
+
+	publish(t, daemon, map[string]any{"session": nil, "status_session": nil, "revision": 4}, http.StatusOK, "")
+	publish(t, daemon, statusOnly, http.StatusOK, "")
+	reopen(t, "controller", false)
+	p0(t, false)
 }
 
 type controllerAPIPayload struct {
@@ -77,6 +170,22 @@ func (rig *controllerAPIRig) readController(t *testing.T, project string) contro
 	read := rig.asPerson(t, http.MethodGet, controllerAPIPath(project), nil)
 	requireTaken(t, "read controller of "+project, read, http.StatusOK)
 	return decodeBody[controllerAPIRecord](t, read)
+}
+
+// controllerChanges counts the project.controller_changed events of project.
+func (rig *controllerAPIRig) controllerChanges(t *testing.T, project string) int64 {
+	t.Helper()
+	return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
+}
+
+// storedControllerWrittenAt is the written_at of project's binding as project_controllers holds it.
+func (rig *controllerAPIRig) storedControllerWrittenAt(t *testing.T, project string) *time.Time {
+	t.Helper()
+	var writtenAt *time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `select written_at from project_controllers where project_key = $1`, project).Scan(&writtenAt); err != nil {
+		t.Fatalf("read the stored written_at of %s's controller: %v", project, err)
+	}
+	return writtenAt
 }
 
 func requireControllerRecord(t *testing.T, got controllerAPIRecord, session *string, writtenAt *time.Time, revision *int64) {
@@ -269,9 +378,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	other := rig.publishRevision(t, otherControllerProject, new("other-controller-session"), 1)
 	requireControllerRecord(t, other, new("other-controller-session"), other.WrittenAt, new(int64(1)))
 
-	projectEvents := func() int64 {
-		return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
-	}
+	projectEvents := func() int64 { return rig.controllerChanges(t, project) }
 	republished := rig.publishRevision(t, project, new(brokerTestSession), 1)
 	requireControllerRecord(t, republished, new(brokerTestSession), stored.WrittenAt, new(int64(1)))
 	if n := projectEvents(); n != 1 {
@@ -455,8 +562,8 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 				return
 			}
 			ran = true
-			cleared := bearerRequest(t, rig.handler, http.MethodPut, path, map[string]any{"session": nil, "actor": sessionActor()})
-			requireTaken(t, "clear with the shared credential", cleared, http.StatusOK)
+			cleared := rig.asPerson(t, http.MethodPut, path, map[string]any{"session": nil})
+			requireTaken(t, "clear by a person", cleared, http.StatusOK)
 			record := decodeBody[controllerAPIRecord](t, cleared)
 			if record.Session != nil || record.WrittenAt == nil {
 				t.Fatalf("clear returned %+v, want no session and a write time", record)
@@ -520,4 +627,107 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 			requireControllerRecord(t, restored, new("other-controller-session"), restored.WrittenAt, new(int64(1)))
 		}
 	})
+}
+
+// TestProjectControllerClearIsTheDaemonsOrAPersons holds a clear of the binding, a null session,
+// to the two callers that have a reason to make one: the project's daemon, which revokes its own
+// publication at a revision, and a person, whose credential holds the person scope. Each other
+// credential that may write the project is refused with the publication's refusal, 403
+// ROLE_HOLDER_FORBIDDEN, and the binding the daemon set keeps its session, write time and
+// revision, with no event appended.
+func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	const project = brokerTestProject
+	path := controllerAPIPath(project)
+	rig.saySession("controller", project, brokerTestSession)
+	rig.saySession("phase", project, "phase-worker-session")
+	rig.saySession("without-legion-status", project, "legion-daemon:"+project)
+	rig.broker.Says("person-scoped", personScopedTokenAnswer(rig.caller.jkt))
+	personal := personalTokenHolding(t, rig.database, model.ScopePerson)
+	scopeless := personalTokenHolding(t, rig.database)
+	type clearRequest func(*testing.T, map[string]any) *httptest.ResponseRecorder
+	brokerTokenOn := func(token, target string) clearRequest {
+		return func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.send(t, token, http.MethodPut, target, body)
+		}
+	}
+	brokerToken := func(token string) clearRequest { return brokerTokenOn(token, path) }
+	// bearer sends a credential that proves no session, so the body names the session it acts for.
+	bearer := func(token string, actor map[string]any) clearRequest {
+		return func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			body["actor"] = actor
+			return bearerTokenRequest(t, rig.handler, http.MethodPut, path, token, body)
+		}
+	}
+	var revision int64
+	bind := func(t *testing.T) controllerAPIRecord {
+		t.Helper()
+		revision++
+		return rig.publishRevision(t, project, new(brokerTestSession), revision)
+	}
+
+	bound := bind(t)
+	for _, refused := range []struct {
+		name string
+		send clearRequest
+	}{
+		{"a worker of the project", brokerToken("phase")},
+		{"a worker of the project on /api/v2", brokerTokenOn("phase", "/api/v2/projects/"+project+"/controller")},
+		{"the project's controller", brokerToken("controller")},
+		{"another project's daemon", brokerToken("daemon-" + otherControllerProject)},
+		{"the daemon's session without legion-status", brokerToken("without-legion-status")},
+		{"the shared agent token naming the daemon's session", bearer("agent-token", daemonSessionOf(project))},
+		{"a person's token without the person scope", bearer(scopeless, sessionActor())},
+	} {
+		t.Run("refused/"+refused.name, func(t *testing.T) {
+			before := rig.controllerChanges(t, project)
+			answer := refused.send(t, map[string]any{"session": nil, "revision": revision + 1})
+			requireRefused(t, answer, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+			requireControllerRecord(t, rig.readController(t, project), new(brokerTestSession), bound.WrittenAt, new(revision))
+			if after := rig.controllerChanges(t, project); after != before {
+				t.Errorf("a refused clear appended %d controller change events", after-before)
+			}
+		})
+	}
+
+	for _, cleared := range []struct {
+		name string
+		send clearRequest
+		// revised is whether the clear is the daemon's own, which advances the revision.
+		revised bool
+	}{
+		{name: "the project's daemon", revised: true, send: func(t *testing.T, _ map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.publish(t, project, nil, revision+1)
+		}},
+		{name: "a person at a browser", send: func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.asPerson(t, http.MethodPut, path, body)
+		}},
+		{name: "a person's token holding the person scope", send: bearer(personal, sessionActor())},
+		{name: "a person's broker token", send: brokerToken("person-scoped")},
+	} {
+		t.Run("cleared/"+cleared.name, func(t *testing.T) {
+			restored := bind(t)
+			before := rig.controllerChanges(t, project)
+			answer := cleared.send(t, map[string]any{"session": nil})
+			requireTaken(t, "clear by "+cleared.name, answer, http.StatusOK)
+			if cleared.revised {
+				revision++
+			}
+			record := decodeBody[controllerAPIRecord](t, answer)
+			if record.Session != nil || record.WrittenAt == nil || !record.WrittenAt.After(*restored.WrittenAt) {
+				t.Fatalf("clear by %s returned %+v, want no session and a write time after %v", cleared.name, record, restored.WrittenAt)
+			}
+			stored := rig.storedControllerWrittenAt(t, project)
+			requireControllerRecord(t, record, nil, stored, new(revision))
+			requireControllerRecord(t, rig.readController(t, project), nil, stored, new(revision))
+			if after := rig.controllerChanges(t, project); after != before+1 {
+				t.Errorf("the clear by %s appended %d controller change events, want 1", cleared.name, after-before)
+			}
+		})
+	}
 }

@@ -2,7 +2,6 @@ import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
@@ -42,15 +41,23 @@ import {
   referenceHref,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { artifactVersionUrl, formatArtifactBytes, versionsNewestFirst } from "./ArtifactHeader";
+import { versionsNewestFirst } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
-import { ARTIFACTS_NOT_LOADED, RemoveDocument, removalIsOffered } from "./DocumentWayBack";
+import {
+  ARTIFACTS_NOT_LOADED,
+  CLOSED_ISSUE_DELETE_REFUSAL,
+  RemoveDocument,
+  removalIsOffered,
+} from "./DocumentWayBack";
+import { formatArtifactBytes } from "./file-words";
+import { artifactVersionUrl } from "./version-address";
 
 function kindIcon(kind: Artifact["kind"]): ReactNode {
   const common = {
@@ -238,6 +245,8 @@ function ReferenceLinkRow({
         <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
       ) : (
         <PlainText
+          // refs/heads.go itemExcerpt cuts the name to 240 runes; no ordinals accompany it.
+          taskComments={EMPTY_CUT}
           markdown={row.name}
           source={source}
           surface="artifacts-reference-name"
@@ -378,7 +387,18 @@ const References = memo(function References({
  * chip); and its actions (copy the reference, download, delete). When the row is too narrow a
  * group moves to the next line whole.
  */
-function ArtifactRow({ artifact, issueKey }: { artifact: Artifact; issueKey: string }): ReactNode {
+function ArtifactRow({
+  artifact,
+  firstScreen,
+  isClosed,
+  issueKey,
+}: {
+  artifact: Artifact;
+  /** The list's first row, whose name's paint is the tab's first screen (`lib/first-load.ts`). */
+  firstScreen: boolean;
+  isClosed: boolean;
+  issueKey: string;
+}): ReactNode {
   const versions = versionsNewestFirst(artifact.versions);
   const latestVersion = versions[0];
 
@@ -401,11 +421,20 @@ function ArtifactRow({ artifact, issueKey }: { artifact: Artifact; issueKey: str
           {/* `max-w-full`: below 1280 px, where a pointer of the device is coarse, the link
               is inline-flex rather than `block`. An inline-flex box is as wide as its whole
               name unless something caps it. */}
+          {/* Chromium names the box that holds a text in its paint entry: the span inside an
+              inline-flex link, the link itself where it is a block (`TruncatedText`), so both
+              carry the mark, as `AskOwnerLink` does. */}
           <Link
             className={`block max-w-full truncate font-medium underline ${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key: issueKey, kind: "artifact", slug: artifact.slug })}
+            {...{ elementtiming: firstScreen ? "issue-panel-content" : undefined }}
           >
-            <TruncatedText title={artifact.name}>{artifact.name}</TruncatedText>
+            <TruncatedText
+              elementTiming={firstScreen ? "issue-panel-content" : undefined}
+              title={artifact.name}
+            >
+              {artifact.name}
+            </TruncatedText>
           </Link>
           <p className={`text-xs ${textMutedOnSurface}`}>
             <span className="whitespace-nowrap">{artifact.kind}</span>
@@ -448,10 +477,16 @@ function ArtifactRow({ artifact, issueKey }: { artifact: Artifact; issueKey: str
           </a>
         )}
         {/* A delete is offered only where the server can take one: a document of this issue
-            that is neither its primary document nor a document that plays a role, since those
-            are refused whatever state they are in (`removalIsOffered`), on an open or a closed
-            issue alike. Every other refusal is the server's, shown in the delete's dialog. */}
-        {removalIsOffered(artifact) ? <RemoveDocument artifact={artifact} /> : null}
+            that is neither its spec nor a document that plays a role, since those are refused
+            whatever state they are in (`removalIsOffered`). A closed issue's is refused here, as
+            Dispatch refuses it. Every other refusal is the server's, shown in the delete's
+            dialog. */}
+        {removalIsOffered(artifact) ? (
+          <RemoveDocument
+            artifact={artifact}
+            refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
+          />
+        ) : null}
       </div>
     </li>
   );
@@ -597,15 +632,24 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       )}
       <ArtifactDropZone upload={upload}>
         {visibleArtifacts.length === 0 ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>
+          <p
+            className={`text-sm ${textMutedOnSurface}`}
+            {...{ elementtiming: "issue-panel-empty" }}
+          >
             {orderedArtifacts.length === 0
               ? "No artifacts yet."
               : "No artifacts match this filter."}
           </p>
         ) : (
           <ul className={`rounded-lg border px-3 ${borderDefault}`}>
-            {visibleArtifacts.map((artifact) => (
-              <ArtifactRow artifact={artifact} issueKey={issueKey} key={artifact.id} />
+            {visibleArtifacts.map((artifact, index) => (
+              <ArtifactRow
+                artifact={artifact}
+                firstScreen={index === 0}
+                isClosed={isClosed}
+                issueKey={issueKey}
+                key={artifact.id}
+              />
             ))}
           </ul>
         )}

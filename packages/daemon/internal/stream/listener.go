@@ -229,6 +229,23 @@ func (l *Listener) Drain(token claim.Token) <-chan struct{} {
 	return done
 }
 
+// Pass queues a Passed behind every event already queued, and returns what its consumer closes
+// once it has taken every event before the mark. A connection's frames are queued as it reads
+// them, and before its requests fail with ErrClosed and before Conn stops answering it (serve), so
+// a mark queued after either comes behind every frame that connection sent. A listener that has
+// ended queues nothing more, so its answer is closed at once.
+func (l *Listener) Pass() <-chan struct{} {
+	done := make(chan struct{})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		close(done)
+		return done
+	}
+	l.events.push(Passed{Done: done})
+	return done
+}
+
 // SetLauncherResolver registers the issue-pod runtime's launcher acceptor after that runtime has
 // been constructed and its informer caches have synced. A launcher that dials before that waits
 // for this call rather than being refused, so the window costs it no reconnects.

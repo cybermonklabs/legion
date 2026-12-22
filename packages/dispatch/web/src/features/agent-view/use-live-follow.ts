@@ -6,7 +6,9 @@
  * session starts a turn, so reading back through history while the session works is impossible.
  *
  * The viewport disables browser anchoring and reserves its last verified scroll range while
- * following. A layout can then shrink and grow again without clamping the scroll position.
+ * following. A layout can then shrink and grow again without clamping the scroll position. With
+ * no anchoring, a row that changes above the turn a departed reader is on would move their text,
+ * so the hook holds that turn where they left it itself (`holdPlace`).
  *
  * Deliberately not `features/conversation/use-follow-latest.ts`, the issue page's hook: that one
  * scrolls the window with the newest turn pinned at the top under the composer, this one scrolls
@@ -154,8 +156,8 @@ function showsIds(element: HTMLElement, ids: readonly string[]): boolean {
   return shown.length === ids.length && shown.every((id, index) => id === ids[index]);
 }
 
-/** The turn that holds `place`: the turn of its id, or else the stored turn it was written as.
- *  Not a `[data-message-id="…"]` selector: the key is the session's to choose, and nothing
+/** The turn a place names: the one under its own id, else the Dispatch turn its Send was stored
+ *  as. Not a `[data-message-id="…"]` selector: the key is the session's to choose, and nothing
  *  promises it is a valid CSS string. */
 function placedTurn(element: HTMLElement, place: LivePlace): HTMLElement | undefined {
   let fallback: HTMLElement | undefined;
@@ -335,6 +337,7 @@ export function useLiveFollow({
         sizes?.observe(element);
       }
       remember(null);
+      heldAt.current = null;
       takeAsSeen();
       setAtEnd(true);
       setNewCount(0);
@@ -444,7 +447,11 @@ export function useLiveFollow({
         following.current = false;
         setAtEnd(false);
       }
-      if (wasFollowing || source === "scroll") {
+      // A scroll event that finds the box where the hook last measured or held the place is no
+      // move of the reader's but the event of the hook's own (`holdPlace`, `settleRebuild`), and
+      // a row above can grow before it with no DOM change, as a picture loads, ahead of the
+      // resize observer: measuring there would take that growth for the reader's place.
+      if (wasFollowing || (source === "scroll" && top !== heldAt.current)) {
         remember(rememberTurn(element));
         heldAt.current = element.scrollTop;
       }
@@ -507,17 +514,29 @@ export function useLiveFollow({
   );
 
   /**
-   * Keep the reader's turn where it is across a change of the rows the history draws among the
-   * turns (`historyRows`). A box that moved since the hook last read or put the place is left
-   * alone: that move is the reader's, and its scroll event reports the place it leaves them at.
+   * Keep a departed reader's turn where they left it while rows change above it, as a row the
+   * session writes above a waiting Send does: the viewport has no browser anchoring, so nothing
+   * else stops their text moving by that row's height. Only while the box stands where the place
+   * was taken, since a box anywhere else is the reader's own scroll, which this must not undo. A
+   * turn that is gone is left alone: only a rebuild may send the reader to the live end.
    */
   const holdPlace = useCallback((element: HTMLElement) => {
     const place = remembered.current;
-    if (place === null || element.scrollTop !== heldAt.current) return;
+    if (
+      place === null ||
+      !inFront.current ||
+      following.current ||
+      restoringDispatch.current ||
+      pendingRebuild.current !== null ||
+      scrollLanding(landing.current).kind !== "settled" ||
+      element.scrollTop !== heldAt.current
+    ) {
+      return;
+    }
     const turn = placedTurn(element, place);
     if (turn === undefined) return;
-    const top = turn.getBoundingClientRect().top - element.getBoundingClientRect().top;
-    moveTheBox(element, top - place.top);
+    const wanted = element.getBoundingClientRect().top + place.top;
+    moveTheBox(element, turn.getBoundingClientRect().top - wanted);
     heldAt.current = element.scrollTop;
   }, []);
 
@@ -646,6 +665,10 @@ export function useLiveFollow({
       // even when departed: the viewport alone can grow until the reader is at the end.
       if (observe(element, "resize")) {
         moveToLiveEnd(element, true);
+      } else {
+        // A size can change with no DOM change for the observer below to see, as a picture or a
+        // font loads above the reader: this resize is then the first sight of it.
+        holdPlace(element);
       }
     });
     resizeWatcher.current = sizes;
@@ -654,11 +677,21 @@ export function useLiveFollow({
     if (content !== null) {
       sizes.observe(content);
     }
+    // A row above the reader can change in a commit that does not render this hook, as a turn
+    // drops its `writing…` line. The resize observer sees that at the next frame at the earliest,
+    // and never where the transcript's height comes out the same, so a task that runs before then
+    // would read the reader's text moved. The place is held in the microtask after the task that
+    // changed the rows instead, as `keepTheReadersPlace` (`features/doc/readers-place.ts`) holds a
+    // document's. No attributes: the hook writes styles of its own (`setScrollFloor`,
+    // `padForLanding`).
+    const rows = new MutationObserver(() => holdPlace(element));
+    rows.observe(element, { characterData: true, childList: true, subtree: true });
     return () => {
       sizes.disconnect();
+      rows.disconnect();
       resizeWatcher.current = null;
     };
-  }, [moveToLiveEnd, observe, settleRebuild, viewport]);
+  }, [holdPlace, moveToLiveEnd, observe, settleRebuild, viewport]);
 
   // One effect for all four inputs, for the reason `use-follow-latest.ts:72-79` documents: a
   // send's own callback and the refreshed transcript land in either order across renders, so an
@@ -767,7 +800,11 @@ export function useLiveFollow({
     if (!following.current) {
       // A row of the history that changed above the reader's turn would have carried it off. A
       // landing or a rebuild still to settle puts the turn back itself.
-      if (rowsChanged && landingKind === "settled" && pendingRebuild.current === null) {
+      if (
+        (!rebuilt || rowsChanged) &&
+        landingKind === "settled" &&
+        pendingRebuild.current === null
+      ) {
         holdPlace(element);
       }
       // Every change of the list, not only a change of its last id: a turn updated under one

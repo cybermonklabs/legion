@@ -176,6 +176,10 @@ export default {
        *  is out, between the agent's name and the issue's key (`useIssueSubscribers.ts`): today's
        *  issue header's words. */
       unsubscribed_from: "unsubscribed from",
+      /** What a handoff's line in the history draws between its writer and the session of the step
+       *  it reports, where the record names one (`step_session`): the issue's Legion daemon writes
+       *  a step's handoff as itself, for the session that held the step (`history-entries.tsx`). */
+      handoff_for_step: "for",
     },
   },
   unasked: [],

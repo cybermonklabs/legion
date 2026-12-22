@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -103,7 +103,7 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 	rig := ciphertest.NewRig(t, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
 		policy.TypeGitHubApp: secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}.Mint,
 	}))
-	_, appKey := githubapptest.Key(t)
+	_, appKey := githubtest.Key(t)
 	value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": appKey})
 	if err != nil {
 		t.Fatal(err)

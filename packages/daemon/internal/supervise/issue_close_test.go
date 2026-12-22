@@ -41,6 +41,7 @@ func closingHarness(t *testing.T) *harness {
 // The claim is released as a tree close releases it — with its process where one runs, with no
 // locator where none does — and retires with the session it recorded, in memory and in the store.
 func TestAnIssueCloseRetiresTheClaimAndKeepsItsSessionForAReopen(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle, StateSuspended} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -75,6 +76,7 @@ func TestAnIssueCloseRetiresTheClaimAndKeepsItsSessionForAReopen(t *testing.T) {
 // A release the runtime refuses changes nothing — the claim keeps its state and its session — so
 // the close can be asked again, as a tree close can.
 func TestAnIssueCloseWhoseReleaseFailsKeepsTheClaimForTheRetry(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	h.rt.FailRelease(errBoom)
@@ -100,6 +102,7 @@ func TestAnIssueCloseWhoseReleaseFailsKeepsTheClaimForTheRetry(t *testing.T) {
 // nothing, since the session it would once have dropped is the session a reopen resumes. A second
 // close finds the same.
 func TestAnIssueCloseOfARetiredClaimKeepsItsSessionAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	h := closingHarness(t)
 	h.reach(StateIdle)
 	h.must(RequestTreeClose{Claim: testToken})
@@ -138,6 +141,7 @@ func TestAnIssueCloseOfARetiredClaimKeepsItsSessionAndWritesNothing(t *testing.T
 // session id reaches no runtime as a resume handle, so a close that cleared the path would spawn
 // however carefully the id was kept.
 func TestAReopenedClaimResumesTheSessionItKept(t *testing.T) {
+	t.Parallel()
 	h := closingHarness(t)
 	h.reach(StateIdle)
 	h.must(RequestIssueClose{Claim: testToken})
@@ -163,6 +167,7 @@ func TestAReopenedClaimResumesTheSessionItKept(t *testing.T) {
 // the close keeps a path it cannot be sure of: clearing it would reach this same fresh agent in
 // silence, and nothing would ever say that work had been left behind.
 func TestAReopenedClaimWhoseSessionTheStoreLostStartsFreshAndReportsIt(t *testing.T) {
+	t.Parallel()
 	var reported []string
 	h := newBareHarness(t)
 	// The hook is set before the machine is built, since the machine takes the deps it is given.
@@ -202,6 +207,7 @@ func TestAReopenedClaimWhoseSessionTheStoreLostStartsFreshAndReportsIt(t *testin
 // without the guard the close retires the claim a start has run against, ending a running process no
 // stop asked to end.
 func TestAnUnstartedTreeCloseLeavesAClaimAStartHasRunAgainst(t *testing.T) {
+	t.Parallel()
 	t.Run("unstarted: retired", func(t *testing.T) {
 		h := newHarness(t)
 		if !h.claim().Unstarted() {

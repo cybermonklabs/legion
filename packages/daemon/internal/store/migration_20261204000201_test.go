@@ -55,11 +55,11 @@ const waitedStartsKept = `select task || ' from ' || quote_literal(step_wait_fro
 // The way back the migration's header gives, run alone after task a's start kept what a move back
 // out of testing tells, drops the four columns and deletes the version row, leaves each task where
 // it stood with its wait, and the same write of a task lands after it. Migrate then adds the
-// columns again, with nothing kept on any task. The way back runs again with no error, as each
-// project's session of a rollback runs it: where the columns are gone, and where plan_tasks is
-// gone, which the way back of 20261117034837 drops. A rollback of the release runs this way back
-// and then that of 20261204000200_step_wait, which drops the wait this test leaves standing
-// (TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk, internal/daemon, runs the two).
+// columns again, with nothing kept on any task. The test reruns only this way-back block with its
+// columns already gone, then with plan_tasks dropped by plain SQL. It leaves step_wait standing
+// until that table drop and does not model a full release rollback.
+// TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk in internal/daemon runs this block and
+// 20261204000200_step_wait's together.
 //
 // The fault it catches is a column added with no default, which refuses the release before's write
 // of a task on a database the two releases share (its control: start_report not null with no
@@ -109,9 +109,9 @@ func TestMigrationWaitedStarts(t *testing.T) {
 	}
 	standsBefore := rowsAsText(t, st, waitedStartsStands)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through what a waited start keeps: %v", err)
-	}
+	// The migrate stops before 20261207052831_step_runs, which drops the columns of the task tree
+	// the write of a task below this migration names (waitedStartsTaskBelow).
+	migrateThrough(t, st, stepRunsVersion-1)
 	if got := rowsAsText(t, st, waitedStartsStands); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
 	}
@@ -154,9 +154,7 @@ func TestMigrationWaitedStarts(t *testing.T) {
 		t.Fatalf("the write of task e in the columns below the migration, after the way back = %v, want it written", err)
 	}
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate again after the way back: %v", err)
-	}
+	migrateThrough(t, st, stepRunsVersion-1)
 	if got, want := rowsAsText(t, st, waitedStartsKept), append(slices.Clone(nothingKept), "e from '', report '', task '', moved back false"); !slices.Equal(got, want) {
 		t.Fatalf("the starts after the roll forward kept %v, want %v: the way back drops what the release before neither writes nor clears", got, want)
 	}

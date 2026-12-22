@@ -28,15 +28,16 @@ func TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim(t *testing.T) {
 		parent := "LEGION-207"
 		child := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
 			Parent: &parent, Title: "child", Phase: phase.Step, Generation: 2, Status: "in_progress"}
+		seedCheckerStep(t, pool, records, child.Key, child.Generation)
 		putOutboxIssue(t, pool, records, child)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		checker := mustClaimToken(t, child.Key, "checker")
-		if _, _, err := sup.Create(ctx, supervise.Claim{Token: checker, Project: "legion", Tree: parent, Issue: child.Key, Role: "checker", Generation: 2,
+		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: checker, Project: "legion", Tree: parent, Issue: child.Key, Role: "checker", Generation: 2,
 			State: supervise.StateWorking, Session: "ses_checker", SessionFile: "/sessions/checker.jsonl",
 			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Check it.", Generation: 2, Phase: phase.Step, ConfirmedAt: time.Now()}}, ""); err != nil {
 			t.Fatalf("create the checker's claim in the old tree: %v", err)
 		}
-		runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now}
+		runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 		err := runner.stopElsewhere(ctx, child)
 
@@ -54,13 +55,13 @@ func TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim(t *testing.T) {
 		putOutboxIssue(t, pool, records, issue)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		checker := mustClaimToken(t, issue.Key, "checker")
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: checker, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: "checker",
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: checker, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: "checker",
 			Generation: 2, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}, ""); err != nil {
 			t.Fatalf("create the checker's claim: %v", err)
 		}
 		removed := false
 		runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, project: "legion", log: quietLogger(), stateDir: t.TempDir(),
-			acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removed = true; return nil }}}
+			acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removed = true; return nil }}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 		err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now()))
 

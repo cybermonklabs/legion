@@ -20,10 +20,12 @@ import (
 // Gate is one TCP address a test holds for its whole life, which relays to srv while it is open
 // and has nothing listening at all while it is closed.
 //
-// nats.go runs ReconnectErrCB only for a reconnect attempt whose dial failed: an attempt that
-// connects and is then dropped is silent. The server's own relay accepts every connection while
-// the server is stopped and closes it, so a test that needs a connected client's reconnect
-// attempts to fail needs an address nothing listens on, and a test that then needs a successful
+// nats.go runs ReconnectErrCB for a reconnect attempt whose dial failed, and, since v1.56.0
+// (doReconnect, nats-io/nats.go#2229), for one whose handshake failed after the dial, a failure
+// whose read error sendConnect may also hand AsyncErrorCB. The server's own relay accepts every
+// connection while the server is stopped and closes it, so its attempts fail in the handshake. A
+// test that needs a connected client's reconnect attempts each to fail at the dial alone needs an
+// address nothing listens on, and a test that then needs a successful
 // reconnect needs that same address to come back once the server is up. The gate's open relay
 // dials the server's URL, which names the server's relay and so survives Server.Stop and
 // Server.Start.
@@ -136,7 +138,7 @@ func StartGate(t testing.TB, srv *Server) *Gate {
 			last = err
 			continue
 		}
-		g.relay = newRelay(listener, g.target, false)
+		g.relay = newRelay(listener, g.target, false, "")
 		// Cleanups run last first: the gate closes, then gives up its port.
 		t.Cleanup(g.release)
 		t.Cleanup(g.Close)
@@ -214,5 +216,5 @@ func (g *Gate) Open() {
 		_ = listener.Close()
 		g.t.Fatalf("open the gate at %s: got %T, want *net.TCPListener", g.address, listener)
 	}
-	g.relay = newRelay(tcpListener, g.target, false)
+	g.relay = newRelay(tcpListener, g.target, false, "")
 }

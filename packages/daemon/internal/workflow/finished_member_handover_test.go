@@ -25,7 +25,7 @@ func TestAFinishedMemberAPersonPutBackToWorkIsHandedOverWhenTheTreeCloses(t *tes
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, nil)
+		Clock: func() time.Time { return now }}, nil, testCore)
 	root, revived, finished := "LEGION-208", "LEGION-210", "LEGION-211"
 	rootKey := root
 	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -37,9 +37,9 @@ func TestAFinishedMemberAPersonPutBackToWorkIsHandedOverWhenTheTreeCloses(t *tes
 		{key: revived, status: "in_progress"},
 		{key: finished, status: "done"},
 	} {
-		seedIssue(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: root, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: phase.Done, Generation: 7,
-			Status: member.status, DispatchStatus: member.status, Rank: "V", LastDispatchSeq: 1})
+			Status: member.status, DispatchStatus: member.status, Rank: "V", LastDispatchSeq: 1}, phase.Done)
 	}
 
 	apply := applyFacts(t, pool, engine)

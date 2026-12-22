@@ -61,6 +61,8 @@ var pauseQueue = []pauseQueued{
 	// the held row names the claim the prompt is published to, not the implementer's token.
 	{name: "the review round cap's prompt", issue: "LEGION-316", held: true, claim: "legion-legion-legion-316-planner",
 		payload: CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-316-planner", Body: "Agree on one list."}},
+	{name: "a message for a released agent", issue: "LEGION-317", held: true, claim: "legion-legion-legion-317-implementer",
+		payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-317:\nThanks."}},
 	{name: "the controller's notice", issue: "LEGION", payload: ControllerNotice{Kind: TickNotice}},
 	{name: "a suspend", issue: "LEGION-311",
 		payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-311", Role: claim.RoleImplementer, Generation: 1, Reason: "parked"}},

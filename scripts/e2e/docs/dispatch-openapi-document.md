@@ -18,9 +18,9 @@ When the base answers `404 NO_ROUTE` for `GET /api/v2/openapi`, the test also ch
 When the base already serves the document route, the test logs that fact and does not check those old answers.
 
 The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `DISPATCH_BIN` or `ISSUER_BIN` supplies the corresponding executable.
-By default it reads GitHub's anonymous compare of `main` with the checkout's commit, fetches the merge base from `origin` only if the checkout lacks it, and builds that commit in a directory of its own.
-Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without comparing, fetching or building it.
-It needs Go, Python 3 and libpq; building the base also needs Git and tar, and the default comparison uses curl and jq.
+By default it reads the merge base of `main` and the checkout's commit with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.
+Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.
+It needs Go, Python 3 and libpq; building the base also needs Git and tar.
 
 The hosted proof runs only on request, since a nightly run at `main` has no distinct merge base:
 

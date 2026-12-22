@@ -50,8 +50,15 @@ func TestTheWakeTaskNamesACheckFailingUnderANewerSkippedRunFailed(t *testing.T) 
 			fact.Concluded = tc.older
 			rig.apply("settled", fact)
 			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1 failed daemon-go")
-			if task := wakeStarts(t, rig.pool)[0].Task; strings.Contains(task, `skipped "daemon-go"`) || strings.Contains(task, "no failed or cancelled check") {
+			task := wakeStarts(t, rig.pool)[0].Task
+			if strings.Contains(task, `skipped "daemon-go"`) || strings.Contains(task, "no failed or cancelled check") {
 				t.Fatalf("the woken role's task = %q, want daemon-go named failed and not skipped: its skipped run ran nothing", task)
+			}
+			// The list names the run that failed, whose log holds the failure, and not the newer
+			// skipped run, which ran nothing.
+			checks, _, _, _ := readListed(t, task)
+			if i := slices.IndexFunc(checks, func(c listedCheck) bool { return c.name == "daemon-go" }); i < 0 || checks[i].run != 10 {
+				t.Fatalf("the task lists the checks %+v, want daemon-go with its failed run 10", checks)
 			}
 			if got := recordedPR(t, rig.pool, "LEGION-208"); !slices.Equal(got.Failing, []string{"daemon-go"}) {
 				t.Fatalf("the record reads %q failing, want daemon-go", got.Failing)

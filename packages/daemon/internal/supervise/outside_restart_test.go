@@ -485,6 +485,7 @@ func (claimRefusedStore) PutClaim(context.Context, Claim) error { return errStor
 // that ended nothing worth telling (markDisplaced), so D1's store holds no record in the row
 // holding nothing.
 func TestAnEndFromOutsideMetAgainIsContinuedUnchargedInEveryPossibleOrder(t *testing.T) {
+	t.Parallel()
 	for _, o := range append(possibleOrders(t), besideTheProduct()...) {
 		t.Run(o.name, o.walk)
 	}

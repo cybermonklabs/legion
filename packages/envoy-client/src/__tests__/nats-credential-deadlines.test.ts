@@ -13,8 +13,11 @@
 // so what it reads is the code's own time, however loaded the machine.
 
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
+import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
+import { brokerTokenFor } from "../broker-credential";
 import {
   type BrokerNatsCredential,
   brokerNatsCredential,
@@ -69,20 +72,70 @@ describe("ready", () => {
     return outcome();
   }
 
-  /** A broker that takes the trade's request and never answers it; `asked` once it has. */
+  /** A broker that takes the trade's whole request and never answers it; `asked` once it has. */
   function silentBroker(): { readonly url: string; asked(): boolean } {
     let asked = false;
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch: () => {
+      fetch: async (request) => {
+        await request.arrayBuffer();
         asked = true;
-        return new Promise<Response>(() => undefined);
+        return await new Promise<Response>(() => undefined);
       },
     });
     servers.push(server);
     return { url: `http://127.0.0.1:${server.port}`, asked: () => asked };
   }
+
+  /** What `ready` says at a deadline of `seconds` where the broker took the trade's request as
+   *  the wait began and has not answered it: no token, and the trade's body read with no answer
+   *  back, in the token client's words. */
+  function unansweredAt(outcome: string | undefined, seconds: number): void {
+    expect(outcome).toStartWith(
+      `NATS_AUTH is broker, but no token for the session came within ${seconds} s: the trade of `
+    );
+    expect(outcome).toEndWith(
+      ` has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker ${seconds.toFixed(1)} s ago, and the trade goes on in the background`
+    );
+  }
+
+  test("a trade whose request never leaves this machine fails it at the deadline, saying so", async () => {
+    // The broker accepts the connection and never answers the TLS handshake, so the request's
+    // headers are never written and its body never read: the request has not left the machine,
+    // as in a name lookup that stalls, and `ready` must not say the broker did not answer.
+    let accepted = false;
+    const listener = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open() {
+          accepted = true;
+        },
+        data() {},
+      },
+    });
+    try {
+      const credential = brokerNatsCredential(
+        podEnvironment(`https://127.0.0.1:${listener.port}`),
+        "ses_unsent",
+        "NATS_AUTH",
+        300
+      );
+      jest.useFakeTimers();
+      const outcome = readying(credential);
+      await turnsUntil("the broker's connection accepted", () => accepted);
+      const said = await atDeadline(outcome, 300);
+      expect(said).toStartWith(
+        "NATS_AUTH is broker, but no token for the session came within 0.3 s: the trade of "
+      );
+      expect(said).toEndWith(
+        " has not got its request's body out yet: this machine is still signing its request to the secrets broker, resolving the broker's name, connecting or writing the request's headers, and the trade goes on in the background"
+      );
+    } finally {
+      listener.stop(true);
+    }
+  });
 
   test("a broker that never answers the trade fails it, named, at the deadline", async () => {
     // A broker that takes the request and never answers: with no deadline a start waited on it
@@ -98,12 +151,10 @@ describe("ready", () => {
     jest.useFakeTimers();
     const outcome = readying(credential);
     await turnsUntil("the broker taking the trade", broker.asked);
-    expect(await atDeadline(outcome, 300)).toBe(
-      "NATS_AUTH is broker, but the secrets broker did not answer the trade for the session's token within 0.3 s"
-    );
+    unansweredAt(await atDeadline(outcome, 300), 0.3);
   });
 
-  test("a startup's bound shorter than the trade deadline ends its wait first, naming the broker's silence", async () => {
+  test("a startup's bound shorter than the trade deadline ends its wait first, naming where the trade stands", async () => {
     // A start whose pass deadline is shorter than the default bounds its wait by that deadline
     // less what the rest of its pass needs (`ReadyOptions.boundMs`), so its pass is not
     // abandoned with no cause named.
@@ -117,9 +168,7 @@ describe("ready", () => {
     jest.useFakeTimers();
     const outcome = readying(credential, { waitForReady: true, boundMs: 400 });
     await turnsUntil("the broker taking the trade", broker.asked);
-    expect(await atDeadline(outcome, 400)).toBe(
-      "NATS_AUTH is broker, but the secrets broker did not answer the trade for the session's token within 0.4 s"
-    );
+    unansweredAt(await atDeadline(outcome, 400), 0.4);
   });
 
   test("a pod session the broker holds no registration for fails it at the deadline, naming the session", async () => {
@@ -230,6 +279,30 @@ describe("renew", () => {
     );
     expect(auth?.auth_token).toBe(broker.state.minted[0]?.value ?? "no token minted");
     expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_self"]);
+  });
+
+  test("a CONNECT after the token in hand lapsed presents the token the token client renewed meanwhile", async () => {
+    // The keeper takes a renewal only at its own next try. A renewal another caller of the same
+    // session's token client landed in between is presented at once, rather than nothing once the
+    // token the keeper took has lapsed.
+    const broker = stubBroker(600);
+    const env = podEnvironment(broker.url);
+    jest.useFakeTimers();
+    const credential = brokerNatsCredential(env, "ses_renewed_elsewhere");
+    await credential.ready();
+    const first = credential.authenticator("nonce-1") as { auth_token?: string } | undefined;
+    expect(first?.auth_token).toBe(broker.state.minted[0]?.value ?? "no token minted");
+    // The credential knows when the token client renews it, half its 600 s on, for its keeper.
+    expect(credential.renewsAt?.()?.getTime()).toBe(Date.now() + 300_000);
+    // Past the first token's half life, another caller of the session's client has it renewed.
+    jest.advanceTimersByTime(300_000);
+    const renewed = await brokerTokenFor(env, "ses_renewed_elsewhere")();
+    expect(renewed.token.accessToken).toBe(broker.state.minted[1]?.value ?? "no second token");
+    // The first token lapses, and the credential has not taken the renewal.
+    jest.advanceTimersByTime(300_000);
+    const next = credential.authenticator("nonce-2") as { auth_token?: string } | undefined;
+    expect(next?.auth_token).toBe(renewed.token.accessToken);
+    expect(broker.state.minted).toHaveLength(2);
   });
 });
 
@@ -386,33 +459,40 @@ describe("followNatsCredential", () => {
     }
   });
 
-  test("a switch whose first trade answers 503 waits for ready and takes the token the next trade grants", async () => {
-    // A switch has nothing to do until it holds the new session's token, so its trade waits for
-    // ready within its bound: the retry loop's next trade, 15 s at most later, grants, and the
-    // follow goes on to its reconnect. Failing fast, the switch would end at the 503 and the new
-    // session would wait for the next heartbeat.
-    const broker = stubBroker(600);
-    let session = "ses_from";
-    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-    await credential.ready();
-    credential.authenticator("nonce-1");
-    broker.state.down = true;
-    session = "ses_to";
-    const rig = controlledConnection(credential);
-    const before = broker.state.trades;
-    const following = followNatsCredential(rig.connection, credential);
-    await until("the first trade for the new session", () => broker.state.trades > before);
-    // The first trade for the new session was answered 503; the broker is back for the next.
-    broker.state.down = false;
-    await until(
-      "the follow asking the connection back with the token the next trade granted",
-      () => broker.state.minted.length >= 2 && rig.reconnects() > 0 && rig.drained()
-    );
-    rig.push("reconnect");
-    await following;
-    expect(credential.needsReconnect()).toBe(false);
-    expect(broker.state.minted.at(-1)?.session).toBe("ses_to");
-  });
+  test(
+    "a switch whose first trade answers 503 waits for ready and takes the token the next trade grants",
+    async () => {
+      // The retry loop's next trade comes up to 15 s after the first, past Bun's 5000 ms default, so
+      // the row takes test:main's guard of its own and a bare `bun test` of this file holds it too.
+      useRowGuard(TEST_MAIN_GUARD_MS);
+      // A switch has nothing to do until it holds the new session's token, so its trade waits for
+      // ready within its bound: the retry loop's next trade, 15 s at most later, grants, and the
+      // follow goes on to its reconnect. Failing fast, the switch would end at the 503 and the new
+      // session would wait for the next heartbeat.
+      const broker = stubBroker(600);
+      let session = "ses_from";
+      const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+      await credential.ready();
+      credential.authenticator("nonce-1");
+      broker.state.down = true;
+      session = "ses_to";
+      const rig = controlledConnection(credential);
+      const before = broker.state.trades;
+      const following = followNatsCredential(rig.connection, credential);
+      await until("the first trade for the new session", () => broker.state.trades > before);
+      // The first trade for the new session was answered 503; the broker is back for the next.
+      broker.state.down = false;
+      await until(
+        "the follow asking the connection back with the token the next trade granted",
+        () => broker.state.minted.length >= 2 && rig.reconnects() > 0 && rig.drained()
+      );
+      rig.push("reconnect");
+      await following;
+      expect(credential.needsReconnect()).toBe(false);
+      expect(broker.state.minted.at(-1)?.session).toBe("ses_to");
+    },
+    TEST_MAIN_GUARD_MS
+  );
 
   test("a reconnect returns once its CONNECT presented the new session's token", async () => {
     const credential = await switched();

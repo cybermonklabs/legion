@@ -11,12 +11,10 @@
 //     dist and a fake whose shebang is bun hold none of MODULE_PATH_REFUSES: under `ompScratch`
 //     here, or under @legion/test-fixtures' `bunModuleRoot`;
 //   - a path a test keeps as one unquoted word, where quoting it would change what is tested: a
-//     command line whose form a parser under test reads (AskGate's grammar, score.ts's skill
-//     reads). Those hold none of UNQUOTED_WORD_REFUSES (`wordDirectory`), which refuses a `\` as
-//     well: in an unquoted word the shell reads a `\` as an escape.
-import { afterAll, beforeAll } from "bun:test";
-import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from "node:fs";
+//     command line whose form a parser under test reads (score.ts's skill reads). Those hold none
+//     of UNQUOTED_WORD_REFUSES, which refuses a `\` as well: in an unquoted word the shell reads a
+//     `\` as an escape.
+import { mkdirSync, mkdtempSync, rmdirSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
@@ -70,38 +68,6 @@ export function baseWithout(refuses: RegExp, bases: readonly string[]): string {
   const probe = scratchWithout(refuses, bases, "probe-");
   rmdirSync(probe);
   return path.dirname(probe);
-}
-
-/**
- * `scratchWithout` in the shape of @legion/test-fixtures' `temporaryDirectory`, for one directory
- * a whole file or `describe` shares: call it where that fixture is called, never in a test body.
- * The base is chosen at the call (`baseWithout`); the path under it is reserved then, made in the
- * `beforeAll` this registers and removed in its `afterAll`.
- */
-function directoryWithout(refuses: RegExp, bases: readonly string[], prefix: string): string {
-  const base = baseWithout(refuses, bases);
-  const directory = path.join(base, `${prefix}${randomBytes(4).toString("hex")}`);
-  beforeAll(() => {
-    mkdirSync(directory, { mode: 0o700 });
-  });
-  afterAll(() => {
-    rmSync(directory, { recursive: true, force: true });
-  });
-  return directory;
-}
-
-/** `directoryWithout` for a directory whose paths a test keeps as unquoted words: its path holds
- * no character of UNQUOTED_WORD_REFUSES, a `\` among them, which the shell reads as an escape in an
- * unquoted word. Its bases are os.tmpdir(), then its closest ancestor that holds no such character,
- * then the caller's package's `.cache/test-tmp`, so a base outside the repository comes first
- * wherever one qualifies. `from` is the caller's `import.meta.dir`. */
-export function wordDirectory(from: string, prefix: string): string {
-  const bases = [
-    os.tmpdir(),
-    ...cleanAncestor(os.tmpdir(), UNQUOTED_WORD_REFUSES),
-    packageCache(from, "test-tmp"),
-  ];
-  return directoryWithout(UNQUOTED_WORD_REFUSES, bases, prefix);
 }
 
 /**

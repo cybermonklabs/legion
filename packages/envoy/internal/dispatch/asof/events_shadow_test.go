@@ -5,13 +5,14 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A route answers as of a cut by running its present statements under a context that carries
@@ -80,7 +81,7 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 
 	t.Run("a transaction opened at the cut binds its statements and its savepoints'", func(t *testing.T) {
 		// The transaction keeps the cut it was opened with, whatever context a statement names.
-		tracked := store.WithTransactionTracking(atCut)
+		tracked := poolguard.WithTransactionTracking(atCut)
 		tx, err := database.Pool.BeginTx(tracked, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		if err != nil {
 			t.Fatalf("begin at the cut: %v", err)
@@ -100,7 +101,7 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 		// The transaction still marks its caller as holding a connection, as one opened with
 		// no cut does.
 		var one int
-		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, store.ErrNestedAcquire) {
+		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Errorf("a pool read inside the transaction: %v, want ErrNestedAcquire", err)
 		}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, []string{"type"}, pgx.CopyFromRows(nil)); !refusedAtCut(err, "Tx.CopyFrom") {
@@ -121,13 +122,13 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 	// holding a connection while it is open, as a cursor with no cut does, and its close ends the
 	// transaction and gives the connection back.
 	t.Run("a cursor at the cut holds its connection until it closes", func(t *testing.T) {
-		tracked := store.WithTransactionTracking(atCut)
+		tracked := poolguard.WithTransactionTracking(atCut)
 		rows, err := database.Pool.Query(tracked, countEvents)
 		if err != nil {
 			t.Fatalf("open a cursor at the cut: %v", err)
 		}
 		var one int
-		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, store.ErrNestedAcquire) {
+		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Errorf("a pool read while the cursor is open: %v, want ErrNestedAcquire", err)
 		}
 		rows.Close()
@@ -276,10 +277,6 @@ func TestABoundStatementLeavesNoPreparedStatement(t *testing.T) {
 	}
 }
 
-// readOnlySQLTransaction is PostgreSQL's SQLSTATE for a write in a read-only transaction
-// (read_only_sql_transaction).
-const readOnlySQLTransaction = "25006"
-
 // Bind refuses a statement that is not a read by its first word, so a read that calls a function
 // that writes passes it. The database refuses it: every statement at a cut runs in a read-only
 // transaction. That holds for a cursor, a row and a statement of the pool, a batch of the pool,
@@ -297,9 +294,8 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	const write = "select nextval('asof_written')"
 	refused := func(t *testing.T, what string, err error) {
 		t.Helper()
-		var postgres *pgconn.PgError
-		if !errors.As(err, &postgres) || postgres.Code != readOnlySQLTransaction {
-			t.Errorf("%s: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", what, err, readOnlySQLTransaction)
+		if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+			t.Errorf("%s: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", what, err, pgerrcode.ReadOnlySQLTransaction)
 		}
 	}
 	var value int64

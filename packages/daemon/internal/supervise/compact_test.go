@@ -55,6 +55,7 @@ func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
 // interrupted: the next step of that ladder is ten minutes away, and putting the task in front
 // of the shortened session is the whole point of the operation.
 func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	sent := ladderSends
@@ -95,6 +96,7 @@ func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t
 // turns it carried still stands and the notice does not go again for it. The owed task goes
 // again all the same.
 func TestACompactionThatWasRefusedKeepsTheRunOfProviderErrors(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	sent := ladderSends
@@ -129,6 +131,7 @@ func runtimeRefusalReason(err error) string {
 // waits rather than being sent into the compaction, a second compaction is refused, and the end
 // of the compaction is what releases the task.
 func TestAClaimBeingCompactedIsBusyUntilTheCompactionEnds(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	sent := ladderSends
@@ -206,6 +209,7 @@ func compactOverAnOwedTake(t *testing.T, h *harness, before func()) error {
 // for the compaction's end would hand the claim its owed task while Oh My Pi is still writing the
 // handoff document.
 func TestATurnThatEndsDuringACompactionLeavesTheClaimWorking(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	sent := ladderSends
@@ -231,6 +235,7 @@ func TestATurnThatEndsDuringACompactionLeavesTheClaimWorking(t *testing.T) {
 // A compaction asked for with no instructions is refused before anything is sent: the
 // instructions are what keep the reviewer's entry in Oh My Pi's handoff document.
 func TestACompactionWithNoInstructionsIsRefusedBeforeAnythingIsSent(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 
@@ -252,6 +257,7 @@ func TestACompactionWithNoInstructionsIsRefusedBeforeAnythingIsSent(t *testing.T
 // send the owed task into a running agent, and that turn's own end would then arrive at an idle
 // claim, where it means nothing.
 func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	owed := h.pending().ID
@@ -288,6 +294,7 @@ func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *test
 // state; a take whose write the rule owes is a compaction asked, which gives the claim back ready
 // at its end.
 func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
+	t.Parallel()
 	t.Run("refused", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -347,6 +354,7 @@ func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
 // than report a compaction that did not run, which carries the claim's task with it (api's
 // compact). A take whose write the rule owes is a compaction that ran, and its end sends the task.
 func TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked(t *testing.T) {
+	t.Parallel()
 	t.Run("refused", func(t *testing.T) {
 		notices := 0
 		h := ladderStuck(t, &notices)
@@ -385,6 +393,7 @@ func TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked(t *testing.T) {
 // that is still open (dispatch://INFRA-2045 R2). A take whose write the rule owes keeps the end it
 // dated with the compaction it runs, in memory, while the store still holds the turn open.
 func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
+	t.Parallel()
 	openTurn := func(t *testing.T) (*harness, Claim) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -445,6 +454,7 @@ func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
 // failure it is rather than reading the claim's state for a cause that state does not hold
 // (api's compact).
 func TestACompactionWhoseShimIsNotConnectedSaysNothingWasAsked(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	h.conns.Remove(h.token)
@@ -472,6 +482,7 @@ func TestACompactionWhoseShimIsNotConnectedSaysNothingWasAsked(t *testing.T) {
 // claim owes is unsent. Answered as a compaction that did not run, it would tell its caller the
 // claim was back and its task had gone again (api's compact).
 func TestACompactionWhoseEndTheStoreWouldNotWriteSaysTheClaimWasNotGivenBack(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	release := h.conn.HoldCompact()
@@ -501,6 +512,7 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteSaysTheClaimWasNotGivenBack(t *
 // and sends nothing. The task the claim owes goes at the relaunch, once its agent is ready
 // again, and the answer says so rather than reporting a compaction that gave the claim back.
 func TestACompactionWhoseClaimLosesItsProcessLeavesTheOwedTaskToTheRelaunch(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	owed := h.pending().ID
@@ -534,6 +546,7 @@ func TestACompactionWhoseClaimLosesItsProcessLeavesTheOwedTaskToTheRelaunch(t *t
 // (ownsCompaction). Taken for a compaction that ran, the end would give the claim back idle and
 // prompt a process that is gone, and the answer would promise its caller both.
 func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
 	owed := h.pending().ID
@@ -594,6 +607,7 @@ func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *test
 // held that nothing of the claim told the two apart: that is the gap this round closes, so the
 // case is rewritten to read the fact that closes it rather than kept beside it.
 func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
 	dead := h.locator()
@@ -652,6 +666,7 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 // (sendPending). The clears of the dropped compaction at a turn's start and end change nothing
 // here (turnStarted, turnStartedWhileBusy, turnEnded): no turn runs.
 func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *testing.T) {
+	t.Parallel()
 	verdicts := []struct {
 		name string
 		// find is the running verdict over the claim the gone report left working over kept,
@@ -747,6 +762,7 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 // and prompts the process the parked relaunch replaces, so the claim is sent the task before the
 // relaunch.
 func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
 	owed := h.pending().ID
@@ -801,6 +817,7 @@ func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing
 // back at runtime.Alive alone: the stale address report leaves the compaction dropped, so the
 // claim reports none, and its end answers ErrCompactProcessGone and leaves the claim working.
 func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHoldsItsTaskForTheRelaunch(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
 	owed := h.pending().ID
@@ -860,6 +877,7 @@ func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHold
 // again, answers nil, gives the claim back idle and prompts the process at the stale address, and
 // prompts sent is ladderSends+1 before any relaunch.
 func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRelaunch(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
 	owed := h.pending().ID
@@ -935,6 +953,7 @@ func refuseParkedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept ru
 // claim's ignore of it (onCompactEnded) and answers nil, so the idle claim goes on reporting itself
 // compacted after the compaction is over.
 func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNoCompaction(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
 	release, compacted := h.compactHeld()
@@ -978,6 +997,7 @@ func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNo
 // ready and idle on onClosed's and onProbeTimer's): every row but the runtime's report over an
 // idle claim fails with errOutsideRow, answered by the decision or logged by the timer's.
 func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroughEveryRow(t *testing.T) {
+	t.Parallel()
 	verdicts := []struct {
 		name string
 		// find brings the running verdict over the claim the gone report left working over kept,
@@ -1055,6 +1075,7 @@ func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroug
 // it; made in the death alone, a displaced claim would report itself compacted until that turn,
 // and the compaction's end would prompt the process the replacement ended.
 func TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
 	owed := h.pending().ID
@@ -1105,6 +1126,7 @@ func TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTur
 // its run of provider errors still at providerErrorRunTold, and the notice, which goes only as the
 // run reaches that count, could never go a second time.
 func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTurn(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
 	owed := h.pending().ID
@@ -1153,6 +1175,7 @@ func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTu
 // request found it — idle, holding the task it owes, its run of provider errors still at the
 // notice — and its caller answers the one failure it is (api's compact, 409 COMPACTION_FAILED).
 func TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
 	owed := h.pending().ID
@@ -1195,6 +1218,7 @@ func TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken(t *testing.T) {
 // finds a claim with no compaction recorded, which it must give nothing back — taken for a
 // compaction that ran it would idle the failed claim and prompt the process the death ended.
 func TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, func(d *Deps) { d.Limits.LaunchFailures = 1 })
 	owed := h.pending().ID
@@ -1227,6 +1251,7 @@ func TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing(t *testing.T) {
 // finds a claim with no compaction recorded, which it must give nothing back — taken for a
 // compaction that ran it would idle the suspended claim and prompt the process the stop ended.
 func TestACompactionAHeldSuspensionStoppedGivesTheClaimBackNothing(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	owed := h.pending().ID
@@ -1264,6 +1289,7 @@ func TestACompactionAHeldSuspensionStoppedGivesTheClaimBackNothing(t *testing.T)
 // CompactResponse). Only the operator's resume starts such a claim again, and the task goes
 // then.
 func TestACompactionAHeldSuspensionEndsSaysTheClaimWasNotGivenBack(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	owed := h.pending().ID
@@ -1298,6 +1324,7 @@ func TestACompactionAHeldSuspensionEndsSaysTheClaimWasNotGivenBack(t *testing.T)
 // compaction says so as the end that runs the hold itself does: the two endings differ in when
 // the stop lands and in nothing the answer may promise.
 func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBack(t *testing.T) {
+	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
 	owed := h.pending().ID
@@ -1346,6 +1373,7 @@ func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBa
 // answers the hold once for both recoveries rather than writing a second sentence of its own
 // (RefusedError, api's refuseState and refuseHeldSuspension).
 func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})
@@ -1432,6 +1460,7 @@ func restartedMidCompaction(t *testing.T) *harness {
 // waits for any turn this daemon did not see begin, and the end of that turn gives the claim
 // back and sends it.
 func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn(t *testing.T) {
+	t.Parallel()
 	h := restartedMidCompaction(t)
 	owed := h.pending().ID
 	h.conn.SetStreaming(true)
@@ -1475,6 +1504,7 @@ func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 // prompt once the handoff is over confirms it, and a prompt that starts no turn is sent again by
 // the sweep that follows (observe).
 func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNoTurnIsRunning(t *testing.T) {
+	t.Parallel()
 	h := restartedMidCompaction(t)
 	owed := h.pending().ID
 	h.conn.SetStreaming(false)
@@ -1495,6 +1525,7 @@ func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNo
 // The row guards `m.askFirst = false` in turnStartedWhileBusy: without it the start confirms the
 // task, the end retires it as served, and no prompt after the restart carries it.
 func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNamesNoDelivery(t *testing.T) {
+	t.Parallel()
 	h := restartedMidCompaction(t)
 	owed := h.pending().ID
 	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
@@ -1519,6 +1550,7 @@ func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNa
 // shim's replay of a start it saw for that delivery (shimwire's dedupe). That start confirms the
 // task, as such a start does in a ready claim.
 func TestARestartWhileASessionIsBeingCompactedConfirmsTheOwedTaskAtAStartThatNamesIt(t *testing.T) {
+	t.Parallel()
 	h := restartedMidCompaction(t)
 	owed := h.pending().ID
 	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))

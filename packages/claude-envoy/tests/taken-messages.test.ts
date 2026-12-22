@@ -12,7 +12,7 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
-  queuedTakesDirectory,
+  QUEUED_SUFFIX,
   readTakenMessages,
   recordTakenMessage,
   takenMessagesDirectory,
@@ -193,7 +193,7 @@ for (const fresh of [
     await recordTakenMessage(directory, { sessionId: SESSION, messageId: "taken" })
     const markers = takenMessagesDirectory(directory, SESSION)
     const marker = join(markers, "taken.taken")
-    const queued = queuedTakesDirectory(directory, SESSION)
+    const queued = join(directory, "turns", `${encodeURIComponent(SESSION)}${QUEUED_SUFFIX}`)
     await mkdir(queued)
     const attribution = join(queued, "pending.json")
     await writeFile(attribution, "{}")

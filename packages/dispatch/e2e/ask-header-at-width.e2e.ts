@@ -41,11 +41,12 @@ import { asUser } from "./users";
 /**
  * Ask headers read at the one width a reader meets each at, beside
  * `e2e/ask-header-sweep.e2e.ts`, which sweeps each header through its own widths. The header rows
- * read through the same reader (`readHeader`, `e2e/ask-header-reader.ts`, which holds what every
- * header row of both files reads with and no row) a sweep reads each of its widths with: the Inbox
- * card at 1280 px, the margin card beside a 1280 px document, the Inbox card on an iPhone 13, a
- * closed issue's answered block at 1280, 1024, 768 and 390 px, and the same block in the Inbox's
- * narrowest reading pane. Each holds there the shared geometry checks that file's head names.
+ * read through the same reader (`readHeader`, `e2e/ask-header-geometry.ts`, driven by
+ * `e2e/ask-header-reader.ts`, which holds what every header row of both files reads with and no
+ * row) a sweep reads each of its widths with: the Inbox card at 1280 px, the margin card beside a
+ * 1280 px document, the Inbox card on an iPhone 13, a closed issue's answered block at 1280, 1024,
+ * 768 and 390 px, and the same block in the Inbox's narrowest reading pane. Each holds there the
+ * shared geometry checks that file's head names.
  * Card readings also hold its ordered groups, with a single-line asker/session group and time
  * on that group's line or its single next line. Where `Drawn.kindAboveQuestion` is set, they
  * also check the kind/question/bullet guard. Each row holds what that width draws: the layout

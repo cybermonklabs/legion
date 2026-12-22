@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A person's changes request whose notice waits in the outbox is published only while it is
@@ -80,7 +81,7 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 				t.Fatalf("register the spec gate at version 3: %v", err)
 			}
 			steps := config.DesignGateRootIssues.Steps()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger(), workflowtest.Core)
 			applyFacts(t, pool, engine, tc.queued)
 			request := soleNoticeRow(t, pool, "design-changes-requested")
 			wantQueued := record.Notice{Kind: "design-changes-requested", Version: 3,
@@ -98,7 +99,7 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 			var logged bytes.Buffer
 			clock := time.Now()
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-				notices: publisher, supervisor: sup, project: "legion", gatedSteps: steps, now: func() time.Time { return clock }}
+				notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool), project: "legion", gatedSteps: steps, now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("first attempt: %v", err)
 			}
@@ -301,7 +302,7 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			clock := reviewed.Add(time.Hour)
 			now := func() time.Time { return clock }
 			steps := config.DesignGateRootIssues.Steps()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
 			applyFacts(t, pool, engine, tc.queued)
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -311,7 +312,7 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
 			var logged bytes.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-				notices: publisher, supervisor: sup, project: "legion", gatedSteps: steps, now: now}
+				notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool), project: "legion", gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 			// The first run relays each decision, whose notice finds its architect's claim failed;
 			// the second is each relay's first attempt, which waits for the controller's role.
 			for run := range 2 {
@@ -452,7 +453,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			var cleared bytes.Buffer
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
 				Repositories: testRepositories, Steps: steps, Clock: now},
-				slog.New(slog.NewTextHandler(&cleared, nil)))
+				slog.New(slog.NewTextHandler(&cleared, nil)), workflowtest.Core)
 			applyFacts(t, pool, engine, []intake.Fact{changes})
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -466,8 +467,8 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
 			var logged bytes.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool,
-				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-				project: "legion", gatedSteps: steps, now: now}
+				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool),
+				project: "legion", gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 			// The first run is the request's first attempt, which waits for the architect or
 			// relays the request; the second is the relay's first attempt, which waits for the
 			// controller.
@@ -626,7 +627,7 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 			now := func() time.Time { return clock }
 			steps := config.DesignGateRootIssues.Steps()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
-				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger())
+				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
 			applyFacts(t, pool, engine, []intake.Fact{changes})
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -636,8 +637,8 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
 			var logged bytes.Buffer
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool,
-				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-				project: "legion", gatedSteps: steps, now: now}
+				dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, trees: outboxTreeStore(t, pool),
+				project: "legion", gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 			// The first run relays the request, whose notice finds its architect's claim failed;
 			// the second is the relay's first attempt, which waits for the controller's role.
 			for run := range 2 {

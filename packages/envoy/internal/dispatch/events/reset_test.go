@@ -161,7 +161,7 @@ func (r scanThen) Scan(dest ...any) error {
 	return err
 }
 
-// A reset of the event log (here a `truncate events restart identity` and its refill; e2e/seed.ts
+// A reset of the event log (here a `truncate events restart identity` and its refill; e2e/reset.ts
 // deletes the rows and restarts the ids, which does the same) that
 // commits while EventCursorCheck is reading must leave the answer describing one log, the old one
 // or the new one. A mixed answer - the old log's newest id with no row at the cursor in the new

@@ -9,18 +9,17 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Auth: authAny,
-		Description: "Publish a Legion controller by sending its ID in session, or publish null to revoke it. " +
-			"Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). " +
-			"The daemon must send revision, an integer of at least 0. Revision 0 is valid only with a null session. " +
-			"A missing or invalid daemon revision, or a missing or invalid session, is 400 INVALID_PROJECT. " +
-			"Other credentials that may write this project may clear the session with null. Dispatch ignores any revision they send. " +
-			"The response gives the current session (or null) and written_at (the time it last changed, or null if it never changed). " +
-			"Revision is the highest accepted daemon revision, or null before the first publication. " +
-			"A lower revision or a different session at the same revision deliberately returns 200 with the current record and changes nothing. " +
-			"At the same revision, only the same daemon intent can restore a session after a manual clear. " +
-			"A session change records its time and appends a quiet project.controller_changed event." +
-			" To publish a controller, the project's daemon must use its own broker token. The token must prove " +
-			"legion-daemon:<KEY>, name the project, and hold legion-status.",
+		Description: "Publish a Legion controller with status_session for status writes and session for P0 writes. " +
+			"Both fields accept null; two non-null values must name the same session. If status_session is omitted, it takes the value of session. " +
+			"Only this project's daemon, with its own broker credential naming the project and holding legion-status, may publish either non-null binding. " +
+			"The daemon must send a nonnegative integer revision. Revision 0 is valid only with both bindings null. " +
+			"A missing or invalid daemon revision, or an invalid binding, is 400 INVALID_PROJECT. Session is required. " +
+			"A person may clear both bindings with session: null and an omitted or null status_session. Dispatch ignores a revision a person sends. " +
+			"Any other caller that may write the project but is not authorized to publish or clear its controller receives 403 ROLE_HOLDER_FORBIDDEN. " +
+			"The response gives both current bindings, the last time session changed (written_at), and the highest accepted daemon revision. " +
+			"A lower revision or different bindings at the same revision return 200 with the current record and change nothing. " +
+			"At the same revision, only the same daemon intent can restore the bindings after a manual clear. " +
+			"A change to session also appends a quiet project.controller_changed event.",
 		Handler:   s.putProjectController,
 		Body:      requestBody{Kind: bodyJSON, Type: projectControllerInput{}},
 		Shape:     routeShape{Status: http.StatusOK, Response: projectControllerRecord{}},
@@ -30,6 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, actingSessionMismatchRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
+			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
 		},
 	}
 })

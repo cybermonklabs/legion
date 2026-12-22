@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // lapsedMention is the staging unpinnedRoleMentionPastItsLease builds, for the arms that read what
@@ -142,7 +142,7 @@ func TestACopyKeptPastAnUnpinnedRoleMentionsLeaseIsKeyedByThatMention(t *testing
 	t.Parallel()
 	t.Run("a send that landed settles the copy with nothing sent", func(t *testing.T) {
 		t.Parallel()
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		staged := unpinnedRoleMentionPastItsLease(ctx, t)
 
 		// The sender's lane reaches the attempt at last: it resolves the role, pins the
@@ -169,7 +169,7 @@ func TestACopyKeptPastAnUnpinnedRoleMentionsLeaseIsKeyedByThatMention(t *testing
 
 	t.Run("a send that failed publishes the copy under that mention's key", func(t *testing.T) {
 		t.Parallel()
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		staged := unpinnedRoleMentionPastItsLease(ctx, t)
 
 		// The same lane, the same resolution, and a send that fails: the session is pinned on

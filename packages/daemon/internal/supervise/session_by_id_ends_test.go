@@ -77,6 +77,7 @@ func wantNamesTheLaunch(t *testing.T, rec loggedRecord, session string, generati
 // which registers at the daemon's contract, and this daemon run's own resume by id that comes back
 // as another session. The row of this release's adopted process is today's behaviour whole.
 func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
+	t.Parallel()
 	const failures = 2
 	limit := func(h *harness) { h.deps.Limits.LaunchFailures = 3 }
 	adopted := func() Claim {
@@ -206,6 +207,7 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 // recorded session, the registering one and the generation. The forget line of a claim that
 // records its file is today's.
 func TestTheLaunchedLineNamesTheWayTheLaunchResumed(t *testing.T) {
+	t.Parallel()
 	withFile := byIDClaim(StateQueued, 2)
 	withFile.SessionFile = idSessionFile
 
@@ -213,17 +215,15 @@ func TestTheLaunchedLineNamesTheWayTheLaunchResumed(t *testing.T) {
 		for _, tc := range []struct {
 			name      string
 			claim     Claim
-			deps      func(h *harness)
 			resumedBy string
 			resumed   bool
 		}{
-			{"a resume of the file the claim records", withFile, nil, "file", true},
-			{"a resume of a session the runtime finds by its id", byIDClaim(StateQueued, 2), nil, "id", true},
-			{"a resume by Oh My Pi's own lookup, through a launcher without the lookup", byIDClaim(StateQueued, 2), olderLauncher, "agent-lookup", true},
-			{"a fresh spawn of a claim that records no session", queuedClaim(), nil, "none", false},
+			{"a resume of the file the claim records", withFile, "file", true},
+			{"a resume of a session the runtime finds by its id", byIDClaim(StateQueued, 2), "id", true},
+			{"a fresh spawn of a claim that records no session", queuedClaim(), "none", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				r := newByIDRig(t, tc.claim, tc.deps)
+				r := newByIDRig(t, tc.claim, nil)
 
 				r.must(RequestSpawn{Claim: testToken})
 

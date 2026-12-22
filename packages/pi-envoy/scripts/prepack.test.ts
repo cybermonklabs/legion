@@ -61,6 +61,7 @@ describe("omp.skills / prepack manifest contract", () => {
         "dispatch-writing-specs",
         "envoy",
         "plain-words",
+        "spec-statement-review",
         "thermonuclear-code-quality",
         "thermonuclear-deep-review",
         "using-dispatch",
@@ -227,11 +228,13 @@ describe("the dispatch CLI the package ships", () => {
     });
 
     // A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the
-    // directory it entered, which the shim's `$(cd … && pwd)` would then hold as well.
+    // directory it entered, which the shim's `$(cd … && pwd)` would then hold as well. The shim
+    // runs `exec bun` under this file's HOME, where a version manager's shim of bun exits 1, so the
+    // running bun's directory goes first on its PATH.
     test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", () => {
       const help = Bun.spawnSync(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", unpacked], {
         env: {
-          PATH: process.env.PATH ?? "",
+          PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? ""}`,
           HOME: work,
           CDPATH: ".",
           DISPATCH_HOST: "omp",
@@ -243,28 +246,6 @@ describe("the dispatch CLI the package ships", () => {
         stderr: help.stderr.toString(),
         usage: help.stdout.toString().startsWith("Usage: dispatch "),
       }).toEqual({ exitCode: 0, stderr: "", usage: true });
-    });
-
-    test("carries AskGate's prompt files inlined, so no session reads them from disk", async () => {
-      // The prompts are imported `with { type: "text" }` and inlined by `bun build`; `files` ships
-      // only dist and bin, so a prompt that failed to inline would leave the gate with no text at all.
-      const bundle = await readFile(path.join(unpacked, "dist/envoy.js"), "utf8");
-      const askgate = path.join(PACKAGE_ROOT, "extensions/askgate");
-      for (const prompt of [
-        "askgate-system.md",
-        "askgate-request.md",
-        "askgate-upload.md",
-        "rules.md",
-        "rule-check-system.md",
-        "rule-check.md",
-        "rule-check-request.md",
-      ]) {
-        // The bundle holds each prompt as a JavaScript string, so one long line of it is the probe.
-        const [line] = readFileSync(path.join(askgate, prompt), "utf8")
-          .split("\n")
-          .filter((text) => text.trim().length > 40);
-        expect({ prompt, inlined: bundle.includes(line) }).toEqual({ prompt, inlined: true });
-      }
     });
   });
 });

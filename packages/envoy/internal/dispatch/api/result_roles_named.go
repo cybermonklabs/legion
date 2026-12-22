@@ -1,8 +1,6 @@
 package api
 
 import (
-	"log/slog"
-
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -41,5 +39,5 @@ func (s *server) noteResultRoleNamed(issue, session string, held bool) {
 		answer = "yes"
 	}
 	s.resultRolesNamed.Inc([2]string{"held", answer})
-	slog.Info(resultRoleNamedMessage, "issue", issue, "session", session, "held", answer)
+	s.log().Info(resultRoleNamedMessage, "issue", issue, "session", session, "held", answer)
 }

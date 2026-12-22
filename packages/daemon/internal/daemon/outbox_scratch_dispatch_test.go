@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -47,7 +49,8 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 	first := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now },
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := first.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first delivery = %v; a failed finish leaves the row leased and is not the tick's error", err)
@@ -59,7 +62,8 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 	restarted := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now.Add(outboxLease + time.Second) },
+		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatalf("restart recovery: %v", err)
@@ -108,7 +112,8 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	first := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
 		pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now },
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := first.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first delivery = %v; a failed finish leaves the row leased and is not the tick's error", err)
@@ -116,7 +121,8 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	restarted := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
 		pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now.Add(outboxLease + time.Second) },
+		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatalf("restart recovery: %v", err)
@@ -154,7 +160,8 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
 		pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now },
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
@@ -209,7 +216,8 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
 		pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now },
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
@@ -262,7 +270,7 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 
 	// Dispatch writes the line once its handler has returned, which can be just after the answer
 	// reached the client, and a loaded machine can make that later still: the wait ends at the line,
-	// with its share of the test binary's deadline (testwait.Remaining) as its one bound.
+	// with testwait.Remaining as its one bound.
 	path := "/api/v2/issues/" + issue
 	var line string
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
@@ -550,19 +558,19 @@ type scratchDispatchOptions struct {
 	// natsURL is the NATS server the server publishes its events on; empty runs it with NATS off.
 	natsURL string
 	// root is the checkout whose packages/envoy the server runs in and whose
-	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
-	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: unless binary is set, testbuild.EnvoyBinary builds the checkout
-	// testbuild.RootEnv names, else the one holding the working directory.
+	// packages/dispatch/web/dist it serves; empty takes testbuild.RootEnv, then falls back to four
+	// directories above the working directory, this checkout when go test runs in its package.
+	// Without binary, testbuild.EnvoyBinary supplies it from Bazel runfiles, the named prebuilt
+	// directory, or the checkout testbuild.RootEnv names.
 	root string
-	// binary is the executable of an archived checkout, or empty to build for this process.
+	// binary is an archived executable; empty takes testbuild.EnvoyBinary's.
 	binary string
 	// log, when set, receives the server's output as well.
 	log io.Writer
 	// env is settings of the caller's own, each NAME=value, set after every setting the server
 	// otherwise runs with, so a caller adds one the scratch server does not set or replaces one
 	// it does (os/exec keeps the last value of a name): DISPATCH_SERVER_URL naming an origin the
-	// server is not served at, the secrets broker its broker tokens are read back at
+	// server is not served at, a secrets broker of the caller's own in place of the package's
 	// (DISPATCH_AGENT_SECRETS_URL and its account token, DISPATCH_PROOF_ORIGINS), a listener
 	// (ENVOY_URL) or a GitHub App and the GitHub it calls. Nothing else of the caller's
 	// environment named DISPATCH_, ENVOY_ or NATS_ reaches the server.
@@ -605,6 +613,9 @@ type scratchDispatch struct {
 	// github is the GitHub the server's App calls, empty for a server with no App
 	// (scratchDispatchOptions.github).
 	github string
+	// proofOrigins are the origins of the test's own proxies the server takes a DPoP proof for
+	// beside its own (acceptProofsAt).
+	proofOrigins []string
 }
 
 func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
@@ -617,13 +628,17 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
 // Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
-// binary. A server of this process's build (options.binary empty) gets a file copy of the database
-// that build's first boot migrated (scratchDispatchClone), so it serves without migrating. An
-// archived checkout's binary migrates a schema of another build, so its server gets an empty
-// database (testdb.PlainDatabase) and migrates it at its first start.
+// binary. With no options.binary, it takes a file copy of the database this process's build first
+// migrated (scratchDispatchClone), so it serves without migrating; an archived binary gets an
+// empty database (testdb.PlainDatabase) and migrates it at its first start. The server reads
+// broker tokens back at the package's broker (sharedScratchBroker), where a daemon on
+// dispatch_token_broker trades for its own, unless options.env names a broker of the caller's.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	root := options.root
+	if root == "" {
+		root = os.Getenv(testbuild.RootEnv)
+	}
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
 	}
@@ -646,6 +661,7 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 			"DISPATCH_APP_PEM_B64=" + scratchAppKey(t),
 		}, options.env...)
 	}
+	d.env = append(sharedScratchBroker().dispatchEnv(), d.env...)
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
@@ -769,18 +785,27 @@ func (d *scratchDispatch) start() {
 	}
 }
 
-// scratchAppKey is the private key of a scratch server's App, made for the run, as the base64 of
-// its PEM (DISPATCH_APP_PEM_B64). The server signs every App call with it, and a GitHub stand-in
-// checks no signature.
+// scratchAppKey is the private key of a scratch server's App, made once for the run
+// (scratchAppKeyOnce), as the base64 of its PEM (DISPATCH_APP_PEM_B64). The server signs every App
+// call with it, and a GitHub stand-in checks no signature, so every scratch server of the run holds
+// the one key.
 func scratchAppKey(t *testing.T) string {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := scratchAppKeyOnce()
 	if err != nil {
 		t.Fatalf("make the scratch Dispatch App's key: %v", err)
 	}
-	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	return base64.StdEncoding.EncodeToString(block)
+	return key
 }
+
+var scratchAppKeyOnce = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return base64.StdEncoding.EncodeToString(block), nil
+})
 
 // ownPort is a loopback port the kernel chooses, held until t ends by a TCP socket that each start
 // makes listen. The socket binds the port by number, because a socket bound by number keeps its
@@ -895,6 +920,18 @@ func (d *scratchDispatch) stop() bool {
 		clean = false
 	}
 	return clean
+}
+
+// acceptProofsAt restarts the server taking a DPoP proof that names origin, a proxy of the test's
+// own in front of it, beside its own (DISPATCH_PROOF_ORIGINS): a daemon on dispatch_token_broker
+// signs each request for the URL it calls, the proxy's, which Dispatch otherwise refuses
+// (BROKER_TOKEN_PROOF_INVALID). The restart keeps the port and the database (start).
+func (d *scratchDispatch) acceptProofsAt(origin string) {
+	d.t.Helper()
+	d.proofOrigins = append(d.proofOrigins, origin)
+	d.env = append(d.env, "DISPATCH_PROOF_ORIGINS="+strings.Join(d.proofOrigins, ","))
+	d.stop()
+	d.start()
 }
 
 // createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one

@@ -127,7 +127,7 @@ func checkGitHubOwners(owners string, orNone bool) (string, error) {
 func checkGitHubOwnersFor(secretType, owners string, named bool) error {
 	if !policy.TypeNeedsGitHubOwners(secretType) {
 		if named {
-			return usageErr{fmt.Errorf("--github-owners is read only on a %s or %s secret, and this one's type is %q", policy.TypeGitHubApp, policy.TypeGitHubInstallations, secretType)}
+			return usageErr{fmt.Errorf("--github-owners is read only on a %s, %s or %s secret, and this one's type is %q", policy.TypeGitHubApp, policy.TypeGitHubAppKMS, policy.TypeGitHubInstallations, secretType)}
 		}
 		return nil
 	}
@@ -437,7 +437,10 @@ func tagRefusal(reason string, set policy.TagSet, tags map[string]string) error 
 		if set.Type != "" {
 			holder = withArticle(set.Type) + " secret"
 		}
-		return usageErr{fmt.Errorf("--scopes narrows the token a %s secret mints, and no other type's minter reads it, so %s holds none: remove the scopes tag with --scopes none, in a retag of its own, or write --type %s, or the broker refuses it as %s", policy.TypeGoogleServiceAccount, holder, policy.TypeGoogleServiceAccount, policy.ReasonScopesType)}
+		if set.Type == policy.TypeGoogleLogin {
+			holder = "a " + policy.TypeGoogleLogin + " secret no person owns"
+		}
+		return usageErr{fmt.Errorf("--scopes narrows the token a %s secret mints, or declares what a person's %s secret was consented for, and no other secret's minter reads it, so %s holds none: remove the scopes tag with --scopes none, in a retag of its own, or write --type %s, or the broker refuses it as %s", policy.TypeGoogleServiceAccount, policy.TypeGoogleLogin, holder, policy.TypeGoogleServiceAccount, policy.ReasonScopesType)}
 	case policy.ReasonAdminTier:
 		return usageErr{fmt.Errorf("an admin secret releases an administrator's credential, which a person approves each release of, so it is human tier, not %q: write --tier %s, or the broker refuses it as %s", set.Tier, policy.TierHuman, policy.ReasonAdminTier)}
 	case policy.ReasonAdminRequesters:

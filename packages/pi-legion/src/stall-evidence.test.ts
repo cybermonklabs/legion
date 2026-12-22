@@ -601,8 +601,7 @@ test("a root architect's ladder that stops short is reported on the daemon's typ
     exits: 3,
     reason: "the exit cap was reached",
   });
-  // No Envoy message: the controller's inbound filter drops an agent's message, so the daemon
-  // turns the typed report into its own alert.
+  // No Envoy message: the daemon turns the typed report into its own alert.
   expect(rig.published).toEqual([]);
   expect(rig.reported).toEqual([
     {

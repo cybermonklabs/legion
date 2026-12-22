@@ -3,13 +3,12 @@ package delivery
 import (
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // TestADeployWhoseCommitTheRepositoryDoesNotHoldStallsNoPullRequest: a route deploy can be
@@ -25,6 +24,7 @@ func TestADeployWhoseCommitTheRepositoryDoesNotHoldStallsNoPullRequest(t *testin
 	seedDeliverySettings(t, ctx, pool)
 	missing, holder := commitNumbered(1), commitNumbered(2)
 	fake := newFakeGitHub(t)
+	behind := githubtest.ReadFixture(t, answerBehind)
 	fake.handle("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
 		base, _, _ := strings.Cut(r.PathValue("basehead"), "...")
 		switch base {
@@ -32,11 +32,7 @@ func TestADeployWhoseCommitTheRepositoryDoesNotHoldStallsNoPullRequest(t *testin
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		case holder:
-			body, err := os.ReadFile(filepath.Join("..", "githubapp", "testdata", answerBehind))
-			if err != nil {
-				t.Errorf("read %s: %v", answerBehind, err)
-			}
-			_, _ = w.Write(body)
+			_, _ = w.Write(behind)
 		default:
 			t.Errorf("the compare of %s was asked, which the test does not answer", r.PathValue("basehead"))
 			w.WriteHeader(http.StatusNotFound)

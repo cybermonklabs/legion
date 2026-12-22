@@ -152,6 +152,8 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	projectDoc := "/api/v1/artifacts/" + f.projectDoc
 	ask := "/api/v1/asks/" + f.ask
 	cutoff := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	// Nothing writes between two rows, so the fingerprint after one row is the one before the next.
+	before := databaseFingerprint(t, database)
 
 	for _, row := range []struct {
 		name    string
@@ -235,10 +237,11 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.request.method + " " + row.request.target
-			before := databaseFingerprint(t, database)
 			response := row.request.send(t, handler)
 			assertRefusal(t, request, response.Code, response.Body.Bytes(), "NUL_CHARACTER", row.field)
-			assertUnchanged(t, request, before, databaseFingerprint(t, database))
+			after := databaseFingerprint(t, database)
+			assertUnchanged(t, request, before, after)
+			before = after
 		})
 	}
 }

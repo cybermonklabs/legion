@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // roleGrammar is the name of a role a deployment defines, at most 32 bytes: the role grammar of
@@ -37,8 +39,6 @@ var (
 	// key's two parts hold a "-", so the issue's part is the token's first four fields, and the
 	// agent's name is the rest, which can hold dashes of its own (`code-checker`, `implementer-2`).
 	agentToken = regexp.MustCompile(`^(legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+)-(` + roleGrammar + `)$`)
-	// notAlphanumeric is everything ProjectToken drops.
-	notAlphanumeric = regexp.MustCompile(`[^a-z0-9]`)
 )
 
 // Roles are Legion's six roles, in the order of the default steps (each task names its own). A
@@ -46,15 +46,13 @@ var (
 var Roles = []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger}
 
 // ProjectToken is the project as every token, and the private tmux server, spell it: the
-// operator's `project` lowercased with every character outside [a-z0-9] dropped — the shipped
-// daemon's rule (`legionProjectToken`, packages/contracts/src/legion-roles.ts), so `cybermonklabs/legion`
-// names the same role topics under either daemon.
+// operator's `project` lowercased with every character outside [a-z0-9] dropped. It is
+// listenerwire.LegionProjectToken, the Go twin gen-go.ts writes from the shipped daemon's rule
+// (`legionProjectToken`, packages/contracts/src/legion-roles.ts), so `cybermonklabs/legion` names
+// the same role topics under either daemon and the same wake and agent-input lanes Envoy reads. A
+// project that keeps no character is refused, naming it.
 func ProjectToken(project string) (string, error) {
-	token := notAlphanumeric.ReplaceAllString(strings.ToLower(project), "")
-	if token == "" {
-		return "", fmt.Errorf("project %q must include at least one alphanumeric character", project)
-	}
-	return token, nil
+	return listenerwire.LegionProjectToken(project)
 }
 
 // IsIssueKey reports whether key is a Dispatch issue key (`LEGION-208`).
@@ -196,6 +194,16 @@ func NewToken(project, issue string, role Role) (Token, error) {
 	return AgentToken(project, issue, Agent(role))
 }
 
+// NamedForRole is the claim a row names beside role: empty for the role's own token, and
+// token otherwise. project is already a ProjectToken.
+func (t Token) NamedForRole(project, issue string, role Role) (Token, error) {
+	own, err := NewToken(project, issue, role)
+	if err != nil || t == own {
+		return "", err
+	}
+	return t, nil
+}
+
 // ResolveSlot is the claim and pod slot a supervise row of role on issue acts on: named, else
 // the role's own claim (NewToken). A named claim must belong to project, already a ProjectToken.
 // The row's writer and decoder check a named claim's issue. The idle view, waiting-start record
@@ -288,6 +296,20 @@ func (t Token) Project() (project string, ok bool) {
 func splitClaimPrefix(prefix string) (project, key string) {
 	project, key, _ = strings.Cut(strings.TrimPrefix(prefix, "legion-"), "-")
 	return project, key
+}
+
+// Issue is the key of the issue t is a claim of: its issue part after the project token,
+// upper-cased (`legion-acme-acme-204-reviewer` is a claim of ACME-204), the key AgentToken built
+// t from, since a token spells the issue's project lowercased. ok is false for a token that is no
+// claim of an issue's agent (Cut). Whether the key is an issue of the token's own project is the
+// caller's to ask (KeyOfProject).
+func (t Token) Issue() (string, bool) {
+	issue, _, ok := t.Cut()
+	if !ok {
+		return "", false
+	}
+	_, key, _ := strings.Cut(strings.TrimPrefix(issue, "legion-"), "-")
+	return strings.ToUpper(key), true
 }
 
 // Slot is the slot of its pod that the process of t's claim runs in: the name of the agent a claim

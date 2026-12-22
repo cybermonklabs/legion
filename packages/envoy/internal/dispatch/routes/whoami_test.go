@@ -26,11 +26,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), and
+// has a past-time answer that names what it may not leave out fail its test
+// (api.PanicOnMisnamedAbsentForTest).
 //
 // The tests that read GET /auth/whoami's event_head off a real event log open a database of their
 // own (storetest.Open); the rest of this package's tests hold none.
@@ -57,7 +60,7 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	ctx, err := BuildAppContext(AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,

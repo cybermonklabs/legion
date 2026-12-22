@@ -13,14 +13,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A person reopens the child after Dispatch took the daemon's done write, and a controller
 // listing puts that reopen in the mirror before the child's record applies the close echo. Once
 // the close echo and then the reopen reach the record, the reopen holds the parent.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r := newParentWaitsCloseLive(t)
 	r.mergedChildReturnsTheParent()
 	r.holdReads.Store(false)
@@ -61,8 +63,9 @@ func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *te
 // controller listing puts that move in the mirror before its event. Without the legion label the
 // move re-admits nothing, so the child's own record reads it closed once the event applies: the
 // running parent keeps its work before the event and after it.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r := newClosedRootChildLive(t)
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
@@ -110,11 +113,12 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	ctx := context.Background()
 	p.board.place(p.child, "done", p.key, false)
 	p.write("the closed child that ran as a tree of its own", func(tx pgx.Tx) error {
-		return p.records.PutIssue(ctx, tx, record.Issue{
+		_, err := seedIssueAt(ctx, tx, p.records, record.Issue{
 			Key: p.child, Repo: liveRepo, DefaultBranch: parentWaitsBase, GitHubRepo: liveRepo,
 			Tree: p.child, Parent: record.ParentOf(p.key), Project: p.cfg.Project, Title: p.child,
 			Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V", LastDispatchSeq: 1,
-		})
+		}, phase.Done)
+		return err
 	})
 	p.note("seeded: %s done as the root of its own tree, under %s, done in Dispatch at sequence 1", p.child, p.key)
 	r := &parentWaitsCloseLive{parentWaitsLive: p, closeBlocked: make(chan struct{}, 1), releaseClose: func() {}}
@@ -133,8 +137,9 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 
 // A completed own-tree child can still show its previously applied todo in Dispatch before the
 // daemon's queued phase and close writes echo. Reading that same sequence is not a new reopen.
+//
+//nolint:paralleltest // this proof owns the stream and daemon log supplied by its runner.
 func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *testing.T) {
-	// Not parallel: this proof owns the stream and daemon log supplied by its runner.
 	r := newClosedRootChildLive(t)
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
@@ -161,7 +166,7 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 				t.Fatalf("invalid closed own-tree fixture before boot: %+v", child)
 			}
 			child.DispatchStatus, child.HandedOver = "todo", true
-			return r.records.PutIssue(context.Background(), tx, *child)
+			return recordtest.WriteIssue(context.Background(), tx, r.records, *child)
 		})
 		r.board.place(r.child, "todo", r.key, true)
 		r.board.listing()

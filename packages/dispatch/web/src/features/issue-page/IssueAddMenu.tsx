@@ -10,6 +10,7 @@ import {
 
 import type { IssueDetails } from "../../api/types";
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
+import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
 import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
@@ -22,8 +23,9 @@ import { roveFocus } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
-import { PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
 
 /**
@@ -320,7 +322,16 @@ export function IssueAddMenu({
           // after it reverses no close of theirs (`useMarginDrawerState`).
           if (drawer !== undefined && (inHeader ? drawer.open : shut && !drawer.open)) {
             drawer.setOpen(!inHeader, "reader");
-            requestAnimationFrame(() => requestAnimationFrame(reach));
+            // A reader who acts before the two frames below have run (`READER_ACTS`) - a key, or
+            // a press in another field and words typed there - has put the focus where they want
+            // it, so the frames reach nothing then.
+            const acted = abortOnReaderAct();
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => {
+                if (!claimUnacted(acted)) return;
+                reach();
+              })
+            );
             return;
           }
           reach();

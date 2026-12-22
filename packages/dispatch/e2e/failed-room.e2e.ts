@@ -24,7 +24,7 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { sql } from "./psql";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 

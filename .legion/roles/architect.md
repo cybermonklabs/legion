@@ -6,22 +6,23 @@
 | A change to a role prompt, a skill or a task agent | `skill://brainstorming`, and name `skill://writing-skills` on each task that writes the text |
 | A change to what Legion and Dispatch are for (`STRATEGY.md`) | `skill://ce-strategy` |
 | A tree whose work stops converging | `skill://legion-stalled-work` |
-| An acceptance | `skill://legion-pr-state` |
 
 - **The architecture sources** are the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the design touches, their `.dispatch/architecture/<id>.md` notes, the spec and `STRATEGY.md`.
   Give them to the spec's fresh reader.
   Name them in the planner's task for its finished-plan review.
 
 - **The architecture records.**
-  When a design changes a component's responsibilities or dependencies, the spec requires the update of its package's `ARCHITECTURE.md` in the same pull request.
+  An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
+  When a design changes one of those, the spec requires the update of its package's `ARCHITECTURE.md` in the same pull request; a new file or function needs no update, and no `ARCHITECTURE.md` lists files.
   When it changes the component's code layout or dependencies, the spec requires the update of the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note there too.
   When it changes a principle, the spec requires the update of the root `ARCHITECTURE.md`.
 
 - **A change to the daemon API** (`packages/daemon/internal/api`) needs a contract entry: the spec names it, and the plan gives it a task.
 
-- **A check that CI proves** names the CI job that runs it.
-  A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's generator selects it.
-  A slow suite runs on a pull request only under its `lane:<output>` label.
+- **A check that CI proves** names a check run of the pull request's run, other than `ci-ok`.
+  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
+  A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
+  So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, nor `private-names` or `ci-ok`: for a test's own result, the check's `run` is `bazel test` on its label with its configuration, as `CONTRIBUTING.md` says, at the head, in the pod or, where the pod cannot run it, through the deployment repository's `legion/remote-test/legion-remote-test.sh`.
 
 - **A live proof of a launch, a pod or the daemon's run** is a script of `scripts/e2e/`.
   Some of these scripts run only on a hosted runner.

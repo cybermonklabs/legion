@@ -5,7 +5,7 @@
 // never video with frames; the sections are normalised and concatenated. The build reports every
 // silence of two seconds or more, where the picture has to be moving.
 //
-//   DATABASE_URL=<a database this may truncate> ELEVENLABS_API_KEY=<key> \
+//   LEGION_TEST_PG_DSN=<a server> ELEVENLABS_API_KEY=<key> \
 //     bun docs/site/media/walkthrough.ts <name | path/to/walkthrough.ts> [--only a,b] [--record-only]
 //
 // `--only` re-records the named sections and reuses the others' last recordings; every browser

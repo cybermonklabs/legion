@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -92,10 +93,21 @@ func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntim
 }
 
 // engineOver gives w the engine readRuntime gives it, writing through records, and applies the
-// facts w's reads make with it (workflowRuntime.handlers).
-func (w *workflowRuntime) engineOver(records record.Store) {
-	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log)
+// facts w's reads make with it (workflowRuntime.handlers). The engine raises the core's
+// pull_request event through the runtime's runner, as the daemon builds it (workflowCore) but with
+// the adapter over records, so an opened a read applies moves the held phase on, not only records
+// the pull request.
+func (w *workflowRuntime) engineOver(records record.Store) { w.engineUnder(records, ghrepo.Renames{}) }
+
+// engineUnder is engineOver on a deployment that configures renames (workflow.Config.RepositoryRenames).
+func (w *workflowRuntime) engineUnder(records record.Store, renames ghrepo.Renames) {
+	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, RepositoryRenames: renames,
+		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log,
+		func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
+			adapter := workflowcore.New(records, engine)
+			w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
+			return workflowcore.NewEvents(w.runner, adapter)
+		})
 	w.handlers = []intake.Handler{w.engine}
 }
 
@@ -116,7 +128,7 @@ func capturePhase(t *testing.T, pool *store.Pool) (phase.Phase, *record.PullRequ
 		if issue, err = record.NewStore().Issue(context.Background(), tx, "CAPTURE-1"); err != nil {
 			return err
 		}
-		pr, err = record.NewStore().PullRequest(context.Background(), tx, "CAPTURE-1")
+		pr, err = record.NewStore().PullRequestOnBranch(context.Background(), tx, "CAPTURE-1", claim.IssueBranch("CAPTURE-1"))
 		return err
 	}); err != nil {
 		t.Fatalf("read CAPTURE-1: %v", err)
@@ -144,8 +156,8 @@ func seedCapture(t *testing.T, pool *store.Pool, from phase.Phase, status string
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
-			Phase: from, Generation: 1, Status: status, Rank: "U"}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
+			Phase: from, Generation: 1, Status: status, Rank: "U"}, from); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",

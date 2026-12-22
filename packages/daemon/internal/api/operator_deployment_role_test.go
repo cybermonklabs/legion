@@ -38,8 +38,8 @@ func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", worker); recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("spawn of a checker whose every launch the runtime refused = %d, want 500; body %s", recorder.Code, recorder.Body)
 	}
-	workingIssue(t, h, phase.Step)
 	seedCheckerStep(t, h, "LEGION-209")
+	workingIssue(t, h, phase.Step)
 	token, err := claim.NewToken(testProject, worker.Issue, worker.Role)
 	if err != nil {
 		t.Fatal(err)
@@ -83,8 +83,8 @@ func TestAFreshSessionOfADeploymentRolesClaimRestartsItsStep(t *testing.T) {
 	}).Handler
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", "checker")
 	h.ready(token, "ses_checker", 1)
-	workingIssue(t, h, phase.Step)
 	seedCheckerStep(t, h, "LEGION-209")
+	workingIssue(t, h, phase.Step)
 	// The issue holds its admission slot, so the step's start is claimable at once and the answer
 	// names no wait for one (claimstart's restartWorkedPhase).
 	slotOf(t, h, "LEGION-209")

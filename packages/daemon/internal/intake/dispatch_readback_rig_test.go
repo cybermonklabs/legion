@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -205,7 +206,7 @@ func (f *dispatchFeed) prepared() []feedStep {
 // at readBackNow.
 func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
-		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Now: func() time.Time { return readBackNow },
+		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Clock: clocktest.New(readBackNow),
 		ReadDispatchEvent: f.read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the read-back rig"),
 		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
 }
@@ -265,6 +266,8 @@ type refusingClearTx struct {
 	pool *refusingClearPool
 }
 
+func (tx refusingClearTx) Unwrap() pgx.Tx { return tx.Tx }
+
 func (tx refusingClearTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if strings.Contains(sql, "delete from intake_failures") && tx.pool.refuse.Load() {
 		tx.pool.refused.Add(1)
@@ -301,10 +304,10 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	pool := &refusingClearPool{TxPool: raw}
+	pool := &refusingClearPool{TxPool: store.NewPool(raw)}
 	return &readBack{t: t, raw: raw, pool: pool, logs: logs, feed: feed, facts: &factsHandler{},
 		run: consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
-			remade: &remadeFailures{}, dropped: newDroppedSettlements()}}
+			remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}}
 }
 
 // message is the first delivery to the rig's durable of data on subject, stored as stream sequence
@@ -639,15 +642,33 @@ func readBackPair(t *testing.T, variant string) capturedPair {
 	return pair
 }
 
-// digestPair is the one pair of the read-back that is no capture: no Dispatch at the head writes
-// artifact.digest, so its event is packages/contracts' hash-gate fixture in the event's envelope
-// (hashGateEvent), event 9041 of ACME-7 at sequence 41, and the Envoy envelope carries that event
-// on the subject Dispatch's publisher would name it by.
+// digestPair is a pair of the read-back that is no capture (checkStatePair is the other): no
+// Dispatch at the head writes artifact.digest, so its event is packages/contracts' hash-gate
+// fixture in the event's envelope (hashGateEvent), event 9041 of ACME-7 at sequence 41, and the
+// Envoy envelope carries that event on the subject Dispatch's publisher would name it by.
 func digestPair(t *testing.T) capturedPair {
 	t.Helper()
 	const subject = "notifications.dispatch.issue.ACME-7.artifact.digest"
 	event := hashGateEvent(t, "artifact-digest.json", 41, "2026-11-27T18:00:01.5Z", dispatch.Actor{Kind: "system", ID: "digest-fill"})
 	envelope := editedJSON(t, envelopeJSON(t, "dispatch-9041", "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair := pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
+}
+
+// checkStatePair is the other pair of the read-back that is no capture: no Dispatch of this source
+// writes check.state_changed, so its event is the check form of packages/contracts'
+// check-state-changed fixture in the event's envelope (checkStateEvent), event 941 of ACME-1 at
+// sequence 41, and the Envoy envelope carries that event on the subject Dispatch's publisher would
+// name it by, in the shape digestPair's has.
+func checkStatePair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.check.state_changed"
+	fixture := readCheckStateChangedFixture(t)
+	event := checkStateEvent(t, fixture, "ACME-1", 41, fixture.CheckForm)
+	envelope := editedJSON(t, envelopeJSON(t, "dispatch-941", "dispatch", string(event)), func(fields map[string]any) {
 		fields["topic"] = subject
 	})
 	pair := pairOf(t, event, envelope)

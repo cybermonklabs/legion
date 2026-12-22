@@ -19,7 +19,7 @@ import (
 const fenceDropLine = "outbox supervise row serves an earlier generation; finished without acting"
 
 // nextChange raises the root's own generation as its next change does, and leaves its tree's run
-// where it stands: PutIssue writes a record of the same tree with the tree_generation the store
+// where it stands: PutStanding writes a record of the same tree with the tree_generation the store
 // holds. The root's architect runs on that run (record.Issue.ArchitectGeneration).
 func (r *mainPathRig) nextChange() record.Issue {
 	r.t.Helper()

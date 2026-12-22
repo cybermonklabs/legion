@@ -8,11 +8,11 @@
 # Each case builds a miniature git repository under a temporary directory and symlinks the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
 # path, which the symlink puts at the fixture root. No case runs the check over this repository's
-# own tree: ci.yaml's lint job does (.github/workflows/ci-job-lint.yaml, "Check every thing kept for
-# one release is listed and marked"), on every change.
+# own tree: the target //.github/scripts:check_kept_for_one_release does ("Check every thing kept
+# for one release is listed and marked"), in a test leg of ci.yaml, on every change.
 #
 # Run from anywhere: .github/scripts/check-kept-for-one-release.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_kept_for_one_release_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

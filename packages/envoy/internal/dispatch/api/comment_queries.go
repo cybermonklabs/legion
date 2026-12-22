@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -48,14 +49,19 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 //
 // The validator stands on the list's watermark: a counter per comment-list owner that three
 // deferred constraint triggers raise for every write of comments, comment_mentions and
-// comment_deliveries (migration 20261106020619). It cannot stand on the issue's last_seq the way
-// the feed's does, because a delivery claim and the resolution recorded before a send write a
-// delivery row and append no event at all (comment_delivery.go), and a reader whose list now
-// shows that attempt would be answered 304. Deferred to commit, the counter rises inside the
-// writing transaction, so a reader sees the new rows and the new counter together or neither.
+// comment_deliveries (migrations 20261106020619 and 20261213074229), and that the index of a
+// comment's or an ask's blocks raises by marking each reply that names a block whose text it
+// changed (refs.ItemIndexing.Queue): a reply carries the text of the block it answers, read from
+// the blocks the index writes (hydrateCommentReplyBlocks), and the block-index reconciliation and
+// the restoration of a decided ask's wording write them with no event and no row of the three
+// tables. It cannot stand on the issue's last_seq the way the feed's does, because a delivery
+// claim and the resolution recorded before a send write a delivery row and append no event at all
+// (comment_delivery.go), and a reader whose list now shows that attempt would be answered 304.
+// Deferred to commit, the triggers' counter rises inside the writing transaction, and the index
+// raises it in its own, so a reader sees the new rows and the new counter together or neither.
 //
-// last_seq is hashed in beside it for the one part of the answer those three tables do not
-// decide: a reply that answers a block carries that block's reference, built from the owner's
+// last_seq is hashed in beside it for the one part of the answer those writes do not decide: a
+// reply that answers a block carries that block's reference, built from the owner's
 // project key and the document's slug (refs.ReplyBlocks), and a rename of either moves the
 // owner's event sequence without touching a comment row. The owner and the ?artifact= scope are
 // in the hash too, and so is an issue's created_at, so no two lists of one deploy can be given
@@ -64,7 +70,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // created_at is there because an issue key comes back, and neither counter tells the issue that
 // held it from the one that holds it now. The browser harness empties issues between scenarios
 // and restarts each project's numbering, under a server process that keeps running
-// (packages/dispatch/e2e/seed.ts), and it leaves comment_watermarks in place: a new issue under
+// (packages/dispatch/e2e/reset.ts), and it leaves comment_watermarks in place: a new issue under
 // an old key with no comment of its own stands at the old list's count, and the two validators
 // meet once its last_seq reaches the one the old list was read at. Its reader would be answered
 // 304, or written the old issue's comments this server kept. The feed hashes the same stamp for
@@ -446,11 +452,11 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 // placed on a body their editor never read. GET /api/v2/comments/{id}/body reads its body the
 // same way (readCommentBody). The answer is shaped once the transaction has ended
 // (shapeCommentThread), since the shaping reads the pool, which a request that holds a
-// transaction may not (store.ErrNestedAcquire), and the document service.
-func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *model.ItemBlocks, error) {
+// transaction may not (poolguard.ErrNestedAcquire), and the document service.
+func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *displaymodel.ItemBlocks, error) {
 	var comment model.Comment
 	var replies []model.Comment
-	var blocks model.ItemBlocks
+	var blocks displaymodel.ItemBlocks
 	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
 		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {

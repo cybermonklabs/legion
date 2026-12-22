@@ -3,7 +3,6 @@ package workflow
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -28,7 +27,7 @@ func seedTwoOnTheBranch(t *testing.T, pool *pgxpool.Pool, head string, with func
 	}
 }
 
-func assertBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[int]string) {
+func assertStoredBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[int]string) {
 	t.Helper()
 	for number, moved := range want {
 		pr := storedPullRequest(t, pool, "sjawhar/legion", number)
@@ -39,35 +38,9 @@ func assertBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[int]str
 }
 
 // Every read of the workflow that has only a branch takes each open pull request on it
-// (dispatch://INFRA-5910/spec#b-d1, rows b1 to b4).
+// (dispatch://INFRA-5910/spec#b-d1, rows b3 and b4; pull_request_key_test.go holds b1 and b2).
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	t.Parallel()
-	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-
-	t.Run("b1 the synchronize of one of them", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedTestingRoot(t, pool)
-		seedTwoOnTheBranch(t, pool, headOne, nil)
-		mustSpend(t, "the synchronize of #42", applyFacts(t, pool, stepEngine(nil))("synchronize-42", intake.PullRequestSynchronized{
-			Repo: "sjawhar/legion", Number: 42, Branch: sharedBranch, Base: "main", Before: headOne, HeadSHA: headTwo, Sender: "a-writer", UpdatedAt: at}))
-		assertRowsStand(t, pool, "the synchronize of #42", map[int]rowStands{
-			42: {state: record.PullRequestOpen, base: "main", head: headTwo},
-			43: {state: record.PullRequestOpen, base: secondBase, head: headOne},
-		})
-	})
-
-	t.Run("b2 a push of the branch", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedTestingRoot(t, pool)
-		seedTwoOnTheBranch(t, pool, headOne, nil)
-		mustSpend(t, "the push of the branch", applyFacts(t, pool, stepEngine(nil))("push", intake.Push{
-			Repo: "sjawhar/legion", Branch: sharedBranch, Before: headOne, After: headTwo, Pusher: "a-writer", Sender: "a-writer"}))
-		assertPushReached(t, pool, "the push of the branch", headOne, headTwo, 42, 43)
-		assertRowsStand(t, pool, "the push of the branch", map[int]rowStands{
-			42: {state: record.PullRequestOpen, base: "main", head: headOne},
-			43: {state: record.PullRequestOpen, base: secondBase, head: headOne},
-		})
-	})
 
 	t.Run("b3 the merge-state reads a fact of the branch asks for", func(t *testing.T) {
 		rig := func(t *testing.T) (*pgxpool.Pool, *Engine, *[]string) {
@@ -116,7 +89,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 				seedTestingRoot(t, pool)
 				seedTwoOnTheBranch(t, pool, headOne, nil)
 				mustSpend(t, "the push "+push.name, applyFacts(t, pool, stepEngine(nil))("push", push.fact))
-				assertBasesMovedByNumber(t, pool, push.moved)
+				assertStoredBasesMovedByNumber(t, pool, push.moved)
 			})
 		}
 	})

@@ -12,13 +12,10 @@ env -i PATH=/usr/bin:/bin HOME=<fixture-home> GH_CONFIG_DIR=<fixture-config> GH_
 ```
 
 The config set `http_unix_socket` to the listener and hosts.yml held `oauth_token: fixture-not-a-token`.
-For the EOF and 429 captures the command's arguments were `api --include repos/cybermonklabs/legion --jq .visibility`.
-The listener read through the request head, then either closed the connection or sent 429 with the JSON message in the fixture.
+For the EOF capture the command's arguments were `api --include repos/cybermonklabs/legion --jq .visibility`.
+The listener read through the request head, then closed the connection.
 The no-socket captures removed the socket or bound and closed it without listening.
 Every diagnostic exited 1.
-The 429 file preserves the measured Retry-After header.
-The relay's budget response must not send that header.
-Its volatile Content-Length is omitted, so this file is diagnostic text, not a complete wire response.
 
 The two GitHub header files are sanitized **shape extracts**, not complete captured responses.
 Only an ETag prefix was recorded, without the complete ETag or the Last-Modified value.
@@ -53,5 +50,4 @@ The 304 deliberately changes its ETag and X-Fixture-Response header: callers mus
 `relayTake` returns each request's method, URI and headers.
 
 The runnable cache boundaries are in [gh_relay_cache_boundary_test.go](../../gh_relay_cache_boundary_test.go): expiry, authentication, storage failures, and complete-answer and total-size bounds.
-The budget boundaries are in [gh_budget_state_test.go](../../gh_budget_state_test.go), including UTC-hour rollover, late refunds, persisted-state failures and request exemptions.
-These tests use injected clocks and small configured bounds rather than waiting for expiry or pinning the default budget.
+These tests use injected clocks and small configured bounds rather than waiting for expiry.

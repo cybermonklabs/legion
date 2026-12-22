@@ -1,0 +1,30 @@
+{"Action":"start","Package":"github.com/sjawhar/envoy/internal/dispatch/api"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedPassBeside"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedPassBeside","Output":"=== RUN   TestPlantedPassBeside\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedPassBeside","Output":"a line TestPlantedPassBeside printed itself\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedPassBeside","Output":"--- PASS: TestPlantedPassBeside (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedPassBeside"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick","Output":"=== RUN   TestPlantedQuick\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick","Output":"=== PAUSE TestPlantedQuick\n","OutputType":"frame"}
+{"Action":"pause","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace","Output":"=== RUN   TestPlantedRace\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace","Output":"=== PAUSE TestPlantedRace\n","OutputType":"frame"}
+{"Action":"pause","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace"}
+{"Action":"cont","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick","Output":"=== CONT  TestPlantedQuick\n","OutputType":"frame"}
+{"Action":"cont","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace","Output":"=== CONT  TestPlantedRace\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace","Output":"a line TestPlantedQuick printed itself\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick","Output":"--- PASS: TestPlantedQuick (0.05s)\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick","Output":"==================\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick","Output":"WARNING: DATA RACE\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick","Output":"Write at 0x00c000 by goroutine 7:\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick","Output":"==================\n"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedQuick"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace","Output":"    zz_planted_test.go:29: race detected during execution of test\n","OutputType":"error"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace","Output":"--- FAIL: TestPlantedRace (0.20s)\n","OutputType":"frame"}
+{"Action":"fail","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Test":"TestPlantedRace"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/dispatch/api","Output":"FAIL\n","OutputType":"frame"}
+{"Action":"fail","Package":"github.com/sjawhar/envoy/internal/dispatch/api"}

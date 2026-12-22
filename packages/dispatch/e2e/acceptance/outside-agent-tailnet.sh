@@ -290,7 +290,19 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-work=$(mktemp -d "${TMPDIR:-/tmp}/outside-agent-tailnet.XXXXXX") || work=''
+# The directory holds the helpers' sockets (scratch/helper.sock, control/helper.sock) and the peer's
+# tmux socket (peer-tmux.sock), and a unix socket's path holds at most 107 bytes on Linux and 103
+# on macOS: agent-secrets-helper, a Go program, and tmux refuse a longer one. So the directory goes
+# under TMPDIR when the longest of those paths fits there, and under /tmp otherwise, which this says
+# on stderr. LC_ALL=C, set above, makes ${#…} count bytes.
+work_root=${TMPDIR:-/tmp}
+longest_socket="$work_root/outside-agent-tailnet.XXXXXX/control/helper.sock"
+case $OSTYPE in linux*) socket_limit=107 ;; *) socket_limit=103 ;; esac
+if [ "${#longest_socket}" -gt "$socket_limit" ]; then
+  say "$longest_socket is ${#longest_socket} bytes, past the $socket_limit a unix socket path holds; the scratch directory goes under /tmp"
+  work_root=/tmp
+fi
+work=$(mktemp -d "$work_root/outside-agent-tailnet.XXXXXX") || work=''
 tools="$work/tools"
 # A program real_tools could not link holds every row from the pins on, as a missing scratch
 # directory does: the helper, the probe and the peer all start under that PATH.

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/constant"
 	"go/printer"
 	"go/token"
@@ -125,8 +126,13 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 	packages := map[string]*agentSecretsSourcePackage{}
 	var files []agentSecretsSourceFile
 	var fset *token.FileSet
+	var unread error
 	_, err := goFiles(roots, true, func(at string, file *ast.File, fileset *token.FileSet) {
 		fset = fileset
+		if plain, err := builtPlainly(at); err != nil || !plain {
+			unread = errors.Join(unread, err)
+			return
+		}
 		// goFiles can only return paths below root.
 		rel, _ := filepath.Rel(filepath.Clean(root), at)
 		rel = filepath.ToSlash(rel)
@@ -142,7 +148,7 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 		pkg.files = append(pkg.files, file)
 		files = append(files, agentSecretsSourceFile{file, rel, pkg})
 	})
-	if err != nil {
+	if err = errors.Join(err, unread); err != nil {
 		return nil, err
 	}
 
@@ -436,6 +442,44 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 		}
 	}
 	return slices.Sorted(maps.Keys(names)), errors.Join(problems...)
+}
+
+// agentSecretsPlatforms are the platforms agent-secrets is built for.
+var agentSecretsPlatforms = [][2]string{
+	{"darwin", "amd64"}, {"darwin", "arm64"},
+	{"linux", "amd64"}, {"linux", "arm64"},
+	{"windows", "amd64"}, {"windows", "arm64"},
+}
+
+// builtPlainly reports whether a build with no tags of its own and no cgo compiles the Go file at
+// path for one of agentSecretsPlatforms, by its //go:build line. A file that only a build with a
+// tag of its own compiles, as the exec tests' hooked build (cmd/cipher/backoff_test_hook.go,
+// cipher_test_backoff) is, is no read of the agent-secrets that users run.
+func builtPlainly(path string) (bool, error) {
+	source, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(string(source)) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if !constraint.IsGoBuild(line) {
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", path, err)
+		}
+		return slices.ContainsFunc(agentSecretsPlatforms, func(platform [2]string) bool {
+			return expr.Eval(func(tag string) bool {
+				return tag == platform[0] || tag == platform[1] || tag == "gc" ||
+					(tag == "unix" && platform[0] != "windows") || strings.HasPrefix(tag, "go1.")
+			})
+		}), nil
+	}
+	return true, nil
 }
 
 type agentSecretsSourceImporter func(string) (*types.Package, error)

@@ -34,10 +34,12 @@ func TestAnAgentSubjectNamesItsSessionInEitherForm(t *testing.T) {
 // one: the durable's check of its cached record and interest row (durableNeedsDelivery), and the
 // delivery's reads of the row and the record, the outcome it takes from them
 // (session.HandleAgentMessage) and the wake report it stores (agentSubjectDelivery). Under a
-// project and under `_`, a session with a record is acknowledged as a skip and wakes nothing. A
-// session that another listener's row names is that listener's, and wakes nothing here. A session
+// project and under `_`, a copy whose session's consumer holds it is held for that consumer
+// (durableHoldForConsumer, consumer_hold.go). A session that another listener's row names is that
+// listener's, and wakes nothing here. A session
 // with no record is woken by its own name, not as <PROJECT>.<session>. The core handler delivers
-// with no metadata, so the session with no record is woken on its first delivery.
+// with no metadata, so nothing it hands over can be held: the copy for the session with a record
+// is acknowledged as a skip, and the session with no record is woken on its first delivery.
 func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 	t.Parallel()
 	for _, project := range []string{"INFRA", contracts.NoProject} {
@@ -58,16 +60,16 @@ func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 
 			for _, tc := range []struct {
 				sessionID string
-				needed    bool
+				verdict   durableVerdict
 				skipped   int
 			}{
-				{recorded, false, 1},
-				{elsewhere, false, 0},
-				{absent, true, 0},
+				{recorded, durableHoldForConsumer, 0},
+				{elsewhere, durableAcknowledge, 0},
+				{absent, durableDeliver, 0},
 			} {
 				subject := contracts.AgentSubject(project, tc.sessionID)
-				if needed, skipped := durableNeedsDelivery(harness.config, subject, 1); needed != tc.needed || skipped != tc.skipped {
-					t.Errorf("durableNeedsDelivery(%s) = %v, %d; want %v, %d", subject, needed, skipped, tc.needed, tc.skipped)
+				if verdict, skipped := durableNeedsDelivery(harness.config, subject, 1, false); verdict != tc.verdict || skipped != tc.skipped {
+					t.Errorf("durableNeedsDelivery(%s) = %v, %d; want %v, %d", subject, verdict, skipped, tc.verdict, tc.skipped)
 				}
 				harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(subject, "forms-"+tc.sessionID))})
 			}

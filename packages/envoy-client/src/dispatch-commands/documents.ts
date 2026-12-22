@@ -11,7 +11,7 @@ import { goBlankPattern } from "@legion/contracts/go-blank";
 import { commandName } from "../dispatch-command";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
-import { PICTURE_SNIFF_BYTES, readPictureHead } from "../dispatch-pictures";
+import { readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
@@ -639,10 +639,10 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // UTF-8, in the upload's order and words, so the bytes the file round trip is asked about below
   // are the bytes sent. A file documentFileRead passes with no bytes (one Dispatch stores as its
   // bytes, or a FIFO, a device or a socket) is not read here, is asked nothing, and goes up as the
-  // file. The bytes checked and sent are those the CLI read where it read them (`uploadBytes`:
-  // AskGate's, else the Markdown file's it checked once the flags were read, `runDispatchCli`),
-  // copied once into a plain buffer of their own, which a Blob takes; the file is read here only
-  // where the caller holds none of its bytes.
+  // file. The bytes checked and sent are those the CLI read where it read them (`uploadBytes`: the
+  // Markdown file's it checked once the flags were read, `runDispatchCli`), copied once into a
+  // plain buffer of their own, which a Blob takes; the file is read here only where the caller
+  // holds none of its bytes.
   const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
@@ -720,9 +720,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
       // (artifactNameExistsProblem). Only a path that is not Markdown has bytes to read, and only
       // their first PICTURE_SNIFF_BYTES decide.
       const kind = await uploadKindOf(name, path, input.cwd, (named) =>
-        input.uploadBytes === undefined
-          ? readPictureHead(resolvePath(input.cwd, named))
-          : Promise.resolve(input.uploadBytes.subarray(0, PICTURE_SNIFF_BYTES))
+        readPictureHead(resolvePath(input.cwd, named))
       );
       throw new ToolInputError(input.tool, [
         artifactNameExistsProblem(
@@ -736,19 +734,18 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     }
   }
   // A call with a path uploads that file, one with content stores that text, and one with
-  // neither makes an empty document the writer fills in afterwards with dispatch doc-edit. The
-  // file's bytes, where the call holds them - a document's, read above, or those AskGate's check
-  // read - are sent as they were read, under the file's own type. The text is sent as given, or,
-  // where it differs from what Dispatch stores only in the order of a typed block's attributes,
-  // as Dispatch stores it, and the answer names each such block (the check's `reordered`).
-  const fileBytes = documentBytes ?? heldBytes;
+  // neither makes an empty document the writer fills in afterwards with dispatch doc-edit. A
+  // document's bytes, read above, are sent as they were read, under the file's own type. The
+  // text is sent as given, or, where it differs from what Dispatch stores only in the order of a
+  // typed block's attributes, as Dispatch stores it, and the answer names each such block (the
+  // check's `reordered`).
   const sent = stored?.kind === "reordered" ? stored.sent : content;
   const reordered = stored?.kind === "reordered" ? stored.lines : [];
   const artifactInput =
     file !== undefined
       ? {
           ...options,
-          file: fileBytes === undefined ? file : new Blob([fileBytes], { type: file.type }),
+          file: documentBytes === undefined ? file : new Blob([documentBytes], { type: file.type }),
         }
       : sent !== undefined
         ? { ...options, content: sent }
@@ -827,10 +824,8 @@ function endedSentence(text: string): string {
  * cannot run passes, with a warning that says why and what the call does, as the check's kind
  * says it: inline text that is `unchecked` the call uploads unchecked; a file the call asks about
  * once more, as this step asks, and uploads unchecked if that gets no answer either; and a
- * `failed` text it refuses until Dispatch answers. A dry run that failed there would let an
- * AskGate older than DISPATCH_DRY_RUN_LOCAL, which runs the call after a failed dry run, post this
- * write unreviewed; AskGate now sets that variable, under which this step does not run. A text
- * the CLI refuses once the flags are read (`runDispatchCli`) never reaches this step.
+ * `failed` text it refuses until Dispatch answers. A text the CLI refuses once the flags are read
+ * (`runDispatchCli`) never reaches this step.
  */
 export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerdict> {
   const { tool, args, cwd, uploadBytes, client, deadline, deadlineMs } = context;

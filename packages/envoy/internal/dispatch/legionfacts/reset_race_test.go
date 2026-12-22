@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// resetStatements are the statements of e2e/seed.ts's reset that matter to the facts consumer: it
+// resetStatements are the statements of e2e/reset.ts's reset that matter to the facts consumer: it
 // deletes the rows of the event log, the tables triggers on events keep (session_titles and
 // issue_sessions, the (issue, session) pairs a pass reads the sessions of an issue from), the
 // Legion observations and every table of the facts, the cursors among them, and starts the ids of
@@ -171,7 +171,7 @@ func (c *consumer) requireTheResetLogsAreRead(t *testing.T) {
 
 // TestAPassThatStraddlesAResetWritesNothingAndTheNextPassReadsTheNewLogs: a pass reads its
 // cursors and its feeds and computes its rows before its write's transaction opens, and
-// e2e/seed.ts's reset can commit between the two. The pass's write would then put the old logs'
+// e2e/reset.ts's reset can commit between the two. The pass's write would then put the old logs'
 // positions into issue_facts_cursor, above every id the reset logs hand out, and the rows the new
 // logs write below them would never be read, nor would the rows it computed from the old logs be
 // true. So the write finds the reset, rolls back, and says it held an input back, which the loop
@@ -203,7 +203,7 @@ func TestAPassThatStraddlesAResetWritesNothingAndTheNextPassReadsTheNewLogs(t *t
 			}
 			old := run.pairsBeforeTheReset(t)
 			for _, statement := range resetStatements {
-				run.exec(t, "reset the logs as e2e/seed.ts does: "+statement, statement)
+				run.exec(t, "reset the logs as e2e/reset.ts does: "+statement, statement)
 			}
 			run.requirePairsOfTheLog(t, "after the reset,", old)
 
@@ -264,7 +264,7 @@ func TestAWriteWaitsOutAResetThatHasDeletedTheCursorsAndWritesNothingAfterIt(t *
 	}
 	for _, statement := range resetStatements {
 		if _, err := reset.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("reset the logs as e2e/seed.ts does: %s: %v", statement, err)
+			t.Fatalf("reset the logs as e2e/reset.ts does: %s: %v", statement, err)
 		}
 	}
 

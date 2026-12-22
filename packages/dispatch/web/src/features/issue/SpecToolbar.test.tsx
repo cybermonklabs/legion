@@ -14,6 +14,7 @@ beforeAll(async () => {
 
 function renderToolbar(copied: boolean) {
   const toolbar: DocumentToolbar = {
+    artifactId: "artifact-1",
     connection: "connected",
     copyBlockLink: async () => copied,
     isNamingVersion: false,

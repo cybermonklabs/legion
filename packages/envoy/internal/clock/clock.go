@@ -39,6 +39,10 @@ type Clock interface {
 	After(d time.Duration) <-chan time.Time
 	// NewTimer is a Timer whose channel receives the time once d has passed.
 	NewTimer(d time.Duration) Timer
+	// NewTimerAt is a Timer whose channel receives the time once the clock reaches at, armed
+	// for that instant in one step, as Timer.ResetAt arms one again. An at the clock has already
+	// reached fires the timer at once, as a NewTimer of zero or less does.
+	NewTimerAt(at time.Time) Timer
 	// AfterFunc calls f on a goroutine of its own once d has passed. Its Timer's C is nil.
 	AfterFunc(d time.Duration, f func()) Timer
 	// Sleep waits d, or returns ctx's error once ctx ends first.
@@ -77,6 +81,8 @@ func (realClock) Now() time.Time { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 func (realClock) NewTimer(d time.Duration) Timer { return realTimer{time.NewTimer(d)} }
+
+func (realClock) NewTimerAt(at time.Time) Timer { return realTimer{time.NewTimer(time.Until(at))} }
 
 func (realClock) AfterFunc(d time.Duration, f func()) Timer { return realTimer{time.AfterFunc(d, f)} }
 
@@ -122,11 +128,12 @@ const unreported = time.Duration(math.MaxInt64)
 // itself when ctx reports a deadline, and otherwise a view of ctx that reports a deadline
 // unreported off on the wall clock. nats.go refuses a flush whose context reports no deadline
 // (nats.ErrNoDeadlineContext), and bounds a JetStream call on such a context by a wait of its own
-// on the wall clock. Two contexts report none though they end: one that a clocktest.Fake's
-// WithTimeout or WithDeadline made, which keeps its deadline to itself, and a test's
-// testwait.Context under -timeout 0, which has no deadline. Each is shown one that bounds nothing,
-// and its own end is what ends the call. The real clock's contexts report their deadline, so
-// production never takes the second branch.
+// on the wall clock. Some contexts report none though they end: one that a clocktest.Fake's
+// WithTimeout or WithDeadline made, which keeps its deadline to itself; a test's testwait.Context
+// under -timeout 0, which has no deadline; and the life of a watcher whose create bus's
+// watchWithin holds to a wait on a timer of its own, which production takes for the known-session
+// store's cache watcher. Each is shown one that bounds nothing, and its own end is what ends the
+// call. The real clock's timeouts report their deadline, so they never take the second branch.
 //
 // The view (shownContext) takes Done, Err and Value from ctx, so it ends at the moment ctx ends,
 // on the goroutine that ends it: a fake's deadline context ends at the test's move of the fake,

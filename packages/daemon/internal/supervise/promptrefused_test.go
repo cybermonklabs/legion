@@ -26,6 +26,7 @@ func architectFrameRefusal() error {
 // fields read_state serves (api.ClaimViewOf's `failure.detail` and `lastStartFailure`), in the
 // store as well as in memory.
 func TestAPromptPastTheStartFrameFailsTheClaimChargingNoLaunchFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: architectFrameRefusal()})
 	since := h.clock.Now()

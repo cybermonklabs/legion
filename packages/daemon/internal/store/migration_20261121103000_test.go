@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -22,7 +23,7 @@ const slotsReadingVersion = 20261121103000
 const slotsReadingRelease = "the release that reads the slots"
 
 // slotsReadingIssue is the slot holder every check of this file records: a root of its own tree,
-// held from implementing.
+// held from implementing (recordtest.SeedAt at its Phase).
 func slotsReadingIssue() record.Issue {
 	return record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1", Phase: phase.Held,
 		Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
@@ -35,7 +36,7 @@ func recordSlotsReadingHolder(t *testing.T, st *Store, admitted time.Time) {
 	t.Helper()
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.PutIssue(ctx, tx, slotsReadingIssue()); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, records, slotsReadingIssue(), phase.Held); err != nil {
 			return err
 		}
 		return records.PutSlot(ctx, tx, record.Slot{Issue: "ACME-1", AdmittedAt: admitted})
@@ -93,7 +94,7 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	records := record.NewStore()
 	issue := slotsReadingIssue()
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, AdmittedAt: at.Add(-time.Hour)}); err != nil {

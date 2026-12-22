@@ -7,7 +7,7 @@
 # rule under test is the module CI runs.
 #
 # Run from anywhere: .github/scripts/bun_test_steps.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:bun_test_steps_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -24,7 +24,8 @@ fixture() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/actions/bun-test-reports-upload"
   ln -s "$check_script" "$root/.github/scripts/check-workflow-files.sh"
-  cp "$action" "$root/.github/actions/bun-test-reports-upload/action.yml"
+  cp "$action" "$root/.github/actions/bun-test-reports-upload/action.yml" &&
+    chmod u+w "$root/.github/actions/bun-test-reports-upload/action.yml" || return 1
   cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: pull_request

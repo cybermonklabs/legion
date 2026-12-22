@@ -22,7 +22,7 @@ type issueEvent struct {
 // walkIssueEvents gives each issue event of events, an issue's Dispatch event log as
 // dispatch.Client.EventsAfter serves it from sequence 0, oldest first, in the log's order, and
 // passes over every other event (a comment, a claim, a review). The issue events are the types
-// the decoder reads an issue from (isIssueEvent), so a type the decoder starts to read an issue
+// the decoder reads an issue from (IsIssueEvent), so a type the decoder starts to read an issue
 // from is given here too. An event that does not decode as a Dispatch event, or an issue event
 // whose payload is no JSON object (missing, `null`, or not an object) or whose payload does not
 // decode, is a *dispatch.EventLogError naming its place in the log, and the walk ends there: the
@@ -36,7 +36,7 @@ func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
 				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
-			if !isIssueEvent(event.Type) {
+			if !IsIssueEvent(event.Type) {
 				continue
 			}
 			if !isJSONObject(event.Payload) {

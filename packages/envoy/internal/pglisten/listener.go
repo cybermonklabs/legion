@@ -1,16 +1,5 @@
-// Package pglisten holds one Postgres LISTEN connection that redials: the loop every feature that
-// learns of another process's commits from the database runs. Two envoy-dispatch processes serve
-// one Postgres (INFRA-66), and the secrets broker now runs two pods over one database of its own,
-// so what one process commits reaches the others only through the database, and a connection
-// waiting for a notification must outlive every failure between it and the server. Its Dispatch
-// users are the delivery hub, the event stream relay and, under DISPATCH_TEST_HOOKS alone, the
-// test hooks' fan-out to every process (internal/dispatch/api), the events outbox
-// (internal/dispatch/outbox), and the process's shared listener hub (Hub), on which the document
-// rooms' room sync is registered (internal/dispatch/docs) and every change-driven background
-// loop of the server takes its wake (cmd/dispatch); the other is the broker's cross-pod
-// secret-reread fan-out (internal/cipher/reread). Serving two programs is why the package sits
-// here rather than under internal/dispatch, as internal/pgmigrate does for the two migration
-// runners.
+// Package pglisten receives PostgreSQL notifications. A [Listener] holds one LISTEN connection
+// and redials after failures. A [Hub] shares one Listener across subscribers.
 package pglisten
 
 import (
@@ -36,6 +25,12 @@ const (
 	// DefaultPingTimeout bounds that ping, the LISTEN statement on a new connection, and the
 	// close of a connection the listener gives up.
 	DefaultPingTimeout = 5 * time.Second
+	// DefaultDialTimeout bounds each dial, Dial's own statements on the new connection included,
+	// such as the shared hub's naming of its connection (store.Pool.Dedicated). pgx bounds a
+	// connect alone, at two minutes (pgxpool's ConnectTimeout); a statement on a connection that
+	// went half-open after its connect waits until the operating system gives the socket up. A
+	// minute leaves a slow connect to a loaded database room to finish.
+	DefaultDialTimeout = time.Minute
 	// The default backoff's first wait and its ceiling.
 	backoffFirst = time.Second
 	backoffMax   = 30 * time.Second
@@ -61,8 +56,9 @@ type Listener struct {
 	// Channels are the channels one LISTEN statement names, spliced into it as written: they are
 	// the caller's own package constants, never a value read from the database or a request.
 	Channels []string
-	// ListenIdle and PingTimeout are DefaultListenIdle and DefaultPingTimeout when zero; a test
-	// sets them lower.
+	// DialTimeout, ListenIdle and PingTimeout are DefaultDialTimeout, DefaultListenIdle and
+	// DefaultPingTimeout when zero; a test sets them lower.
+	DialTimeout time.Duration
 	ListenIdle  time.Duration
 	PingTimeout time.Duration
 	// OnConnected runs after the LISTEN succeeds on a new connection, which is where a caller
@@ -79,9 +75,9 @@ type Listener struct {
 	OnNotify func(channel, payload string)
 	// Backoff is the wait before the attempt-th redial in a row; nil is RedialBackoff.
 	Backoff func(attempt int) time.Duration
-	// Clock is the clock each of Run's waits runs on: the deadlines of the LISTEN, of the ping and
-	// of the close, the idle period since the last proven round trip, and the backoff before a
-	// redial. Dial is not on it: it runs under Run's context, with whatever bound Dial sets itself.
+	// Clock is the clock each of Run's waits runs on: the deadlines of the dial, of the LISTEN, of
+	// the ping and of the close, the idle period since the last proven round trip, and the backoff
+	// before a redial.
 	// Nil, which every caller leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it
 	// past the deadline it means, so a half-open connection is given up at the moment the test
 	// chooses, and no ping on a healthy one meets a deadline a loaded machine's clock reached first.
@@ -122,12 +118,14 @@ func (l *Listener) Run(ctx context.Context) {
 // ends or the connection fails, then closes it. listened is whether its LISTEN succeeded; err is
 // why it stopped.
 func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
-	conn, err := l.Dial(ctx)
+	c := l.clock()
+	dialCtx, cancelDial := c.WithTimeout(ctx, l.dialWait())
+	conn, err := l.Dial(dialCtx)
+	cancelDial()
 	if err != nil {
 		return false, fmt.Errorf("dial: %w", err)
 	}
 	defer l.close(conn)
-	c := l.clock()
 	listenCtx, cancel := c.WithTimeout(ctx, l.pingWait())
 	_, err = conn.Exec(listenCtx, l.statement())
 	cancel()
@@ -226,6 +224,13 @@ func (l *Listener) pingWait() time.Duration {
 		return DefaultPingTimeout
 	}
 	return l.PingTimeout
+}
+
+func (l *Listener) dialWait() time.Duration {
+	if l.DialTimeout == 0 {
+		return DefaultDialTimeout
+	}
+	return l.DialTimeout
 }
 
 func (l *Listener) backoffFor(attempt int) time.Duration {

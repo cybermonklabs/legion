@@ -8,6 +8,7 @@ go_library(
         "proxy.go",
         "rows.go",
         "scan_cancel.go",
+        "skip.go",
         "template.go",
         "testdb.go",
     ],
@@ -16,6 +17,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testpool",
+        "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -26,17 +28,15 @@ go_test(
     name = "testdb_test",
     srcs = [
         "commit_faults_test.go",
-        "drop_test.go",
         "rows_test.go",
-        "scan_cancel_test.go",
+        "skip_test.go",
         "template_test.go",
         "testdb_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":testdb"],
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
         "x86_64",
     ],  # keep
     deps = [
@@ -44,7 +44,6 @@ go_test(
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

@@ -2,6 +2,7 @@ package gcp_test
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,6 +118,32 @@ func TestConstructTakesDispatchInputsFromAnotherResource(t *testing.T) {
 	require.Contains(t, frontDoor, dispatchConstructChildURN("kubernetes:core/v1:ConfigMap", "example-dispatch-serve"), "the front door's Deployment waits for the ConfigMap its pods mount")
 	data := normalizedProperty(m.Named(t, "kubernetes:core/v1:ConfigMap", "example-dispatch-serve").Inputs["data"]).(map[string]any)
 	require.Equal(t, readGolden(t, "dispatch-serve.golden"), data["serve.json"])
+}
+
+// Construct decodes the secret reference's plain name and key, and keeps the callback at the
+// canonical public origin even when the front door serves a second origin.
+func TestConstructRendersTheGitHubLinkSecretReferenceAndCallback(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	setConstructApp(inputs)
+	inputs["publicOrigin"] = property.New(dispatchPublicOrigin)
+	unset, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CLIENT_SECRET")
+	require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CALLBACK_URL")
+
+	inputs["githubLinkClientSecretName"] = property.New(dispatchGitHubLinkSecretName)
+	inputs["githubLinkClientSecretKey"] = property.New(dispatchGitHubLinkSecretKey)
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	env := appEnv(t, m)
+	require.Equal(t, map[string]any{"name": dispatchGitHubLinkSecretName, "key": dispatchGitHubLinkSecretKey}, env["DISPATCH_GITHUB_LINK_CLIENT_SECRET"])
+	require.Equal(t, dispatchPublicOrigin+"/auth/github/callback", env["DISPATCH_GITHUB_LINK_CALLBACK_URL"])
+	require.NotContains(t, env, "DISPATCH_GITHUB_WEB_ORIGIN")
+	require.Equal(t, dispatchSecretData(t, unset), dispatchSecretData(t, m))
+	for _, workload := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
+		require.Equal(t, deploymentPodTemplate(t, unset, workload), deploymentPodTemplate(t, m, workload), workload)
+	}
 }
 
 // Construct decodes the identity's three plain fields before registration. Without a key input
@@ -391,6 +418,89 @@ func TestConstructTakesAnExistingDatabaseInstanceFromAnotherResource(t *testing.
 	require.NoError(t, err)
 }
 
+// databasePassword is a secret Pulumi Input, typically another program's output that holds the
+// password of the login it made on its instance: it reaches the plugin as that resource's secret
+// output, DATABASE_URL carries it, the Secret that holds DATABASE_URL waits for the resource it
+// came from, and no child holds it outside a secret. In a preview it may be unknown, and the
+// component previews (packages/envoy/infra/AGENTS.md, "Writing a component").
+func TestConstructTakesADatabasePasswordFromAnotherResource(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+	inputs["databaseName"] = property.New(exampleDatabaseName)
+	inputs["databaseUser"] = property.New(exampleDatabaseUser)
+	inputs["databasePassword"] = property.New(exampleDatabasePassword).WithSecret(true).WithDependencies([]resource.URN{upstream})
+	m, response, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+
+	require.Equal(t, databaseConnection{
+		user: exampleDatabaseUser, password: exampleDatabasePassword, host: "127.0.0.1", port: 5432, database: exampleDatabaseName,
+	}, dispatchDatabaseConfig(t, m))
+	secret := m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-dispatch")
+	require.Contains(t, secret.RPC.GetDependencies(), string(upstream),
+		"the Secret holding DATABASE_URL waits for the resource the password came from")
+	// The walk below sees the password where a child holds it: allStrings finds it in the Secret,
+	// so plainStrings, which skips what is secret, finding it nowhere means no child holds it in
+	// the clear.
+	require.True(t, slices.ContainsFunc(allStrings(resource.NewProperty(secret.Inputs)), func(s string) bool {
+		return strings.Contains(s, exampleDatabasePassword)
+	}), "the Secret holds the password")
+	for _, r := range m.Registrations() {
+		for _, s := range plainStrings(resource.NewProperty(r.Inputs)) {
+			require.NotContains(t, s, exampleDatabasePassword, "%s %s holds the password outside a secret", r.Type, r.Name)
+		}
+	}
+	for _, s := range plainStrings(resource.NewProperty(resource.ToResourcePropertyMap(response.State))) {
+		require.NotContains(t, s, exampleDatabasePassword, "an output holds the password outside a secret")
+	}
+
+	preview := newMocks()
+	preview.Preview = true
+	inputs = dispatchConstructBaseInputs()
+	inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+	inputs["databasePassword"] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
+	_, err = constructDispatchOnMocks(t, preview, inputs)
+	require.NoError(t, err)
+}
+
+// A databasePassword holding an nkey seed, as another resource's secret output, is refused once it
+// resolves, naming the input and never the value, and no child holds it, plainly or as a secret.
+func TestConstructRefusesASeedInTheDatabasePassword(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	inputs := dispatchConstructBaseInputs()
+	inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+	inputs["databasePassword"] = property.New(strings.ToLower(seed)).WithSecret(true).WithDependencies([]resource.URN{upstream})
+	m, _, err := constructDispatch(t, inputs, false)
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: databasePassword holds an nkey seed (not echoed)")
+	require.NotContains(t, strings.ToUpper(err.Error()), seed)
+	for _, r := range m.Registrations() {
+		for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
+			require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
+		}
+	}
+}
+
+// existingNetwork, databaseName and databaseUser are plain strings: Construct refuses another
+// resource's output there, as it does for every plain input, before anything registers.
+func TestConstructRefusesTheDatabaseNamesAndTheNetworkFromAnotherResource(t *testing.T) {
+	t.Parallel()
+	for input, value := range map[string]string{
+		"existingNetwork": exampleExistingNetwork,
+		"databaseName":    exampleDatabaseName,
+		"databaseUser":    exampleDatabaseUser,
+	} {
+		t.Run(input, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+			inputs[input] = property.New(value).WithDependencies([]resource.URN{upstream})
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, input)
+			require.Empty(t, m.Types())
+		})
+	}
+}
+
 // dispatchConstructBaseInputs is dispatchConstructInputs with the required Inputs set plainly.
 func dispatchConstructBaseInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
@@ -532,132 +642,6 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	}
 }
 
-// answererConstructForms are the answerer's two forms as Construct inputs: the Inputs each sets,
-// its endpoint among them, with the plain inputs that endpoint needs beside them.
-var answererConstructForms = []struct {
-	name   string
-	inputs map[string]string
-	plain  map[string]property.Value
-}{
-	{
-		"azure chat",
-		map[string]string{"azureChatEndpoint": azureChatEndpoint, "azureChatDeployment": "example-chat-deployment", "azureTenantId": azureTenantID, "azureClientId": azureClientID},
-		map[string]property.Value{"azureChatTokensPerMinute": property.New(120000.0)},
-	},
-	{
-		"chat endpoint",
-		map[string]string{"chatEndpoint": chatEndpointURL, "chatTokenSecret": chatTokenSecret},
-		map[string]property.Value{"chatModel": property.New("example-chat-model")},
-	},
-}
-
-// The answerer's endpoint, the Azure deployment, the shared sign-in and the chat token's secret
-// path are Inputs, typically an Azure resource's or a secret store's outputs: Construct takes
-// them from another resource and renders them as they resolve.
-func TestConstructTakesAnswererInputsFromAnotherResource(t *testing.T) {
-	t.Parallel()
-	for _, form := range answererConstructForms {
-		t.Run(form.name, func(t *testing.T) {
-			inputs := dispatchConstructBaseInputs()
-			for key, value := range form.plain {
-				inputs[key] = value
-			}
-			for key, value := range form.inputs {
-				inputs[key] = property.New(value).WithDependencies([]resource.URN{upstream})
-			}
-			m, _, err := constructDispatch(t, inputs, false)
-			require.NoError(t, err)
-			env := appEnv(t, m)
-			if form.name == "azure chat" {
-				require.Equal(t, "azure", env["DISPATCH_ANSWERER"])
-				require.Equal(t, azureChatEndpoint, env["DISPATCH_AZURE_CHAT_ENDPOINT"])
-				require.Equal(t, "example-chat-deployment", env["DISPATCH_AZURE_CHAT_DEPLOYMENT"])
-				require.Equal(t, "120000", env["DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE"])
-				require.Equal(t, azureTenantID, env["DISPATCH_AZURE_TENANT_ID"])
-				require.Equal(t, azureClientID, env["DISPATCH_AZURE_CLIENT_ID"])
-				require.Equal(t, "/var/run/secrets/azure-federation/token", env["DISPATCH_AZURE_FEDERATED_TOKEN_FILE"])
-				require.NotContains(t, env, "DISPATCH_EMBEDDER", "meaning search stays on Bedrock")
-				return
-			}
-			require.Equal(t, "endpoint", env["DISPATCH_ANSWERER"])
-			require.Equal(t, chatEndpointURL, env["DISPATCH_CHAT_ENDPOINT"])
-			require.Equal(t, "example-chat-model", env["DISPATCH_CHAT_MODEL"])
-			require.Equal(t, "/var/run/secrets/chat-token/token", env["DISPATCH_CHAT_TOKEN_FILE"])
-			require.Equal(t, chatTokenSecret, m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-chat-token-accessor").Inputs.Mappable()["secretId"])
-		})
-	}
-}
-
-// At preview the answerer's Inputs may not be known yet (the Azure resources or the token's secret
-// are created in the same update): the resolver judges them by being set, so the component
-// previews, with the unknown values rendered as unknown.
-func TestConstructAcceptsUnknownAnswererInputsUnderPreview(t *testing.T) {
-	t.Parallel()
-	for _, form := range answererConstructForms {
-		t.Run(form.name, func(t *testing.T) {
-			inputs := dispatchConstructBaseInputs()
-			for key, value := range form.plain {
-				inputs[key] = value
-			}
-			for key := range form.inputs {
-				inputs[key] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
-			}
-			m, _, err := constructDispatch(t, inputs, true)
-			require.NoError(t, err)
-			env := appEnv(t, m)
-			if form.name == "azure chat" {
-				require.Equal(t, "azure", env["DISPATCH_ANSWERER"])
-				require.Equal(t, "<unknown>", env["DISPATCH_AZURE_CHAT_ENDPOINT"])
-				require.Equal(t, "<unknown>", env["DISPATCH_AZURE_CHAT_DEPLOYMENT"])
-				return
-			}
-			require.Equal(t, "endpoint", env["DISPATCH_ANSWERER"])
-			require.Equal(t, "<unknown>", env["DISPATCH_CHAT_ENDPOINT"])
-			m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-chat-token-accessor")
-		})
-	}
-}
-
-// The answerer's endpoint, the Azure chat deployment and the chat token's secret path are Inputs,
-// read only once they resolve: a value holding an nkey seed is refused then, naming the input and
-// never the value, so no child is registered with it.
-func TestConstructRefusesASeedInAnAnswererInput(t *testing.T) {
-	t.Parallel()
-	seed, _ := testnats.User(t)
-	lower := strings.ToLower(seed)
-	for _, row := range []struct {
-		name, form, input, value string
-	}{
-		{"a seed inside the Azure chat endpoint", "azure chat", "azureChatEndpoint", "https://" + lower + ".services.ai.azure.com/models"},
-		{"a seed as the Azure chat deployment", "azure chat", "azureChatDeployment", seed},
-		{"a seed inside the chat endpoint", "chat endpoint", "chatEndpoint", "https://" + lower + ".internal.example/v1"},
-		{"a seed inside the chat token secret id", "chat endpoint", "chatTokenSecret", "projects/example-project/secrets/" + seed},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			inputs := dispatchConstructBaseInputs()
-			for _, form := range answererConstructForms {
-				if form.name == row.form {
-					for key, value := range form.plain {
-						inputs[key] = value
-					}
-					for key, value := range form.inputs {
-						inputs[key] = property.New(value)
-					}
-				}
-			}
-			inputs[row.input] = property.New(row.value).WithDependencies([]resource.URN{upstream})
-			m, _, err := constructDispatch(t, inputs, false)
-			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.input+" holds an nkey seed (not echoed)")
-			require.NotContains(t, strings.ToUpper(err.Error()), seed)
-			for _, r := range m.Registrations() {
-				for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
-					require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
-				}
-			}
-		})
-	}
-}
-
 // dispatchAPIV1End is apiV1End as a deployment sets it: the instant /api/v1 ends, in UTC.
 const dispatchAPIV1End = "2027-01-01T00:00:00Z"
 
@@ -753,7 +737,7 @@ func TestConstructOutputsTheServiceAccountUid(t *testing.T) {
 // (provider's TestConstructRefusesAFractionInEveryIntegerInput covers every component's).
 func TestConstructRefusesAFractionalDispatchInteger(t *testing.T) {
 	t.Parallel()
-	for _, input := range []string{"replicas", "pprofPort", "azureEmbedTokensPerMinute", "azureChatTokensPerMinute", "preStopSeconds", "terminationGracePeriodSeconds"} {
+	for _, input := range []string{"replicas", "pprofPort", "azureEmbedTokensPerMinute", "preStopSeconds", "terminationGracePeriodSeconds"} {
 		for _, row := range []struct {
 			value property.Value
 			want  string

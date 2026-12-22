@@ -35,7 +35,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			window := tc.floor.Format(time.RFC3339) + " to " + tc.ceiling.Format(time.RFC3339)
-			filters := pendingFilters(tc.floor, tc.ceiling)
+			filters := pendingFilters(pendingPrefix, tc.floor, tc.ceiling)
 			if len(filters) > maxPendingFilters {
 				t.Fatalf("%d filters for the window %s, want no more than %d", len(filters), window, maxPendingFilters)
 			}
@@ -45,7 +45,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 			from, to := minute(tc.floor), minute(tc.ceiling)
 			used := make([]bool, len(filters))
 			for at := from.Add(-3 * time.Hour); !at.After(to.Add(3 * time.Hour)); at = at.Add(time.Minute) {
-				key := pendingKey(at, "guid-a")
+				key := pendingKey(pendingPrefix, at, "guid-a")
 				var matched []string
 				for i, filter := range filters {
 					if routing.Match(filter, key) {
@@ -73,7 +73,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 			// show.
 			for _, away := range []time.Duration{365 * 24 * time.Hour, 30 * 24 * time.Hour, 7 * 24 * time.Hour} {
 				for _, at := range []time.Time{from.Add(-away), to.Add(away)} {
-					key := pendingKey(at, "guid-a")
+					key := pendingKey(pendingPrefix, at, "guid-a")
 					for _, filter := range filters {
 						if routing.Match(filter, key) {
 							t.Fatalf("the filter %s selects %s, %s from the window %s", filter, key, away, window)
@@ -83,7 +83,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 			}
 			// A GUID holding dots of its own is still one key: `>` selects every token after the
 			// minute, however many there are.
-			dotted := pendingKey(from, "guid.a.b")
+			dotted := pendingKey(pendingPrefix, from, "guid.a.b")
 			matched := 0
 			for _, filter := range filters {
 				if routing.Match(filter, dotted) {

@@ -52,6 +52,14 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 		if repository.Handler(w, r) {
 			return
 		}
+		// The architect that admission launches reads its repository's role file, which this
+		// repository does not hold. The answer is written here rather than by answerRoleFileRead,
+		// which the pinned producer's archive, where this file also compiles, does not have.
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/contents/.legion/roles/") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 			return
@@ -162,10 +170,9 @@ func composedHTTP(t *testing.T, r *personHandoverRig, name, method, path string,
 
 // TestComposedWorkflowsCaptureWriter is compiled in the requested producer's archive with this
 // file alone overlaid. It refuses every form that producer could not write.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's and the daemon's logs, its captures and its database dumps into the one directory LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 func TestComposedWorkflowsCaptureWriter(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's
-	// and the daemon's logs, its captures and its database dumps into the one directory
-	// LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 	producer := os.Getenv("LEGION_E2E_COMPOSED_WRITER")
 	if producer == "" {
 		t.Skip("scripts/e2e/composed-workflows.sh --capture-writer supplies the producer")
@@ -270,7 +277,17 @@ func composedDump(t *testing.T, name, dsn string) {
 	if err != nil {
 		t.Fatalf("capture %s: normalize the test database connection: %v", name, err)
 	}
-	command := exec.CommandContext(t.Context(), "python3", "-c", composedDumpRunner,
+	// This file cannot import hosttool: it also compiles inside the pinned producer's archive,
+	// which has no packages/envoy/hosttool.
+	resolved, err := exec.Command("python3", "-I", "-c", "import sys; print(sys.executable)").Output()
+	python := strings.TrimSpace(string(resolved))
+	if err != nil || !filepath.IsAbs(python) {
+		t.Fatalf("capture %s: python3 on PATH named no interpreter by its absolute path (sys.executable %q): %v", name, python, err)
+	}
+	if _, err := os.Stat(python); err != nil {
+		t.Fatalf("capture %s: the interpreter python3 named: %v", name, err)
+	}
+	command := exec.CommandContext(t.Context(), python, "-c", composedDumpRunner,
 		filepath.Join(liveCLICheckout(t), "scripts", "e2e", "lib", "loopback-dsn.py"),
 		"--format=custom", "--no-owner", "--no-acl", "--no-password",
 		"--file", filepath.Join(composedEvidence(t), name))

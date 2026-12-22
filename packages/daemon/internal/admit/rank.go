@@ -170,25 +170,37 @@ func (a *operation) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) e
 type rankInput struct {
 	issue, project, status string
 	seq                    int64
+	revision               *int64
 	blockers               []string
 }
 
-// bootRankInput is the boot's input, which names no issue and no project: no decision read before
-// the boot stands after it (record.RankReasonBoot).
+// bootRankInput is the boot's input, which names no issue and no project: every decision read
+// before the boot is due a fresh read after it (record.RankReasonBoot), and orders the line and
+// starts the issues it ranks until that read.
 var bootRankInput = rankInput{}
 
 func (i rankInput) isBoot() bool { return i.issue == "" && i.project == "" }
 
-func issueRankInput(key string, seq int64, status string, blockers []string) rankInput {
-	return rankInput{issue: key, seq: seq, status: status, blockers: blockers}
+func issueRankInput(key string, seq int64, revision *int64, status string, blockers []string) rankInput {
+	return rankInput{issue: key, seq: seq, revision: revision, status: status, blockers: blockers}
 }
 
-func (i rankInput) change(set record.RankReadSet) string {
+func (i rankInput) change(set record.RankReadSet, revisions *record.RankReadSet) string {
+	var issueRevisions, projectRevisions map[string]int64
+	if revisions != nil {
+		issueRevisions, projectRevisions = revisions.Issues, revisions.Projects
+	}
 	switch {
 	case i.isBoot():
 		return record.RankReasonBoot
 	case i.issue != "":
 		if seq, found := set.Issues[i.issue]; found {
+			if comparable, newer := newerRevision(i.revision, issueRevisions, i.issue); comparable {
+				if newer {
+					return fmt.Sprintf("A newer Dispatch rank input changed %s.", i.issue)
+				}
+				return ""
+			}
 			if i.seq == 0 {
 				return fmt.Sprintf("The observation of %s has no comparable sequence.", i.issue)
 			}
@@ -203,26 +215,49 @@ func (i rankInput) change(set record.RankReadSet) string {
 			}
 		}
 	default:
-		if seq, found := set.Projects[i.project]; found && (i.seq == 0 || i.seq > seq) {
-			return fmt.Sprintf("A Dispatch update may have changed the rank setting of %s.", i.project)
+		if seq, found := set.Projects[i.project]; found {
+			if comparable, newer := newerRevision(i.revision, projectRevisions, i.project); comparable {
+				if newer {
+					return fmt.Sprintf("A Dispatch update changed the rank setting of %s.", i.project)
+				}
+				return ""
+			}
+			if i.seq == 0 || i.seq > seq {
+				return fmt.Sprintf("A Dispatch update may have changed the rank setting of %s.", i.project)
+			}
 		}
 	}
 	return ""
 }
 
+// newerRevision answers whether the observation's revision and the decision's revision of key are
+// comparable, both present and neither negative, and where they are, whether the observation's is
+// the later. Where they are not, the caller compares sequences: an observation an older Dispatch
+// wrote carries no revision, and a decision it answered carries none.
+func newerRevision(observed *int64, read map[string]int64, key string) (comparable, newer bool) {
+	if observed == nil || *observed < 0 {
+		return false, false
+	}
+	revision, present := read[key]
+	if !present || revision < 0 {
+		return false, false
+	}
+	return true, *observed > revision
+}
+
 func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	switch f := fact.(type) {
 	case intake.DispatchIssue:
-		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.Status, f.Blockers))
+		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.RankRevision, f.Status, f.Blockers))
 	case intake.ForeignIssue:
-		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.Status, f.Blockers))
+		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.RankRevision, f.Status, f.Blockers))
 	case intake.ProjectUpdated:
-		return a.observeRank(ctx, tx, rankInput{project: f.Project, seq: f.Seq})
+		return a.observeRank(ctx, tx, rankInput{project: f.Project, seq: f.Seq, revision: f.RankRevision})
 	case intake.ControllerTick:
 		if len(f.Observed) != 0 {
 			inputs := make([]rankInput, 0, len(f.Observed))
 			for _, o := range f.Observed {
-				inputs = append(inputs, issueRankInput(o.Key, o.Seq, o.Status, o.Blockers))
+				inputs = append(inputs, issueRankInput(o.Key, o.Seq, o.RankRevision, o.Status, o.Blockers))
 			}
 			return a.observeRank(ctx, tx, inputs...)
 		}
@@ -257,7 +292,7 @@ func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 			return a.putRankUnread(ctx, tx, state, record.RankReasonBoot)
 		}
 		if state.Decision != nil && state.Unread == nil {
-			if reason := input.change(state.Decision.ReadSet); reason != "" {
+			if reason := input.change(state.Decision.ReadSet, state.Decision.Revisions); reason != "" {
 				return a.putRankUnread(ctx, tx, state, reason)
 			}
 		}
@@ -265,8 +300,14 @@ func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 	return nil
 }
 
-// applyRankRead validates the answer against the transaction's line and the facts seen
-// since the request went out. A false result means this fact no longer owns the read.
+// applyRankRead takes the answer to the outstanding read as the project's last decision wherever
+// it is one a line can be ordered by, whatever the line or its holders did while the read was out:
+// the decision orders the entries it ranks, and an entry that joined the line since waits behind
+// them for the next read (blockers.JudgeLine). An answer read before a rank input changed (the
+// journal of the facts seen since the request went out), or one whose hidden inputs are past their
+// deadline, is kept with that unread state, so it orders the line while the pass asks for a fresh
+// read and a stream of such changes never empties the line. An answer that is none leaves the last
+// decision as it stands. A false result means this fact no longer owns the read.
 func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.RankDecisionRead) (bool, error) {
 	r := &a.rank
 	r.mu.Lock()
@@ -279,50 +320,52 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 	if err != nil {
 		return false, err
 	}
-	answer, reason := fact.Answer, fact.Unread
+	answer, refused, stale := fact.Answer, fact.Unread, ""
 	switch {
-	case reason != "":
+	case refused != "":
 	case answer == nil:
-		reason = "Dispatch did not return a delivery rank decision."
+		refused = "Dispatch did not return a delivery rank decision."
 	case answer.Project != ask.Project:
-		reason = "Dispatch returned a delivery rank decision for a different project."
-	case answer.Expired(a.now()):
-		reason = record.RankReasonExpired
+		refused = "Dispatch returned a delivery rank decision for a different project."
 	default:
-		judged, err := a.finalJudgement(ctx, tx)
-		if err != nil {
-			return false, err
-		}
-		// The decision keeps the issues it was read for, which this check and every later
-		// judgement hold it to (blockers.JudgeLine).
+		// The decision keeps the issues it was read for as waiting for a slot alone, which the slots
+		// reading holds it to (blockers.JudgeLine, record.LineFacts.RankRefresh).
 		decision := *answer
-		decision.Waiting, decision.Returned = ask.Waiting, ask.Returned
+		decision.Waiting = ask.Waiting
 		answer = &decision
-		slots := record.OwnSlots(judged.issues, judged.slots)
-		if _, exact := record.OrderLine(judged.line, *answer); !exact || !askedForLine(ask, judged.line) || !answer.CoversReturned(judged.line) {
-			reason = "Dispatch's delivery rank decision does not match the current line and its bands."
-		} else if !answer.CoversHolders(slots) || !slices.Equal(ask.Holding, holderKeys(slots)) {
-			reason = record.RankReasonHoldersChanged
-		} else if !answer.CoversWaiting(judged.slotWaiters()) {
-			reason = record.RankReasonWaitingChanged
+		if _, _, ok := record.RankLine(nil, *answer); !ok {
+			refused = "Dispatch's delivery rank decision orders no line: its setting, its bands or its keys are not ones the daemon reads."
+		} else if answer.Expired(a.now()) {
+			stale = record.RankReasonExpired
 		} else {
 			for _, input := range journal {
-				if reason = input.change(answer.ReadSet); reason != "" {
+				if stale = input.change(answer.ReadSet, answer.Revisions); stale != "" {
 					break
 				}
 			}
 		}
 	}
-	if reason != "" {
-		if err := a.putRankUnread(ctx, tx, state, reason); err != nil {
+	switch {
+	case refused != "":
+		if err := a.putRankUnread(ctx, tx, state, refused); err != nil {
 			return false, err
 		}
 		answer = nil
-	} else if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
-		return false, err
+	case stale != "":
+		since := a.now()
+		if state.Unread != nil {
+			since = state.Unread.Since
+		}
+		if err := a.putRankState(ctx, tx, record.RankState{Decision: answer, Unread: &record.RankUnread{Reason: stale, Since: since}}); err != nil {
+			return false, err
+		}
+	default:
+		if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
+			return false, err
+		}
 	}
 	// A taken decision supersedes pending asks up to this point. Any ask the ensuing pass
-	// generates for a changed line has a higher serial and survives this hook.
+	// generates, for a stale answer or a changed line, has a higher serial and survives this hook.
 	serial := r.serial()
 	afterCommit(ctx, func() {
 		r.mu.Lock()
@@ -343,26 +386,4 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		}
 	})
 	return true, nil
-}
-
-// askedForLine reports whether ask named as many keys as line holds and each of line's starting
-// keys as starting. The returned keys in line's own order are the decision's to cover
-// (record.RankDecision.CoversReturned).
-func askedForLine(ask intake.RankAsk, line []record.LineEntry) bool {
-	if len(ask.Returned)+len(ask.Starting) != len(line) {
-		return false
-	}
-	starting := make(map[string]struct{}, len(ask.Starting))
-	for _, key := range ask.Starting {
-		starting[key] = struct{}{}
-	}
-	for _, entry := range line {
-		if entry.Part == record.PartReturned {
-			continue
-		}
-		if _, asked := starting[entry.Issue.Key]; !asked {
-			return false
-		}
-	}
-	return true
 }

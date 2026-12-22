@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // HasCommit reads `GET /repos/{owner}/{repo}/commits/{sha}` for the smallest answer GitHub
@@ -211,18 +211,15 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 // answers for a pair it cannot compare as for a repository the installation cannot see, is
 // ErrCompareNotFound and ErrRepositoryUnreadable both; GitHub's 422 whose message begins `No commit
 // found` is ErrCompareNotFound and GitHub's 422 both; GitHub's 422 whose errors name the Comparison
-// `not_available` (testdata/compare-not-available.json) is no failure but the answer that the branch
-// does not hold the commit, false with no error; any other 422 (a validation failure, an endpoint
-// GitHub has throttled) is GitHub's 422 alone; a 403 that is no rate limit is
-// ErrRepositoryUnreadable alone; and a rate limit is none of them.
+// `not_available` (internal/githubtest/testdata/compare-not-available.json) is no failure but the
+// answer that the branch does not hold the commit, false with no error; any other 422 (a
+// validation failure, an endpoint GitHub has throttled) is GitHub's 422 alone; a 403 that is no
+// rate limit is ErrRepositoryUnreadable alone; and a rate limit is none of them.
 func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 	// The fixture holds GitHub's body alone, as it sent it for google/material-design-icons's
 	// compare 3.0.2...4.0.0 (page 2 of one commit), as every compare-*.json holds its body alone;
 	// the 422 GitHub sent it with is no part of the file, so the row sends it.
-	notAvailable, err := os.ReadFile(filepath.Join("testdata", "compare-not-available.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
 	for _, tc := range []struct {
 		name                 string
 		status               int
@@ -278,10 +275,10 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 
 // TestTheCompareReadNeverAsksForPageOne: a deploy is attributed by whether its commit holds a
 // pull request's merge commit, read from GitHub's compare of the two.
-// Over the four answers GitHub gave for cybermonklabs/legion (testdata/compare-behind.json,
-// -identical, -ahead and -diverged, each captured as page 2 of one commit), behind and identical
-// hold the merge, ahead and diverged do not, and every request asks for page 2 with one commit, so
-// no answer carries page 1's files.
+// Over the four answers GitHub gave for cybermonklabs/legion
+// (internal/githubtest/testdata/compare-behind.json, -identical, -ahead and -diverged, each
+// captured as page 2 of one commit), behind and identical hold the merge, ahead and diverged do
+// not, and every request asks for page 2 with one commit, so no answer carries page 1's files.
 func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 	for _, tc := range []struct {
 		fixture string
@@ -293,10 +290,7 @@ func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 		{"compare-diverged.json", false},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
-			answer, err := os.ReadFile(filepath.Join("testdata", tc.fixture))
-			if err != nil {
-				t.Fatal(err)
-			}
+			answer := githubtest.ReadFixture(t, tc.fixture)
 			var captured struct {
 				URL        string `json:"url"`
 				Status     string `json:"status"`

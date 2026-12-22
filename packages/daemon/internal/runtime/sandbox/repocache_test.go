@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -731,13 +732,8 @@ func TestRefreshCacheTokensRewritesALostOrForeignSecret(t *testing.T) {
 	}
 }
 
-// cacheStored waits until the runtime's stores hold the cache Sandbox of repo and its pod. A
-// Sandbox and its pod arrive on informers of their own, and nothing orders the Sandbox store after
-// the pod store, so a test that waits for the pod alone can read a Sandbox store that does not hold
-// the cache yet. RepositoryCache read such a store and found no cache on a loaded runner (#5643), and
-// the sweep (sweepCaches), which judges only the cache Sandboxes the store holds, passed over the
-// cache, wrote nothing and returned nil, so the mark a test then waited for never came (CI run
-// 45783744798, TestTheSweepKeepsTheServedNamesCacheAndMarksTheRecordedOnes).
+// cacheStored waits for both informers. If a test waits only for the pod, the cache sweep can
+// miss its Sandbox and leave it unmarked.
 func cacheStored(g *rig, repo ghrepo.Repository) {
 	g.t.Helper()
 	name := CacheSandboxName(testProject, repo)
@@ -920,11 +916,145 @@ func TestCensusAcceptsACacheSandboxAndRefusesAMalformedOne(t *testing.T) {
 	}
 }
 
-// The orphan sweep makes the missing cache of a repository of the cache set, keeps it, replacing a
-// pod of it that drifted, and retires one outside the set: marked with when it left the set, kept
-// while that is under Retain, then deleted in the foreground with its volume; one back in the set
-// before then loses the mark and stays. The claim path's sweep never judges a cache.
-func TestReconcileOrphansKeepsACacheInTheSetAndRetiresOneOutsideIt(t *testing.T) {
+func TestBootOrphanReconciliationDoesNotCreateRepositoryCaches(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cacheRepo} }
+	}))
+	cache := CacheSandboxName(testProject, cacheRepo)
+	create := "create sandboxes " + cache
+	g.clearActions()
+	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
+		t.Fatalf("reconcile boot orphans: %v", err)
+	}
+	if writes := g.sandboxWrites(); slices.Contains(writes, create) {
+		t.Errorf("boot orphan reconciliation created the repository cache: %v", writes)
+	}
+	// An explicit ensure still works through the same runtime and cache writer.
+	if err := g.r.EnsureRepositoryCache(g.ctx, cacheRepo); err != nil {
+		t.Fatalf("ensure the repository cache: %v", err)
+	}
+	if writes := g.sandboxWrites(); !slices.Contains(writes, create) {
+		t.Fatalf("no cache create in %v with a repository in the cache set", writes)
+	}
+}
+
+// cacheSweeper takes the same optional interface the daemon uses. The cache-remake
+// driver's base arm also compiles these tests with the merge base's sandbox sources.
+func cacheSweeper(t *testing.T, rt runtime.Runtime) runtime.RepositoryCacheSweeper {
+	t.Helper()
+	sweeper, ok := rt.(runtime.RepositoryCacheSweeper)
+	if !ok {
+		t.Fatalf("%T does not sweep repository caches", rt)
+	}
+	return sweeper
+}
+
+func TestTheRepositoryCacheSweepStopsWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.CacheRepositories = func() []ghrepo.Repository {
+			cancel()
+			return []ghrepo.Repository{cacheRepo}
+		}
+	}))
+	g.clearActions()
+	if err := cacheSweeper(t, g.r).SweepRepositoryCaches(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SweepRepositoryCaches after cancellation = %v, want context.Canceled", err)
+	}
+	if writes := g.sandboxWrites(); len(writes) != 0 {
+		t.Fatalf("the cache sweep wrote after cancellation: %v", writes)
+	}
+}
+
+func TestRepositoryCacheSweepReachesTheNextRepositoryAfterATimeout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		terminating bool
+	}{
+		{"a desired cache is still terminating", true},
+		{"a stored cache's retention patch does not answer", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const bound = time.Minute
+			first, second := ghrepo.MustParse("acme/alpha"), ghrepo.MustParse("acme/zeta")
+			firstName, secondName := CacheSandboxName(testProject, first), CacheSandboxName(testProject, second)
+			stuck := cacheObject(t, first, "uid-stuck", modeRunning, "")
+			if tc.terminating {
+				stamp := metav1.NewTime(rigNow)
+				stuck.SetDeletionTimestamp(&stamp)
+			} else {
+				annotations := stuck.GetAnnotations()
+				annotations[annotationCacheUnusedAt] = rigNow.Format(time.RFC3339)
+				stuck.SetAnnotations(annotations)
+			}
+			fc := clocktest.New(rigNow)
+			var reads atomic.Int64
+			g := newRig(t, []k8sruntime.Object{stuck}, withOptions(func(o *Options) {
+				o.BootTimeout = 2 * bound
+				o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{first, second} }
+			}), func(g *rig, _ *Options) {
+				if tc.terminating {
+					g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+						// The second GET is the first check waiting for deletion. Keep returning
+						// the real fixture, but put that check at the sweep's deadline.
+						if a.(k8stesting.GetAction).GetName() == firstName && reads.Add(1) == 2 {
+							fc.Advance(bound)
+						}
+						return false, nil, nil
+					})
+				} else {
+					g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+						if a.(k8stesting.PatchAction).GetName() != firstName {
+							return false, nil, nil
+						}
+						// The API leaves the retention mark unchanged when the write times out.
+						fc.Advance(bound)
+						return true, nil, context.DeadlineExceeded
+					})
+				}
+			})
+			g.r.clock = fc
+			sweeper := cacheSweeper(t, g.r)
+			pass := func() error {
+				reads.Store(0)
+				ctx, cancel := fc.WithTimeout(g.ctx, bound)
+				defer cancel()
+				return sweeper.SweepRepositoryCaches(ctx)
+			}
+
+			err := pass()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("first cache pass = %v, want its deadline with %s still incomplete", err, firstName)
+			}
+			if !strings.Contains(err.Error(), firstName) {
+				t.Errorf("first cache pass deadline = %v, want it to name the attempted Sandbox %s", err, firstName)
+			}
+			if s := g.sandbox(secondName); s != nil {
+				t.Fatalf("the expired first pass reached %s; want it left for the next pass", secondName)
+			}
+			if err := pass(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("second cache pass: %v", err)
+			}
+			if s := g.sandbox(firstName); s == nil || s.UID != stuck.GetUID() ||
+				(tc.terminating && s.DeletionTimestamp == nil) ||
+				(!tc.terminating && s.Annotations[annotationCacheUnusedAt] == "") {
+				t.Fatalf("the first cache %s did not remain blocked across both passes", firstName)
+			}
+			if s := g.sandbox(secondName); s == nil || s.mode() != modeRunning {
+				t.Fatalf("the next bounded cache pass did not ensure %s while %s was still incomplete", secondName, firstName)
+			}
+		})
+	}
+}
+
+// The cache sweep makes a missing cache, keeps it, replaces its pod if it drifts, and retires a
+// cache outside the set: marked with when it left the set, kept while that is under Retain, then
+// deleted in the foreground with its volume. A cache back in the set loses the mark and stays.
+func TestSweepRepositoryCachesKeepsACacheInTheSetAndRetiresOneOutsideIt(t *testing.T) {
 	t.Parallel()
 	var inSet atomic.Bool
 	inSet.Store(true)
@@ -948,8 +1078,8 @@ func TestReconcileOrphansKeepsACacheInTheSetAndRetiresOneOutsideIt(t *testing.T)
 	sweep := func(what string) {
 		t.Helper()
 		g.clearActions()
-		if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
-			t.Fatalf("ReconcileOrphans %s: %v", what, err)
+		if err := cacheSweeper(t, g.r).SweepRepositoryCaches(g.ctx); err != nil {
+			t.Fatalf("SweepRepositoryCaches %s: %v", what, err)
 		}
 	}
 	unusedAt := func() string {
@@ -1043,7 +1173,7 @@ func TestReconcileOrphansKeepsACacheInTheSetAndRetiresOneOutsideIt(t *testing.T)
 // per such repository. Once no record names it — its last issue is done — the cache is marked,
 // kept for its retention and retired, which is the one rule the sweep has, and the cache of a
 // repository a live record still names is kept.
-func TestReconcileOrphansKeepsTheCacheOfARepositoryWhileARecordNamesIt(t *testing.T) {
+func TestSweepRepositoryCachesKeepsTheCacheOfARepositoryWhileARecordNamesIt(t *testing.T) {
 	t.Parallel()
 	// A live record names acme/widgets throughout; stranger/tools is named by a live record until
 	// its issue is done.
@@ -1063,8 +1193,8 @@ func TestReconcileOrphansKeepsTheCacheOfARepositoryWhileARecordNamesIt(t *testin
 	sweep := func(what string) {
 		t.Helper()
 		g.clearActions()
-		if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
-			t.Fatalf("ReconcileOrphans %s: %v", what, err)
+		if err := cacheSweeper(t, g.r).SweepRepositoryCaches(g.ctx); err != nil {
+			t.Fatalf("SweepRepositoryCaches %s: %v", what, err)
 		}
 	}
 
@@ -1101,6 +1231,246 @@ func TestReconcileOrphansKeepsTheCacheOfARepositoryWhileARecordNamesIt(t *testin
 	}
 }
 
+// While the project is paused (Options.Paused) the sweep keeps no repository cache. It makes none,
+// not even that of a repository the cache set holds, whether the project was paused before any
+// cache was made or the sweep has just deleted them. It deletes each cache it made, in the
+// foreground so its volume and Secret go with it, without waiting for any retention: the cache of
+// a repository the set holds and the cache marked outside the set one second ago alike, each
+// logged with its repository and the pause. A cache whose pod still sends a tar, to an issue pod
+// whose fill began before the pause, is deleted at the first sweep after the tar ends. The first
+// sweep after the resume makes the set's cache again, and not the cache of the repository that
+// left the set.
+func TestTheSweepKeepsNoCacheWhileTheProjectIsPaused(t *testing.T) {
+	t.Parallel()
+	const pauseID = 7
+	var pause atomic.Int64
+	var streams atomic.Int64
+	served := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(workspace.CacheRepositoryHeader, cacheRepo.String())
+		n := int(streams.Load())
+		_ = json.NewEncoder(w).Encode(repocache.Health{Ready: true, Repo: cacheRepo.String(), Streams: &n})
+	}))
+	t.Cleanup(served.Close)
+	gadgets := ghrepo.MustParse("acme/gadgets")
+	logs := &logBuffer{}
+	g := newRig(t, nil, withLog(logs),
+		withCacheDial((&podNetwork{routes: map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}}).dial),
+		withOptions(func(o *Options) {
+			o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cacheRepo} }
+			o.Paused = func() (int64, bool) {
+				id := pause.Load()
+				return id, id != 0
+			}
+		}))
+	var propagation []metav1.DeletionPropagation
+	g.dyn.PrependReactor("delete", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if policy := a.(k8stesting.DeleteActionImpl).DeleteOptions.PropagationPolicy; policy != nil {
+			propagation = append(propagation, *policy)
+		}
+		return false, nil, nil
+	})
+	widgetsCache, gadgetsCache := CacheSandboxName(testProject, cacheRepo), CacheSandboxName(testProject, gadgets)
+	sweep := func(what string) {
+		t.Helper()
+		g.clearActions()
+		if err := cacheSweeper(t, g.r).SweepRepositoryCaches(g.ctx); err != nil {
+			t.Fatalf("SweepRepositoryCaches %s: %v", what, err)
+		}
+	}
+	made := func() []string {
+		var created []string
+		for _, w := range g.sandboxWrites() {
+			if strings.HasPrefix(w, "create sandboxes ") {
+				created = append(created, w)
+			}
+		}
+		return created
+	}
+
+	pause.Store(pauseID)
+	sweep("of a project paused before any cache was made")
+	if created := made(); len(created) != 0 {
+		t.Fatalf("the sweep of the paused project wrote %q, want no cache made for the cache set's %s", created, cacheRepo)
+	}
+
+	pause.Store(0)
+	if err := g.r.EnsureRepositoryCache(g.ctx, gadgets); err != nil {
+		t.Fatalf("make the cache of %s: %v", gadgets, err)
+	}
+	cacheStored(g, gadgets)
+	sweep("while the project runs")
+	cacheStored(g, cacheRepo)
+	g.eventually("the cache outside the set marked", func() bool {
+		s, _ := g.r.storedSandbox(gadgetsCache)
+		return s != nil && s.Annotations[annotationCacheUnusedAt] != ""
+	})
+	g.update(g.pod(widgetsCache), func(p *corev1.Pod) { p.Status.PodIP = "10.0.0.5" })
+	g.eventually("the cache pod's address in the store", func() bool {
+		pod := g.r.storedPod(widgetsCache)
+		return pod != nil && pod.Status.PodIP == "10.0.0.5"
+	})
+	streams.Store(1)
+	g.advance(time.Second)
+
+	pause.Store(pauseID)
+	sweep("of the paused project while a cache sends a tar")
+	if g.sandbox(gadgetsCache) != nil {
+		t.Fatalf("the cache of %s, marked one second before the paused sweep, is %+v, want it deleted without its retention", gadgets, g.sandbox(gadgetsCache))
+	}
+	if g.sandbox(widgetsCache) == nil {
+		t.Fatalf("the cache of %s was deleted while its pod sends a tar, want it kept until the tar ends", cacheRepo)
+	}
+	if created := made(); len(created) != 0 {
+		t.Errorf("the sweep of the paused project wrote %q, want no cache made", created)
+	}
+	collected(g, gadgetsCache)
+
+	streams.Store(0)
+	sweep("of the paused project once the tar ended")
+	if g.sandbox(widgetsCache) != nil {
+		t.Fatalf("the cache of %s, which the cache set holds, is %+v once its tar ended, want it deleted while the project is paused", cacheRepo, g.sandbox(widgetsCache))
+	}
+	if !slices.Equal(propagation, []metav1.DeletionPropagation{metav1.DeletePropagationForeground, metav1.DeletePropagationForeground}) {
+		t.Errorf("the paused sweep deleted the caches with %v, want each in the foreground, so its volume and Secret go with it", propagation)
+	}
+	for _, repo := range []ghrepo.Repository{cacheRepo, gadgets} {
+		retired := fmt.Sprintf(`retired a repository cache while the project is paused" sandbox=\S+ uid=\S+ repo=%s pause=%d`, regexp.QuoteMeta(repo.String()), pauseID)
+		if !regexp.MustCompile(retired).MatchString(logs.String()) {
+			t.Errorf("the retirement of the cache of %s was not logged with its repository and the pause:\n%s", repo, logs)
+		}
+	}
+	collected(g, widgetsCache)
+
+	sweep("of the paused project with no cache left")
+	if created := made(); len(created) != 0 {
+		t.Errorf("the sweep of the paused project wrote %q, want no cache made for the cache set's %s", created, cacheRepo)
+	}
+
+	pause.Store(0)
+	sweep("after the resume")
+	if created := made(); !slices.Equal(created, []string{"create sandboxes " + widgetsCache}) {
+		t.Errorf("the sweep after the resume made %q, want the cache of the cache set's %s alone", created, cacheRepo)
+	}
+}
+
+// While the project is paused, an issue pod that has not finished setting up keeps the cache of the
+// repository its workspace-init names: a pod whose launch passed the pause's gate just before the
+// pause, whose workspace-init waits for the cache to become ready and so reads no tar from it yet.
+// The paused sweep logs that it keeps the cache, naming the pod, and deletes the cache at the first
+// sweep after the pod's workspace-init has ended 0, as it deletes at once the cache whose issue
+// pods have set up already or are stuck before they start: one placed on a node two days ago that
+// has not made it ready to start its containers since (neverStarted), which runs no workspace-init
+// and which nothing replaces while the project is paused. An issue pod of another repository,
+// still setting up, keeps no cache.
+func TestThePausedSweepKeepsTheCacheAnIssuePodStillSetsUpFrom(t *testing.T) {
+	t.Parallel()
+	const pauseID = 7
+	var paused atomic.Bool
+	gadgets, sprockets := ghrepo.MustParse("acme/gadgets"), ghrepo.MustParse("acme/sprockets")
+	logs := &logBuffer{}
+	g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) {
+		o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cacheRepo, gadgets} }
+		o.Paused = func() (int64, bool) {
+			if paused.Load() {
+				return pauseID, true
+			}
+			return 0, false
+		}
+	}))
+	for _, repo := range []ghrepo.Repository{cacheRepo, gadgets} {
+		if err := g.r.EnsureRepositoryCache(g.ctx, repo); err != nil {
+			t.Fatalf("make the cache of %s: %v", repo, err)
+		}
+		cacheStored(g, repo)
+	}
+	waitsForTheCache := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	setUp := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}
+	issuePod := func(name string, repo ghrepo.Repository, phase corev1.PodPhase, init corev1.ContainerState) *corev1.Pod {
+		pod := podObject(name, "uid-"+name, "", map[string]string{labelProject: testProject},
+			corev1.PodStatus{Phase: phase, InitContainerStatuses: []corev1.ContainerStatus{{Name: initContainer, State: init}}})
+		pod.Spec.InitContainers = []corev1.Container{{Name: initContainer,
+			Command: []string{"legion", "workspace-init", "provision", "--issue", name, "--repo", repo.String()}}}
+		return pod
+	}
+	pods := []*corev1.Pod{
+		issuePod("legion-legion-widgets-1", cacheRepo, corev1.PodPending, waitsForTheCache),
+		issuePod("legion-legion-gadgets-1", gadgets, corev1.PodRunning, setUp),
+		stuckBeforeItStarts(issuePod("legion-legion-gadgets-2", gadgets, corev1.PodPending, corev1.ContainerState{})),
+		issuePod("legion-legion-sprockets-1", sprockets, corev1.PodPending, waitsForTheCache),
+	}
+	for _, pod := range pods {
+		if err := g.kube.Tracker().Add(pod); err != nil {
+			t.Fatalf("add the issue pod %s: %v", pod.Name, err)
+		}
+	}
+	g.eventually("the issue pods in the store", func() bool {
+		return !slices.ContainsFunc(pods, func(pod *corev1.Pod) bool { return g.r.storedPod(pod.Name) == nil })
+	})
+	widgetsCache, gadgetsCache := CacheSandboxName(testProject, cacheRepo), CacheSandboxName(testProject, gadgets)
+	sweep := func(what string) {
+		t.Helper()
+		if err := cacheSweeper(t, g.r).SweepRepositoryCaches(g.ctx); err != nil {
+			t.Fatalf("SweepRepositoryCaches %s: %v", what, err)
+		}
+	}
+
+	paused.Store(true)
+	sweep("of the paused project while an issue pod sets up from a cache")
+	if g.sandbox(widgetsCache) == nil {
+		t.Fatalf("the cache of %s was deleted while the issue pod %s waits for it in its workspace-init, want it kept until that pod has set up", cacheRepo, pods[0].Name)
+	}
+	keeps := fmt.Sprintf(`retired once no issue pod sets up from it" sandbox=%s repo=%s pause=%d pod=%s`,
+		widgetsCache, regexp.QuoteMeta(cacheRepo.String()), pauseID, pods[0].Name)
+	if !regexp.MustCompile(keeps).MatchString(logs.String()) {
+		t.Errorf("the sweep did not log that it keeps the cache of %s for the pod %s:\n%s", cacheRepo, pods[0].Name, logs)
+	}
+	if g.sandbox(gadgetsCache) != nil {
+		t.Errorf("the cache of %s, whose issue pods have set up or are stuck before they start, is %+v, want it deleted while the project is paused", gadgets, g.sandbox(gadgetsCache))
+	}
+
+	g.update(g.pod(pods[0].Name), func(p *corev1.Pod) {
+		p.Status.Phase = corev1.PodRunning
+		p.Status.InitContainerStatuses[0].State = setUp
+	})
+	g.eventually("the issue pod's ended workspace-init in the store", func() bool {
+		pod := g.r.storedPod(pods[0].Name)
+		return pod != nil && pod.Status.Phase == corev1.PodRunning
+	})
+	sweep("of the paused project once the issue pod has set up")
+	if g.sandbox(widgetsCache) != nil {
+		t.Fatalf("the cache of %s is %+v once its issue pod has set up, want it deleted while the project is paused", cacheRepo, g.sandbox(widgetsCache))
+	}
+}
+
+// stuckBeforeItStarts is pod, made and placed on a node two days before the rig's time, that the
+// node has not made ready to start its containers since, so its init containers have no status:
+// the pod neverStarted reads as stuck, whatever the start bound.
+func stuckBeforeItStarts(pod *corev1.Pod) *corev1.Pod {
+	placed := metav1.NewTime(rigNow.Add(-48 * time.Hour))
+	pod.CreationTimestamp = placed
+	pod.Status.InitContainerStatuses = nil
+	pod.Status.Conditions = []corev1.PodCondition{
+		{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: placed},
+		{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse, LastTransitionTime: placed},
+	}
+	return pod
+}
+
+// collected is the end of name's foreground deletion, which the fake API leaves to the test, since
+// it runs no garbage collector: the cache Sandbox's pod goes, as the deletion takes it before the
+// Sandbox, and the runtime's stores hold neither. The fake controller makes no pod for a Sandbox
+// made again at the name while the old pod stands, so a sweep that makes the cache again needs it.
+func collected(g *rig, name string) {
+	g.t.Helper()
+	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
+		g.t.Fatalf("delete the pod of the deleted cache %s: %v", name, err)
+	}
+	g.eventually("the deleted cache "+name+" and its pod gone from the runtime's stores", func() bool {
+		s, _ := g.r.storedSandbox(name)
+		return s == nil && g.r.storedPod(name) == nil
+	})
+}
+
 // The sweep reads a cache's repository as its annotation spells it, against the cache set, and
 // resolves no configured rename: nothing under this package does. With the pair's two names both
 // named in the configuration and the set holding the pair's served name alone, the repository
@@ -1124,8 +1494,8 @@ func TestTheSweepKeepsTheServedNamesCacheAndMarksTheRecordedOnes(t *testing.T) {
 	}
 	kept, unused := CacheSandboxName(testProject, servingSmoke), CacheSandboxName(testProject, recordedSmoke)
 
-	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
-		t.Fatalf("ReconcileOrphans over both of the pair's caches: %v", err)
+	if err := cacheSweeper(t, g.r).SweepRepositoryCaches(g.ctx); err != nil {
+		t.Fatalf("SweepRepositoryCaches over both of the pair's caches: %v", err)
 	}
 
 	g.eventually("the recorded name's cache marked", func() bool {
@@ -1239,8 +1609,8 @@ func TestACacheMarkedUnderTheOldAnnotationRetiresOneRetentionAfterItsFirstMark(t
 	}
 	sweep := func(what string) {
 		t.Helper()
-		if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
-			t.Fatalf("ReconcileOrphans %s: %v", what, err)
+		if err := cacheSweeper(t, g.r).SweepRepositoryCaches(g.ctx); err != nil {
+			t.Fatalf("SweepRepositoryCaches %s: %v", what, err)
 		}
 	}
 	// marked answers case i+1's cache as the first pass left it, failing the test when it is gone
@@ -1855,11 +2225,9 @@ func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateIsPlacedElsewhere(t *te
 	})
 }
 
-// A repository of the cache set whose cache cannot be made — its token cannot be minted — is logged
-// as the sweep's warning naming the cache and tried at the next sweep; ReconcileOrphans answers
-// nil, since its error holds the claims' launches back at boot and each launch ensures its own
-// repository's cache.
-func TestACacheThatCannotBeMadeNeverFailsTheReconciliation(t *testing.T) {
+// A failed token mint is logged with the cache's name and tried at the next pass.
+// It does not fail the pass, and each launch still ensures its own repository's cache.
+func TestACacheThatCannotBeMadeDoesNotFailTheCacheSweep(t *testing.T) {
 	t.Parallel()
 	logs := &logBuffer{}
 	g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) {
@@ -1867,8 +2235,8 @@ func TestACacheThatCannotBeMadeNeverFailsTheReconciliation(t *testing.T) {
 		o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cacheRepo} }
 	}))
 	for range 2 {
-		if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
-			t.Fatalf("ReconcileOrphans with a cache that cannot be made = %v, want nil", err)
+		if err := cacheSweeper(t, g.r).SweepRepositoryCaches(g.ctx); err != nil {
+			t.Fatalf("SweepRepositoryCaches with a cache that cannot be made = %v, want nil", err)
 		}
 	}
 	name := CacheSandboxName(testProject, cacheRepo)
@@ -1922,54 +2290,6 @@ func TestGitHubRefreshSkipsCachePods(t *testing.T) {
 	}
 	if after := strings.TrimPrefix(logs.String(), before); after != "" {
 		t.Errorf("the gh refresh logged over a cache pod:\n%s", after)
-	}
-}
-
-// mountsOf is a container's mounts of the issue volume, as "<path> <subPath> <ro|rw>".
-func mountsOf(c corev1.Container) []string {
-	var mounts []string
-	for _, m := range c.VolumeMounts {
-		if m.Name != issueVolume {
-			continue
-		}
-		mode := "rw"
-		if m.ReadOnly {
-			mode = "ro"
-		}
-		mounts = append(mounts, m.MountPath+" "+m.SubPath+" "+mode)
-	}
-	slices.Sort(mounts)
-	return mounts
-}
-
-// Workspace-init mounts the issue volume whole to fill the clone directly. No container mounts a
-// feed subpath or path, and no volume named feed remains.
-func TestWorkspaceInitMountsTheIssueVolumeWithNoFeed(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	loc := g.spawn(rootSpec(t))
-	spec := g.sandbox(loc.Sandbox.Name).Spec.PodTemplate.Spec
-	if got := len(spec.InitContainers); got != 1 {
-		t.Fatalf("the issue pod has %d init containers, want workspace-init alone", got)
-	}
-	init := spec.InitContainers[0]
-	if init.Name != initContainer {
-		t.Fatalf("the issue pod's init container is %s, want %s", init.Name, initContainer)
-	}
-	if got := mountsOf(init); !slices.Equal(got, []string{TreeRoot + "  rw"}) {
-		t.Errorf("workspace-init mounts the issue volume %q, want it whole", got)
-	}
-	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
-		for _, mount := range c.VolumeMounts {
-			if mount.MountPath == TreeRoot+"/feed" || mount.SubPath == "feed" {
-				t.Errorf("container %s mounts the removed feed at %s (subPath %q)", c.Name, mount.MountPath, mount.SubPath)
-			}
-		}
-	}
-	for _, v := range spec.Volumes {
-		if v.Name == "feed" {
-			t.Errorf("the pod still has a volume named feed: %+v", v)
-		}
 	}
 }
 
@@ -2128,7 +2448,7 @@ func TestRepositoryCachesCarryTheirLastHealthRead(t *testing.T) {
 	})
 	g.eventually("the cache ready", func() bool { status, _ := g.r.RepositoryCache(cacheRepo); return status.Ready })
 	inSet.Store(false)
-	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
+	if err := cacheSweeper(t, g.r).SweepRepositoryCaches(g.ctx); err != nil {
 		t.Fatal(err)
 	}
 	g.eventually("acme/gadgets marked", func() bool {

@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -94,14 +93,18 @@ func RestoreStream(t testing.TB, js natsgo.JetStreamContext, original natsgo.Str
 }
 
 // AwaitDeployedCapture waits until client's last read of the deployed stream's subjects answers
-// captures for topic (bus.Client.DeployedStreamCaptures), and fails the test when it does not
-// within bound. It is the control that what a test does next is judged on the list it just
-// deployed: a client that still holds the list before a narrowing publishes through JetStream, and
-// a test of the refusal after a narrowing proves nothing until the client has read it. The client
-// reads the subjects every bus.WithStreamSubjectsRefresh, which a test sets short.
-func AwaitDeployedCapture(t *testing.T, client *bus.Client, topic string, captures bool, bound time.Duration) {
+// captures for topic (bus.Client.DeployedStreamCaptures), under the shared wait alone
+// (testwait.Until): the client's next read can come late on a loaded machine with nothing wrong,
+// and a read that never answers so fails the test naming what it waited for. It is the control that
+// what a test does next is judged on the list it just deployed: a client that still holds the list
+// before a narrowing publishes through JetStream, and a test of the refusal after a narrowing
+// proves nothing until the client has read it. The client reads the subjects every
+// bus.WithStreamSubjectsRefresh, which a test sets short.
+func AwaitDeployedCapture(t *testing.T, client *bus.Client, topic string, captures bool) {
 	t.Helper()
-	testwait.WithinPolling(t, testwait.Bounded(t, bound, time.Second), 20*time.Millisecond,
-		"the client to read a deployed list where "+topic+" is captured="+strconv.FormatBool(captures),
-		func() bool { return client.DeployedStreamCaptures(topic) == captures })
+	testwait.Until(t, "the client to read a deployed list where "+topic+" is captured="+strconv.FormatBool(captures),
+		func() (bool, bool) {
+			read := client.DeployedStreamCaptures(topic)
+			return read, read == captures
+		})
 }

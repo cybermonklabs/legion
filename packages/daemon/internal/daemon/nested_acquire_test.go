@@ -54,6 +54,7 @@ func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the state request: %v", err)
 	}
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	response, err := d.client.Do(request)
 	if err != nil {
 		t.Fatalf("GET the state on a pool of one connection: %v", err)

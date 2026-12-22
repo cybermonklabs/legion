@@ -38,8 +38,8 @@ func TestAPushOntoOneTasksBaseMovesOnlyThatTasksRow(t *testing.T) {
 	}
 
 	// The handler runs in a fact's transaction (factTx) rather than through Apply, as the other
-	// tests of taskRowsIssue do: Apply walks the issue's plan after the handler, and the walk
-	// refuses a plan of several tasks in this release.
+	// tests of taskRowsIssue do, so the push is applied to the rows taskRowsIssue wrote with no boot
+	// pass before it.
 	push := func(fact intake.BasePush) {
 		t.Helper()
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

@@ -7,8 +7,10 @@
 // containing merge. TestANextChangeNeedsAPassAtItsOwnHead reads the next change's own head and
 // proves an independent repair's head cannot cover a missing primary-head pass.
 // TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits and TestAChildFiledAfterTheBootHoldsItsRootsClose
-// are an issue's own write while it waits and a child filed after the boot. Every wait is on a row
-// the daemon or Dispatch wrote, which the log names.
+// are an issue's own write while it waits and a child filed after the boot.
+// TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment is the controller's request
+// for new work on a merged issue whose record lost its snapshot. Every wait is on a row the daemon
+// or Dispatch wrote, which the log names.
 package daemon
 
 import (
@@ -18,6 +20,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,11 +33,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -108,9 +108,9 @@ const (
 // verifying, with no slot and the status testing, and its production check's first look stays
 // open with no report. A fail of the check after the merge, at a commit of main that holds the
 // merge, starts its next change: generation 2 on the same branch, moved to main's head, with the
-// working copy started at the branch before its first task, which names the check, and started
-// there once: the change's next worker takes its task with no second start, since the first raised
-// the issue's mark to generation 2. The change closes the first merge's production check as not
+// working copy's start at the branch named in its first task, which names the check, and in the
+// change's next worker's task too: every phase task of the generation names that start, which the
+// role makes with `legion working-copy`. The change closes the first merge's production check as not
 // run, so the tester's report on its look 1 is refused. With the change's pull request open, both
 // checks pass, the one before the merge at the change's own head: the open change holds the close,
 // and the production term waits for the change's own check. The change merges. Its own production
@@ -155,7 +155,10 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 	}
 	t.Run("a project that runs a production check", func(t *testing.T) {
 		t.Parallel()
-		r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
+		// The second issue's look 2 starts at a wake brought due by SQL, which the outbox's sweep
+		// runs (wakeComesDue).
+		sweep := func(o *overrides) { o.outboxSweep = doneByChecksOutboxSweep }
+		r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, tune: sweep, issues: []doneByChecksIssueSpec{
 			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 			{title: "Gadgets publish a changelog", verification: doneByChecksBeforeOnly, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
 			{title: "Sprockets rotate under load", verification: doneByChecksVerification, number: doneByChecksSprocketPull, head: doneByChecksSprocketHead, reviewing: true},
@@ -423,7 +426,7 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 		}
 		reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
 		tester.endTurn()
-		r.awaitCloseRead(key, "the real descendant look's pass report", reported, namesMerge(doneByChecksCheck, doneByChecksSecondMerge))
+		r.awaitCloseReadApplied(key, "the real descendant look's pass report", reported, namesMerge(doneByChecksCheck, doneByChecksSecondMerge))
 		r.awaitIssue(key, "the normal descendant close", inPhase(phase.Done))
 		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's normal descendant close", func() bool {
 			status, err := r.dispatchStatus(key)
@@ -448,7 +451,8 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 
 // thirdSeeded holds the third issue's record as the boot found it: in reviewing at generation 1,
 // with every column of this release at its default, as the migration leaves a row of the release
-// before.
+// before, and on that release's line, whose tester runs before its reviewer: no step of it runs
+// together with another (runsTogetherOf).
 func thirdSeeded(r *doneByChecksRig, third string) {
 	t := r.t
 	t.Helper()
@@ -459,8 +463,10 @@ func thirdSeeded(r *doneByChecksRig, third string) {
 	case len(row.CloseWait) != 0 || row.CloseWaitSince != nil || row.ClosedOnChecksAt != nil || row.Merge.Merged() ||
 		row.NextChange != 0 || row.NextChanges != 0 || row.MergerCompletionOwed || row.StandingToldAt != nil || row.TreeGeneration != row.Generation:
 		t.Fatalf("%s's columns of this release after the boot are %+v, want each at its default", third, row)
+	case r.runsTogetherOf(third):
+		t.Fatalf("%s's stored steps run the tester and the reviewer together after the boot, want the release before's line, whose tester runs before its reviewer", third)
 	}
-	t.Logf("%s holds the record of the release before: reviewing at generation 1, each column of this release at its default", third)
+	t.Logf("%s holds the record of the release before: reviewing at generation 1, each column of this release at its default, and no step joined", third)
 }
 
 // firstToItsMerge is items 1 and 2 of TestAnIssueClosesWhenTheChecksOfItsGoalPass, the numbers the
@@ -538,8 +544,9 @@ type firstLook struct {
 
 // secondClosesAtItsProductionPass is the second issue, whose one check runs before the merge: it
 // passes at the pull request's head, the issue merges and waits in verifying, its production
-// check's look 1 reports pending with a wake, look 2 starts at that wake and reports pass, and the
-// read after it closes the issue.
+// check's look 1 reports pending with a wake, which the workflow moves out to its floor, look 2
+// starts at that wake once it comes due (wakeComesDue) and reports pass, and the read after it
+// closes the issue.
 func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	t := r.t
 	t.Helper()
@@ -564,13 +571,14 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 		}
 		return nil
 	})
-	again, againID, _ := r.lookOf(tester, 2, stepRecordsWait+workflow.CheckWakeFloor)
+	r.wakeComesDue(1, wake)
+	again, againID, _ := r.lookOf(tester, 2, stepRecordsWait)
 	if !again.Equal(opened) {
 		t.Fatalf("look 2 of %s names the check opened at %s, want %s, the check of look 1", second, again, opened)
 	}
 	passed := r.reportLook(tester, opened, 2, againID, "pass", nil)
 	tester.endTurn()
-	r.awaitCloseRead(second, "the production check's pass", passed, passesAt(doneByChecksBeforeCheck, doneByChecksGadgetsHead))
+	r.awaitCloseReadApplied(second, "the production check's pass", passed, passesAt(doneByChecksBeforeCheck, doneByChecksGadgetsHead))
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
@@ -590,7 +598,7 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 		number: doneByChecksGearsPull, head: doneByChecksGearsHead})
 	r.stepOf(fifth, claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	r.stepOf(fifth, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksGearsHead}, phase.Testing)
-	r.stepOf(fifth, claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.stepOf(fifth, claim.RoleTester, "test", testCompletion(doneByChecksGearsHead), r.testedInto(fifth))
 	r.reviewOf(fifth, doneByChecksGearsPull, doneByChecksGearsHead, phase.Accepting)
 	r.signOff(fifth)
 	r.stepOf(fifth, claim.RoleImplementer, "", r.retroAt(doneByChecksGearsHead), phase.Merging)
@@ -665,16 +673,15 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s stands at %s on GitHub at the change's first task, want main's head %s", branch, head, later)
 	}
-	if !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-		return call.Method == "StartAtBranch" && call.Locator.Claim == planner.token && call.StartAt == runtime.StartAt{Bookmark: branch, Base: "main", MergedHead: stepRecordsHead}
-	}) {
-		t.Fatalf("the fake runtime holds no start of %s's working copy at %s before its first task", planner.token, branch)
+	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
+	if !strings.Contains(prompt.Message, start) {
+		t.Fatalf("the next change's first task of %s does not name `%s`, the start of its working copy at %s: %q", planner.token, start, branch, prompt.Message)
 	}
 	if !strings.Contains(prompt.Message, doneByChecksCheck) {
 		t.Fatalf("the next change's first task of %s names no check %s", planner.token, doneByChecksCheck)
 	}
-	t.Logf("generation 2 of %s started: the daemon's %s of %s to %s, the fake runtime's StartAtBranch(%s, main) of %s, then its first task, which names %s",
-		first, moves[len(moves)-1].method, branch, later, branch, planner.token, doneByChecksCheck)
+	t.Logf("generation 2 of %s started: the daemon's %s of %s to %s, then %s's first task, which names `%s` and %s",
+		first, moves[len(moves)-1].method, branch, later, planner.token, start, doneByChecksCheck)
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.Implementing)
 	r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 	opened := r.publishPull(doneByChecksSecondPull, "opened")
@@ -711,31 +718,16 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	}
 
 	// Item 5: the change runs to its merge, and the production check of that merge opens. The
-	// change's next worker, the implementer, takes its task with no second start of the working
-	// copy at the branch: the planner's send started it and raised the issue's mark to generation 2
-	// before its prompt (supervise's Deps.MarkBranchStarted), so the implementer's start, written
-	// after the mark, names no place. Generation 1 named none either, so every start the fake
-	// runtime holds at the branch is generation 2's.
+	// change's next worker, the implementer, takes its task with the start of the working copy at
+	// the branch, as the planner's task carried it: every phase task of the generation names it.
 	implementer := r.worker(claim.RoleImplementer)
-	r.taskOf(implementer)
-	var starts []fake.Call
-	for _, call := range r.rt.Calls() {
-		if call.Method == "StartAtBranch" && call.StartAt.Bookmark == branch {
-			starts = append(starts, call)
-		}
+	if task := r.taskOf(implementer); !strings.Contains(task.Message, start) {
+		t.Fatalf("the task of %s does not name `%s`: %q", implementer.token, start, task.Message)
 	}
-	if len(starts) != 1 || starts[0].Locator.Claim != planner.token {
-		t.Fatalf("the fake runtime holds the starts %+v of the working copy at %s once %s has its task, want the one of %s's task alone",
-			starts, branch, implementer.token, planner.token)
-	}
-	if marked := r.issueRow(first).BranchStartedGeneration; marked != 2 {
-		t.Fatalf("%s's mark of its start at the branch stands at generation %d once %s has its task, want 2", first, marked, implementer.token)
-	}
-	t.Logf("%s took its task of generation 2 with no second start: the fake runtime holds one StartAtBranch(%s, main), of %s, and %s's mark stands at generation 2",
-		implementer.token, branch, planner.token, first)
+	t.Logf("%s took its task of generation 2, which names `%s`", implementer.token, start)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksSecondHead}, phase.Testing)
-	r.walkTesting()
-	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
+	r.walkTesting(doneByChecksSecondHead)
+	r.walkReviewToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, status, body := r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	if status != http.StatusOK {
 		t.Fatalf("the merger's completion of the change of %s in verifying = %d %s, want 200", first, status, body)
@@ -751,7 +743,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	tester.endTurn()
 
 	// Item 6: the issue closes on its checks.
-	r.awaitCloseRead(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
+	r.awaitCloseReadApplied(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
 	r.awaitIssue(first, "the close", func(issue api.Issue) error {
 		if issue.Phase != phase.Done || issue.LingerUntil == nil {
 			return fmt.Errorf("it stands in %s, lingering until %v, want done with its tree lingering", issue.Phase, issue.LingerUntil)
@@ -889,8 +881,8 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 		r.d.state().Issues[sixth].Phase, doneByChecksSecondPull)
 
 	r.walkImplementing(doneByChecksSecondHead)
-	r.walkTesting()
-	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
+	r.walkTesting(doneByChecksSecondHead)
+	r.walkReviewToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, status, body = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	if status != http.StatusOK {
 		t.Fatalf("the merger's completion of the change of %s in verifying = %d %s, want 200", sixth, status, body)
@@ -898,7 +890,7 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 	r.awaitCloseRead(sixth, "the second merge", merged, noResultAtMerge(doneByChecksCheck, doneByChecksSecondMerge))
 	r.awaitIssue(sixth, "the second merge", inVerifying)
 	passed := r.awaitResultFact(r.record("pass", r.standIn.commitOnMain(doneByChecksSecondPassCommit)))
-	r.awaitCloseRead(sixth, "the pass at the second merge", passed, eachPasses(doneByChecksCheck))
+	r.awaitCloseReadApplied(sixth, "the pass at the second merge", passed, eachPasses(doneByChecksCheck))
 	r.awaitIssue(sixth, "the pass at the second merge", inPhase(phase.Done))
 }
 
@@ -956,9 +948,9 @@ func TestANextChangeNeedsAPassAtItsOwnHead(t *testing.T) {
 	}
 	t.Logf("with #%d open, Dispatch answers no for %s, as the retro's gate reads it", doneByChecksSecondPull, doneByChecksBeforeCheck)
 	r.walkImplementing(doneByChecksSecondHead)
-	r.walkTesting()
+	r.walkTesting(doneByChecksSecondHead)
 	r.recordCheck(doneByChecksBeforeCheck, "pass", doneByChecksSecondHead)
-	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
+	r.walkReviewToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, _, _ = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	r.awaitCloseRead(key, "the second merge", merged, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
 	r.awaitIssue(key, "the second merge", func(issue api.Issue) error {
@@ -1032,7 +1024,7 @@ func closesOnPassOf(r *doneByChecksRig, check, commit string) {
 	t := r.t
 	t.Helper()
 	passed := r.awaitResultFact(r.recordCheck(check, "pass", commit))
-	r.awaitCloseRead(r.key, "the pass of "+check, passed, eachPasses(check))
+	r.awaitCloseReadApplied(r.key, "the pass of "+check, passed, eachPasses(check))
 	r.awaitIssue(r.key, "the read after the pass", inPhase(phase.Done))
 	var status string
 	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+r.key+" done", func() bool {
@@ -1052,6 +1044,72 @@ func openItemsRefused(r *doneByChecksRig, c *stepClaimant) {
 		t.Fatalf("%s's edit of %s of the closed %s = %d %s, want 409 ISSUE_CLOSED", c.token, doneByChecksOpenItems, r.key, status, body)
 	}
 	t.Logf("the same edit on the closed %s: %d %s", r.key, status, body)
+}
+
+func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T) {
+	t.Parallel()
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
+		{title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead},
+	}})
+	r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	root := r.key
+	file := func(title, parent string, blockers ...string) string {
+		t.Helper()
+		body := map[string]any{"project": r.cfg.Project, "title": title}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		if len(blockers) != 0 {
+			body["blocked_by"] = blockers
+		}
+		var child createdIssue
+		r.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &child)
+		return child.Key
+	}
+	todo := func(key string) {
+		t.Helper()
+		r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	}
+
+	t.Run("a backlog ancestor still stops work", func(t *testing.T) {
+		parent := file("A parked parent", root)
+		r.person(http.MethodPatch, "/api/v1/issues/"+parent, map[string]string{"status": "backlog"}, http.StatusOK, nil)
+		child := file("Work under the parked parent", parent)
+		todo(child)
+		state, _ := settled(t, r.d, "report the backlog ancestor of "+child, func(state api.State) bool {
+			return slices.ContainsFunc(state.Admission.Held, func(held api.HeldIssue) bool {
+				return held.Issue == child && held.Reason == record.HeldAncestry
+			})
+		})
+		if got := state.Issues[child]; got.Phase != phase.Admitted || got.Slot != nil {
+			t.Fatalf("%s under the backlog ancestor: %s; want admitted with no slot", child, stateOf(got))
+		}
+	})
+
+	blocker := file("An unfinished prerequisite", "")
+	child := file("Independent work under the signed-off root", root, blocker)
+	todo(child)
+	t.Run("a real dependency still delays the start", func(t *testing.T) {
+		state, _ := settled(t, r.d, "report the prerequisite of "+child, func(state api.State) bool {
+			waitingFor, ok := blockedOn(state, child)
+			return ok && slices.Equal(waitingFor, []string{blocker})
+		})
+		if got := state.Issues[child]; got.Tree != root || got.Phase != phase.Admitted || got.Slot != nil {
+			t.Fatalf("%s waiting on %s: %s in tree %s; want admitted in %s with no slot", child, blocker, stateOf(got), got.Tree, root)
+		}
+	})
+
+	r.person(http.MethodPatch, "/api/v1/issues/"+blocker, map[string]string{"status": "done"}, http.StatusOK, nil)
+	r.awaitIssue(child, "its prerequisite closed while its root awaits merge", func(issue api.Issue) error {
+		if issue.Phase != phase.Planning || issue.Tree != root {
+			return fmt.Errorf("%s in %s in tree %s, want planning in %s", child, issue.Phase, issue.Tree, root)
+		}
+		return nil
+	})
+	r.stepOf(child, claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
+	if got := r.d.state().Issues[root].Phase; got != phase.Merging {
+		t.Fatalf("%s stands at %s after %s passed planning, want merging", root, got, child)
+	}
 }
 
 // A child filed after the boot holds its root's close (c-children-read). After the daemon's boot,
@@ -1239,11 +1297,532 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 	return issue.CloseWait.Production
 }
 
+// Task 13's case on the whole daemon (plan Task 11b, Step 3b, written in Task 13's Step 4b): a
+// request for new work on an issue whose work merged, whose record a clear of the release before
+// left with no merge snapshot and no pull request. The issue merges, its production check passes,
+// and a person's done closes it while its check after the merge has no pass. The test then takes
+// the snapshot and the pull request row out of its record, so its production check of generation
+// 1, closed recorded, is the one row that names the merge: its merge history is ANSWERED by that
+// row alone. The controller comments "Reopened after an early close:" and asks todo with its grant.
+// The request saves the snapshot that row knows and reads no candidate, and it starts the issue's
+// next change at generation 2 with its gate kept. The change's branch moves to main's head before
+// its first task, and the pull request's read fills the base and the final head the snapshot
+// lacks. The owner withdraws the request with its evidence, and the change ends with no pull
+// request. A production check of generation 2 replaces the first one's row. The check after the
+// merge passes, and the issue still waits for that new check: only its pass closes the issue.
+func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testing.T) {
+	t.Parallel()
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
+		{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
+	}})
+	key := r.key
+	first := closedByAPersonAfterItsMerge(r, key)
+	gates := r.forgetMerge(key)
+	sent := r.controllerRequest(key)
+	requestTaken(r, key, gates, sent)
+	changeStarted(r, key, sent)
+	endedOnTheOwnersWithdrawal(r, key)
+	closesOnTheNewAssessment(r, key, first)
+}
+
+// closedByAPersonAfterItsMerge walks issue to its merge with a pass of its check before the merge at
+// its head. Its production check opens at the first read after the merge, and the tester's look 1
+// reports pass, so the check closes recorded at generation 1. Its check after the merge has no
+// pass, so it waits in verifying, and a person's done closes it. The done queues the close's
+// message, which waits until Dispatch holds it (awaitCloseMessage), and the close suspends its
+// claims, whose role holders Dispatch then holds none of (awaitNoRoleHolders). It answers the
+// closed check.
+func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.ProductionCheck {
+	t := r.t
+	t.Helper()
+	r.walkToMergingPassingBefore(doneByChecksPull, stepRecordsHead)
+	merged, status, body := r.mergeAndComplete(doneByChecksPull, doneByChecksMergeCommit)
+	if status != http.StatusOK {
+		t.Fatalf("the merger's completion of %s in verifying = %d %s, want 200", issue, status, body)
+	}
+	r.awaitCloseRead(issue, "the merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+	r.awaitIssue(issue, "its merge", inVerifying)
+	tester := r.worker(claim.RoleTester)
+	opened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
+	passed := r.reportLook(tester, opened, 1, lookID, "pass", nil)
+	tester.endTurn()
+	r.awaitCloseRead(issue, "the production check's pass", passed, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+	r.awaitIssue(issue, "the production check's pass", func(got api.Issue) error {
+		if err := inVerifying(got); err != nil {
+			return err
+		}
+		if production := productionOf(got); production != nil {
+			return fmt.Errorf("its production term is %+v, want none: its check of the merge closed recorded", production)
+		}
+		return nil
+	})
+	check := readProductionCheck(t, r.st.Pool(), r.records, issue)
+	if check.Open() || check.Outcome != record.CheckRecorded || check.Generation != 1 || check.Number != doneByChecksPull || check.MergeSHA != doneByChecksMergeCommit {
+		t.Fatalf("%s's production check after its pass is %+v, want generation 1's closed recorded at #%d and %s", issue, check, doneByChecksPull, doneByChecksMergeCommit)
+	}
+	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, nil)
+	r.awaitIssue(issue, "a person's done", inPhase(phase.Done))
+	r.awaitCloseMessage(issue)
+	r.awaitNoRoleHolders(issue)
+	return check
+}
+
+// awaitCloseMessage waits until Dispatch holds the message a person's done of issue queued in the
+// same fact (workflow's personClosedPast, "A person closed <issue> before the checks of its goal
+// closed it.") and the outbox holds no message row of issue. The message is an event of the issue,
+// so a reading taken before it is posted is one Dispatch refuses a write fenced on once it is
+// posted: the controller's request reads the issue after it.
+func (r *doneByChecksRig) awaitCloseMessage(issue string) {
+	t := r.t
+	t.Helper()
+	opening := fmt.Sprintf("A person closed %s before the checks of its goal closed it.", issue)
+	var why error
+	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
+		var queued int
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2`,
+			issue, string(record.OutboxKindDispatchMessage)).Scan(&queued); err != nil {
+			why = err
+			return false
+		}
+		if queued != 0 {
+			why = fmt.Errorf("the outbox still holds %d message rows of %s", queued, issue)
+			return false
+		}
+		var threads []struct {
+			Message struct {
+				Body string `json:"body"`
+			} `json:"message"`
+		}
+		if err := r.personRead("/api/v1/issues/"+issue+"/messages", &threads); err != nil {
+			why = err
+			return false
+		}
+		for _, thread := range threads {
+			if strings.HasPrefix(thread.Message.Body, opening) {
+				return true
+			}
+		}
+		why = fmt.Errorf("Dispatch holds %d messages of %s, none of them the close's", len(threads), issue)
+		return false
+	}) {
+		t.Fatalf("the message of the person's close of %s: %v", issue, why)
+	}
+	t.Logf("Dispatch holds the message of the person's close of %s, and the outbox holds no message row of it", issue)
+}
+
+// awaitNoRoleHolders waits until Dispatch names no role holder of issue and the daemon publishes
+// none. The close lets issue's tree linger, which suspends each of its claims, and a claim the
+// linger suspended holds no role (record.Store.RoleHolders), so the daemon publishes the set without
+// it (record.RoleHoldersPublish). Each publication that changes the set is an event of the issue,
+// issue.role_holders_changed, so a reading taken before the last of them lands is one Dispatch
+// refuses a write fenced on. The wait reads, in this order, that the daemon's record names no
+// holder of issue, that the outbox holds no role-holders row of it, and that Dispatch names no
+// holder (GET /api/v1/issues/{key}/role-holders): the controller's request reads the issue after
+// it.
+func (r *doneByChecksRig) awaitNoRoleHolders(issue string) {
+	t := r.t
+	t.Helper()
+	began := time.Now()
+	var why error
+	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
+		var holders []record.RoleHolder
+		if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			holders, err = r.records.RoleHolders(ctx, tx, issue)
+			return err
+		}); err != nil {
+			why = err
+			return false
+		}
+		if len(holders) != 0 {
+			why = fmt.Errorf("the daemon's record names the role holders %+v of %s", holders, issue)
+			return false
+		}
+		var queued int
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2`,
+			issue, string(record.OutboxKindRoleHoldersPublish)).Scan(&queued); err != nil {
+			why = err
+			return false
+		}
+		if queued != 0 {
+			why = fmt.Errorf("the outbox still holds %d role-holders rows of %s", queued, issue)
+			return false
+		}
+		var held struct {
+			Holders []dispatch.RoleHolder `json:"holders"`
+		}
+		if err := r.personRead("/api/v1/issues/"+issue+"/role-holders", &held); err != nil {
+			why = err
+			return false
+		}
+		if len(held.Holders) != 0 {
+			why = fmt.Errorf("Dispatch names the role holders %+v of %s", held.Holders, issue)
+			return false
+		}
+		return true
+	}) {
+		t.Fatalf("the role holders of %s after a person's done: %v", issue, why)
+	}
+	t.Logf("Dispatch names no role holder of %s, and the daemon publishes none, %s after the wait began", issue, time.Since(began).Round(time.Millisecond))
+}
+
+// forgetMerge takes issue's merge snapshot and its pull request row out of the daemon's store, as a
+// clear of the release before left the record of a merged issue, and checks what stays: its merge
+// history is ANSWERED by its production check's row alone, and its spec gate stands approved. It
+// answers issue's gates.
+func (r *doneByChecksRig) forgetMerge(issue string) map[record.DesignStep]record.DesignGate {
+	t := r.t
+	t.Helper()
+	var gates map[record.DesignStep]record.DesignGate
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set merge_number = null, merge_head = null, merge_sha = null, merge_base = null,
+			merge_repo = null, merged_at = null where key = $1`, issue); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from pull_requests where issue = $1`, issue); err != nil {
+			return err
+		}
+		var err error
+		gates, err = record.NewStore().GatesOf(ctx, tx, issue)
+		return err
+	}); err != nil {
+		t.Fatalf("take the merge snapshot and the pull request of %s out of the store: %v", issue, err)
+	}
+	history := r.mergeHistoryOf(issue)
+	evidence := history.Evidence
+	if history.Class != record.MergeHistoryAnswered || evidence.Snapshot || evidence.MergedRow || evidence.PullRequest != nil || !evidence.MergeOnlyCheck ||
+		evidence.Merge.Number != doneByChecksPull || evidence.Merge.SHA != doneByChecksMergeCommit {
+		t.Fatalf("%s's merge history with no snapshot and no pull request is %s from %+v, want ANSWERED by its production check of #%d alone",
+			issue, history.Class, evidence, doneByChecksPull)
+	}
+	if spec, held := gates[record.DesignStepSpec]; !held || spec.ApprovedVersion == nil {
+		t.Fatalf("%s's gates after its close are %+v, want its spec gate approved", issue, gates)
+	}
+	t.Logf("%s holds no merge snapshot and no pull request: its merge history is %s by its production check of #%d at %s, and its spec gate stands at %+v",
+		issue, history.Class, evidence.Merge.Number, evidence.Merge.SHA, gates[record.DesignStepSpec])
+	return gates
+}
+
+// mergeHistoryOf is issue's merge history as the daemon's store derives it from its rows.
+func (r *doneByChecksRig) mergeHistoryOf(issue string) record.MergeHistoryRow {
+	r.t.Helper()
+	var history record.MergeHistoryRow
+	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		history, err = record.NewStore().MergeHistoryOf(ctx, tx, issue)
+		return err
+	}); err != nil {
+		r.t.Fatalf("read the merge history of %s: %v", issue, err)
+	}
+	return history
+}
+
+// gatesOf is issue's gates as the daemon's store holds them.
+func (r *doneByChecksRig) gatesOf(issue string) map[record.DesignStep]record.DesignGate {
+	r.t.Helper()
+	var gates map[record.DesignStep]record.DesignGate
+	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		gates, err = record.NewStore().GatesOf(ctx, tx, issue)
+		return err
+	}); err != nil {
+		r.t.Fatalf("read the gates of %s: %v", issue, err)
+	}
+	return gates
+}
+
+// openRequest is issue's open request for new work (record.DefectKindRequest), and whether it holds
+// one.
+func (r *doneByChecksRig) openRequest(issue string) (record.Defect, bool) {
+	r.t.Helper()
+	var open []record.Defect
+	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		open, err = r.records.OpenDefects(ctx, tx, issue)
+		return err
+	}); err != nil {
+		r.t.Fatalf("read the open reasons of %s: %v", issue, err)
+	}
+	for _, defect := range open {
+		if defect.Kind == record.DefectKindRequest {
+			return defect, true
+		}
+	}
+	return record.Defect{}, false
+}
+
+// mergeReads is the number of merge_read rows the outbox holds for issue.
+func (r *doneByChecksRig) mergeReads(issue string) int {
+	r.t.Helper()
+	var count int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2`,
+		issue, string(record.OutboxKindMergeRead)).Scan(&count); err != nil {
+		r.t.Fatalf("count the merge reads of %s: %v", issue, err)
+	}
+	return count
+}
+
+// controllerRequest is the controller's request for new work on issue, a closed issue whose work
+// merged, as D17's procedure has the controller make it. The rig's registered controller
+// (registerController) mints its grant, comments `Reopened after an early close:` on the issue from
+// its session, reads the issue's sequence after its comment, as set_status requires the sequence of
+// the caller's reading, and asks todo with that grant at that sequence. It answers how many requests
+// the GitHub stand-in had taken before the ask, from which the test reads the daemon's requests.
+func (r *doneByChecksRig) controllerRequest(issue string) int {
+	t := r.t
+	t.Helper()
+	session := r.controllerSession
+	status, body := r.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: session, Secret: r.controllerSecret}, false)
+	if status != http.StatusOK {
+		t.Fatalf("mint the controller's grant = %d %s, want 200", status, body)
+	}
+	var grant api.GrantResponse
+	if err := json.Unmarshal(body, &grant); err != nil {
+		t.Fatalf("decode the controller's grant %s: %v", body, err)
+	}
+	if code, posted := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body":  "Reopened after an early close: the widgets report no merge on main. The early-close table of this project records it.",
+		"actor": map[string]string{"kind": "session", "id": session},
+	}); code != http.StatusCreated {
+		t.Fatalf("the controller's comment on %s = %d %s, want 201", issue, code, posted)
+	}
+	code, read := r.agent(http.MethodGet, "/api/v1/issues/"+issue, nil)
+	if code != http.StatusOK {
+		t.Fatalf("read %s after the controller's comment = %d %s, want 200", issue, code, read)
+	}
+	var reading createdIssue
+	if err := json.Unmarshal(read, &reading); err != nil {
+		t.Fatalf("decode %s as Dispatch reads it %s: %v", issue, read, err)
+	}
+	_, from := r.standIn.requestsSince(0)
+	status, body = r.d.request(http.MethodPost, "/legion/v1/issues/status",
+		api.IssueStatusRequest{GrantID: grant.GrantID, Issue: issue, Status: "todo", ExpectedSequence: reading.LastSeq}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the controller's todo on %s = %d %s, want 200", issue, status, body)
+	}
+	t.Logf("the controller (session %s) commented on %s and asked todo with its grant: %d %s", session, issue, status, body)
+	return from
+}
+
+// requestTaken is the first barrier after the request: its generation 2. The request saved the
+// snapshot the production check's row knows (D17's ANSWERED), queued no merge read and sent no
+// candidate read of a commit's pull requests, kept the gate, and started a next change carrying a
+// request of the controller's.
+func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]record.DesignGate, sent int) {
+	t := r.t
+	t.Helper()
+	r.awaitIssue(issue, "the controller's request", func(got api.Issue) error {
+		if got.Generation < 2 {
+			return fmt.Errorf("it stands in %s at generation %d, want the request's generation 2", got.Phase, got.Generation)
+		}
+		return nil
+	})
+	row := r.issueRow(issue)
+	if row.Merge.Number != doneByChecksPull || row.Merge.SHA != doneByChecksMergeCommit || row.Merge.Repo != liveRepo {
+		t.Fatalf("the request on %s saved no snapshot of its merge: its row names %+v, want #%d at %s of %s, which its production check's row knows",
+			issue, row.Merge, doneByChecksPull, doneByChecksMergeCommit, liveRepo)
+	}
+	if spec, kept := r.gatesOf(issue)[record.DesignStepSpec], gates[record.DesignStepSpec]; spec.ArtifactID != kept.ArtifactID ||
+		spec.ApprovedVersion == nil || *spec.ApprovedVersion != *kept.ApprovedVersion {
+		t.Fatalf("the request on %s cleared its gate: its spec gate is %+v, want %+v as it stood", issue, spec, kept)
+	}
+	if history := r.mergeHistoryOf(issue); history.Class != record.MergeHistoryAnswered || !history.Evidence.Snapshot {
+		t.Fatalf("%s's merge history after the request is %s from %+v, want ANSWERED by its saved snapshot", issue, history.Class, history.Evidence)
+	}
+	if reads := r.mergeReads(issue); reads != 0 {
+		t.Fatalf("the outbox holds %d merge reads of %s, want none: an ANSWERED history reads no candidate", reads, issue)
+	}
+	after, _ := r.standIn.requestsSince(sent)
+	if candidate := slices.IndexFunc(after, func(request string) bool {
+		return strings.HasPrefix(request, "daemon GET /repos/"+liveRepo+"/commits/") && strings.HasSuffix(request, "/pulls")
+	}); candidate >= 0 {
+		t.Fatalf("the daemon read a candidate of %s's merge after the request (%s), want none: an ANSWERED history reads no candidate", issue, after[candidate])
+	}
+	if row.Generation != 2 || row.NextChange != 2 || row.NextChanges != 1 {
+		t.Fatalf("%s after the request stands at generation %d with next change %d of %d started, want generation 2, its first next change",
+			issue, row.Generation, row.NextChange, row.NextChanges)
+	}
+	if request, held := r.openRequest(issue); !held || request.Role != claim.RoleController || request.CarriedBy != 2 {
+		t.Fatalf("%s's open request after the controller's todo is %+v (held %t), want the controller's, carried by generation 2", issue, request, held)
+	}
+	t.Logf("the request on %s saved #%d at %s as its snapshot, read no candidate, kept its gate, and started generation 2 in %s",
+		issue, row.Merge.Number, row.Merge.SHA, row.Phase)
+}
+
+// changeStarted is the change's start: the branch moves to main's head before the first task, the
+// pull request's read fills the snapshot's base and final head, and the first task names the start
+// of the working copy at the branch with the final head the earlier change merged, as every task of
+// a next change does (`legion working-copy --merged-head`).
+func changeStarted(r *doneByChecksRig, issue string, sent int) {
+	t := r.t
+	t.Helper()
+	branch := claim.IssueBranch(issue)
+	planner := r.worker(claim.RolePlanner)
+	if task := r.taskOf(planner); !strings.Contains(task.Message, fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)) {
+		t.Fatalf("the first task of %s names no start of its working copy at %s with the merged head %s: %q", planner.token, branch, stepRecordsHead, task.Message)
+	}
+	moves := r.standIn.refWritesOf(branch)
+	if len(moves) == 0 || moves[len(moves)-1].sha != doneByChecksMergeCommit || moves[len(moves)-1].caller != "daemon" {
+		t.Fatalf("the writes of %s on GitHub at the change's first task are %+v, want the daemon's move to main's head %s", branch, moves, doneByChecksMergeCommit)
+	}
+	after, _ := r.standIn.requestsSince(sent)
+	read := fmt.Sprintf("daemon GET /repos/%s/pulls/%d", liveRepo, doneByChecksPull)
+	if row := r.issueRow(issue); !slices.Contains(after, read) || row.Merge.Head != stepRecordsHead || row.Merge.Base != "main" {
+		t.Fatalf("%s's snapshot at the change's first task is %+v after the daemon's requests %v, want the base main and the final head %s that %s fills",
+			issue, row.Merge, after, stepRecordsHead, read)
+	}
+	planner.endTurn()
+	t.Logf("the change of %s started: the daemon's %s of %s to %s, %s, and the first task names the start of the working copy at %s",
+		issue, moves[len(moves)-1].method, branch, doneByChecksMergeCommit, read, branch)
+}
+
+// endedOnTheOwnersWithdrawal is the owning architect's withdrawal of the controller's request with
+// its evidence: the change opened no pull request, so it ends, and the issue waits in verifying at
+// generation 2. The request's start launches the architect again in a lingering tree's resume, so
+// its pane comes up in that launch (relaunched) before it asks for a grant.
+func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
+	t := r.t
+	t.Helper()
+	request, held := r.openRequest(issue)
+	if !held {
+		t.Fatalf("%s holds no open request to withdraw", issue)
+	}
+	architect := r.worker(claim.RoleArchitect)
+	if lastLaunch(t, r.rt, architect.token).BootToken != architect.bootToken {
+		r.relaunched(architect)
+	}
+	// Once close-wait.md shows the end, its row takes the end out of the stored wait (ClearWaitShown).
+	r.heldOutbox.hold(issue, record.OutboxKindCloseWaitPublish)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{GrantID: architect.grant(), Issue: issue,
+		Defect: strconv.FormatInt(request.ID, 10), Reason: "The widgets report their merge on main: the check after the merge passes there."}, false)
+	var withdrawn api.DefectWithdrawResponse
+	if status != http.StatusOK || json.Unmarshal(body, &withdrawn) != nil || withdrawn.State != "withdrawn" {
+		t.Fatalf("the owner's withdrawal of request %d of %s = %d %s, want 200 withdrawn", request.ID, issue, status, body)
+	}
+	r.awaitIssue(issue, "the request's withdrawal", func(got api.Issue) error {
+		if err := inVerifying(got); err != nil {
+			return err
+		}
+		if got.Generation != 2 {
+			return fmt.Errorf("it stands at generation %d, want the change's 2", got.Generation)
+		}
+		return nil
+	})
+	if ended := r.storedWait(issue).Ended; ended == nil || ended.Generation != 2 || ended.PullRequest != 0 {
+		t.Fatalf("%s's stored wait after the withdrawal names the end %+v, want change 2 ended with no pull request", issue, ended)
+	}
+	r.heldOutbox.releaseKind(issue, record.OutboxKindCloseWaitPublish)
+}
+
+// closesOnTheNewAssessment is the close after the change's end. A pass of the check after the merge,
+// at a commit that holds the merge, comes first, and the issue still waits: a production check of
+// generation 2 opens at the retained merge, replaces first's row, and holds the close. Its look 1
+// reports pass, and the read after it closes the issue. The hold is asserted before the test reads
+// the new check or its look, so a daemon that closes on the earlier generation's pass fails there.
+func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.ProductionCheck) {
+	t := r.t
+	t.Helper()
+	passed := r.awaitResultFact(r.record("pass", r.standIn.commitOnMain(doneByChecksLaterCommit)))
+	r.awaitCloseRead(issue, "the pass of the check after the merge", passed, func(read doneByChecksRead) error {
+		if block, held := read.check(doneByChecksCheck); !held || block.PassStands.Answer != dispatch.PassStandsYes {
+			return fmt.Errorf("%s answers %+v, want yes", doneByChecksCheck, block.PassStands)
+		}
+		return nil
+	})
+	r.awaitIssue(issue, "each check passing before the new production check's pass", func(got api.Issue) error {
+		if got.Phase == phase.Done {
+			return fmt.Errorf("it closed at generation %d before its new production check's pass", got.Generation)
+		}
+		if production := productionOf(got); got.Phase != phase.Verifying || production == nil || production.State != record.ProductionOpen || production.Generation != 2 {
+			return fmt.Errorf("it stands in %s with its production term %+v, want verifying with generation 2's check open", got.Phase, production)
+		}
+		return nil
+	})
+	if check := readProductionCheck(t, r.st.Pool(), r.records, issue); !check.Open() || check.Generation != 2 || check.MergeSHA != doneByChecksMergeCommit ||
+		check.OpenedAt.Equal(first.OpenedAt) {
+		t.Fatalf("%s's production check after the change's end is %+v, want generation 2's own open at %s in place of generation 1's", issue, check, doneByChecksMergeCommit)
+	}
+	tester := r.worker(claim.RoleTester)
+	opened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
+	reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
+	tester.endTurn()
+	r.awaitCloseReadApplied(issue, "the new production check's pass", reported, passesAt(doneByChecksBeforeCheck, stepRecordsHead))
+	r.awaitIssue(issue, "the new production check's pass", inPhase(phase.Done))
+	if row := r.issueRow(issue); row.ClosedOnChecksAt == nil {
+		t.Fatalf("%s closed with no closed_on_checks_at", issue)
+	}
+}
+
+// A person's todo on a merged issue whose branch holds a commit after its merged head starts the
+// next change with the branch left where it stands. The owning architect is told once that the
+// branch was left and that the base is to be merged into it, though the admission and the gate's
+// opening each queue a branch row that finds the branch left. The planner's first task names the
+// start of its working copy at the branch, `legion working-copy --branch legion/<KEY> --base main
+// --merged-head <head>`, whose run tells the worker to merge main first where the branch is behind
+// it; no daemon prompt carries that hint itself.
+func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testing.T) {
+	t.Parallel()
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
+		issues: []doneByChecksIssueSpec{
+			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
+		}})
+	key := r.key
+	branch := claim.IssueBranch(key)
+	closedByAPersonAfterItsMerge(r, key)
+	pool := r.st.Pool()
+	recordOutboxWrites(t, pool)
+	writes := len(r.standIn.refWritesOf(branch))
+	later := r.standIn.commitOnBranch(branch, doneByChecksBranchLaterCommit)
+	r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo"}, http.StatusOK, nil)
+
+	planner := r.worker(claim.RolePlanner)
+	prompt := r.taskOf(planner)
+	if start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead); !strings.Contains(prompt.Message, start) {
+		t.Fatalf("the planner's first task of the next change does not name `%s`, whose run tells it to merge main first: %q", start, prompt.Message)
+	}
+	if head := r.standIn.head(branch); head != later {
+		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)
+	}
+	if moves := r.standIn.refWritesOf(branch); len(moves) > writes {
+		t.Fatalf("GitHub took the writes %+v of %s after the person's todo, want none: its tip %s is work the merge does not hold", moves[writes:], branch, later)
+	}
+
+	// The planner's start waited for every older issue_branch row of the issue (record's
+	// outboxInOrder), so by its task each branch row has run and queued whatever notice it queues.
+	if written, standing := outboxWrites(t, pool, key, record.OutboxKindIssueBranch), outboxRowsOfKind(t, pool, key, record.OutboxKindIssueBranch); written < 2 || standing != 0 {
+		t.Fatalf("%s's next change wrote %d issue_branch rows, %d of them standing, at the planner's first task; want the admission's and the gate opening's, each run", key, written, standing)
+	}
+	// Each branch row has run, so its notice stands in the outbox or has gone; the publisher's own
+	// lane is all this waits for, and a notice that never comes fails here rather than at the test
+	// binary's deadline (the tester's reading of c1 at dd516edc: 1,170 s).
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the delivery of every next-change-workspace notice of "+key, func() bool {
+		return len(noticesOfKind(t, pool, key, "next-change-workspace")) == 0
+	})
+	notices := r.architectNotices(key, "next-change-workspace")
+	if len(notices) != 1 {
+		t.Fatalf("the owning architect of %s was told %d next-change-workspace notices of its one next change, want one: %+v", key, len(notices), notices)
+	}
+	for _, name := range []string{branch, later, "main"} {
+		if !strings.Contains(notices[0].Payload, name) {
+			t.Fatalf("the owning architect of %s was told %q, want it to name %s", key, notices[0].Payload, name)
+		}
+	}
+	ownerSentences := noticeSentences(notices[0].Payload)
+	ownerLast := ownerSentences[len(ownerSentences)-1]
+	if !strings.Contains(ownerLast, "main") || !strings.Contains(ownerLast, branch) {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", ownerLast, branch)
+	}
+}
+
 // A fresh generation-2 read passes a before_merge check outside the production look's set while
-// its after_merge check still has no result, so the production repair stays open. The admitted
-// case awaits gate registration; the held case stops its planner's task through the owner's route.
-// Both keep the production failure and unfinished task at the read, then ordinary gate
-// registration or the owner's replan starts the repair on its own new PR.
+// its after_merge check, which the look runs, still answers no result, so the production repair
+// stays open. Before that read a result of the after_merge check at a commit before the merge asked
+// for the failure's bound assessment, and the tester's look passed it, so the failure's own
+// assessment answers it and only the look's check without a pass keeps the repair open. The
+// admitted case awaits gate registration; the held case stops its planner's task through the
+// owner's route. Both keep the production failure and unfinished task at the read, then ordinary
+// gate registration, or the owner's replan that gives the stopped task new steps, starts the repair
+// on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1295,7 +1874,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				}
 				return *got
 			}
-			r.worker(claim.RoleTester)
+			tester := r.worker(claim.RoleTester)
 			if scenario.held {
 				registerGate()
 				planner := r.worker(claim.RolePlanner)
@@ -1310,10 +1889,47 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			} else {
 				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
 			}
+			if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Generation != 1 || check.Outcome != record.CheckDefect || check.Open() {
+				t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", check)
+			}
+			// Each read here passes the before_merge check, which the production look does not run,
+			// and answers no result for the after_merge check, which it runs.
+			outsidePassOnly := func(read doneByChecksRead) error {
+				if err := namesMerge(doneByChecksCheck, doneByChecksMergeCommit)(read); err != nil {
+					return err
+				}
+				if err := passesAt(doneByChecksBeforeCheck, stepRecordsHead)(read); err != nil {
+					return err
+				}
+				if block, held := read.check(doneByChecksCheck); !held ||
+					block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonNoResult {
+					return fmt.Errorf("%s answers %+v (present %t), want no for reason no_result", doneByChecksCheck, block.PassStands, held)
+				}
+				return nil
+			}
+			// A result asks for the bound assessment only where the newest read holds a check the
+			// look runs and the stored wait carries the failure, which a first read of generation 2
+			// writes.
+			passedAt := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
+			holdReads.Store(false)
+			r.awaitCloseRead(r.key, "the independent Verification result", passedAt, outsidePassOnly)
+			holdReads.Store(true)
+			// A pass at main's head before the merge holds no merge, so the after_merge check still
+			// answers no result, and the result asks for the assessment all the same.
+			r.awaitResultFact(r.record("pass", doneByChecksBaseCommit))
+			lookOpened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
+			assessed := r.reportLook(tester, lookOpened, 1, lookID, "pass", nil)
+			tester.endTurn()
+			checkBefore := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+			if checkBefore.Generation != 2 || checkBefore.MergeSHA != doneByChecksMergeCommit || checkBefore.Open() ||
+				checkBefore.Outcome != record.CheckRecorded || !checkBefore.OpenedAt.After(failure.ReportedAt) {
+				t.Fatalf("the failure's assessment = %+v, want generation 2's at the retained merge %s, opened after the failure and passed",
+					checkBefore, doneByChecksMergeCommit)
+			}
 			before := r.issueRow(r.key)
-			taskBefore, err := owner.storedPlan(r.key, 2).Task()
-			if err != nil {
-				t.Fatal(err)
+			taskBefore, ok := owner.storedPlan(r.key, 2).TaskOf("default")
+			if !ok {
+				t.Fatal("the repair's plan holds no default task")
 			}
 			wantState := record.TaskWaiting
 			if scenario.held {
@@ -1329,41 +1945,23 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair retains merge %+v and follows %s#%d, want predecessor %s#%d at %s", before.Merge,
 					before.NextChangeFollowsRepo, before.NextChangeFollows, liveRepo, doneByChecksPull, doneByChecksMergeCommit)
 			}
-			checkBefore := readProductionCheck(t, r.st.Pool(), r.records, r.key)
-			if checkBefore.Generation != 1 || checkBefore.Outcome != record.CheckDefect || checkBefore.Open() {
-				t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", checkBefore)
-			}
 			shown := r.d.state().Issues[r.key]
 			if pr := shown.PullRequest; pr != nil {
 				t.Fatalf("the repair already has a pull request row: %+v, want none beyond the retained predecessor merge", pr)
 			}
 
-			// This pass is of the outside-set before_merge check at the predecessor's final
-			// head; the production-look after_merge check still has no result. Its real
-			// Dispatch event asks for the fresh generation-2 read; releasing the outbox lets
-			// the daemon apply it and run judgeOpenChange before the assertions below.
-			resultAt := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
+			// The read the result and the report asked for is the first to begin after the passed
+			// assessment; releasing the outbox lets the daemon make it and run judgeOpenChange on it
+			// before the assertions below.
 			holdReads.Store(false)
-			read := r.awaitCloseRead(r.key, "the independent Verification result", resultAt, func(read doneByChecksRead) error {
-				if err := namesMerge(doneByChecksCheck, doneByChecksMergeCommit)(read); err != nil {
-					return err
-				}
-				if err := passesAt(doneByChecksBeforeCheck, stepRecordsHead)(read); err != nil {
-					return err
-				}
-				if block, held := read.check(doneByChecksCheck); !held ||
-					block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonNoResult {
-					return fmt.Errorf("%s answers %+v (present %t), want no for reason no_result", doneByChecksCheck, block.PassStands, held)
-				}
-				return nil
-			})
+			read := r.awaitCloseRead(r.key, "the read after the passed assessment", assessed, outsidePassOnly)
 			if read.generation != 2 {
 				t.Fatalf("the applied read was for generation %d, want the repair's generation 2", read.generation)
 			}
 			after := r.issueRow(r.key)
-			taskAfter, err := owner.storedPlan(r.key, 2).Task()
-			if err != nil {
-				t.Fatal(err)
+			taskAfter, ok := owner.storedPlan(r.key, 2).TaskOf("default")
+			if !ok {
+				t.Fatal("the repair's plan holds no default task")
 			}
 			if after.Generation != before.Generation || after.NextChange != before.NextChange || after.NextChanges != before.NextChanges ||
 				after.Phase != before.Phase || after.Status != before.Status || !reflect.DeepEqual(taskAfter, taskBefore) {
@@ -1378,7 +1976,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 					before.Hold, after.Hold, failure, readFailure())
 			}
 			if got := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(got, checkBefore) {
-				t.Fatalf("the check read reopened production on the predecessor: before %+v, after %+v", checkBefore, got)
+				t.Fatalf("the check read changed the passed assessment: before %+v, after %+v", checkBefore, got)
 			}
 			var checks, looks int
 			if err := r.st.Pool().QueryRow(context.Background(), `select
@@ -1387,14 +1985,18 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				r.key).Scan(&checks, &looks); err != nil {
 				t.Fatal(err)
 			}
-			if checks != 1 || looks != 0 {
-				t.Fatalf("the repair has %d production checks and %d queued looks, want only the predecessor's failed check and no new look", checks, looks)
+			if checks != 2 || looks != 0 {
+				t.Fatalf("the repair has %d production checks and %d queued looks, want the predecessor's failed check, the passed assessment and no new look", checks, looks)
 			}
 
 			if scenario.held {
-				// Replacing the stopped task is the supported release; no store edit or
-				// forced execution stands in for the owner's decision.
-				owner.givePlan("implementer", "tester")
+				// A version that gives the stopped task new steps is the supported release; no store
+				// edit or forced execution stands in for the owner's decision. The task holds
+				// implementation work, so the version keeps it.
+				artifact := owner.document("plan.md", strings.Replace(planOf("implementer", "tester"), "#a ", "#default ", 1))
+				if status, body := owner.registerPlan(artifact, 1); status != http.StatusOK {
+					t.Fatalf("register_plan of %s's plan that gives task default new steps = %d %s, want 200", r.key, status, body)
+				}
 			} else {
 				registerGate()
 				r.walkPlanning()

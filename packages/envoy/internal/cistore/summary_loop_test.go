@@ -29,13 +29,13 @@ type predicates struct{ due, claimFresh, heldBack, stuck bool }
 
 // heldBack reports whether st would be due but for legacyBacklog.
 func heldBack(st State, now int64, debounce time.Duration) bool {
-	return !st.SettledEmitted && settlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
+	return !st.SettledEmitted && SettlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
 }
 
 // stuck reports whether st is unsettled, not ready and has had no event for heldAfter by now: the
 // pass names what holds it.
 func stuck(st State, now int64) bool {
-	return !st.SettledEmitted && !settlementReady(st) && now-st.LastEventAt >= heldAfter.Milliseconds()
+	return !st.SettledEmitted && !SettlementReady(st) && now-st.LastEventAt >= heldAfter.Milliseconds()
 }
 
 func predicatesAt(st State, now int64, debounce time.Duration) predicates {

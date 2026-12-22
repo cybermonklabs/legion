@@ -90,7 +90,6 @@ var liveChecks = []liveCheck{
 	{"pod-baseline", (*liveRig).checkPodBaseline, nil},
 	{"setup-ran", (*liveRig).checkSetupRan, nil},
 	{"setup-negative", (*liveRig).checkSetupNegative, nil},
-	{"adopt-working-copy", (*liveRig).checkAdoptWorkingCopy, nil},
 	{"worker-shares-issue-pod", (*liveRig).checkWorkerSharesIssuePod, nil},
 	{"secrets-two-roles-enrolled", (*liveRig).checkSecretsTwoRolesEnrolled, secretsBlocked},
 	{"secrets-automatic-grant", (*liveRig).checkSecretsAutomaticGrant, secretsBlocked},
@@ -126,10 +125,10 @@ var liveChecks = []liveCheck{
 // The runtime's settings for the run: the boot timeout covers a Karpenter node coming up and the
 // worker image's pull, which is what a first pod on an empty pool waits for.
 const (
-	liveBootTimeout   = 5 * time.Minute
-	liveGrace         = 15 * time.Second
-	liveProbeInterval = 10 * time.Second
-	liveAdoptTimeout  = time.Minute
+	liveBootTimeout        = 5 * time.Minute
+	liveGrace              = 15 * time.Second
+	liveProbeInterval      = 10 * time.Second
+	liveSlowCommandTimeout = time.Minute
 	// liveRunningLimit bounds a launch's wait for its pod to run and its Sandbox to be Ready.
 	liveRunningLimit = 15 * time.Minute
 	// liveGoneLimit bounds a wait for a pod or an object to be deleted.
@@ -757,8 +756,8 @@ type liveRig struct {
 	sessionStore ompsessions.Store
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (fixtureenv.Live).
 func TestStage4aSandboxRuntimeLive(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := readLiveEnv(t)
 	r := newLiveRig(t, env)
@@ -968,8 +967,10 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		// STAGE4A_PROVIDER_KEY, and the run's key-file models.yml reads it back from there.
 		providerKeys[liveAnthropicKeyVariable] = liveAnthropicKeyVariable
 	}
+	// The run's issues are recorded under the Dispatch project S4A, the project of their keys
+	// (S4A-<n>), apart from the project token the Sandboxes are labelled with.
 	opts := Options{
-		Namespace: r.env.namespace, Project: r.env.project, Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
+		Namespace: r.env.namespace, Project: r.env.project, DispatchProject: "S4A", Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
 		Resources: r.liveResources(),
 		StreamURL: address,
 		Tools: Tools{
@@ -988,7 +989,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		BusyBackoff:           250 * time.Millisecond,
 		TerminationGrace:      liveGrace,
 		ProbeInterval:         liveProbeInterval,
-		SlowCommandTimeout:    liveAdoptTimeout,
+		SlowCommandTimeout:    liveSlowCommandTimeout,
 		Tokens:                r.tokens,
 		GitHubBundles:         appauth.BundlesOf(r.tokens.Credential),
 		ControllerCredential:  r.tokens.ControllerCredential,
@@ -1361,7 +1362,8 @@ func (r *liveRig) poll(limit time.Duration, what string, cond func() (bool, erro
 // ---- launching, as the machine does -----------------------------------------------------------
 
 // spec is the claim's launch: on its repository (claimRepository) at that repository's default
-// branch.
+// branch, with the answer of whether its role commits in its phase that its machine gives it
+// (builtinCommits).
 func (r *liveRig) spec(c *liveClaim, resume string) runtime.SpawnSpec {
 	repo, branch := r.claimRepository(c), r.defaultBranch
 	if !c.repo.IsZero() {
@@ -1371,7 +1373,7 @@ func (r *liveRig) spec(c *liveClaim, resume string) runtime.SpawnSpec {
 		Claim: c.token, Project: r.env.claimProject, Tree: c.tree, Issue: c.issue, Role: c.role,
 		Generation: c.gen, BootToken: c.bootToken, Env: map[string]string{"LEGION_E2E_MARKER": c.marker},
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{r.prompt}}, Repository: repo, DefaultBranch: branch,
-		ResumeSessionFile: resume,
+		ResumeSessionFile: resume, PhaseCommits: builtinCommits(c.role),
 	}
 }
 

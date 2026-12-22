@@ -1,12 +1,14 @@
 # shellcheck shell=bash disable=SC2154 # the variables below are the caller's (see the header)
-# The harness the two live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh and
-# scripts/e2e/dispatch-search-two-builds.sh, each of which runs the `envoy-dispatch` binary of an
-# older commit beside this checkout's against one PostgreSQL, the way a rolling release serves
-# both at once. Everything here belongs to both of them — the --base-commit argument, the sweep
-# of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both
-# binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server
-# — so a fix to the loopback guard or to the reset lands in one place. Each proof keeps its own
-# header, its own ports, its own seed and its own cases.
+# The harness the three live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh,
+# scripts/e2e/dispatch-search-two-builds.sh and scripts/e2e/dispatch-historical-search-two-builds.sh,
+# each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against
+# one PostgreSQL, the way a rolling release serves both at once. Everything here belongs to all of
+# them — the --base-commit argument, the sweep of what a pane exports, the teardown, the HTTP call,
+# the prerequisites, the build of both binaries (stamped with their commits for the
+# historical-search and cosine-retirement proofs, which read each build's commit back), the reset
+# of the database's `public` schema, the fake Envoy and the start of a server — so a fix to the
+# loopback guard or to the reset lands in one place. Each proof keeps its own header, its own
+# ports, its own seed and its own cases.
 #
 # Each build presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
 # Envoy, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
@@ -21,7 +23,12 @@
 #   check          the check a failure is reported at
 #   started        $SECONDS when the run began
 # and the caller sets its three ports, base_port, head_port and envoy_port, before it calls
-# anything here. The caller's last statement is run_end (lib/run-verdict.sh), after its last check:
+# anything here: each empty, so the run holds one the kernel chooses (two_builds_identity holds
+# the two builds' with lib/held-port.py keepers, which hand each server the listening socket, and
+# two_builds_fake_envoy reads the fake Envoy's from its own report), or a port to use as given,
+# which must lie below the machine's ephemeral port range (lib/port-range.sh). A fixed port in
+# that range is one a client socket of the run itself can hold: a gVisor pod's range is
+# 16000-65535. The caller's last statement is run_end (lib/run-verdict.sh), after its last check:
 # cleanup prints PASS only for a run that reached it.
 #
 # What this sets for the caller: base_commit and database_url, work and the pids fake_envoy_pid,
@@ -34,20 +41,23 @@
 # two_builds_prerequisites, two_builds_build, two_builds_reset_database, two_builds_fake_envoy
 # and two_builds_identity, each inside a check of its own, and start_server for each build. The
 # names a proof's own body reads — call, json_field, start_server and cleanup — are the ones
-# those parts already had.
+# those parts already had. A proof that starts a third server through start_server, on a port
+# variable of its own left empty, holds that port first with two_builds_hold and stops that
+# keeper in its cleanup_hook: cleanup stops only the base's and the head's keepers.
 
 # shellcheck source-path=SCRIPTDIR source=rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=port-range.sh
+. "$root/scripts/e2e/lib/port-range.sh"
 
 # How long one call waits for an answer. A proof whose reads take longer sets its own.
 call_seconds=20
 
 # two_builds_setup LABEL ARGUMENT... reads the run's arguments and its database URL, drops what no
 # process the run starts may inherit, and arms the teardown. LABEL is the run's name in cleanup's
-# last line ("dispatch two builds e2e"), which is the one thing the two proofs' teardown differs
-# in.
+# last line ("dispatch two builds e2e"), which is the one thing the proofs' teardowns differ in.
 two_builds_setup() {
   run_label=$1
   shift
@@ -89,6 +99,13 @@ two_builds_setup() {
   head_pid=''
   target_url=''
   agent_token=''
+  # A proof sets this to its own teardown function before anything can fail; cleanup runs it first.
+  cleanup_hook=${cleanup_hook:-}
+  # The keeper of each held port by the port it holds (two_builds_hold), and the base's and the
+  # head's keepers' pids, which cleanup stops after the servers.
+  declare -gA two_builds_kept=()
+  base_port_keeper_pid=''
+  head_port_keeper_pid=''
 
   trap 'cleanup "$?"' EXIT
   trap 'cleanup 130' INT
@@ -99,13 +116,20 @@ two_builds_setup() {
 # which exits with rc: the script's own status for EXIT, 128 plus the signal's number for INT and
 # TERM. PASS needs rc 0 and the caller's run_end, so a run that a HUP ended, whose EXIT trap reads
 # 0, reads FAIL as an interrupted run does. The work directory goes with a pass.
+#
+# A proof that starts processes of its own beyond the base, the head and the fake Envoy names a
+# function in cleanup_hook, which runs first, before this stops those three: the retirement proof's
+# reader release and maintenance session go that way (empty by default, like timeout_hook).
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
+  [ -z "$cleanup_hook" ] || "$cleanup_hook"
   stop_pid "$head_pid"
   stop_pid "$base_pid"
   stop_pid "$fake_envoy_pid"
+  stop_pid "$base_port_keeper_pid"
+  stop_pid "$head_port_keeper_pid"
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"
@@ -181,7 +205,7 @@ json_field() {
   bun -e 'const field = process.argv[1]; let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const value = JSON.parse(data)[field]; if (typeof value !== "string" || value === "") { console.error(`no ${field} in ${data}`); process.exit(1); } console.log(value); });' "$1"
 }
 
-# two_builds_prerequisites REFUSAL [CHECK...] makes every check the two proofs share, in the order
+# two_builds_prerequisites REFUSAL [CHECK...] makes every check the proofs share, in the order
 # they make them. REFUSAL is what a run with no --base-commit is told, which each proof says in
 # its own terms. CHECK, when given, is the proof's own prerequisite, run after the shared ones and
 # before the two notes below, so what it notes lands where it did.
@@ -209,15 +233,11 @@ two_builds_prerequisites() {
     fail "$db_host"
   base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
     fail "--base-commit '$base_commit' names no commit of this repository"
-  for port in "$base_port" "$head_port" "$envoy_port"; do
-    if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-      fail "'$port' is not a port"
-    fi
-    port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-  done
-  if [ "$base_port" = "$head_port" ] || [ "$base_port" = "$envoy_port" ] || [ "$head_port" = "$envoy_port" ]; then
-    fail "the base, head and fake Envoy ports must differ ($base_port, $head_port, $envoy_port)"
-  fi
+  # An empty port is one the run holds once it starts (two_builds_identity, two_builds_fake_envoy);
+  # a set one is used as given, so it must be a free port below the ephemeral range.
+  local port_problem
+  port_problem=$(given_ports_problem "$run_label" "$base_port" "$head_port" "$envoy_port") ||
+    fail "$port_problem; leave a port unset so the run holds one"
   # The `vector` extension is the deployment's bootstrap's to install, as a cluster's master role
   # (0072_embeddings_core.up.sql), and the role this run connects as is not one, so a database
   # without it is one no build can migrate. It is read here rather than met with a failed boot.
@@ -228,9 +248,16 @@ two_builds_prerequisites() {
   note "base commit $base_sha"
 }
 
-# two_builds_build NAME makes the run's work directory, under TMPDIR and named for the proof, and
-# builds both binaries into it.
+# two_builds_build NAME [HEAD_SOURCE] makes the run's work directory, under TMPDIR and named for
+# the proof, and builds both binaries into it. With HEAD_SOURCE each binary is stamped with the
+# commit it is built from (-ldflags "-X main.buildCommit=<sha>"), as the image build stamps one, so
+# its /healthz and its registry row name that commit: the base with base_sha, and the head with
+# HEAD_SOURCE, built from this checkout, which the caller has checked is that commit and clean,
+# or from the base tree again where HEAD_SOURCE is base_sha (a control that serves the base source
+# as the head). Without it neither binary is stamped, and the registry names both processes one
+# build, `commit unstamped` (processes.Process.Build), as the proofs that pass none have always run.
 two_builds_build() {
+  local head_source=${2-} head_tree=$root base_flags=() head_flags=()
   work=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXXXX")
   evidence=$work
   note "work directory $work"
@@ -239,38 +266,63 @@ two_builds_build() {
   # working copy is never touched.
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
     fail "could not take the tree of $base_sha"
-  go -C "$work/base/packages/envoy" build -o "$work/bin/dispatch-base" ./cmd/dispatch ||
+  if [ -n "$head_source" ]; then
+    base_flags=(-ldflags "-X main.buildCommit=$base_sha")
+    head_flags=(-ldflags "-X main.buildCommit=$head_source")
+    [ "$head_source" != "$base_sha" ] || head_tree=$work/base
+  fi
+  go -C "$work/base/packages/envoy" build -tags testhooks "${base_flags[@]}" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
     fail "the base build's ./cmd/dispatch did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/dispatch-head" ./cmd/dispatch ||
-    fail "this checkout's ./cmd/dispatch did not build"
-  note "built the base build from $base_sha and this build from $root"
+  go -C "$head_tree/packages/envoy" build -tags testhooks "${head_flags[@]}" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
+    fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
+  note "built the base build from $base_sha and the head build from $head_tree${head_source:+, stamped $base_sha and $head_source}"
 }
 
 # two_builds_reset_database empties the database's public schema. Empty, migrations included: the
 # base build migrates the new schema at boot, and this build migrates it forward, which is the
-# upgrade both proofs are about. empty_public_schema (lib/loopback-dsn.sh) says what goes and why
+# upgrade every proof is about. empty_public_schema (lib/loopback-dsn.sh) says what goes and why
 # the schema's extensions stay.
 two_builds_reset_database() {
   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 }
 
 # two_builds_fake_envoy starts the listener both builds are pointed at, which is the Dispatch
-# browser harness's own fake, and waits for it to answer.
+# browser harness's own fake, and waits for it to answer. With envoy_port empty the fake binds port
+# 0 (packages/dispatch/e2e/harness-ports.ts reads an empty FAKE_ENVOY_PORT as port 0) and its own
+# line names the port the kernel chose, which sets envoy_port (lib/report-port.sh).
 two_builds_fake_envoy() {
   FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
+  if [ -z "$envoy_port" ]; then
+    await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
+      reported_port "$evidence/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:' envoy_port
+  fi
   await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
     curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
   note "fake Envoy listener on http://127.0.0.1:$envoy_port"
 }
 
+# two_builds_hold NAME PORT_VAR holds a port the kernel chooses for the server NAME and assigns
+# PORT_VAR its number: a lib/held-port.py keeper (keep_port, lib/rig.sh) holds one listening socket
+# for the whole run, and start_server hands each server NAME starts on that port a copy of it, so
+# no client socket can take the port and a restart serves the same one. Between two servers the
+# port still listens and nothing answers: every poll of it carries a timeout (curl --max-time), as
+# await_start's do. Its keeper's pid is NAME_port_keeper_pid (keep_port); cleanup stops
+# base_port_keeper_pid and head_port_keeper_pid, and any other NAME's keeper is the caller's to stop.
+two_builds_hold() {
+  keep_port "${1}_port_keeper" "$2"
+  two_builds_kept[${!2}]=${1}_port_keeper
+}
+
 # two_builds_identity mints the agent bearer both builds take and the key both sign their cookies
-# with, and names each build's URL.
+# with, holds each build's port the caller left empty (two_builds_hold), and names each build's URL.
 two_builds_identity() {
   agent_token=$(openssl rand -hex 24)
   # Both processes serve one database, so each must sign its cookies with the key the other
   # holds, as e2e/run-server.sh gives two-process mode: a process with a key of its own is
   # refused registration by the one already live.
   signin_key=$(openssl rand -hex 32)
+  [ -n "$base_port" ] || two_builds_hold base base_port
+  [ -n "$head_port" ] || two_builds_hold head head_port
   base_url=http://127.0.0.1:$base_port
   head_url=http://127.0.0.1:$head_port
 }
@@ -279,35 +331,46 @@ two_builds_identity() {
 # nothing else: identity is the production cookie, minted at the dev sign-in route with a signing
 # key the process generates for itself, HOME and the XDG directories name nothing, and both
 # processes share one agent token, so a session's bearer is good against either. Each VARIABLE
-# given is set beside them, which is where the two proofs differ: the search proof passes
+# given is set beside them, which is where the proofs differ: the two search proofs pass
 # DISPATCH_DEV_EMBEDDER=1, which embeds in this process and calls no model service, and the
 # reference-grammar proof passes none.
+#
+# On a port two_builds_hold holds, the server serves on a copy of the keeper's socket
+# (DISPATCH_LISTEN_FD, start_kept) and binds nothing; DISPATCH_PORT and DISPATCH_LISTEN_HOST name
+# that socket's address, as the server requires. A build that predates DISPATCH_LISTEN_FD
+# (legion-envoy-v18.5.0 adopted it) binds the port itself instead and fails with "address already
+# in use": give such a --base-commit a set port. On any other port the server binds it itself.
 start_server() {
   local name=$1 binary=$2 port=$3
   shift 3
   # The settings are this shell's and reach the server through the environment
-  # (start_with_settings), so the database password and the agent token are in no process's
-  # arguments, which every user of the machine reads while it runs.
-  start_with_settings "$name" \
-    PATH="$PATH" \
-    TMPDIR="$work" \
-    HOME=/nonexistent \
-    XDG_CACHE_HOME=/nonexistent \
-    XDG_CONFIG_HOME=/nonexistent \
-    XDG_DATA_HOME=/nonexistent \
-    DATABASE_URL="$database_url" \
-    DISPATCH_AGENT_TOKEN="$agent_token" \
-    DISPATCH_DEV_SIGNIN=1 \
-    DISPATCH_DEV_SIGNIN_SHARED_KEY="$signin_key" \
-    DISPATCH_IDENTITY=cookie \
-    DISPATCH_INSECURE_COOKIE=1 \
-    DISPATCH_LISTEN_HOST=127.0.0.1 \
-    DISPATCH_NATS_DISABLED=1 \
-    DISPATCH_PORT="$port" \
-    DISPATCH_SERVER_URL="http://127.0.0.1:$port" \
-    DISPATCH_WEB_DIST="$work/web-dist" \
-    ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
-    ENVOY_URL="http://127.0.0.1:$envoy_port" \
-    "$@" \
-    -- "$binary"
+  # (start_with_settings, start_kept), so the database password and the agent token are in no
+  # process's arguments, which every user of the machine reads while it runs.
+  local -a settings=(
+    PATH="$PATH"
+    TMPDIR="$work"
+    HOME=/nonexistent
+    XDG_CACHE_HOME=/nonexistent
+    XDG_CONFIG_HOME=/nonexistent
+    XDG_DATA_HOME=/nonexistent
+    DATABASE_URL="$database_url"
+    DISPATCH_AGENT_TOKEN="$agent_token"
+    DISPATCH_DEV_SIGNIN=1
+    DISPATCH_DEV_SIGNIN_SHARED_KEY="$signin_key"
+    DISPATCH_IDENTITY=cookie
+    DISPATCH_INSECURE_COOKIE=1
+    DISPATCH_LISTEN_HOST=127.0.0.1
+    DISPATCH_NATS_DISABLED=1
+    DISPATCH_PORT="$port"
+    DISPATCH_SERVER_URL="http://127.0.0.1:$port"
+    DISPATCH_WEB_DIST="$work/web-dist"
+    ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
+    ENVOY_URL="http://127.0.0.1:$envoy_port"
+  )
+  if [ -n "${two_builds_kept[$port]:-}" ]; then
+    setting_flags "${settings[@]}" "$@"
+    start_kept "$name" "${two_builds_kept[$port]}" DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$binary"
+  else
+    start_with_settings "$name" "${settings[@]}" "$@" -- "$binary"
+  fi
 }

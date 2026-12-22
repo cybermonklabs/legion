@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // Answer is the membership answer for one project and one person (K3), which the secrets broker is
@@ -31,7 +32,7 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 		)
 		select p.key, p.visibility, coalesce(p.owner, ''), coalesce(person.member_kind, 'none'),
 			case when $2 = '' then p.visibility = 'public'
-			else coalesce(`+store.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
+			else coalesce(`+accessrule.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
 			p.slack_channels, p.slack_channels_changed_at
 		from projects p, person
 		where p.key = $1

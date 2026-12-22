@@ -13,6 +13,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { settingsSectionGap } from "./classes";
+import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
 import { ProjectsSection } from "./ProjectsSection";
 
@@ -29,11 +30,11 @@ function fragmentId(hash: string): string | undefined {
 
 /**
  * Settings. Its groups, in this order, one under another in a single column at every width
- * (the layout rule of `packages/dispatch/web/src/AGENTS.md`, dispatch://INFRA-5200):
+ * (the layout rule of `packages/dispatch/web/src/AGENTS.md`):
  *
  * 1. Heading: the page's title and the one line that says what it holds.
  * 2. Projects (`ProjectsSection`).
- * 3. Agent tokens (`AgentTokensSection`).
+ * 3. GitHub account (`GitHubAccountSection`), then agent tokens (`AgentTokensSection`).
  * 4. Live grants and Sign-ins (`GrantsSection`, `SignInsSection`), drawn only on a Dispatch with
  *    a secrets broker; a Dispatch without one has nothing for them to list.
  * 5. Architecture sources (`ArchitectureSourcesSection`).
@@ -96,7 +97,7 @@ export function SettingsPage(): ReactNode {
   }, [brokerSettled]);
 
   return (
-    <section className="max-w-4xl">
+    <section>
       <header className="mb-6">
         <h1 className={`text-2xl font-semibold ${textPrimaryOnCanvas}`}>Settings</h1>
         <p className={`mt-1 ${textSecondaryOnCanvas}`}>
@@ -105,6 +106,7 @@ export function SettingsPage(): ReactNode {
       </header>
       <div className={settingsSectionGap}>
         <ProjectsSection />
+        <GitHubAccountSection />
         <AgentTokensSection />
         {credentialsAvailable.isPending || credentialsAvailable.data === null ? null : (
           <>

@@ -15,7 +15,8 @@
 //     defaults to https://api.github.com, the one the daemon calls. An App whose id is not the
 //     configured app_id is refused, naming both ids, and so is an App without the write permission
 //     its role's work needs (roleWrites). Two roles on one App are refused unless `github_apps`
-//     sets one_app_for_both_roles: true, as the daemon refuses them at boot.
+//     sets one_app_for_both_roles: true, as the daemon refuses them at boot; under it a review role
+//     the block leaves out is the implement App, as the daemon reads it.
 //
 // An App's credential is one of the two command fields, and exactly one of them, as the daemon
 // admits exactly one (internal/config, readGitHubApp):
@@ -51,17 +52,9 @@ import { writeSync } from "node:fs";
 export type AppRole = "implement" | "review";
 export type AppLogins = Partial<Record<AppRole, string>>;
 const appRoles: readonly AppRole[] = ["implement", "review"];
-/** The App permission each role's work cannot run without: the implement App pushes the issue's
- * branch, and the review App posts the tester's and architect's check runs. An App that lacks its
- * role's permission is refused here rather than hours later at the first push or check run.
- * Legion's own two Apps each hold both at write (GitHub's `GET /apps/legion-implementer` answers
- * `checks`, `contents`, `pull_requests` and `statuses` at write, and so does `GET
- * /apps/legion-reviewer`), so this tells neither from the other, which the configured id does,
- * and the implement App passes the review role's check where one App runs both roles
- * (`one_app_for_both_roles`). `GET /apps/<slug>` answers the App's declared permissions, not one
- * installation's granted set, so this catches a wrong App and not an installation that has not
- * accepted a permission the App has since asked for. */
-const roleWrites: Record<AppRole, string> = { implement: "contents", review: "checks" };
+/** The implement App pushes branches; the review App reviews pull requests.
+ * GET /apps/<slug> answers the App's declared permissions, not an installation's granted set. */
+const roleWrites: Record<AppRole, string> = { implement: "contents", review: "pull_requests" };
 
 /** The credential fields an App of `github_apps` may configure, in the order a message names
  * them. */
@@ -84,7 +77,9 @@ function member(value: unknown, key: string): unknown {
 }
 
 /** The Apps of `roles` that `github_apps` configures in the legion.yaml text `text`, or a throw
- * naming the role whose id is missing, or whose credential fields are neither one nor a command. */
+ * naming the role whose id is missing, or whose credential fields are neither one nor a command.
+ * Under one_app_for_both_roles a review role the block leaves out is the implement App, as the
+ * daemon reads it (internal/config, readGitHubApps). */
 export function appCredentialSources(
   text: string,
   roles: readonly AppRole[] = appRoles
@@ -93,7 +88,10 @@ export function appCredentialSources(
   if (apps === undefined || apps === null || typeof apps !== "object") {
     throw new Error("the config has no github_apps");
   }
-  const source = (role: AppRole): AppCredentialSource => {
+  const oneApp = member(apps, "one_app_for_both_roles") === true;
+  const source = (asked: AppRole): AppCredentialSource => {
+    const role =
+      asked === "review" && oneApp && member(apps, "review") === undefined ? "implement" : asked;
     const app = member(apps, role);
     const appId = member(app, "app_id");
     if (typeof appId !== "string" && typeof appId !== "number") {
@@ -488,7 +486,8 @@ function appJwt(key: string, appId: string, now: Date, app: string, field: strin
 /** The installation token the key-configured App `source` mints for itself, as the daemon does
  * from the key its private_key_command prints: the command's trimmed stdout signs an App JWT,
  * `GET <api>/app/installations` under that JWT names an installation of the App, and
- * `POST <api>/app/installations/<id>/access_tokens` under it mints that installation's token.
+ * `POST <api>/app/installations/<id>/access_tokens` mints a metadata-only token: both identity
+ * observations need no broader grant.
  * GitHub answers the mint `{"token":…,"expires_at":…}`, which is GitHub's own body and no broker
  * release, so nothing here reads it as one. Minting a token at all, rather than reading the
  * App's slug from `GET <api>/app` under the JWT, is deliberate: the token is what carries the
@@ -533,7 +532,7 @@ async function mintedInstallationToken(
     mint,
     `${base}/app/installations/${encodeURIComponent(String(installation))}/access_tokens`,
     jwt,
-    { method: "POST" },
+    { method: "POST", body: JSON.stringify({ permissions: { metadata: "read" } }) },
     "Bearer"
   );
   const token = member(minted.answer, "token");
@@ -633,9 +632,9 @@ export async function appLogin(
   return login;
 }
 
-/** Whether `github_apps` in the legion.yaml text `text` sets `one_app_for_both_roles: true`, the
- * test deployment's setting under which one App runs both roles (internal/config,
- * readGitHubApps). Only a YAML boolean true counts. */
+/** Whether `github_apps` in the legion.yaml text `text` sets `one_app_for_both_roles: true`, a
+ * project's switch under which one App runs both roles (internal/config, readGitHubApps). Only a
+ * YAML boolean true counts. */
 function oneAppForBothRoles(text: string): boolean {
   return member(member(Bun.YAML.parse(text), "github_apps"), "one_app_for_both_roles") === true;
 }

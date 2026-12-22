@@ -11,9 +11,9 @@
 # running and their shims dial the new daemon.
 #
 # What stands in: each pane's model endpoint (one HTTP stand-in per claim, which answers each turn
-# with one WAITING line, and for one step a tool call or a refusal), Envoy's listener as a pane sees
-# it, GitHub's REST API, and in the fault modes a proxy between the daemon and Dispatch that holds
-# or refuses a role-holder PUT. The model endpoint has no part in registering, readying,
+# with one line of plain prose, and for one step a tool call or a refusal), Envoy's listener as a
+# pane sees it, GitHub's REST API, and in the fault modes a proxy between the daemon and Dispatch
+# that holds or refuses a role-holder PUT. The model endpoint has no part in registering, readying,
 # suspending, stopping or restarting a claim. The start of each seeded claim is held at the runtime
 # until the step that drives it opens it; the process that starts then is the real one.
 #
@@ -33,9 +33,10 @@
 # the run ends non-zero naming every failed check.
 #
 # The check's two negative controls are one-file overlays of the daemon (DRIVER, below): a daemon
-# whose boot queues no publication (internal/daemon/workflow.go's queueRoleHoldersPublish returns at
-# once) must fail mode r4, and a daemon whose end never queues a publication (internal/store's
-# putClaim queues none for a claim leaving its role) must fail mode owed.
+# whose boot queues no publication (internal/daemon/workflow_publications.go's
+# queueRoleHoldersPublish returns at once) must fail mode r4, and a daemon whose end never queues a
+# publication (internal/store's putClaim queues none for a claim leaving its role) must fail mode
+# owed.
 #
 # Run it from a checkout on a Linux host with go, awk, bash, tar, bun, jj, git and python3, as
 #   LEGION_OMP_PATH=/opt/omp/bin/omp \

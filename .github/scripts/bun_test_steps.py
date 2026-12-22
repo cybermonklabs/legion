@@ -35,11 +35,9 @@ bun's own options before `test` (`bun --cwd x test`); a bun given by its path
 (`/usr/local/bin/bun test`, `$HOME/.bun/bin/bun test`); an option between `run` and the script
 (`bun run --silent test`, `bun run --cwd x test`); a quoted script name (`bun run 'test'`);
 `bun <script>` with no `run`; `bunx`; a script whose name does not start with `test`; bun words
-from a variable or an array
-(dispatch-ui's `bun run "${web[@]}"`, which runs under the wrapper); a bun test that a script or a
-local action the step runs starts (bun_test_reports.test.sh's runs of its scratch files are its
-own fixtures); and every workflow ci.yaml does not reach (dispatch-unit-repeat.yaml's leg). The
-names it holds steps to are bun_test_record.py's. Its tests are in bun_test_steps.test.sh.
+from a variable or an array; a bun test that a script or a local action the step runs starts; and
+every workflow ci.yaml does not reach (dispatch-unit-repeat.yaml's leg). The names it holds steps
+to are bun_test_record.py's. Its tests are in bun_test_steps.test.sh.
 """
 import re
 from dataclasses import dataclass

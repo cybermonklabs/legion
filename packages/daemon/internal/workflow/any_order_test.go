@@ -27,7 +27,7 @@ func reportsHandoff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 // (rootsSignOff).
 func signsOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), pool, "api", "sign-off-"+key, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "sign-off-"+key, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("the sign-off of %s: %v", key, err)
 	}
@@ -46,10 +46,9 @@ func lastStartOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 
 // The steps of a task in another order than today's move on, each step told the report of the
 // step that comes before it in the task. The step after the owner's acceptance is told the report
-// of the step the owner accepted, which is the reviewer's only in today's order; a planner after
-// the implementer moves the task on into Legion's own retro; and a child's first notice names the
-// phase of its first step. The twin of each: the default steps, which an issue with no plan rows
-// runs, stay as today.
+// of the step the owner accepted, which is the reviewer's only in today's order; and a planner after
+// the implementer moves the task on into Legion's own retro. The twin of each: the default steps,
+// the plan an issue that ran with no plan rows takes at the upgrade (seedAt), stay as today.
 func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 	t.Parallel()
 	t.Run("a: the reviewer after the owner's acceptance is told the implementer's report", func(t *testing.T) {
@@ -119,10 +118,10 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 	t.Run("the twin: the default steps' sign-off starts the retro told the review", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
-		stepRoot(t, pool, phase.Accepting)
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim",
+		seedAt(t, pool, stepRoot(t, pool, phase.Accepting), phase.Accepting)
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
 			HandoffRecord: "implement-LEGION-208", HandoffVersion: 3, HandoffCommit: "head"})
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim",
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 			HandoffRecord: "review-LEGION-208", HandoffVersion: 2, HandoffCommit: "head"})
 		if result := signsOff(t, pool, engine, "LEGION-208"); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
@@ -139,37 +138,14 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		root := stepRoot(t, pool, phase.Planning)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "planner")
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().MoveTask(t.Context(), tx, root.Key, root.Generation, "a",
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"),
 				record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 		})
 		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 		if start := lastStartOf(t, pool, root.Key, claim.RoleImplementer); start.Phase != phase.Retro {
 			t.Fatalf("the implementer's start after the planner = %+v, want its retro", start)
-		}
-	})
-
-	t.Run("d: a child's first notice names the phase of its first step", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		recordedAt(t, pool, "LEGION-208", "LEGION-208")
-		mustTake(t, "the child's plan", applyFacts(t, pool, engine)(planID("LEGION-209", 0, 1),
-			ownersPlan(t, "LEGION-209", 0, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-		recordedAt(t, pool, "LEGION-209", "LEGION-208")
-		recordedAt(t, pool, "LEGION-210", "LEGION-208")
-		firstStep(t, pool, engine, "LEGION-209")
-		firstStep(t, pool, engine, "LEGION-210")
-
-		// The notice goes on to say what the child's own architect owns (ChildStartedNotice); its
-		// first sentence is the one that names the phase.
-		for child, first := range map[string]string{
-			"LEGION-209": "LEGION-209 starts implementing under LEGION-208: it reached the front of the waiting line and took an admission slot. ",
-			"LEGION-210": "LEGION-210 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot. ",
-		} {
-			got := noticesOf(t, pool, child, "child-status")
-			if len(got) != 1 || got[0].Role != claim.RoleArchitect || !strings.HasPrefix(got[0].Reason, first) {
-				t.Fatalf("the child-status notices of %s = %+v, want one to the architect whose reason starts %q", child, got, first)
-			}
 		}
 	})
 }

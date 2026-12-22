@@ -55,32 +55,43 @@ type IAPIdentity struct {
 // Dispatch around IAP would choose that text on every request. The person refusals log the email
 // and hd of a verified assertion, which IAP wrote.
 func (i IAPIdentity) Login(r *http.Request) (string, error) {
-	raw := r.Header.Get(IAPAssertionHeader)
-	if raw == "" {
-		return "", ErrNoIdentity
-	}
-	claims, err := i.Verifier.Verify(r.Context(), raw)
-	var expired *oidc.IAPExpiredError
-	switch {
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
-		return "", fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
-	case errors.As(err, &expired):
-		claims = expired.Claims
-	case err != nil:
-		slog.Warn("dispatch: IAP assertion refused", "reason", oidc.Reason(err))
-		return "", ErrNoIdentity
-	}
-	email, refused := i.Rule.Person(claims)
-	if refused != nil {
-		slog.Warn("dispatch: IAP person refused", append(i.Rule.RefusalLogFields(claims), "reason", refused)...)
-		return "", ErrNoIdentity
-	}
-	if expired != nil {
-		slog.Debug("dispatch: IAP assertion expired", "error", err)
-		return "", ErrCredentialExpired
+	email, _, err := i.verify(r)
+	if err != nil {
+		return "", err
 	}
 	if err := i.People.Record(r.Context(), email); err != nil {
 		return "", err
 	}
 	return email, nil
+}
+
+// verify is Login's verdict on the request's assertion without Login's record of its person: the
+// person Rule admits and the claims the verification answered, which Principal reads the
+// request's principal from, or Login's refusal.
+func (i IAPIdentity) verify(r *http.Request) (string, oidc.Claims, error) {
+	raw := r.Header.Get(IAPAssertionHeader)
+	if raw == "" {
+		return "", oidc.Claims{}, ErrNoIdentity
+	}
+	claims, err := i.Verifier.Verify(r.Context(), raw)
+	var expired *oidc.IAPExpiredError
+	switch {
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		return "", oidc.Claims{}, fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
+	case errors.As(err, &expired):
+		claims = expired.Claims
+	case err != nil:
+		slog.Warn("dispatch: IAP assertion refused", "reason", oidc.Reason(err))
+		return "", oidc.Claims{}, ErrNoIdentity
+	}
+	email, refused := i.Rule.Person(claims)
+	if refused != nil {
+		slog.Warn("dispatch: IAP person refused", append(i.Rule.RefusalLogFields(claims), "reason", refused)...)
+		return "", oidc.Claims{}, ErrNoIdentity
+	}
+	if expired != nil {
+		slog.Debug("dispatch: IAP assertion expired", "error", err)
+		return "", oidc.Claims{}, ErrCredentialExpired
+	}
+	return email, claims, nil
 }

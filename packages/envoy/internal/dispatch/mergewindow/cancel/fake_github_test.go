@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -41,7 +40,10 @@ const (
 // fakeRun is one run of the fake's workflow. An empty Event is merge_group. ReadStatus, where set,
 // is the status the run's read by ID answers while the listings still name Status, as GitHub's
 // listing can lag a run that has just been cancelled. ListedFrom, where set, is the fake moment
-// before which no listing names the run.
+// before which no listing names the run, and before which no workflow_run delivery of it has
+// reached Dispatch (rig.deliverWebhooks). WebhooksLost is a run none of whose workflow_run
+// deliveries reached Dispatch. Path, where set, is the workflow file GitHub's answers name for the
+// run in place of testdata's, ci.yaml's.
 type fakeRun struct {
 	ID                  int64
 	Event               string
@@ -51,6 +53,8 @@ type fakeRun struct {
 	DisplayTitle, Actor string
 	ReadStatus          string
 	ListedFrom          time.Time
+	WebhooksLost        bool
+	Path                string
 }
 
 func (run *fakeRun) event() string {
@@ -100,6 +104,8 @@ type fakeGitHub struct {
 	mu sync.Mutex
 	// runs are the workflow's runs.
 	runs []*fakeRun
+	// webhooksLost is every workflow_run delivery of every run failing to reach Dispatch.
+	webhooksLost bool
 	// grant is the installation's grant.
 	grant map[string]string
 	// refs answers a branch's ref read at a fake moment: its commit, "" for a branch that is gone
@@ -333,7 +339,7 @@ func (f *fakeGitHub) authLocked(r *http.Request) string {
 	case !ok:
 		return "none"
 	case strings.Count(bearer, ".") == 2:
-		issuer, verified := githubapptest.JWTIssuer(bearer, f.public)
+		issuer, verified := githubtest.JWTIssuer(bearer, f.public)
 		switch {
 		case !verified:
 			return "a JWT the cancel App's key did not sign"
@@ -498,6 +504,9 @@ func (f *fakeGitHub) shape(template map[string]any, run *fakeRun, status string)
 		"url":      "https://api.github.com/repos/acme/widgets/actions/runs/" + strconv.FormatInt(run.ID, 10),
 		"html_url": "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(run.ID, 10),
 	})
+	if run.Path != "" {
+		shaped["path"] = run.Path
+	}
 	shaped["actor"].(map[string]any)["login"] = actor
 	shaped["head_commit"].(map[string]any)["id"] = run.HeadSHA
 	return shaped

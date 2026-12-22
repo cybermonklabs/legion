@@ -93,7 +93,7 @@ func TestTheCacheTable(t *testing.T) {
 					t.Errorf("missing intended cache behavior: second request %s=%q, want %q", name, got, want)
 				}
 			}
-			ghRelayWantTotals(t, lines, row.charged, row.revalidated, 0)
+			ghRelayWantTotals(t, lines, row.charged, row.revalidated)
 			if row.second.Status >= 400 {
 				// An error invalidates the old entry; a third read must not reuse its validator.
 				proxy.relayReplies(host, method, uri, ghRelayReply{Body: `{}`})
@@ -147,6 +147,7 @@ func TestTheCacheLeavesTheCallersValidatorAndTheStoredAnswerUnchanged(t *testing
 	if own.code != 0 || !strings.Contains(own.stdout, "304 Not Modified") || strings.Contains(own.stdout, ghRelayBody) {
 		t.Errorf("caller did not get its own 304 unchanged: exit %d, stdout %q", own.code, own.stdout)
 	}
+	ghRelayWantTotals(t, own.lines(t), 0, 1)
 	request.Headers = nil
 	ghRelaySetRequests(t, env, request)
 	proxy.relayReplies(request.Host, request.Method, request.URI, ghRelayOK())
@@ -261,6 +262,7 @@ func TestRealGhRevalidatesARepeatedReadAndServesTheStoredAnswer(t *testing.T) {
 	env["LEGION_GH_PATH"] = candidates[0]
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/commits/main", ghRelayOK())
 	var first string
+	var lines []map[string]any
 	for i := range 2 {
 		run := ghRelayRun(t, env, "api", "repos/acme/widgets/commits/main")
 		if run.code != 0 {
@@ -274,11 +276,13 @@ func TestRealGhRevalidatesARepeatedReadAndServesTheStoredAnswer(t *testing.T) {
 		if run.stdout != ghRelayBody {
 			t.Errorf("real gh did not receive the stored answer: %q", run.stdout)
 		}
+		lines = append(lines, run.lines(t)...)
 	}
 	requests := proxy.relayTake()
 	if len(requests) != 2 || requests[1].headers.Get("If-None-Match") != ghRelayETag {
 		t.Errorf("real gh's repeated request was not revalidated: %+v", requests)
 	}
+	ghRelayWantTotals(t, lines, 1, 1)
 }
 
 func ghRelayEntryFiles(t *testing.T, env map[string]string) map[string][]byte {

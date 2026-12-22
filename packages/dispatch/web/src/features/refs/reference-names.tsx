@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { Actor, DisplayTree } from "../../api/types";
 import { type AgentText, actorLabelText } from "./AgentName";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
@@ -18,6 +17,7 @@ import { type CitedPost, citedPostName, citesPost } from "./post-citation";
 import type { PostDeletion } from "./post-marks";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
 import { referenceTargetKind } from "./target-id";
+import { EMPTY_CUT, type TaskCommentScope } from "./task-comments";
 import { firstWordedBlock } from "./tree-fragment";
 
 /**
@@ -93,8 +93,10 @@ export function linkTitleMax(route: DispatchReferenceRoute | undefined): number 
  *  sits above every page and reads no registry. The issue page's rows name a post's author and
  *  the actor of its delete by the page's own rule instead (`issue-page/row-references.ts`'s
  *  `rowReferenceNames`), from the facts the store hands on beside each name
- *  (`KnownReferences.cited`). */
-const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
+ *  (`KnownReferences.cited`). A text whose titles a page's read answered names its posts' authors
+ *  by it too (`priorities/description-titles.ts`'s `referenceSeed`), so a title never changes when the
+ *  registry answers. */
+export const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
   author: (actor) => (actor === undefined ? "" : actorLabelText(actor)),
   label: actorLabelText,
 };
@@ -111,7 +113,11 @@ const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
  *  its words stay the reading a chip names a block of one by (`chipLineReading`), and an ask's
  *  the reading a `#id` naming it reads it by (`KnownReferences.pointers`). */
 export type ReferenceNameReading = (
-  | { readonly tree: DisplayTree; readonly fallback?: string }
+  | {
+      readonly tree: DisplayTree;
+      readonly fallback?: string;
+      readonly taskComments: TaskCommentScope;
+    }
   | { readonly words: string }
 ) & { readonly chipWord?: string; readonly cited?: CitedPost };
 
@@ -459,9 +465,11 @@ function useReadingName(
   reading: ReferenceNameReading | undefined,
   max: number
 ): string | undefined {
+  const treeReading = reading !== undefined && "tree" in reading ? reading : undefined;
   const headline = useMarkdownHeadline(
-    reading !== undefined && "tree" in reading ? reading.tree : undefined,
+    treeReading?.tree,
     max,
+    treeReading?.taskComments ?? EMPTY_CUT,
     undefined,
     NAME_NAMING
   );
@@ -508,7 +516,7 @@ function chipLineReading(
     return undefined;
   }
   const tree = firstWordedBlock(reading.tree) ?? reading.tree;
-  return reading.fallback === undefined ? { tree } : { fallback: reading.fallback, tree };
+  return { ...reading, taskComments: EMPTY_CUT, tree };
 }
 
 /** What one target's projection reported: its name, `""` for a reading that projected to no

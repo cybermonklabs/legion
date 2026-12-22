@@ -1,8 +1,10 @@
 package store
 
-// The helpers this package's own tests migrate a database with, for its external tests
-// (package store_test), which import packages that import this one - graphcensus, whose census
-// reads what a migration wrote - and so cannot be tests of this package.
+// export_test.go lends the external test package store_test the parts of this package's tests
+// its rows read. store_test holds the tests that import packages which import this one, such as
+// api, and so cannot be tests of this package.
+
+// The helpers this package's own tests migrate a database with.
 var (
 	OpenEmptyTestStore = openEmptyTestStore
 	MigrateThrough     = migrateThrough
@@ -15,4 +17,11 @@ func SearchItemKindsForTest() []string {
 		kinds[i] = source.kind
 	}
 	return kinds
+}
+
+// GitHubTokenInSealedFormForTest reports whether value is in the sealed form a stored GitHub token
+// takes, the one githubTokenSeal.open reads (sealedGitHubTokenBody).
+func GitHubTokenInSealedFormForTest(value string) bool {
+	_, ok := sealedGitHubTokenBody(value)
+	return ok
 }

@@ -18,6 +18,7 @@ import (
 // finds the request under way. The standing is read once for the two acts beside the suspension's
 // filter. A request whose reading fails is that failure, and changes nothing.
 func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
+	t.Parallel()
 	t.Run("a standing that no longer holds", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -102,6 +103,7 @@ func startInTheRuntime(t *testing.T, h *harness) (finish func(), cut, dying chan
 //     suspension's row suspends the claim it left launching with no process. Refused there, the
 //     claim would stay launching with nothing running behind an answer that nothing changed.
 func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
+	t.Parallel()
 	suspension := RequestSuspend{Claim: testToken, Reason: "the controller asked for a fresh session", By: SuspendedByController, NeverHold: true}
 	t.Run("the step left before the suspension arrived", func(t *testing.T) {
 		h := newHarness(t)

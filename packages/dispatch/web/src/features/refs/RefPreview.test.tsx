@@ -26,6 +26,7 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { referenceTriggerProps } from "./reference-trigger";
 import { shortForm } from "./routes";
+import { WHOLE_TEXT } from "./task-comments";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1846,6 +1847,7 @@ function drawGoneBlock(comment: CommentRead) {
   const view = render(
     <Harness>
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={`See [the second step](dispatch://CORE-1/comment/${comment.comment.id}#b-b3) first.`}
       />
     </Harness>
@@ -1905,7 +1907,10 @@ test("a link and its hover card mark the block of a deleted document as deleted"
   const getReferences = spyOn(api, "getReferences").mockRejectedValue(new ApiError(410, payload));
   const view = render(
     <Harness>
-      <MarkdownBody markdown={`See ${reference} first, then [the second step](${reference}).`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`See ${reference} first, then [the second step](${reference}).`}
+      />
     </Harness>
   );
   try {

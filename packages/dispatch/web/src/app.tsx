@@ -1,5 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ComponentProps,
+  memo,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -24,6 +26,7 @@ import {
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
+import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
@@ -46,7 +49,11 @@ import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
+import {
+  useDrawnInboxCount,
+  useInboxCount,
+  useInboxCountReads,
+} from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
@@ -63,7 +70,9 @@ import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
+import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
+import * as markdownEngine from "./features/refs/markdown-engine";
 import {
   buildPersonPath,
   buildProjectPath,
@@ -78,6 +87,7 @@ import {
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
+import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
@@ -115,11 +125,13 @@ import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-writ
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
+import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS } from "./route-table";
+import { ROUTE_COMPONENTS, routeAt } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -178,7 +190,18 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
   })
 );
 
+/**
+ * The page the address names, out of `DASHBOARD_ROUTES`. A component of its own, memoized with no
+ * props, so that a render of the shell draws no page again: each render of `useRoutes` hands the
+ * route context a new `matches`, and every link and every reader of the route under it, a long
+ * thread's among them, draws again for it.
+ */
+const ShellRoutes = memo(function ShellRoutes(): ReactNode {
+  return useRoutes(DASHBOARD_ROUTES);
+});
+
 function IssuePageFallback(): ReactNode {
+  usePageReadsPending(true);
   return (
     <div aria-busy="true">
       <header className={`mb-6 border-b pb-6 ${borderDefault}`}>
@@ -236,6 +259,7 @@ function IssuePageFallback(): ReactNode {
  * `IssuePageFallback`.
  */
 function IssueFrameFallback(): ReactNode {
+  usePageReadsPending(true);
   return (
     <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
@@ -276,6 +300,9 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
  *  write resumes (`Writes.leavingToSignIn`). */
 function SignInPage(): ReactNode {
   const queryClient = useQueryClient();
+  const { pathname, search } = useLocation();
+  const query = copyAddress();
+  query.set("next", pathname + search);
   return (
     <ShellMessagePage title="Make the next decision clear.">
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
@@ -283,7 +310,7 @@ function SignInPage(): ReactNode {
       </p>
       <a
         className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        href="/auth/start"
+        href={addressPath("/auth/start", query)}
         onClick={(event) => {
           // A press that opens the link elsewhere leaves this page in place.
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -527,6 +554,40 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   );
 }
 
+/** The compact top bar's link to the Agents page while replies of agents wait unread, with their
+ *  count, and nothing while none does. It reads the total itself, so an answer of the agent states
+ *  draws it again only when the total moves, and never the shell. */
+function CompactUnreadReplies(): ReactNode {
+  const unread =
+    useQuery({ ...userAgentStateQuery(), refetchOnMount: false, select: totalUnreadReplies })
+      .data ?? 0;
+  return unread === 0 ? null : (
+    <Link
+      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+      to="/agents"
+    >
+      {unreadRepliesLabel(unread)}
+    </Link>
+  );
+}
+
+/** The issue frame's icon rail, with the Inbox number it reads itself, so an answer of the
+ *  number's reads draws the rail again and not the shell. */
+function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount">): ReactNode {
+  return <IconRail {...props} inboxCount={useInboxCount()} />;
+}
+
+/** The reads the shell holds on every page, whatever the page draws: the Inbox number's, which it
+ *  fetches and whose credential list it polls, and the reader's agent states. It draws nothing:
+ *  each element that shows one of them reads it itself (`CompactInboxBadge`,
+ *  `CompactUnreadReplies`, `ShellIconRail`, the sidebar), because a read in `AppShell` draws the
+ *  shell again at each answer, and with it the whole page. */
+function ShellReads(): null {
+  useInboxCountReads();
+  useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: [] });
+  return null;
+}
+
 /**
  * The signed-in frame, in three named groups in this order:
  *
@@ -668,7 +729,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? shellMainInset
       : `${shellMainInset} pb-32 xl:pb-6`;
   const { pathname } = location;
-  const dashboardPage = useRoutes(DASHBOARD_ROUTES);
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
     if (!rumTracking()) return;
@@ -683,6 +743,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       replaced
     );
   }, [pathname, replaced]);
+  // A move inside the app to a route whose first screen draws Markdown starts the Markdown
+  // engine's load after its first paint, in parallel with its reads, as `main.tsx` starts it for
+  // the first route; a route that draws none downloads none of the engine. The load keeps its one
+  // promise (`loadEngine`), so a timer left by a move away starts nothing new and needs no
+  // clearing.
+  useEffect(() => {
+    if (!routeAt(pathname)?.markdown) return;
+    setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
+  }, [pathname]);
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had
@@ -712,14 +781,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     })();
   }, [user.login, writePin]);
   const connection = useLiveSocketPill();
-  // This call holds the reads that the three elements drawing the Inbox number only read
-  // (`useDrawnInboxCount`, `READER_ONLY`), so it fetches them and polls the credential list on
-  // every page: it stays in the shell, whatever else reads the number.
-  const inboxCount = useInboxCount();
-  const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
+  // `<main>` is the page's column. Its edges go to the floats of the page and the shell's own
+  // beside it (`useColumnEdges`), so they keep clear of the Navigation, the margin and the rails
+  // beside the page.
+  useColumnEdges(mainRef, true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   // The status corner is the one float of the foot's status layer (`hooks/useFootInset.ts` lists
   // the foot's layers and the elements in each). The hook holds its height and its floor, so the
@@ -727,6 +795,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
+  useFloatEdges(statusCornerRef);
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({
@@ -1033,6 +1102,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
         data-testid="app-shell"
       >
+        <ShellReads />
         <a
           className={`sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:px-4 focus:py-2 ${railFocusOverlayBg} ${railFocusOverlayText}`}
           href="#main-content"
@@ -1042,14 +1112,20 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
             cannot keep for a reload above the connection pill. It is a float of the foot's status
             layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
-            stands 1rem above the banner layer's property, which the hook chooses so the corner
-            lies over nothing else fixed or stuck at the foot of the screen, and never lower than
-            its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            uses the `--foot-layer-inset` the hook writes on the corner to clear elements fixed or
+            stuck at the foot, without dropping below its breakpoint floor (`--foot-floor`).
+            Only what it shows takes the pointer. A socket Dispatch refuses carries no status the
+            page can read, so nothing in the pill is terminal: after two minutes of reconnecting it
+            offers a reload, and the page keeps trying underneath. The corner keeps 1rem from the
+            edges of the page's region (`--page-start`, `--page-end`: `hooks/useColumnEdges.ts`),
+            which are the window's where nothing stands beside the page, and stands beside the
+            margin, its collapsed rail or Details rather than over them. Its width is the region's
+            less those two rems: a corner narrower than that wraps its words onto more lines, and
+            one taller than the room between the update banner and an element stuck at the foot
+            - the Agents page's broadcast composer on a phone - is lifted above that element,
+            over content no end room can bring out from under it. */}
         <div
-          className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
+          className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
@@ -1105,14 +1181,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
-                {unreadReplies === 0 ? null : (
-                  <Link
-                    className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-                    to="/agents"
-                  >
-                    {unreadRepliesLabel(unreadReplies)}
-                  </Link>
-                )}
+                <CompactUnreadReplies />
               </span>
             </div>
             <div className="flex shrink-0 items-center">
@@ -1142,15 +1211,20 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
           <>
+            {/* A modal drawer stands with its backdrop over the page, so nothing of the page can
+                be pressed while it is open. It comes before `<main>` in the document, so at an
+                equal layer what `<main>` holds would be drawn over it: `z-50` is above Details
+                (`z-40`) and the selection bar (`z-30`). The status corner takes `z-50` too, and
+                comes before the drawer, so the drawer is drawn over it. */}
             <div
               aria-hidden="true"
-              className={`fixed inset-0 z-20 ${backdrop50}`}
+              className={`fixed inset-0 z-50 ${backdrop50}`}
               onClick={() => setNavigationOpen(false)}
             />
             <aside
               aria-label="Navigation"
               aria-modal="true"
-              className={`fixed inset-y-0 left-0 z-30 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+              className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
               ref={drawer.containerRef}
               role="dialog"
             >
@@ -1159,8 +1233,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </>
         ) : null}
         {iconRailShown ? (
-          <IconRail
-            inboxCount={inboxCount}
+          <ShellIconRail
             navigationOpen={navigationOpen}
             onOpenNavigation={() => setNavigationOpen(true)}
             project={routeProject}
@@ -1221,51 +1294,53 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             carries `data-document-scroll`, so the foot's end room goes here; in the frame the
             column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
             `hooks/useFootInset.ts` says why). */}
-        <main
-          className={
-            issueFrame
-              ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
-              : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
-          }
-          data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
-          {...(issueFrame ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}
-          {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
-          data-testid="main-content"
-          id="main-content"
-          ref={mainRef}
-          tabIndex={-1}
-        >
-          <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
-          <ErrorBoundary region="this page" resetKey={location.pathname}>
-            <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              {dashboardPage}
-            </Suspense>
-          </ErrorBoundary>
-          {/* The live views the person has open, inside `<main>` so each takes the layout and
+        <PageReadTogether page={location.pathname}>
+          <main
+            className={
+              issueFrame
+                ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
+                : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
+            }
+            data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
+            {...(issueFrame ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}
+            {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
+            data-testid="main-content"
+            id="main-content"
+            ref={mainRef}
+            tabIndex={-1}
+          >
+            <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
+            <ErrorBoundary region="this page" resetKey={location.pathname}>
+              <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
+                <ShellRoutes />
+              </Suspense>
+            </ErrorBoundary>
+            {/* The live views the person has open, inside `<main>` so each takes the layout and
               the iOS keyboard fit the live route already has, and beside the routes rather than
               under them: a view outlives the address that opened it, so neither leaving the
               live route, nor another page's throw, nor a lazy page suspending may unmount it.
               The live route's own element renders nothing. */}
-          <MountedLiveViews
-            collapsed={agentColumnHidden}
-            compact={isCompactViewport}
-            onCollapsedChange={setAgentColumnHidden}
-            onSheetClose={() => setAgentSheetOpen(false)}
-            onWidthChange={(width) => setAgentColumnWidth(clampColumnWidth(width))}
-            sheetOpen={agentSheetOpen}
-            sheetTriggerRef={agentSheetTrigger}
-            width={agentColumnWidth}
-            workspace={workspace}
-          />
-        </main>
-        <ErrorBoundary region="the margin" resetKey={location.pathname}>
-          <MarginColumn
-            collapsed={marginHidden}
-            onCollapsedChange={setMarginHidden}
-            onWidthChange={setMarginWidth}
-            width={marginWidth}
-          />
-        </ErrorBoundary>
+            <MountedLiveViews
+              collapsed={agentColumnHidden}
+              compact={isCompactViewport}
+              onCollapsedChange={setAgentColumnHidden}
+              onSheetClose={() => setAgentSheetOpen(false)}
+              onWidthChange={(width) => setAgentColumnWidth(clampColumnWidth(width))}
+              sheetOpen={agentSheetOpen}
+              sheetTriggerRef={agentSheetTrigger}
+              width={agentColumnWidth}
+              workspace={workspace}
+            />
+          </main>
+          <ErrorBoundary region="the margin" resetKey={location.pathname}>
+            <MarginColumn
+              collapsed={marginHidden}
+              onCollapsedChange={setMarginHidden}
+              onWidthChange={setMarginWidth}
+              width={marginWidth}
+            />
+          </ErrorBoundary>
+        </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
@@ -1293,6 +1368,19 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   useEffect(() => {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
+  const githubAccount = useQuery(githubAccountQuery(user.principal_key));
+  useGitHubAccountSharing(user.principal_key, githubAccount.data);
+  // Set the partition before child layout effects paint. Source waits for the first account
+  // read where a verified principal exists, rather than drawing under an unknown generation. A
+  // failed account read partitions as unlinked, so public snippets still draw; the server bounds
+  // each answer's authority, and the next account read that succeeds moves the partition.
+  setGitHubSnippetReader(
+    login,
+    user.principal_key ?? "",
+    user.principal_key === undefined || githubAccount.isError
+      ? null
+      : (githubAccount.data ?? "pending")
+  );
   useEventFeed();
   // Every Markdown body the shell renders - routes, the margin, the inbox drawer, previews and
   // dialogs - draws a decision block in its text as the read-only card (`TextAskCard`).
@@ -1388,6 +1476,7 @@ export function AuthGate(): ReactNode {
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
   useEffect(() => {
     if (!signedOut) return;
+    setGitHubSnippetReader("");
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
   }, [queryClient, signedOut]);
   // A sign-out that lands ends the person's session at this browser, whichever way it lands: this
@@ -1399,6 +1488,7 @@ export function AuthGate(): ReactNode {
   useEffect(
     () =>
       writesOf(queryClient).onSignedOut((person) => {
+        setGitHubSnippetReader("");
         liveViewsSignedOut(queryClient, person);
         draftStoresSignedOut(queryClient, person);
       }),

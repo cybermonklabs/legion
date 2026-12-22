@@ -53,7 +53,7 @@ func slottedKeys(t *testing.T, pool *pgxpool.Pool) []string {
 // A paused project's admission passes promote nothing and send no role the work of its entry
 // (decision 11 of dispatch://INFRA-3759): the tick's pass, the entry sweep and a live fact's pass
 // each return at their top while an open pause names the project, so a root waiting in todo with
-// a slot free keeps waiting, and a worker behind the entry its phases row names is sent nothing.
+// a slot free keeps waiting, and a worker behind the entry its run stands on is sent nothing.
 // The tick still wakes the controller. Once the pause ends, the same tick promotes the root and
 // sends the entry's work: that is what tells the pause's gate from a fixture that would have
 // promoted nothing anyway.

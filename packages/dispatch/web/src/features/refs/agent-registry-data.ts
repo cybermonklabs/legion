@@ -22,7 +22,14 @@ export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";
  */
 export type AgentRow = Pick<
   AgentStateRow,
-  "capabilities" | "dir" | "host" | "machine_id" | "roles" | "session_id" | "title"
+  | "capabilities"
+  | "dir"
+  | "host"
+  | "machine_id"
+  | "machine_label"
+  | "roles"
+  | "session_id"
+  | "title"
 > & {
   readonly last_seen: number | null;
   readonly state: string;
@@ -148,7 +155,15 @@ export function registeredTitle(
   agents: readonly Titled[] | undefined,
   sessionId: string
 ): string | undefined {
-  const title = registeredAgent(agents, sessionId)?.title.trim();
+  return agents === undefined ? undefined : titleIn(registryLookup(agents).titles, sessionId);
+}
+
+/** The title `titles` gives `sessionId`, by `registeredTitle`'s rule. */
+export function titleIn(
+  titles: ReadonlyMap<string, string>,
+  sessionId: string
+): string | undefined {
+  const title = titles.get(sessionId)?.trim();
   return title === undefined || title === "" ? undefined : title;
 }
 

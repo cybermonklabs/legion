@@ -19,6 +19,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest"
 	"github.com/sjawhar/envoy/internal/runnerlog"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -76,7 +77,7 @@ func TestReadSetOverTestdata(t *testing.T) {
 	})
 	t.Run("entries that are not notes", func(t *testing.T) {
 		t.Parallel()
-		dir := testdataDir(t, "mixed")
+		dir := notestest.MixedSet(t, testdataDir(t, "mixed"))
 		set, err := ReadSet(os.DirFS(dir), dir, IsNote)
 		if err != nil {
 			t.Fatalf("ReadSet(%s): %v", dir, err)

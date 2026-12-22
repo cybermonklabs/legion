@@ -24,7 +24,7 @@ import type { Subprocess } from "bun";
 import { connect, Events, type NatsConnection } from "nats";
 import {
   awaitReady,
-  buildGoBinaries,
+  checkoutBinaries,
   envoyStackEnabled,
   natsdAddresses,
   STOP_GRACE_MS,
@@ -373,6 +373,9 @@ describe("natsConnectionOptions with the broker token", () => {
 });
 
 const stackDirectory = useEnvoyStackDirectory();
+/** The directory of this checkout's natsd and calloutd, which the describe's `beforeAll` finds
+ *  or builds. */
+let stackBin = "";
 
 /** A natsd behind the real auth service, which asks `brokerUrl`'s introspection route about each
  *  session token. `refusals` counts the clients natsd itself has refused so far, one
@@ -398,16 +401,16 @@ async function natsdHealthy(log: string, signal: AbortSignal): Promise<boolean> 
 }
 
 /** Starts a {@link CalloutHub} in its own directory under the stack directory, from the binaries
- *  the describe's `beforeAll` built. Its waits for natsd and then calloutd to come up end at
- *  `deadline` (a `Date.now()` reading), the row's own: a slow start spends the row's bound, and
- *  one that runs out fails naming the process that was not up. */
+ *  the describe's `beforeAll` found or built. Its waits for natsd and then calloutd to come up
+ *  end at `deadline` (a `Date.now()` reading), the row's own: a slow start spends the row's bound,
+ *  and one that runs out fails naming the process that was not up. */
 async function startCalloutHub(
   name: string,
   brokerUrl: string,
   deadline: number
 ): Promise<CalloutHub> {
   const work = path.join(stackDirectory, name);
-  const bin = path.join(stackDirectory, "bin");
+  const bin = stackBin;
   const keys = path.join(work, "callout-keys");
   mkdirSync(keys, { recursive: true });
   const { PATH = "" } = process.env;
@@ -515,7 +518,7 @@ describe.skipIf(!envoyStackEnabled)(
   "a session's connection to a hub behind the auth service",
   () => {
     beforeAll(async () => {
-      await buildGoBinaries({
+      stackBin = await checkoutBinaries({
         bin: path.join(stackDirectory, "bin"),
         packages: ["./internal/testnats/cmd/natsd", "./internal/testnats/cmd/calloutd"],
         stack: "auth callout",
@@ -820,7 +823,7 @@ describe.skipIf(!envoyStackEnabled)(
         const { PATH = "" } = process.env;
         const natsd = Bun.spawn(
           [
-            path.join(stackDirectory, "bin", "natsd"),
+            path.join(stackBin, "natsd"),
             ...["-p", "-1", "-m", "-1"],
             ...["-store_dir", path.join(work, "nats-store")],
           ],

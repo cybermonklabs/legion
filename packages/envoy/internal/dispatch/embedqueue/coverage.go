@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -665,8 +664,8 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
-// runCoverage runs Cover once at start, and the identity steps and the step that records issue
-// sources (recordIssueSources) every identityRecheckInterval (jittered) after it, for as long as
+// runCoverage runs the coverage pass (Cover) once at start, then repeats the identity and
+// recordIssueSources steps after each duty.Jittered(identityRecheckInterval) wait, for as long as
 // the process runs. Writes reach the queue through their triggers in their own transactions, so
 // the rest of the pass - what no trigger saw - has nothing new to find until the next boot.
 //
@@ -939,8 +938,7 @@ func CoverageStatementTimeout() string {
 // coverageStatementTimeout's doing, or an operator's pg_cancel_backend, which counted nothing
 // either. A caller whose own context ended gets the error of that, not a timeout of the server's.
 func coverageFailed(ctx context.Context, err error) error {
-	var pgErr *pgconn.PgError
-	if ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		return fmt.Errorf("search coverage: %w: %w", ErrCoverageTimedOut, err)
 	}
 	return fmt.Errorf("search coverage: %w", err)

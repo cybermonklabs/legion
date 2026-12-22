@@ -118,14 +118,7 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 // the probe, so the state directory is as it was. attempts is the stderr each foreground attempt
 // of the probe writes to as its own (newControllerStartCommand).
 func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, attempts io.Writer) (int, error) {
-	absolute, err := filepath.EvalSymlinks(configPath)
-	if err == nil {
-		absolute, err = filepath.Abs(absolute)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
-	}
-	cfg, err := config.LoadController(absolute, daemonURL)
+	cfg, err := loadControllerConfig(configPath, daemonURL)
 	if err != nil {
 		return 0, err
 	}
@@ -212,8 +205,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// one. So is OMP_SESSION_EXCLUSIVE (runtime.SessionExclusiveVariable), which a resumed pane is
 	// told: this controller resumes no recorded session, and an inherited value would stop it where
 	// Oh My Pi would otherwise move a held session to a new id.
-	// A session REST budget inherited from a role is dropped too: an operator-run controller
-	// takes the built-in default, not that role's daemon setting.
 	// A machine that holds its Dispatch credential at the broker drops the operator's own
 	// Dispatch bearer and pointer as well: either
 	// would be presented in place of the traded token as a bearer Dispatch refuses
@@ -239,7 +230,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
-	delete(env, ghconfig.SessionRESTBudgetVariable)
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
@@ -251,11 +241,11 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, err
 	}
-	// The state's repositories block (GET /legion/v1/state, unauthenticated) is read and
-	// validated before the capability mint: the mint revokes the incumbent controller's
+	// The state's repositories block (GET /legion/v1/state, with the operator's bearer) is read
+	// and validated before the capability mint: the mint revokes the incumbent controller's
 	// registration and grants (api.controllerSecret), so an unusable block found here must never
 	// cut a running controller off for a replacement that will not start.
-	if err := checkControllerRepositories(ctx, cfg.DaemonURL); err != nil {
+	if err := checkControllerRepositories(ctx, cfg.DaemonURL, operatorToken); err != nil {
 		removeDirs(created)
 		return 0, err
 	}
@@ -384,6 +374,22 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	return 0, nil
 }
 
+// loadControllerConfig reads the controller's file at configPath with the strict operator-side
+// loader (config.LoadController), daemonURL as the start's --daemon-url: the path with its symbolic
+// links resolved and made absolute first, a path that does not resolve refused as a file that
+// could not be read. `legion controller start` (controllerStart) and `legion reopened-report`
+// (reopenedReportReader) read it so.
+func loadControllerConfig(configPath, daemonURL string) (config.ControllerConfig, error) {
+	absolute, err := filepath.EvalSymlinks(configPath)
+	if err == nil {
+		absolute, err = filepath.Abs(absolute)
+	}
+	if err != nil {
+		return config.ControllerConfig{}, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
+	}
+	return config.LoadController(absolute, daemonURL)
+}
+
 // controllerEnvironment is what the controller's Oh My Pi is told on top of the operator's own
 // environment: the controller marker and role, the daemon, project and state directory, the Envoy,
 // GitHub and Dispatch settings every pane carries, PI_SHELL_PREFIX, which keeps this state
@@ -502,12 +508,13 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 }
 
 // checkControllerRepositories refuses a daemon whose repositories block cannot be read, and
-// answers nil for one that can: it reads the one unauthenticated route that serves the block
-// (GET /legion/v1/state's `repositories` field, the bytes `legion state --json` prints), which
-// this command, a caller the daemon places in no pod, is served in the shape this contract
-// writes. controllerStart runs it before the capability mint, so a daemon that does not answer as
-// a conforming one does is found before the mint revokes a running controller for a replacement
-// that will not start. Bounded by requestTimeout, as every other CLI read of the daemon's API is
+// answers nil for one that can: it reads the one route that serves the block (GET
+// /legion/v1/state's `repositories` field, the bytes `legion state --json` prints) with the
+// operator's bearer, which every state read presents, and this command, a caller the daemon places
+// in no pod, is served it in the shape this contract writes. controllerStart runs it before the
+// capability mint, so a daemon that does not answer as a conforming one does, or refuses the
+// operator's bearer, is found before the mint revokes a running controller for a replacement that
+// will not start. Bounded by requestTimeout, as every other CLI read of the daemon's API is
 // (main.go's get).
 //
 // The block decides nothing of the controller's addressing, which names the owners of the gh
@@ -522,15 +529,15 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 // `legion` label"). It refuses only an unusable read: a body without a `repositories` object
 // (absent or null, a shape no conforming daemon serves) and a `live` entry whose `repo` is not
 // `owner/name`.
-func checkControllerRepositories(ctx context.Context, daemonURL string) error {
+func checkControllerRepositories(ctx context.Context, daemonURL, operatorToken string) error {
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
 	defer cancel()
-	status, body, err := operator{base: daemonURL}.do(timed, http.MethodGet, "/legion/v1/state", nil)
+	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(timed, http.MethodGet, "/legion/v1/state", nil)
 	if err != nil {
 		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
 	if status/100 != 2 {
-		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s%s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)), operatorTokenHint(status))
 	}
 	var state struct {
 		Repositories *api.RepositoriesView `json:"repositories"`
@@ -633,11 +640,7 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 			strings.Contains(refused.Message, `unknown field "pluginContract"`) {
 			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon", daemonURL, route, contract)
 		}
-		hint := ""
-		if status == http.StatusForbidden {
-			hint = " — the operator token does not match the daemon's operator_token_file"
-		}
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), hint)
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), operatorTokenHint(status))
 	}
 	var answer api.ControllerSecretResponse
 	if err := json.Unmarshal(body, &answer); err != nil {
@@ -655,4 +658,14 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		}
 	}
 	return answer, nil
+}
+
+// operatorTokenHint is what `legion controller start` adds to a refusal of a request it made with
+// the operator token: for a 403, that the token does not match the daemon's operator_token_file,
+// and nothing for any other status.
+func operatorTokenHint(status int) string {
+	if status == http.StatusForbidden {
+		return " — the operator token does not match the daemon's operator_token_file"
+	}
+	return ""
 }

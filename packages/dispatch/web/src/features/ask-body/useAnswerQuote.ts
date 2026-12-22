@@ -9,8 +9,28 @@ import {
   useQuoteIntake,
   useQuotePlacement,
   useQuoteTarget,
-  withQuote,
 } from "../threads/quote-reply";
+
+/** What the answer box's Quote reply is handed (`useAnswerQuote`). */
+export interface AnswerQuote {
+  /** The answer's actions, which come into view with the box. */
+  readonly actionsRef: RefObject<HTMLElement | null>;
+  readonly answerFieldRef: RefObject<MentionFieldHandle | null>;
+  /** Returns the runner that opens Define on the words selected in the question or options, or
+   *  undefined when Define does not take the selection (`QuoteTarget.define`). */
+  readonly define: () => (() => void) | undefined;
+  readonly form: AskAnswerForm;
+  /** The name a quote for the answer box is handed under (`quoteInto`), where the caller names
+   *  one. */
+  readonly name: MutationKey | undefined;
+  /** The body's root, which holds the question and the options. */
+  readonly root: Element | null;
+  readonly takesAnswer: boolean;
+  /** The box's words as the render that calls this draws them (`useAnswerWords`): a quote goes
+   *  into the words of the render after it is handed over, and the placement waits for the render
+   *  that holds it (`useQuotePlacement`). */
+  readonly text: string;
+}
 
 /**
  * Quote reply into the ask body's answer box (`threads/quote-reply.ts`): the selected words go
@@ -25,7 +45,8 @@ import {
  * body's own words' alone, never the document words an anchored ask quotes (`define`). A quote
  * of a reply in the ask's thread, which the caller hands the body to draw (`AskBodyProps.thread`),
  * is handed to the answer box by name (`name`, `AskBodyProps.quote`): at once where it is mounted,
- * or as it mounts.
+ * or as it mounts. The box calls it (`AnswerBox` in `AskBody.tsx`), since the box is what draws
+ * again with the words.
  */
 export function useAnswerQuote({
   actionsRef,
@@ -35,32 +56,17 @@ export function useAnswerQuote({
   name,
   root,
   takesAnswer,
-}: {
-  /** The answer's actions, which come into view with the box. */
-  actionsRef: RefObject<HTMLElement | null>;
-  answerFieldRef: RefObject<MentionFieldHandle | null>;
-  /** Returns the runner that opens Define on the words selected in the question or options, or
-   *  undefined when Define does not take the selection (`QuoteTarget.define`). */
-  define: () => (() => void) | undefined;
-  form: AskAnswerForm;
-  /** The name a quote for the answer box is handed under (`quoteInto`), where the caller names
-   *  one. */
-  name: MutationKey | undefined;
-  /** The body's root, which holds the question and the options. */
-  root: Element | null;
-  takesAnswer: boolean;
-}): void {
-  const { answerText, setAnswerText, setQuestionChoice } = form;
-  const placeQuote = useQuotePlacement(useFieldTextarea(answerFieldRef), answerText, () =>
+  text,
+}: AnswerQuote): void {
+  const { setQuestionChoice, words } = form;
+  const placeQuote = useQuotePlacement(useFieldTextarea(answerFieldRef), text, () =>
     actionsRef.current === null ? undefined : placeInView(actionsRef.current, { block: "nearest" })
   );
-  const quoteIntoAnswer = (blocks: readonly string[]) => {
-    const quoted = withQuote(answerText, blocks);
-    if (quoted === null) return;
-    setQuestionChoice(false);
-    setAnswerText(quoted.text);
-    placeQuote(quoted);
-  };
+  const quoteIntoAnswer = (blocks: readonly string[]) =>
+    placeQuote(blocks, (quoted) => {
+      setQuestionChoice(false);
+      words.set(quoted);
+    });
   const rootRef = useMemo(() => ({ current: root }), [root]);
   useQuoteTarget(rootRef, takesAnswer ? { define, quote: quoteIntoAnswer } : null);
   useQuoteIntake(name === undefined ? undefined : hashKey(name), (blocks) => {

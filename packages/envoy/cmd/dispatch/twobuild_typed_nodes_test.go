@@ -176,6 +176,7 @@ func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owe
 // previous build that does not read them refuses every write of this test, and the test skips,
 // naming its block schema version.
 func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick(t *testing.T) {
+	t.Parallel()
 	build := openPreviousBuild(t)
 	manifest := readManifest(t, build.path("pmdoc", "schema", "blocks.json"))
 	reads, creates := true, true
@@ -191,6 +192,7 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 			shortCommit(build.commit), manifest.Version)
 	}
 	builds := newTwoBuildsOf(t, build)
+	dispatchSlots.reserve(t, 2)
 	// This build starts alone and writes first, as a roll that brings the previous build back
 	// starts from a fleet of this build.
 	builds.startCurrent(t, nil)

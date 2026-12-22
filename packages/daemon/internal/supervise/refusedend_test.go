@@ -93,6 +93,7 @@ func newCountedRootHarness(t *testing.T) (*harness, *countingStore) {
 // then, not a probe interval later: the store holds it when the request answers, and the request
 // answers no error.
 func TestAnEndAskedInTheWindowAfterARefusedWriteIsWrittenAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		ask   Event
@@ -128,6 +129,7 @@ func TestAnEndAskedInTheWindowAfterARefusedWriteIsWrittenAtOnce(t *testing.T) {
 // keeps RequestStop.Asked meaning something. What the window then owes, and when it makes that
 // write, is the rule this exception leaves alone (writefirst_test.go, rebuild_test.go).
 func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		ev   Event
@@ -163,6 +165,7 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 // daemon's own decision and the window holds its write back; the request that follows is the
 // asker's and is not.
 func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testing.T) {
+	t.Parallel()
 	t.Run("a suspension held for the agent's own turn", func(t *testing.T) {
 		h, counted := newCountedHarness(t)
 		h.reach(StateIdle)
@@ -231,6 +234,7 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 // row refuses writes nothing: the close is put to closeRefusal as it always was, and this
 // exception changes no row's authority, only when that row's write reaches the store.
 func TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot(t *testing.T) {
+	t.Parallel()
 	closeRoot := RequestOperatorClose{Claim: rootToken}
 
 	t.Run("the close asked again", func(t *testing.T) {
@@ -274,6 +278,7 @@ func TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot(t *testi
 // which may not stop a root, nor the operator's stop may end one. The close asked after it is
 // written.
 func TestAStopOfARootInTheWindowWritesNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		stop RequestStop
@@ -307,6 +312,7 @@ func TestAStopOfARootInTheWindowWritesNothing(t *testing.T) {
 // are asked and still refused: a stop that names a source askedBy refuses, and an operator's
 // suspension carrying a pause's id, which suspendRequest refuses on any source but the release's.
 func TestARequestItsOwnRowRefusesWritesNothingInTheWindow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		refused Event
@@ -341,6 +347,7 @@ func TestARequestItsOwnRowRefusesWritesNothingInTheWindow(t *testing.T) {
 // refusal must fail with it rather than answer from memory that the end was made, and must make
 // one write, not two: the refusal the decision has already met stands above the exception.
 func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		ask   Event
@@ -387,6 +394,7 @@ func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
 // (suspendedAgain), which leaves the row suspended by the operator. The exception is of the
 // decision, not of the end's own write, and this is where that shows.
 func TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot(t *testing.T) {
+	t.Parallel()
 	h, flag, stops := pauseHarness(t, queuedClaim())
 	h.reach(StateIdle)
 	refusedEnd(t, h, operatorSuspend, StateSuspended)

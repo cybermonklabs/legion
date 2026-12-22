@@ -40,6 +40,7 @@ func launchingWrites(h *harness) []Claim {
 // reads the same across the backoff between two refused tries, and goes as soon as a try starts
 // its process or fails for another reason.
 func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 
 	t.Run("refused tries run out and fail the claim with the cause beside the failure", func(t *testing.T) {
@@ -218,6 +219,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 // reading `legion claims list` or the state that the pod's check could not be installed, when
 // all that happened is that the start was stopped.
 func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	started, cut := make(chan struct{}), make(chan error, 1)

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { focusableIn } from "../../components/focus-place";
 import {
   dangerText,
   secondaryButtonCompact,
@@ -7,6 +8,7 @@ import {
 } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
+import { EVERY_WRITE } from "./write-groups";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
 
@@ -18,6 +20,26 @@ function keptWrites(rows: readonly Write[]): readonly Write[] {
   );
 }
 
+/** Where focus goes when a Discard takes its button off the page: the next Discard button in the
+ *  list (else the one before it), and once none is left, the next control after the list or the
+ *  sign-in page's link before it (`SignInPage` in `app.tsx`), so a keyboard reader does not land
+ *  on the page body. */
+function nextControlAfterDiscard(button: HTMLButtonElement): HTMLElement | null {
+  const section = button.closest("section");
+  if (section === null) return null;
+  const buttons = [...section.querySelectorAll<HTMLButtonElement>("button")];
+  const index = buttons.indexOf(button);
+  const sibling = buttons[index + 1] ?? buttons[index - 1];
+  if (sibling !== undefined) return sibling;
+  const scope = section.parentElement?.closest("main") ?? section.parentElement;
+  if (scope === null) return null;
+  const controls = focusableIn(scope).filter((control) => !section.contains(control));
+  const after = controls.find(
+    (control) => (section.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+  );
+  return after ?? controls.at(-1) ?? null;
+}
+
 /**
  * What a lapsed session keeps, on the sign-in page: the person's writes by name, under the login
  * whose sign-in takes them up again (`Writes.signedIn`), so they see what waits for them; one
@@ -26,7 +48,7 @@ function keptWrites(rows: readonly Write[]): readonly Write[] {
  */
 export function KeptWrites(): ReactNode {
   const writes = useWrites();
-  const rows = useWriteSelection("kept-while-signed-out", keptWrites);
+  const rows = useWriteSelection("kept-while-signed-out", [EVERY_WRITE], keptWrites);
   if (rows.length === 0) return null;
   const logins = [...new Set(rows.map((row) => row.login))];
   return (
@@ -59,7 +81,19 @@ export function KeptWrites(): ReactNode {
                       </span>
                       <button
                         className={secondaryButtonCompact}
-                        onClick={() => discardWrite(writes, row)}
+                        onClick={(event) => {
+                          const button = event.currentTarget;
+                          // The focus goes on only after a key pressed the button. Chromium
+                          // focuses a button that the pointer presses and draws it no focus
+                          // ring, so a hand-off would put the focus, unseen, on the next row's
+                          // Discard, and the next Space or Enter would discard that write too
+                          // (`usePanelFocusReturn` in `PendingWritesIndicator.tsx`).
+                          const next =
+                            document.activeElement === button && button.matches(":focus-visible")
+                              ? nextControlAfterDiscard(button)
+                              : null;
+                          if (discardWrite(writes, row)) next?.focus({ preventScroll: true });
+                        }}
                         type="button"
                       >
                         {DISCARD_LABEL}

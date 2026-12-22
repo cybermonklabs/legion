@@ -3,8 +3,8 @@
 // browser suite seeds its pending requests with.
 //
 // It stays separate from internal/cipher/ciphertest so command consumers need not link the
-// broker's test rigs. Keep this command-support boundary lightweight: ci.yaml's ci-filters job
-// refuses commands that link testcontainers (.github/scripts/testcontainers_links.py).
+// broker's test rigs. Keep this command-support boundary lightweight: ci.yaml's test-arm64 job
+// refuses commands that link testcontainers (//.github/scripts:testcontainers_links).
 package podclient
 
 import (

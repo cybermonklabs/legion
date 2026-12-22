@@ -36,7 +36,7 @@ Extends docs/solutions/testing/dispatch-playwright-harness-from-a-legion-pane-th
   reported port, export them, then spawn Playwright; the config starts no server.
 - That re-evaluation in every worker is also how a worker finds its lane. `DISPATCH_E2E_WORKERS`
   runs one lane per Playwright worker — a whole harness and a Postgres of its own, since
-  `e2e/seed.ts` empties its lane's database before every row — and the wrapper exports every
+  `e2e/reset.ts` empties its lane's database before every row — and the wrapper exports every
   lane's variables under `DISPATCH_E2E_LANE_<i>_<V>`, lane 0's also under the plain names.
   Playwright gives each worker process its own `TEST_PARALLEL_INDEX` and a restarted worker keeps
   it, so the one lookup that reads that index (`laneValue`, `packages/dispatch/e2e/harness-ports.ts`)
@@ -52,7 +52,7 @@ Extends docs/solutions/testing/dispatch-playwright-harness-from-a-legion-pane-th
 - An argv test for `--list` is loose: Playwright reads `--list` after `--grep` or `--grep-invert` as
   that option's value, which is a real run. Exempt a listing only from a refusal that guards
   nothing; keep every refusal that protects data (here, the one against running on servers whose
-  database `seed.ts` empties) whenever a targeted port is set.
+  database `reset.ts` empties) whenever a targeted port is set.
 
 ## Evidence
 

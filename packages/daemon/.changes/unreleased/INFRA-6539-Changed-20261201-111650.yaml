@@ -10,9 +10,9 @@ body: |-
     refused `RETRO_NOT_OPEN`, and the next pass of the last step starts the merger alone. A run
     that started before this release keeps the retro before the merge to its end: the migration
     20261201090000_run_retro_beside_merge adds `run_retros.retro_beside_merge`, false on every row
-    it finds, and lets `run_retros.ended_by` hold `return`. The completion route takes the
-    retro's report while its issue stands in `merging` or is held from it, with a commit and a
-    handoff record or without them (contract entry 20261201105125, retro-beside-merge).
+    it finds, and lets `run_retros.ended_by` hold `return`. The completion route takes the retro's
+    report while its issue stands in `merging` or `verifying` or is held from either, with a commit
+    and a handoff record or without them (contract entry 20261201105125, retro-beside-merge).
 time: 2026-12-01T11:16:50.053806914Z
 custom:
     Issue: INFRA-6539

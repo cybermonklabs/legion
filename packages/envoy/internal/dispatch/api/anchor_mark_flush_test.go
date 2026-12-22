@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -32,7 +31,7 @@ const skippedFlushLog = "the flush is skipped"
 // it, and nothing orphaned - on a closed issue too, where this branch takes the version from the
 // stored document.
 func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		closed bool
@@ -42,13 +41,13 @@ func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			logs := &storetest.LockedLog{}
-			logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-			documentService, handler, database := browserDocumentService(t)
+			logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			documentService, handler, database, _ := browserDocumentServerLoggingTo(t, logger)
 			runDocumentRoomSync(t, database, documentService)
 			// The other envoy-dispatch task: its own pool, its own room sync, so it is a
 			// room-sync member of this database and every flush is asked of it.
 			second := storetest.SecondProcess(t, database)
-			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour})
+			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour, Logger: logger})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 			runDocumentRoomSync(t, second, other)
 

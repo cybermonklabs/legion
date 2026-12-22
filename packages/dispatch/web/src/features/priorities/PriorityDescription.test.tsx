@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, mock, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,8 +8,10 @@ import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
-import type { DisplayTree } from "../../api/types";
+import { api } from "../../api/client";
+import type { DisplayTree, ReferenceTarget } from "../../api/types";
 import type { CreateEditor } from "../doc/editor";
+import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -52,21 +54,31 @@ afterEach(() => {
  * (`e2e/parse-counting.ts`). A text a test puts in `undrawable` is one the editor cannot take in:
  * `setMarkdown` throws for it, as for a text holding what it may not create yet. `beforeEffects`
  * runs a step in the next commit `rerender` makes, before the editor's effects take in what it
- * drew. Queries are scoped to this render's container, since bun runs every test file in one
- * document.
+ * drew. A test that gives `built` holds every editor's build until it settles, and one that gives
+ * `references` hands the page what the priorities read answered for the description's references
+ * (`description_references`). Queries are scoped to this render's container, since bun runs
+ * every test file in one document.
  */
-function described(description: string, canWrite = true, tree?: DisplayTree, exact?: boolean) {
+function described(
+  description: string,
+  canWrite = true,
+  tree?: DisplayTree,
+  exact?: boolean,
+  built?: Promise<void>,
+  references?: readonly ReferenceTarget[]
+) {
   const editors = recordedEditors();
   const imports: number[] = [];
   const pickers: boolean[] = [];
   const undrawable = new Set<string>();
   const createEditor: CreateEditor = async (root, options) => {
+    await built;
     const handle = await editors.runtime.createEditor(root, options);
     const setMarkdown = handle.setMarkdown;
-    handle.setMarkdown = (markdown) => {
+    handle.setMarkdown = (markdown, load) => {
       if (undrawable.has(markdown)) throw new Error('this editor cannot create node "undrawn" yet');
       imports.push(markdown.length);
-      setMarkdown.call(handle, markdown);
+      setMarkdown.call(handle, markdown, load);
     };
     const setReferencePicker = handle.setReferencePicker;
     handle.setReferencePicker = (picker) => {
@@ -101,6 +113,7 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
             descriptionTree={reading}
             descriptionTreeExact={readingExact}
             label="Description of P1"
+            references={references}
             onSave={(next, from, on) => {
               madeOn.push(on);
               return onSave(next, from);
@@ -347,6 +360,49 @@ test("the answer to an earlier write of the same text leaves Use my text's write
   expect(box.textContent).toBe("Speedruns run again. Mine. More.");
 });
 
+/** Presses Undo in the editor, as a reader's Ctrl+Z reaches it. */
+function pressUndo(handle: { view: { dom: HTMLElement } }): void {
+  act(() => {
+    handle.view.dom.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, key: "z" })
+    );
+  });
+}
+
+// Use my text is the reader's own choice, an edit Undo takes back, where a text the server sends
+// is a load no Undo takes back.
+test("one Undo after Use my text gives back the text the editor held before it", async () => {
+  const { editor, rerender, scope } = described("Speedruns run again.");
+  const { box, handle } = await editor();
+  handle.view.focus();
+  writeAtEnd(handle, " Mine.");
+  rerender("Written elsewhere.");
+  const notice = scope.getByRole("alert", { name: "Description of P1, changed by another person" });
+  await userEvent.setup().click(within(notice).getByRole("button", { name: "Use my text" }));
+  expect(box.textContent).toBe("Speedruns run again. Mine.");
+  handle.view.focus();
+  pressUndo(handle);
+  expect(box.textContent).toBe("Written elsewhere.");
+});
+
+test("after Use my text has landed and a newer text arrives, one Undo keeps the newer text", async () => {
+  const { answering, editor, rerender, scope } = described("Speedruns run again.");
+  const answer = answering();
+  const { box, handle } = await editor();
+  handle.view.focus();
+  writeAtEnd(handle, " Mine.");
+  rerender("Written elsewhere.");
+  const notice = scope.getByRole("alert", { name: "Description of P1, changed by another person" });
+  await userEvent.setup().click(within(notice).getByRole("button", { name: "Use my text" }));
+  await answer(0, "landed");
+  rerender("Speedruns run again. Mine.\n");
+  rerender("Newer, from elsewhere.");
+  await waitFor(() => expect(box.textContent).toBe("Newer, from elsewhere."));
+  handle.view.focus();
+  pressUndo(handle);
+  expect(box.textContent).toBe("Newer, from elsewhere.");
+});
+
 // Another person's text the editor cannot draw arrives over the reader's unwritten change, and
 // then a second one it cannot draw either: no editor is drawn for either, and the reader's text
 // stands beside the line that says so. Use my text writes it over the text the server holds now,
@@ -502,6 +558,154 @@ test("an empty description reveals the editor's root once the editor is built", 
   const root = box.closest<HTMLElement>(".proof-editor");
   expect(root).not.toBeNull();
   expect(root?.style.display).not.toBe("none");
+});
+
+// Until its editor is built - the editor's library loads with the first editor a tab draws - the
+// description is drawn in the editor's own three boxes, node for node as the editor draws it, so
+// the box stands at the editor's height from its first frame. The editor is shown in the commit
+// that takes that text away: no moment holds both, which on a page would be a box twice as tall,
+// nor neither, an empty box, and the editor's boxes carry every class the drawn text stood in.
+test("until its editor is built the description is drawn in the editor's boxes, and the editor takes its place in one commit", async () => {
+  const build = Promise.withResolvers<void>();
+  const { editor, scope, view } = described(OUTLINE, true, undefined, undefined, build.promise);
+  const box = view.container.querySelector<HTMLElement>(".dispatch-description");
+  if (box === null) throw new Error("the description drew no box");
+  // The editor's root is the box's first element; the text drawn in its place holds no editable.
+  const root = box.firstElementChild;
+  if (!(root instanceof HTMLElement)) throw new Error("the description's box holds no root");
+  const drawnText = () =>
+    [...box.querySelectorAll<HTMLElement>(`.${EDITOR_BOXES.root}`)].find(
+      (candidate) => candidate !== root && candidate.querySelector("[contenteditable]") === null
+    );
+
+  const drawn = await waitFor(() => {
+    const found = drawnText();
+    if (found === undefined) throw new Error("no text is drawn in the editor's boxes");
+    return found;
+  });
+  const container = drawn.firstElementChild;
+  const content = container?.firstElementChild;
+  expect(container?.className).toBe(EDITOR_BOXES.container);
+  expect(content?.className).toBe(EDITOR_BOXES.view);
+  expect(within(drawn).getByRole("heading", { name: "Why" })).toBeDefined();
+  expect(
+    within(drawn)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent)
+  ).toEqual(["Every machine runs the daemon", "Nothing waits on the old build"]);
+  expect(scope.queryByRole("textbox", { hidden: true, name: "Description of P1" })).toBeNull();
+  const drawnTags = [...(content?.querySelectorAll("*") ?? [])].map((element) => element.tagName);
+
+  // Each change of the box, as it lands: the shown editor beside the drawn text is a fault, and
+  // so is a box holding neither.
+  const faults: string[] = [];
+  const watch = new MutationObserver(() => {
+    const shown = root.querySelector("[contenteditable]") !== null && root.style.display !== "none";
+    const standing = drawnText() !== undefined;
+    if (shown === standing) faults.push(shown ? "both" : "neither");
+  });
+  watch.observe(box, { attributes: true, childList: true, subtree: true });
+  build.resolve();
+  const { handle } = await editor();
+  watch.disconnect();
+  expect(faults, "a moment held both the editor and the drawn text, or neither").toEqual([]);
+  expect(drawnText()).toBeUndefined();
+
+  expect(root.classList.contains(EDITOR_BOXES.root)).toBe(true);
+  expect(handle.view.dom.parentElement?.classList.contains(EDITOR_BOXES.container)).toBe(true);
+  for (const name of EDITOR_BOXES.view.split(" ")) {
+    expect(handle.view.dom.classList.contains(name), `the editor's view is classed ${name}`).toBe(
+      true
+    );
+  }
+  expect([...handle.view.dom.querySelectorAll("*")].map((element) => element.tagName)).toEqual(
+    drawnTags
+  );
+});
+
+/** A description of production's shape: prose holding references, an issue written as its
+ *  address and as its bare key, an ask and a document, each as its address. */
+const CITING =
+  "Ship dispatch://CORE-2 first, then CORE-2 again, as dispatch://CORE-1/ask/ask-1 asks and " +
+  "dispatch://CORE-1/artifact/design writes down.";
+
+/** What the priorities read answers for `CITING`'s references (`description_references`). */
+const CITED: readonly ReferenceTarget[] = [
+  {
+    gone: false,
+    kind: "issue",
+    name: "Fix the thing",
+    ref: "dispatch://CORE-2",
+    status: "in_progress",
+  },
+  {
+    author: { id: "alice", kind: "user" },
+    gone: false,
+    kind: "ask",
+    name: "Which way round?",
+    ref: "dispatch://CORE-1/ask/ask-1",
+  },
+  { gone: false, kind: "artifact", name: "design.md", ref: "dispatch://CORE-1/artifact/design" },
+];
+
+/** Each title `element` draws: what it opens, how it is named, and its words. */
+function titlesIn(element: Element): string[] {
+  return Array.from(
+    element.querySelectorAll(".dispatch-reference"),
+    (title) =>
+      `${title.getAttribute("data-dispatch-href")} | ${title.getAttribute("aria-label")} | ${title.textContent}`
+  );
+}
+
+// The titles the priorities read answered stand in the text drawn before the editor is built, and
+// the editor holds the same titles in the first commit that shows it: the line never draws a
+// reference as its words and then as its title, which rewraps it and moves everything under it.
+// The read answered them, so neither the drawn text nor the editor reads one of them.
+test("the titles the priorities read answers stand in the drawn text and in the first commit that shows the editor, and no reference is read", async () => {
+  const targetsRead = spyOn(api, "getReferenceTargets");
+  const readsRead = spyOn(api, "getReferenceReads");
+  try {
+    const build = Promise.withResolvers<void>();
+    const { editor, view } = described(CITING, true, undefined, undefined, build.promise, CITED);
+    const box = view.container.querySelector<HTMLElement>(".dispatch-description");
+    if (box === null) throw new Error("the description drew no box");
+    const root = box.firstElementChild;
+    if (!(root instanceof HTMLElement)) throw new Error("the description's box holds no root");
+    const drawn = await waitFor(() => {
+      const found = [...box.querySelectorAll<HTMLElement>(`.${EDITOR_BOXES.root}`)].find(
+        (candidate) => candidate !== root && candidate.querySelector("[contenteditable]") === null
+      );
+      if (found === undefined) throw new Error("no text is drawn in the editor's boxes");
+      return found;
+    });
+    const titles = titlesIn(drawn);
+    expect(titles).toEqual([
+      "dispatch://CORE-2 | CORE-2, In progress, Fix the thing |  CORE-2",
+      "dispatch://CORE-2 | CORE-2, In progress, Fix the thing |  CORE-2",
+      "dispatch://CORE-1/ask/ask-1 | null | CORE-1 · question by alice",
+      "dispatch://CORE-1/artifact/design | null | design.md",
+    ]);
+
+    // The editor's titles in each change of the box that shows it.
+    const shown: string[][] = [];
+    const watch = new MutationObserver(() => {
+      if (root.querySelector("[contenteditable]") !== null && root.style.display !== "none") {
+        shown.push(titlesIn(root));
+      }
+    });
+    watch.observe(box, { attributes: true, childList: true, subtree: true });
+    build.resolve();
+    await editor();
+    watch.disconnect();
+    expect(shown.length, "no change of the box showed the editor").toBeGreaterThan(0);
+    expect(shown[0], "the first commit that shows the editor draws other titles").toEqual(titles);
+    expect(shown.filter((each) => each.join() !== titles.join())).toEqual([]);
+    expect(targetsRead).not.toHaveBeenCalled();
+    expect(readsRead).not.toHaveBeenCalled();
+  } finally {
+    targetsRead.mockRestore();
+    readsRead.mockRestore();
+  }
 });
 
 test("the server's text in the editor's own reading of the text the edit started from is no change, and leaves the reader's typing", async () => {

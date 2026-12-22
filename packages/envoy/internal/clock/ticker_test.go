@@ -1,6 +1,7 @@
 package clock_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -130,4 +131,97 @@ func TestTwoTickersOnOneGridBucketATickInThePeriodItFiredIn(t *testing.T) {
 	started.Took()
 	started.Next()
 	requireArmed(t, fake, "the tick after the start, one interval on", at(2, 50), at(2, 50), at(3, 5))
+}
+
+// movesAfterRead is a fake whose Now, once move is set, moves the fake on by move right after
+// that reading, once: a move that lands between a reading of the clock and the arm that follows
+// it, as a test's move on another goroutine lands when the scheduler takes the reader off its CPU
+// there.
+type movesAfterRead struct {
+	*clocktest.Fake
+	move time.Duration
+}
+
+func (c *movesAfterRead) Now() time.Time {
+	now := c.Fake.Now()
+	if move := c.move; move != 0 {
+		c.move = 0
+		c.Fake.Advance(move)
+	}
+	return now
+}
+
+// A ticker arms each tick at its grid moment however the clock moves while Next arms it: here the
+// fake moves a second on after Next has read it and before Next arms, and the next tick is still
+// armed on the grid, an interval after the tick before it, not a second past that. Armed from the
+// clock's present a second on, the tick would leave the grid, and a test that waits for it at its
+// grid moment would wait to its give-up. A ticker started at start, whose first Next makes its
+// timer, keeps the grid too.
+func TestATickerArmsItsNextTickOnTheGridWhenTheClockMovesWhileNextArms(t *testing.T) {
+	for _, atStart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("atStart=%t", atStart), func(t *testing.T) {
+			fake := &movesAfterRead{Fake: clocktest.New(gridStart)}
+			ticks := clock.NewTicker(fake, time.Minute, atStart)
+			defer ticks.Stop()
+			first := gridStart
+			if !atStart {
+				first = at(1, 50)
+				fake.Set(first)
+			}
+			requireFired(t, "the first tick", sent(t, ticks, "the first tick"), first)
+			ticks.Took()
+			fake.move = time.Second
+			ticks.Next()
+			if !fake.Now().Equal(first.Add(time.Second)) {
+				t.Fatalf("the fake stands at %s after Next, want %s: the move between Next's reading and its arm did not happen", fake.Now().Format(time.TimeOnly), first.Add(time.Second).Format(time.TimeOnly))
+			}
+			requireArmed(t, fake.Fake, "the tick after a move between Next's reading of the clock and its arm", first.Add(time.Minute))
+		})
+	}
+}
+
+// firesAfterCreate is a fake whose NewTimer and NewTimerAt, once move is set, move the fake on by
+// move right after they make the timer, once: a move that lands, and fires that timer, between the
+// timer's making and whatever the caller does with it next.
+type firesAfterCreate struct {
+	*clocktest.Fake
+	move time.Duration
+}
+
+func (c *firesAfterCreate) moved() {
+	if move := c.move; move != 0 {
+		c.move = 0
+		c.Fake.Advance(move)
+	}
+}
+
+func (c *firesAfterCreate) NewTimer(d time.Duration) clock.Timer {
+	timer := c.Fake.NewTimer(d)
+	c.moved()
+	return timer
+}
+
+func (c *firesAfterCreate) NewTimerAt(at time.Time) clock.Timer {
+	timer := c.Fake.NewTimerAt(at)
+	c.moved()
+	return timer
+}
+
+// A ticker started at start hands its second tick the moment it fell due, its grid moment, even
+// when the timer its first Next makes fires before that Next returns: here the fake moves past the
+// tick's moment the instant the timer is made. Made with NewTimer and then set again for the grid
+// moment, the timer would fire, and the second arm would take that firing back and send the
+// fake's later present in its place, a moment off the grid.
+func TestATickerStartedAtStartHandsItsSecondTickItsGridMomentWhenItFiresAsNextMakesIt(t *testing.T) {
+	fake := &firesAfterCreate{Fake: clocktest.New(gridStart)}
+	ticks := clock.NewTicker(fake, time.Minute, true)
+	defer ticks.Stop()
+	requireFired(t, "the first tick", sent(t, ticks, "the first tick"), gridStart)
+	ticks.Took()
+	fake.move = time.Minute + time.Second
+	ticks.Next()
+	if !fake.Now().Equal(at(1, 51)) {
+		t.Fatalf("the fake stands at %s after Next, want 12:01:51: the move after the timer's making did not happen", fake.Now().Format(time.TimeOnly))
+	}
+	requireFired(t, "the second tick, fired as Next made its timer", sent(t, ticks, "the second tick"), at(1, 50))
 }

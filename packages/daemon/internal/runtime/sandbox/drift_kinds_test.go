@@ -27,12 +27,14 @@ import (
 var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 
 // testContracts are what every rig's runtime runs under unless a test sets its own (testOptions):
-// the shipped floor, under a daemon contract of the tests' own, so a pod a rig makes records a
-// number no bump of DaemonAPIVersion moves, and the manifest goldens stay what they pin. That
-// number stands far above every floor a build computes: a test build numbers its entries by id
-// (internal/api's contractOrder), so an entry made before the floor's own entry and merged after
-// it raises the floor of a test build by one, and a number near the floor falls below it.
-var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
+// the shipped floor and narrowed-github-credentials window, under a daemon contract of the tests'
+// own, so a pod a rig makes records a number no bump of DaemonAPIVersion moves, and the manifest
+// goldens stay what they pin. That number stands far above every floor a build computes: a test
+// build numbers its entries by id (internal/api's contractOrder), so an entry made before the
+// floor's own entry and merged after it raises the floor of a test build by one, and a number near
+// the floor falls below it.
+var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
+	GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 
 // facetCase is one facet of the four drift sources, the recorded shape that cannot be read, or
 // the floor, moved alone: the configuration the pod is built under (before), the one the restarted
@@ -472,7 +474,7 @@ func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 // under a floor at the first floor, which a pod with no record counts as made at, it gives neither
 // the floor kind nor the kind of a recorded shape that cannot be read. (Under the shipped floor,
 // which stands above the first floor, such a pod is below the floor:
-// TestTheShippedFloorIsTheReviewersOwnClone.)
+// TestTheShippedFloorIsTheOneCallCompletion.)
 func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})
@@ -497,18 +499,41 @@ func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 	}
 }
 
-// Under the constants this change ships, the floor is the number this build gives the entry of
-// the reviewer's own clone, above the first floor and at most DaemonAPIVersion: so a pod with no
-// record, and a pod recorded at the first floor, give the floor kind, and a pod recorded at the
-// floor gives none.
-func TestTheShippedFloorIsTheReviewersOwnClone(t *testing.T) {
+// numberOfEntry is the number this build gives the contract entry named slug.
+func numberOfEntry(t *testing.T, slug string) int {
+	t.Helper()
+	for _, entry := range api.NumberedEntries() {
+		if entry.Slug == slug {
+			return entry.Number
+		}
+	}
+	t.Fatalf("this build registers no contract entry %s", slug)
+	return 0
+}
+
+// Under the constants this change ships, the floor is the number this build gives contract entry
+// 20261218082828 (one-call-completion), above the first floor and at most DaemonAPIVersion. A pod
+// an older daemon made runs a plugin that sends no handoff report and names a record its worker
+// wrote, whose every phase completion this daemon refuses, and only the floor carries such a pod to
+// a new one. A pod with no record, a pod recorded at the first floor, at the state-read-credential
+// entry, at the stable-delivery-id entry that held the floor before (whose shim the floor still
+// replaces), and a pod recorded one below the entry, as the daemon before it records its
+// pods, give the floor kind; a pod recorded at the entry gives none. The entry's id sorts above
+// stable-delivery-id's, so a build with no stamp, as every go test is, numbers it above too.
+func TestTheShippedFloorIsTheOneCallCompletion(t *testing.T) {
 	t.Parallel()
 	const first = 293
-	if floor := api.DaemonAPIFloor(); floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {
-		t.Fatalf("the shipped floor is %d, the first floor %d and the daemon %d; want the floor above the first floor %d and at most the daemon",
-			floor, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
+	entry := numberOfEntry(t, "one-call-completion")
+	if floor := api.DaemonAPIFloor(); floor != entry || floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {
+		t.Fatalf("the shipped floor is %d, the one-call-completion entry %d, the first floor %d and the daemon %d; want the floor at that entry, above the first floor %d and at most the daemon",
+			floor, entry, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
 	}
-	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(api.DaemonAPIFloor()): false} {
+	stateRead, stableDelivery := numberOfEntry(t, "state-read-credential"), numberOfEntry(t, "stable-delivery-id")
+	if stableDelivery >= entry {
+		t.Fatalf("stable-delivery-id is numbered %d, at or above the floor's entry %d: the floor would stand below a floor main raised", stableDelivery, entry)
+	}
+	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(stateRead): true,
+		strconv.Itoa(stableDelivery): true, strconv.Itoa(entry - 1): true, strconv.Itoa(entry): false} {
 		g, r2, loc := recordedAt(t, contract, shippedContracts)
 		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); (len(got) == 1) != below {
 			t.Errorf("a pod recorded at %q under the shipped contracts gives %+v, want the floor kind: %v", contract, got, below)

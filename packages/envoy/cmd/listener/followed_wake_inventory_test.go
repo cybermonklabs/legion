@@ -35,11 +35,11 @@ func TestAnEdgeListenerRaisesNoFollowedWake(t *testing.T) {
 	harness := newListenerDeliveryHarness(t)
 	putWakeFollower(t, harness, "ses_stopped_edge", followedTeamTopic, true)
 	cfg := harness.config
-	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1); !needed {
+	if verdict, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1, false); verdict != durableDeliver {
 		t.Error("shared durable does not need the subject that only the stopped row follows")
 	}
 	cfg.edge = &edgeGrant{}
-	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1); needed {
+	if verdict, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1, false); verdict == durableDeliver {
 		t.Error("edge durable needs the subject that only the stopped row follows, want it skipped")
 	}
 	putWakeFollower(t, harness, "ses_owned_edge", followedTeamTopic, false)
@@ -70,12 +70,12 @@ func TestADurableSkipsFollowedMessagesAfterTheIntervalsWakeIsStored(t *testing.T
 		t.Fatalf("the stream holds %d wake reports after the first message, want one", got)
 	}
 	second := rig.store(t, followedTeamTopic)
-	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, second); needed {
+	if verdict, _ := durableNeedsDelivery(cfg, followedTeamTopic, second, false); verdict == durableDeliver {
 		t.Error("the durable needs a second message after storing the wake in this interval")
 	}
 	now = now.Add(followedWakeInterval)
 	third := rig.store(t, followedTeamTopic)
-	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, third); !needed {
+	if verdict, _ := durableNeedsDelivery(cfg, followedTeamTopic, third, false); verdict != durableDeliver {
 		t.Error("the durable skips a message in the next interval before storing its wake")
 	}
 }
@@ -88,10 +88,10 @@ func TestADurableSkipsAPrivateSubjectFollowedByAStoppedRow(t *testing.T) {
 	if len(harness.registry.MatchStopped(private)) != 1 {
 		t.Fatalf("the stopped row does not follow %s", private)
 	}
-	if needed, _ := durableNeedsDelivery(harness.config, private, 1); needed {
+	if verdict, _ := durableNeedsDelivery(harness.config, private, 1, false); verdict == durableDeliver {
 		t.Errorf("the durable needs %s, want it skipped", private)
 	}
-	if needed, _ := durableNeedsDelivery(harness.config, followedTeamTopic, 1); !needed {
+	if verdict, _ := durableNeedsDelivery(harness.config, followedTeamTopic, 1, false); verdict != durableDeliver {
 		t.Errorf("the durable skips %s, want a wake for the same follower", followedTeamTopic)
 	}
 }

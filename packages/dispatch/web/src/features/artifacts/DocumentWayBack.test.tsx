@@ -53,6 +53,7 @@ function document(overrides: Partial<Artifact> = {}): Artifact {
 
 function toolbar(): DocumentToolbar {
   return {
+    artifactId: "artifact-1",
     connection: "connected",
     copyBlockLink: () => Promise.resolve(true),
     isNamingVersion: false,
@@ -186,7 +187,7 @@ async function saveTitle(user: UserEvent, title: string): Promise<void> {
 /**
  * Dispatch's answers, held until the case gives them: a mocked write returns `answer(reply)`,
  * whose `reply` returns the answer or throws the refusal, and `give()` gives every answer held
- * since its last call inside `act`, once the press that sent it is out, as docs/testing.md
+ * since its last call inside `act`, once the press that sent it is out, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md
  * ("The act rule of a Dispatch unit test") says. On the held clock a press's own wait ends a
  * few turns after its last event, so an answer given at once lands after that wait and updates
  * the page outside `act`.
@@ -422,11 +423,11 @@ async function deleteThrough(user: UserEvent): Promise<HTMLElement> {
   return dialog;
 }
 
-// The delete asks first, in one dialog that names the document and says what stays, and Cancel
-// there sends nothing. Once it lands, the person stays on the document's own address, which its
-// owner's read no longer holds, so the page draws the deleted page there. A version route is
-// normalised away: no version of a deleted document is read.
-test("the delete asks first, sends the delete and leaves the person on the document's address", async () => {
+// The delete asks first, in one dialog that names the document and says the removal is permanent,
+// and Cancel there sends nothing. Once it lands, the person stays on the document's own address,
+// which its owner's read no longer holds. A version route is normalised away: no version of a
+// removed document is read.
+test("the delete asks first, says the removal is permanent, sends the delete and leaves the person on the document's address", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [document()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -443,7 +444,7 @@ test("the delete asks first, sends the delete and leaves the person on the docum
     await user.click(screen.getByRole("button", { name: "Delete" }));
     const asked = screen.getByRole("dialog", { name: "Delete Lauch notes?" });
     expect(asked).toHaveTextContent(
-      "Delete Lauch notes?Comments, asks and links on it stay, and Restore brings it back."
+      "Delete Lauch notes?Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back."
     );
     await user.click(within(asked).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -461,16 +462,15 @@ test("the delete asks first, sends the delete and leaves the person on the docum
   }
 });
 
-// Dispatch refuses the delete of the primary document and of a role document
-// (`409 ARTIFACT_NOT_DELETABLE`), and a document deleted meanwhile answers as the first delete
-// did; either way its sentence is shown in the dialog, where the person pressed, and the
-// document stays.
+// Dispatch removes only a document no one has written in, read, reviewed, asked on or linked, and
+// refuses every other one (`409 ARTIFACT_NOT_UNTOUCHED`) with a sentence that names the test it
+// failed; that sentence is shown in the dialog, where the person pressed, and the document stays.
 test("a refused delete shows the server's own sentence in the dialog and the document stays", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
-  const refusal = "artifact lauch-notes (Lauch notes) is not deletable: it plays the plan role";
+  const refusal = "artifact lauch-notes (Lauch notes) is not untouched: it holds written text";
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new ApiError(409, { code: "ARTIFACT_NOT_DELETABLE", error: refusal })
+    new ApiError(409, { code: "ARTIFACT_NOT_UNTOUCHED", error: refusal })
   );
   const view = renderPage(documentPath);
 
@@ -488,13 +488,13 @@ test("a refused delete shows the server's own sentence in the dialog and the doc
   }
 });
 
-// A `410 ARTIFACT_DELETED` is Dispatch's own refusal of a write to a document already deleted,
-// whatever route answers it; the dialog shows its words as it shows any refusal's.
+// A `410 ARTIFACT_DELETED` is Dispatch's own refusal of a write to a document a database already
+// holds marked, whatever route answers it; the dialog shows its words as it shows any refusal's.
 test("a delete refused as deleted shows the server's words in the dialog", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
   const refusal =
-    "artifact lauch-notes (Lauch notes) was deleted by user bob at 2026-11-30T10:00:00Z; dispatch artifact-restore brings it back";
+    "artifact lauch-notes (Lauch notes) was deleted by user bob at 2026-11-30T10:00:00Z, and this Dispatch does not restore documents yet";
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
     new ApiError(410, { code: "ARTIFACT_DELETED", error: refusal })
   );
@@ -637,8 +637,8 @@ test("after a refused delete, the next document's page shows no refusal and its 
   );
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
     new ApiError(409, {
-      code: "ARTIFACT_NOT_DELETABLE",
-      error: "artifact lauch-notes (Lauch notes) is not deletable: it plays the plan role",
+      code: "ARTIFACT_NOT_UNTOUCHED",
+      error: "artifact lauch-notes (Lauch notes) is not untouched: it holds written text",
     })
   );
   const view = renderPage(documentPath);
@@ -646,9 +646,9 @@ test("after a refused delete, the next document's page shows no refusal and its 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
     const dialog = await deleteThrough(user);
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("is not deletable");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("is not untouched");
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("is not deletable");
+    expect(screen.getByRole("alert")).toHaveTextContent("is not untouched");
 
     await user.click(screen.getByRole("link", { name: "Release notes" }));
     await screen.findByRole("heading", { name: "Release notes" });
@@ -899,13 +899,13 @@ test("a delete the reader stopped says Delete makes it again, not that it failed
   }
 });
 
-// A closed issue takes no correction, as it takes no upload: the control says why before it is
-// pressed, and pressing it writes nothing. A document of a closed issue is deleted as one of an
-// open issue is, so its Delete is offered and asks.
-test("a closed issue refuses the correction on the document's own page and offers the delete", async () => {
+// A closed issue takes no correction and no delete, as it takes no upload: each control says why
+// before it is pressed, and pressing it writes nothing (`409 ISSUE_CLOSED`).
+test("a closed issue refuses the correction and the delete on the document's own page", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
   const renameArtifact = spyOn(api, "renameArtifact").mockResolvedValue(document());
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
   const view = renderPage(documentPath, true);
 
   try {
@@ -917,25 +917,30 @@ test("a closed issue refuses the correction on the document's own page and offer
       "title",
       "This issue is closed. Reopen it to correct the title."
     );
-    expect(remove).not.toHaveAttribute("aria-disabled");
-    expect(remove).not.toHaveAttribute("title");
+    expect(remove).toHaveAttribute("aria-disabled", "true");
+    expect(remove).toHaveAttribute(
+      "title",
+      "This issue is closed. Reopen it to delete this document."
+    );
 
     await user.click(correct);
     expect(screen.queryByRole("form", { name: "Correct title" })).not.toBeInTheDocument();
     expect(renameArtifact).not.toHaveBeenCalled();
     await user.click(remove);
-    expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).not.toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteArtifact).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
     renameArtifact.mockRestore();
+    deleteArtifact.mockRestore();
   }
 });
 
-// A project's document is deleted as an issue's is: the header that covers both pages offers the
-// correction there and the delete. A document that plays a role, here an issue's plan, is
-// refused whatever state it is in, so it is offered no delete.
-test("a project document's page offers the correction and the delete, and a role document no delete", async () => {
+// A project's document is not removed (`400 ARTIFACT_PROJECT_DOCUMENT`): the header that covers
+// both pages offers the correction there and no delete. A document that plays a role, here an
+// issue's plan, is refused whatever state it is in, so it is offered no delete either.
+test("a project document's page offers the correction and no delete, and a role document no delete", async () => {
   const projectDocument = document({
     issue_key: null,
     ref_key: "CORE/lauch-notes",
@@ -946,7 +951,7 @@ test("a project document's page offers the correction and the delete, and a role
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
     expect(screen.getByRole("button", { name: "Correct title" })).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Delete" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -981,6 +986,7 @@ function renderDeletedPage(artifact: Artifact) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter initialEntries={[documentPath]}>
       <QueryClientProvider client={queryClient}>
@@ -991,16 +997,11 @@ function renderDeletedPage(artifact: Artifact) {
   return { ...view, queryClient };
 }
 
-// The deleted page says who deleted the document and when, with none of its text, and offers
-// Restore. A restore Dispatch refuses shows its own words beside Restore, which is its Retry,
-// and the page stays as it was.
-test("the deleted page names who deleted it, and a refused restore shows the server's words", async () => {
-  const user = userEvent.setup();
+// The deleted page of a document a database already holds marked says who deleted it and when,
+// with none of its text, and that this Dispatch does not restore documents yet: it offers no
+// Restore.
+test("the deleted page names who deleted it, says documents are not restored, and offers no Restore", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const refusal = "artifact not found";
-  const restoreArtifact = spyOn(api, "restoreArtifact").mockRejectedValue(
-    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: refusal })
-  );
   const view = renderDeletedPage(deletedNotes);
 
   try {
@@ -1010,17 +1011,12 @@ test("the deleted page names who deleted it, and a refused restore shows the ser
       "datetime",
       "2026-11-30T10:00:00Z"
     );
-    await user.click(within(page).getByRole("button", { name: "Restore" }));
-
-    await waitFor(() => expect(restoreArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt));
-    expect(await within(page).findByRole("alert")).toHaveTextContent(refusal);
-    expect(within(page).getByRole("button", { name: "Restore" })).not.toBeNull();
-    expect(page.textContent).toContain("Deleted by bob at ");
+    expect(within(page).getByText("This Dispatch does not restore documents yet.")).not.toBeNull();
+    expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
   } finally {
     view.unmount();
     view.queryClient.clear();
     listAgents.mockRestore();
-    restoreArtifact.mockRestore();
   }
 });
 

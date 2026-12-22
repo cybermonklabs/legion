@@ -6,8 +6,7 @@
 // binary by about 2.7 GB (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone).
 // The test starts no goroutine of its own: the settlement runs once, on its goroutine. The
 // settlement's concurrent paths stay under the detector in the package's other settlement tests.
-// envoy-go-race-impossible's step "Test what the race build cannot run at all or at full size"
-// runs it at full size.
+// docs_norace_test, a plain build (BUILD.bazel), runs it at full size.
 
 package docs
 
@@ -28,9 +27,9 @@ import (
 // decoding it (refuseUpdateItemCap), and ygo's check of the broadcast takes no pending queue
 // (reearth/ygo#268, in the pinned fork); a decode of it at ygo's default queue refuses it, which
 // fails the room on every reload, and the document is never stamped.
+//
+//nolint:paralleltest // run alone with no race detector it peaked at 1,948,600 KiB resident (a gVisor pod), and beside the package's other tests it would add that heap to theirs.
 func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
-	// Not parallel: run alone with no race detector it peaked at 1,948,600 KiB resident (a gVisor
-	// pod), and beside the package's other tests it would add that heap to theirs.
 	service, artifactID := newTestService(t)
 	// The settlement runs below, once, on the test's own goroutine.
 	service.settle = stagedAhead

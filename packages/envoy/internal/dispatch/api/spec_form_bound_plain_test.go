@@ -4,8 +4,7 @@
 // build must not compile: the detector's shadow memory and instrumentation change the heap
 // allocation and the CPU time of the judging thread, whose ratio the bound reads, and the judgment
 // runs on the caller's goroutine alone, so the detector has nothing in it to find.
-// envoy-go-race-impossible's step "Test what the race build cannot run at all or at full size"
-// runs it at full size.
+// //packages/envoy/internal/dispatch/api:api_norace_test runs it at full size.
 
 package api
 
@@ -33,12 +32,9 @@ import (
 // ends stops the judgment: it answers the context's error at the next text, and judges no text
 // after it. Each subtest judges what it compares, so each runs alone (`-run`) as it runs among the
 // others.
+//
+//nolint:paralleltest // it reads the whole process's heap statistics (heapAllocated, runtime/metrics' /gc/heap/allocs:bytes) around each judgment, which every goroutine's allocations move, collects the whole process's heap first (runtime.GC), and holds the judgment's CPU time to a ratio (cputest.OnThread under boundWorkTimes), which the package's parallel tests' load on the cores moves.
 func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
-	// Not parallel: it reads the whole process's heap statistics (heapAllocated, runtime/metrics'
-	// /gc/heap/allocs:bytes) around each judgment, which every goroutine's allocations move, collects
-	// the whole process's heap first (runtime.GC), and holds the judgment's CPU time to a ratio
-	// (cputest.OnThread under boundWorkTimes), which the package's parallel tests' load on the cores
-	// moves.
 	tree := newSpecFormTree(t, testServerOptions{})
 	served := tree.deps.SpecForm
 	statements := (boundDocumentBytes - len("# Bound\n")) / len(boundStatements(boundBroken, 1))

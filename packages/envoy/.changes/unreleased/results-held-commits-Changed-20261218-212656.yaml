@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  A results read (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) now keeps
+  a writer's stored answer about a result commit longer when GitHub named no pull request headed at
+  that commit: a pull request whose head has moved past it, or none at all, a 422 for a commit
+  GitHub no longer holds included. That answer holds every Dispatch process off GitHub until
+  Dispatch stores a pull request head at that commit, which deletes the hold in the same
+  transaction, or for 12 to 24 hours, spread by the commit, so a deploy's first reads do not all ask
+  again in one hour. The daemons' hourly close reads no longer ask GitHub again each hour for every
+  superseded result commit.
+
+  Four kinds of answer keep the hour of an answer naming a pull request headed elsewhere, or the
+  five minutes of one naming none: on a Dispatch whose intake applied no GitHub `pull_request`
+  delivery within the last day, in a fork, in a repository GitHub names otherwise than the name
+  read, and where GitHub named a pull request of another repository. Dispatch may hear of no event
+  that moves those answers.
+
+  The sweep of ended holds in `commit_pull_reads` now passes over a row another transaction holds,
+  and a later record sweeps it.
+time: 2026-12-18T21:26:56Z
+custom:
+    Issue: INFRA-3663

@@ -349,6 +349,41 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 	}
 }
 
+// TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503: the keyed layer stores a
+// handler's 503 CHECK_STATES_UNSETTLED under the request's Idempotency-Key, so a repeat under that
+// key is answered it again, replayed, and the handler runs once; a 503 of any other code, from a
+// handler that has not called keepKeyedFailure, releases the key, and the repeat runs the handler
+// again. The layer keeps the rule of a release whose test handoff refuses with it, which the
+// clients' rule mirrors (retriesUnderKey).
+func TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		code string
+		kept bool
+	}{
+		{contracts.CheckStatesUnsettled, true},
+		{"DATABASE_UNAVAILABLE", false},
+	} {
+		rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+			if run == 1 {
+				WriteJSON(w, http.StatusServiceUnavailable, errorBody{Code: row.code, Error: "the first attempt"})
+				return
+			}
+			answerRun(run, w, r)
+		})
+		first := rig.send(t, "a", nil, "alice", "k")
+		again := rig.send(t, "a", nil, "alice", "k")
+		switch {
+		case first.Code != http.StatusServiceUnavailable:
+			t.Fatalf("503 %s: the first attempt answered %d", row.code, first.Code)
+		case row.kept && (again.Code != http.StatusServiceUnavailable || !replayed(again) || again.Body.String() != first.Body.String() || rig.runs.Load() != 1):
+			t.Fatalf("503 %s: the repeat answered %d replayed=%v after %d runs, want the 503 replayed and one run", row.code, again.Code, replayed(again), rig.runs.Load())
+		case !row.kept && (again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2):
+			t.Fatalf("503 %s: the repeat answered %d replayed=%v after %d runs, want the key released and the request run again", row.code, again.Code, replayed(again), rig.runs.Load())
+		}
+	}
+}
+
 // A handler that panics answers nothing worth keeping: its key is released, and the next attempt
 // runs the request again.
 func TestAPanickingHandlerReleasesItsKey(t *testing.T) {

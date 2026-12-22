@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
@@ -455,11 +456,12 @@ type premortemSource struct {
 	markdown            string
 }
 
-// readPremortemSource reads the newest version of the document slug of the issue key. A document
-// its delete marked is refused as every route keyed by the document refuses it
+// readPremortemSource reads the newest version of the document slug of the issue key, its text
+// through the version text accessor (versions.TextOf), which answers null for a file version. A
+// document an earlier build's delete marked is refused
 // (artifactDeletedError), wrapped in a PremortemDocumentError, before its text is read for
-// anything: the conversion holds the issue's owner lock, which the delete and the restore of the
-// document take too, so the mark is the one that stands as the conversion runs.
+// anything. No route of this build writes or clears the mark, so the mark read is the one that
+// stands as the conversion runs.
 func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (premortemSource, error) {
 	source := premortemSource{refKey: graphstore.ArtifactRefKey(key, "", "", slug)}
 	var markdown *string
@@ -471,7 +473,7 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 	err := tx.QueryRow(ctx, `
 		select a.id::text, a.kind, a.is_primary, a.slug, a.name, ad.deleted_at, ad.deleted_by,
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
-		       v.number, v.markdown
+		       v.number, `+versions.TextOf("v")+`
 		from artifacts a join artifact_versions v on v.artifact_id = a.id
 		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.ref_key = $1 and a.issue_key = $2
@@ -876,6 +878,8 @@ func refusedPrevention(err error, document premortem, preventions map[int]premor
 
 // --- POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert ------------------------------
 
+const premortemConvertRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts/{slug}/premortem-convert"
+
 // premortemConvertInput is the body of a conversion.
 type premortemConvertInput struct {
 	Actor *model.Actor `json:"actor"`
@@ -958,8 +962,8 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 // entry naming a check of another project, of a retired document or of the document {slug} itself,
 // which the conversion retires, is the store's 400 INVALID_POINTER, naming the entry, its risk and
 // the check, in a dry run as in a real one; no document {slug} of the issue is 404
-// ARTIFACT_NOT_FOUND, a document its delete marked is 410 ARTIFACT_DELETED with the mark, as every
-// route keyed by the document answers it (writeHandlerError), in a dry run as in a real one, and a
+// ARTIFACT_NOT_FOUND, a document its delete marked is 410 ARTIFACT_DELETED with the mark
+// (writeHandlerError), in a dry run as in a real one, and a
 // document that is no pre-mortem, or that something other than a conversion retired, 400
 // ARTIFACT_INPUT; an entry naming a check of a document whose block index is owed is 409
 // BLOCK_INDEX_OWED with its Retry-After, naming the entry, its risk, the document and the owed

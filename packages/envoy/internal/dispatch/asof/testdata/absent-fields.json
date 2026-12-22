@@ -2,6 +2,7 @@
   "GET /api/v1/agents/{session_id}/answers": [
     "/items",
     "/items/*/ask/question",
+    "/items/*/ask/question_tree",
     "/total"
   ],
   "GET /api/v1/agents/{session_id}/artifacts/{slug}": [
@@ -390,11 +391,13 @@
   "GET /api/v1/search": [
     "/results/*/href",
     "/results/*/snippet",
-    "/results/*/snippet_tree"
+    "/results/*/snippet_tree",
+    "/results/*/snippet_tree_task_comments"
   ],
   "GET /api/v1/search/results": [
     "/results/*/href",
     "/results/*/snippet",
-    "/results/*/snippet_tree"
+    "/results/*/snippet_tree",
+    "/results/*/snippet_tree_task_comments"
   ]
 }

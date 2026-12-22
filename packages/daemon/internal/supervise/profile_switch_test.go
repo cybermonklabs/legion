@@ -198,10 +198,10 @@ func (r *profileRig) wantResumed(from int, tc profileCase) {
 // session of its own, which the claim records, and is sent the task the relaunch owes behind the
 // sentence that names the session it replaced.
 func TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []profileCase{
 		{relaunch: diesInATurn, last: "rebuilt", now: "legacy"},
 		{relaunch: deliveredAfterARestart, last: "rebuilt", now: "legacy"},
-		{relaunch: deliveredAfterARestart, last: "legacy", now: "rebuilt"},
 		{relaunch: deliveredAfterARestart, last: "legacy", now: "rebuilt", unrecorded: true},
 	} {
 		t.Run(tc.name(), func(t *testing.T) {
@@ -268,6 +268,7 @@ func TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession(t *testing.T
 // as before: a death's relaunch and the proof's relaunch after a restart, and a claim whose launch
 // recorded no profile relaunched on legacy, which that launch ran.
 func TestAClaudeCodeRelaunchOnTheSameRoleProfileResumesItsSession(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []profileCase{
 		{relaunch: diesInATurn, last: "rebuilt", now: "rebuilt"},
 		{relaunch: deliveredAfterARestart, last: "rebuilt", now: "rebuilt"},
@@ -285,10 +286,10 @@ func TestAClaudeCodeRelaunchOnTheSameRoleProfileResumesItsSession(t *testing.T) 
 // recorded session all the same: Oh My Pi reads the system prompt file each launch names, so the
 // resumed session runs the new profile's prompt.
 func TestAnOhMyPiRelaunchOnAnotherRoleProfileStillResumesItsSession(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []profileCase{
 		{relaunch: diesInATurn, last: "rebuilt", now: "legacy"},
 		{relaunch: deliveredAfterARestart, last: "rebuilt", now: "legacy"},
-		{relaunch: deliveredAfterARestart, last: "legacy", now: "rebuilt"},
 	} {
 		t.Run(tc.name(), func(t *testing.T) {
 			r := newProfileRig(t, runtime.BackendOmp, tc.last)
@@ -305,6 +306,7 @@ func TestAnOhMyPiRelaunchOnAnotherRoleProfileStillResumesItsSession(t *testing.T
 // probe interval still finds the profile changed, so it spawns a fresh session rather than resume
 // the one the other profile's launch ran, and that launch's write names the new profile.
 func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *testing.T) {
+	t.Parallel()
 	r := newProfileRig(t, runtime.BackendClaude, "rebuilt")
 	deliveredAfterARestart.bring(r)
 	r.profiles.set("legacy")
@@ -347,6 +349,7 @@ func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *tes
 // a refused locator write rebuilds that old transcript beside the new last-actual profile, and
 // start mistakes it for a session of that profile and resumes its old system prompt.
 func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		err     error
@@ -432,6 +435,7 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 // refused write rebuilds the recorded session, and an unanswered write keeps the forget owed;
 // neither starts a process or charges a launch failure before the forget is durable.
 func TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error

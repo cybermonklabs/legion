@@ -651,7 +651,7 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 // A page of a newer build may carry a member of its own in what it drew, and a release rolls
 // with that page's requests reaching this build, so a member a seen_replies entry's shape does
 // not declare is ignored, as the body around it ignores one (readInboxDismissSeenEntry, and
-// packages/envoy/cmd/dispatch/README.md, "Two builds at once"). Both kinds of row here carry
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). Both kinds of row here carry
 // such a member, and the dismissal lands on what this build read of each entry.
 func TestDismissIgnoresAMemberANewerPageAdds(t *testing.T) {
 	t.Parallel()

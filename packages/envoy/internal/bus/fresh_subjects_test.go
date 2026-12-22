@@ -76,7 +76,7 @@ func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
 		t.Fatalf("subscribe to the count's marker %s: %v", marker, err)
 	}
-	if err := watcher.Flush(); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watcher's subscriptions: %v", err)
 	}
 	return func() int {
@@ -94,7 +94,7 @@ func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 			t.Fatalf("count the reads: %v", err)
 		}
 		for range pending {
-			if _, err := reads.NextMsg(time.Second); err != nil {
+			if _, err := reads.NextMsgWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("take a counted read: %v", err)
 			}
 		}
@@ -416,9 +416,9 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 // Before the transport answered on the subjects held during a read in flight, it joined that read
 // as every other fresh judgement does, so a core publish of a topic no stream captures - a delivery
 // exception on a github, dispatch, slack or legion lane - waited the read out, up to 2 s.
+//
+//nolint:paralleltest // it requires the publish to return within 100 ms while a read of the stream's subjects is in flight.
 func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
-	// Not parallel: it requires the publish to return within 100 ms while a read of the stream's
-	// subjects is in flight.
 	const (
 		uncaptured = "notifications.nostream.inflight"
 		bound      = 100 * time.Millisecond
@@ -432,7 +432,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	relay.Arm(1)
 	waiting := make(chan bool, 1)
 	go func() { waiting <- client.AskDeployedSubjects().Uncaptured(context.Background(), uncaptured) }()
-	awaitRelaySent(t, relay, 1)
+	testnats.AwaitSent(t, relay, 1, "the judgement that started the read (its answer: whether no stream captures "+uncaptured+")", waiting)
 
 	envelope := contracts.Envelope{
 		EventID:        "evt-transport-in-flight",
@@ -474,9 +474,9 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 // connection lock, as a reconnect's handshake holds it, waits for the lock before its bound
 // starts, so it lands once the lock is let go, and a publish's transport that joined it takes
 // JetStream on what it read (startRereadLocked, rereadForTransport).
+//
+//nolint:paralleltest // the read the publishes join must be answered within firstStreamSubjectsRead (2 s) on the wall clock once the row lets nats.go's connection lock go.
 func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t *testing.T) {
-	// Not parallel: the read the publishes join must be answered within firstStreamSubjectsRead
-	// (2 s) on the wall clock once the row lets nats.go's connection lock go.
 	const (
 		topic      = newerTopic
 		uncaptured = "notifications.nostream.held"

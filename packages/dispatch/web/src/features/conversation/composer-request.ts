@@ -2,6 +2,7 @@ import { editBlocks, type FollowedBlocks } from "./block-spans";
 import { type AskOptionDraft, type SeededMention, submittedAskOptions } from "./composer-draft";
 import type { HeldSend } from "./held-sends";
 import {
+  EDIT_TRIMS_BODY,
   requestFor,
   type SaveCommentEdit,
   type SentDraft,
@@ -9,6 +10,7 @@ import {
   type SentRequest,
   type StatementAnchor,
   saveCommentEdit,
+  sentBody,
 } from "./send-request";
 import type { EditSnapshot } from "./useEditBlocks";
 
@@ -51,6 +53,10 @@ export function composeRequest(
     ask: { multiple, options: submittedAskOptions(askOptions), urgency },
     draft,
     edit: edit === undefined ? undefined : editOf(edit, saveEdit, draft, followed, snapshot),
+    // An edit goes by this build's trim rule for edits (`EDIT_TRIMS_BODY`): its record then keeps
+    // no mark of a send that goes as written (`HeldSends`, `asWritten`), and the build before
+    // makes it again from the record as the request its press made.
+    ...(edit === undefined ? {} : { trimsBody: EDIT_TRIMS_BODY }),
     kind,
     owner,
     plainDelivery,
@@ -82,9 +88,10 @@ function editOf(
     // The body the field started from, which an editor checks before it puts this edit back
     // should it be refused (`changed`).
     base: edit.body,
-    // Worked out from the body the send carries, never from another copy of the text: the
-    // field holds LF where a comment stored with CR LF had CR LF, and so do the followed spans.
-    blocks: editBlocks(snapshot.etag, followed, draft.body),
+    // Worked out from the body the send carries (`sentBody`), never from another copy of the
+    // text: the field holds LF where a comment stored with CR LF had CR LF, and so do the followed
+    // spans.
+    blocks: editBlocks(snapshot.etag, followed, sentBody({ draft, trimsBody: EDIT_TRIMS_BODY })),
     id: edit.id,
     ifMatch: snapshot.etag,
     save: saveEdit ?? saveCommentEdit,

@@ -3,8 +3,8 @@
 // byte-compatibility proof for jws.go and the token login, judged by the broker's own
 // record.VerifyRequestObject, its Kubernetes token verifier against the rig's local OIDC issuer, and
 // its proof.Verifier, not by a reimplementation of the wire contract by inspection. It skips without
-// BROKER_TEST_DATABASE_URL (ciphertest.NewRig's own skip), except on GitHub Actions, where the Tests
-// workflow's test job sets it and a skip would hide that it stopped (newBrokerRig).
+// BROKER_TEST_DATABASE_URL (ciphertest.NewRig's own skip), except on GitHub Actions, where its Bazel
+// target's own Postgres service sets it and a skip would hide that it stopped (newBrokerRig).
 //
 // This is the only file in this package that imports anything under github.com/sjawhar/envoy/...:
 // those imports are test-only, never leaking into the agent-secrets client's build. It imports
@@ -30,12 +30,13 @@ import (
 )
 
 // newBrokerRig is ciphertest.NewRig, failing rather than skipping on GitHub Actions when
-// BROKER_TEST_DATABASE_URL is unset: ci.yaml's daemon-go job names its Postgres service
-// there, and a silent skip would let the contract tests stop running unnoticed.
+// BROKER_TEST_DATABASE_URL is unset: this package's Bazel test starts its own Postgres service
+// (services = ["postgres"]), which sets it, and a silent skip would let the contract tests stop
+// running unnoticed.
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: ci.yaml's daemon-go job names its Postgres service")
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: this package's Bazel test starts its own Postgres service, which sets it")
 	}
 	return ciphertest.NewRig(t)
 }

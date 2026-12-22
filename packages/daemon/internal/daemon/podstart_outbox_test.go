@@ -67,7 +67,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	ctx := context.Background()
 	p := podPair{loadingToken: mustClaimToken(t, pauseIssue, claim.RoleImplementer), waitingToken: mustClaimToken(t, pauseIssue, claim.RoleTester)}
 	var err error
-	p.loading, _, err = sup.Create(ctx, supervise.Claim{Token: p.loadingToken, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
+	p.loading, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: p.loadingToken, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)
@@ -86,7 +86,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	case supervise.StateFailed:
 		tester.Failure = "launch failures ran out: the runtime refused the start"
 	}
-	p.waiting, _, err = sup.Create(ctx, tester, "")
+	p.waiting, _, err = createPinnedForTest(t, sup, ctx, tester, "")
 	if err != nil {
 		t.Fatalf("create the tester: %v", err)
 	}
@@ -207,7 +207,7 @@ func newPodStopRig(t *testing.T, issue record.Issue, tree bool) *podStopRig {
 	}
 	st := outboxTreeStore(t, pool, roots...)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
-		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger()}
+		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return &podStopRig{pool: pool, st: st, sup: sup, runner: runner, rt: rt, logs: logs}
 }
 
@@ -229,7 +229,9 @@ func testerSuspendRow(t *testing.T, _ *podStopRig) record.OutboxRow {
 func testerReleaseRow(t *testing.T, r *podStopRig) record.OutboxRow {
 	t.Helper()
 	marked, err := r.st.ReleaseIdleIssue(context.Background(), "legion", pauseIssue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{{Role: claim.RoleTester}}}, time.Now())
+		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
+			{Token: mustClaimToken(t, pauseIssue, claim.RoleTester), Role: claim.RoleTester},
+		}}, time.Now())
 	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("mark the release of %s = %t, %v", pauseIssue, marked, err)
@@ -252,16 +254,16 @@ func testerPauseStopRow(t *testing.T, pause int64) record.OutboxRow {
 // sup's.
 func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 	return &outbox{pool: p.pool, records: record.NewStore(), supervisor: sup, trees: p.st, project: "legion",
-		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // TestAPodStartsItsRolesOneLoadAtATime is the daemon's half of the check of the same name
 // (dispatch://INFRA-5297 c-one-load-at-a-time): every stop the daemon makes of a claim waiting at
 // its pod's gate acts within a second while another role of the pod loads, through the executor
 // that makes it.
+//
+//nolint:paralleltest // each stop must act within podStopBound (a second) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from a row that does not wait.
 func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
-	// Not parallel: each stop must act within podStopBound (a second) of real time, which the load
-	// of the package's parallel tests on a 4-CPU runner can take from a row that does not wait.
 	for _, tc := range []struct {
 		name string
 		// lingers is whether the issue's tree lingers at generation 1, which a tree close is for.

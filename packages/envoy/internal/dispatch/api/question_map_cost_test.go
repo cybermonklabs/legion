@@ -146,8 +146,12 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 					}
 					statements = append(statements, sql)
 				}
-				if len(statements) != read.statements {
-					t.Errorf("%s's read of the question map of %s %s sent %d statements, want %d: %q",
+				// Beside the map's own statements the read makes the caller's one project read
+				// (access.VisibleProjectsSQL), which decides whether the caller may see the
+				// document: a document of a project they cannot see answers as a missing one
+				// (readQuestionMapWithTag). It is one per read, whatever the map holds.
+				if len(statements) != read.statements+1 {
+					t.Errorf("%s's read of the question map of %s %s sent %d statements, want %d and the caller's project read: %q",
 						reader.login, read.kind, read.id, len(statements), read.statements, rawStatements)
 				}
 				answer := decodeBody[questionMapAnswer](t, response)
@@ -375,8 +379,10 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 				counts[index] = len(statements)
 			}
 			for _, count := range counts {
-				if count != thread.statements {
-					t.Fatalf("the question maps of the replies at depths %v sent %v statements, want %d at every depth",
+				// The map's statements and the caller's one project read (see
+				// TestAQuestionMapOfADocumentCostsOneStatement), constant at every depth.
+				if count != thread.statements+1 {
+					t.Fatalf("the question maps of the replies at depths %v sent %v statements, want %d and the caller's project read at every depth",
 						depths, counts, thread.statements)
 				}
 			}

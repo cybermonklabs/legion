@@ -17,6 +17,7 @@ import (
 // made wherever the pane pointed, as the daemon's user. The write may refuse, but nothing of the
 // daemon's is written where the symlink leads.
 func TestAWriteUnderAPaneUserWritesNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// plant puts the pane user's symlink in the claim's directory and answers the path the

@@ -203,8 +203,8 @@ func endsWithServiceRestart(conn *gws.Conn) error {
 
 const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
 
+//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
@@ -252,7 +252,7 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 }
 
 func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	_, url := testnats.Start(t)
 	conn := dialShutdownAgentStream(t, url)
 	release, finish := heldUntilReleased(t)
@@ -261,12 +261,12 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 		Source: agentstream.NewNATS(conn), release: release,
 		entered: make(chan struct{}), ended: make(chan struct{}),
 	}
-	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
+	logged, logger := serverLog()
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, logger: logger}, nil)
 	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	client.agentFrame(t, "agent", agentEventResponder)
 
-	logged := captureLog(t)
 	rig.stop()
 	ids, continued := make(chan uint64, 1), make(chan bool, 1)
 	go func() {

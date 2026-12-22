@@ -91,12 +91,24 @@ type Filing struct {
 // (metrics.ReadIssues). That population is wider than the keys asked for, because an issue's
 // hours read its whole tree and a filing reads its filer's issue, and the rows of the keys alone
 // are kept: a key that carries no Legion phase work gets no row, as it gets no facts entry. It is
-// what one pass of the consumer computes for a project it does not read whole.
-func computeKeys(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time) ([]Row, []Filing, error) {
+// what one pass of the consumer computes for a project it does not read whole. kept is the inputs
+// the process keeps of each issue between its computations, which the read takes from and adds to
+// (metrics.Kept), and nil for a computation that keeps nothing.
+func computeKeys(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *metrics.Kept) ([]Row, []Filing, error) {
+	return computeKeysWith(ctx, metrics.ReadIssues, pool, project, keys, filed, now, kept)
+}
+
+// issuesRead is how a computation of keys reads its population: metrics.ReadIssues, which walks
+// the keys' trees, or metrics.ReadIssuesWhole, which reads the project's issues and the daemon's
+// report of them whole. Both answer one population for the same arguments.
+type issuesRead func(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *metrics.Kept) (*metrics.Population, error)
+
+// computeKeysWith is computeKeys over the population read answers (issuesRead).
+func computeKeysWith(ctx context.Context, read issuesRead, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *metrics.Kept) ([]Row, []Filing, error) {
 	if len(keys) == 0 && len(filed) == 0 {
 		return nil, nil, nil
 	}
-	population, err := metrics.ReadIssues(ctx, pool, project, keys, filed, now)
+	population, err := read(ctx, pool, project, keys, filed, now, kept)
 	if err != nil {
 		return nil, nil, err
 	}

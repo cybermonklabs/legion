@@ -77,6 +77,7 @@ func restartBehindAWave(t *testing.T, h *harness) {
 // cuts off a turn, and TestAnEndThatCutsOffNothingAfterARunningReadTypesTheRecordUnderItsOwnCause,
 // where it cuts off none.
 func TestAReadThatFindsTheProcessRunningEndsItsDeathSoALaterEndFromOutsideIsJudgedAfresh(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		stand func(t *testing.T) (*harness, runtime.Locator)
@@ -176,6 +177,7 @@ func TestAReadThatFindsTheProcessRunningEndsItsDeathSoALaterEndFromOutsideIsJudg
 // The negative control is recordEnd recording over an end the claim holds decided: died's own
 // report after the restart then writes a record of the ended launch that tells, in both rows.
 func TestALaterReadOfADeathDecidedFirstWritesNoRecordOfAnEndFromOutsideThePod(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// atOnce is whether the pacer has credit after the restart, so the relaunch runs in the
@@ -247,6 +249,7 @@ func TestALaterReadOfADeathDecidedFirstWritesNoRecordOfAnEndFromOutsideThePod(t 
 // over displaced's record to died fails the first, the report after the restart charged a death
 // and a launch failure.
 func TestAJudgementAfterARunningReadTypesTheRecordUnderItsOwnCause(t *testing.T) {
+	t.Parallel()
 	oom := runtime.Observation{Kind: runtime.Gone, Detail: "the pod's roles container was OOMKilled",
 		Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 8 << 30}}
 	t.Run("a displacement, its take-back refused, a restart, then a report read neither way", func(t *testing.T) {
@@ -312,6 +315,7 @@ func TestAJudgementAfterARunningReadTypesTheRecordUnderItsOwnCause(t *testing.T)
 // The negative control is leaveRecord giving such a record the later end's cause: the role is
 // then told that its pod was replaced or ended from outside it, and never what killed it.
 func TestAnEndThatCutOffNothingKeepsTheWordsOfAnEarlierDeathStillUntold(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		end         runtime.Observation
@@ -365,6 +369,7 @@ func TestAnEndThatCutOffNothingKeepsTheWordsOfAnEarlierDeathStillUntold(t *testi
 // outlived: the later end then records nothing, the told record stands, and the role is sent its
 // task with no sentence of the end that cut its turn off.
 func TestAnEndAfterARunningReadRecordsTheTurnItCutsOff(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		end   runtime.Observation
@@ -418,6 +423,7 @@ func TestAnEndAfterARunningReadRecordsTheTurnItCutsOff(t *testing.T) {
 // the task's turn as cut off (EndedWork.TaskTurn), and the resumed role is told that the turn it
 // was in was interrupted.
 func TestASuspensionAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testing.T) {
+	t.Parallel()
 	h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
 	readRunning(t, h)
 	h.must(StreamTurnEnd{Claim: h.token})
@@ -481,6 +487,7 @@ func idleAfterARunningRead(t *testing.T) (*harness, runtime.Locator) {
 // the second, the record still the first death's; and markFromOutside typing it without its own
 // cause fails the third, the record still the first death's.
 func TestAnEndThatCutsOffNothingAfterARunningReadTypesTheRecordUnderItsOwnCause(t *testing.T) {
+	t.Parallel()
 	relaunch := func(t *testing.T, h *harness) {
 		t.Helper()
 		if h.m.View().WakeWaiting != nil {
@@ -548,6 +555,7 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTypesTheRecordUnderItsOwnCause(
 // its check of the record after the read; and reportedProcess keeping the take-back's marks on
 // the task fails it at its check of the task after the read.
 func TestARunningReadLeavesNoTurnOfTheDeathItEnded(t *testing.T) {
+	t.Parallel()
 	const task = "implement the plan"
 	const lost = "No result of that work will come to you. Your transcript does not say so. "
 	const outside = "its pod was ended from outside it"
@@ -611,6 +619,7 @@ func TestARunningReadLeavesNoTurnOfTheDeathItEnded(t *testing.T) {
 // row at its comparison, the role holding a task told the later end in front of it and the role
 // holding none sent a delivery of the daemon's own.
 func TestAnEndThatCutsOffNothingAfterARunningReadTellsWhatItWouldWithNoFalseDeath(t *testing.T) {
+	t.Parallel()
 	const task = "implement the plan"
 	// sends walks a paced claim through the row's steps and answers the harness and every prompt
 	// its claim was sent: ready, a turn of the agent's own whose activity report names a subagent,
@@ -705,6 +714,7 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTellsWhatItWouldWithNoFalseDeat
 // after the read telling the process that it died; and Delivery.message giving no sentence to the
 // task sent again fails the rows where the take-back landed, that task sent bare.
 func TestARunningReadTellsNothingOfTheDeathItEnded(t *testing.T) {
+	t.Parallel()
 	const task, next = "implement the plan", "the next task"
 	// told fails unless the record of the death is told by no delivery, in memory and stored.
 	told := func(t *testing.T, h *harness) {
@@ -773,6 +783,7 @@ func TestARunningReadTellsNothingOfTheDeathItEnded(t *testing.T) {
 // sent again and its marks gone; and recordEnd keeping an earlier record only where it still
 // tells fails the row at its check of the record the death left.
 func TestARunningReadAfterARefusedTakeBackLeavesTheTaskAsTheDeathFoundIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), OutOfMemory: true}})
@@ -824,6 +835,7 @@ func TestARunningReadAfterARefusedTakeBackLeavesTheTaskAsTheDeathFoundIt(t *test
 // The negative control is reportedProcess reading that take-back by the record's turn and the
 // task's mark alone: the row fails, the task named sent again and its marks gone.
 func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	refused := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -880,7 +892,7 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 // not invoked, after the read or before it.
 //
 // Where the store refuses the death's take-back, the result takes the task back with its marks,
-// and takes back what the task's confirmation told (takeBackPending, moveTelling), G-1's record
+// and takes back what the task's confirmation told (takeBackPending, untellBy), G-1's record
 // among them where the death keeps it, so G-1's record tells again; the turn's end sends the task
 // again, behind that record's sentence, once the retry's wait has passed. Every prompt the two
 // claims were sent after the restart is compared whole: the one retry, behind G-1's interruption
@@ -906,13 +918,14 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 // the end that interrupted the task (interruptedTask); where it comes before, the read takes the
 // result's take-back for the death's, and the retry goes behind the sentence of a task sent again
 // with no word of G-1's end; and where the take-back landed, the read takes G-1's marks off the
-// task, which fails the row at its check of the task after the read. moveTelling leaving the
+// task, which fails the row at its check of the task after the read. untellBy leaving the
 // telling of the record a death keeps as it stood fails the refused rows whose result comes
 // before the read: the read puts G-1's record back told, and the retry names no subagent and says
 // the daemon has no report of that turn. The take-back leaving G-1's record told by the
 // confirmation it clears fails every landed row at its check of the record after the read, the
 // record put back told.
 func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T) {
+	t.Parallel()
 	const oomDetail = "the pod's roles container was OOMKilled"
 	// sends walks a claim through the row's steps. It answers the cause G-1's record holds, every
 	// prompt the claim was sent after the restart, and the task the claim holds at the end.
@@ -949,7 +962,7 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 				Detail: "a false death"}})
 			h.store.fail("PutDelivery", nil)
 			store.failing = false
-			if p := h.pending(); landed && (p.ID == ran || !p.ConfirmedAt.IsZero()) || !landed && (err == nil || p.ID != ran) {
+			if p := h.pending(); landed && (p.ID != ran || !p.ConfirmedAt.IsZero()) || !landed && (err == nil || p.ID != ran) {
 				t.Fatalf("premise: the false death answered %v and left the task %+v, want its take-back landed=%v", err, p, landed)
 			}
 			if resultFirst {
@@ -1046,12 +1059,49 @@ func landsAFalseDeath(t *testing.T, h *harness, ran string) string {
 		Detail: "a false death"}})
 	store.failing = false
 	c := h.claim()
-	if p, e := c.Pending, c.EndedWork; p == nil || p.ID == ran || !p.ConfirmedAt.IsZero() || !e.Died || e.Generation != c.Generation {
+	if p, e := c.Pending, c.EndedWork; p == nil || p.ID != ran || !p.ConfirmedAt.IsZero() || !e.Died || e.Generation != c.Generation {
 		t.Fatalf("premise: the false death answered %v and left the task %+v under the record %+v, want its record and its take-back landed",
 			err, p, e)
 	}
 	readRunning(t, h)
 	return c.EndedWork.Cause
+}
+
+// A death's take-back replaces the prompt the agent was running, and the task keeps its one id
+// (Delivery), so the result of that prompt still names the task. Read before the task goes out
+// again, it is the replaced prompt's, and stale (fence, Machine.replaced): after a read finds the
+// process running, the turn's end sends the task again behind the sentence of a task sent again,
+// with no provider-error note and no retry's wait. A result read after that send is the send's:
+// the shim answers the send from its record where it still holds the prompt, the result of a turn
+// that ran included, so that result settles the task, and nothing runs twice.
+func TestAResultOfThePromptADeathReplacedIsStaleUntilTheTaskGoesAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	ran := h.pending().ID
+	landsAFalseDeath(t, h, ran)
+	sent := len(h.prompts())
+
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
+	if lines := h.logs.lines("dropped a stale event", ran); len(lines) != 1 {
+		t.Fatalf("the replaced prompt's result was dropped %d times, want once: %v", len(lines), lines)
+	}
+	if p := h.pending(); p.ID != ran || p.ProviderErrorNote != "" || h.armed(TimerPromptRetry) {
+		t.Fatalf("after the replaced prompt's result the task is %+v (retry armed %v), want %s with no provider error taken from it",
+			p, h.armed(TimerPromptRetry), ran)
+	}
+
+	h.must(StreamTurnEnd{Claim: h.token})
+	resent := h.wantPrompts(sent + 1)[sent]
+	if resent.DeliveryID != ran || !strings.HasSuffix(resent.Message, sentAgainTask+owedTask) {
+		t.Fatalf("the turn's end sent %+v, want the task %s again behind the sentence of a task sent again", resent, ran)
+	}
+
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true, Status: "completed"})
+	if c := h.claim(); c.Pending != nil {
+		t.Fatalf("after the result of the send the claim holds %+v, want the task settled", c.Pending)
+	}
+	h.wantPrompts(sent + 1)
 }
 
 // The task sent again after a false death says nothing of an interruption where the turn of the
@@ -1079,6 +1129,7 @@ func landsAFalseDeath(t *testing.T, h *harness, ran string) string {
 // and the out-of-memory statement, which fails the row at the task after the read and at the second
 // prompt.
 func TestATaskSentAgainAfterACleanResultSaysNothingOfAnInterruption(t *testing.T) {
+	t.Parallel()
 	const oomDetail = "the pod's roles container was OOMKilled"
 	// sends walks a claim through the row's steps and answers every prompt the claim was sent
 	// after the clean result, and the cause of the false death's record where there is one.
@@ -1180,6 +1231,7 @@ func TestATaskSentAgainAfterACleanResultSaysNothingOfAnInterruption(t *testing.T
 // no prompt carries, and the task sent again goes behind the sentence of a task sent again alone,
 // which fails every row at its first prompt.
 func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing.T) {
+	t.Parallel()
 	const oomDetail = "the pod's roles container was OOMKilled"
 	type then int
 	const (
@@ -1348,6 +1400,7 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 // the first death on names the cause of the end it tells and never the older let-go's
 // (olderCause), and says once that its turn was interrupted.
 func TestADeathThatStandsTellsNothingOfTheToldRecordItKeeps(t *testing.T) {
+	t.Parallel()
 	h := newHarnessOf(t, olderToldClaim())
 	h.reach(StateWorking)
 	from := len(h.prompts())
@@ -1418,6 +1471,7 @@ func TestADeathThatStandsTellsNothingOfTheToldRecordItKeeps(t *testing.T) {
 // kind instead of the task fails the rows with no recorded memory limit. judge leaving the
 // waiting relaunch as it stood fails every row whose relaunch waits: the claim still holds it.
 func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
+	t.Parallel()
 	const next = "the next task"
 	const oomDetail = "the pod's roles container was OOMKilled"
 	const memory = "the pod's roles container, which runs every role of this issue, was killed because it used more than its " +

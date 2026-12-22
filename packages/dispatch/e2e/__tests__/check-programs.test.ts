@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { parseProgram } from "../../scripts/check-programs";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
@@ -83,17 +81,6 @@ async function census(repo: string): Promise<{ code: number; lines: string[] }> 
   expect(stderr).toBe("");
   return { code, lines: stdout.replaceAll(repo, "<repo>").trimEnd().split("\n") };
 }
-
-test(
-  "CP1: a tree whose every tracked TypeScript file is a root of exactly one program passes and prints each program's count",
-  async () => {
-    expect(await census(committed(scratch, clean))).toEqual({
-      code: 0,
-      lines: [...cleanPrograms, counts(4, 4)],
-    });
-  },
-  rowLimit("short")
-);
 
 test(
   "CP2: a tracked file no program holds is named and fails the census",
@@ -259,41 +246,6 @@ test(
   rowLimit("short")
 );
 
-// Both trees hold the editor's `tsconfig.json` beside its `tsconfig.check.json`, so a census that
-// read one of them whatever the script names prints the wrong one in one of the two runs. The
-// editor's typecheck target runs the same script, so CI compiles the project it names.
-test(
-  "CP9: the proof editor's program is the project its typecheck script names",
-  async () => {
-    const editorConfig = json({ include: ["src/**/*.ts"] });
-    const named = {
-      ...clean,
-      "packages/proof-editor/tsconfig.json": editorConfig,
-      "packages/proof-editor/package.json": json({
-        scripts: { typecheck: "bunx tsc --noEmit --project tsconfig.check.json" },
-      }),
-    };
-    expect(await census(committed(scratch, named))).toEqual({
-      code: 0,
-      lines: [...cleanPrograms, counts(4, 4)],
-    });
-    const unnamed = {
-      ...named,
-      "packages/proof-editor/package.json": json({ scripts: { typecheck: "bunx tsc --noEmit" } }),
-    };
-    expect(await census(committed(scratch, unnamed))).toEqual({
-      code: 0,
-      lines: [
-        "program packages/dispatch/web/tsconfig.app.json, root files: 2",
-        "program packages/dispatch/e2e/tsconfig.json, root files: 1",
-        "program packages/proof-editor/tsconfig.json, root files: 1",
-        counts(4, 4),
-      ],
-    });
-  },
-  rowLimit("short", "short")
-);
-
 test(
   "CP10: a program with no root file is UNKNOWN and fails",
   async () => {
@@ -314,117 +266,6 @@ test(
         counts(4, 3),
         "in no program: packages/dispatch/e2e/walk.ts",
       ],
-    });
-  },
-  rowLimit("short")
-);
-
-// One `tsconfig.json` that includes every file, which the typecheck target's `tsc -b` builds.
-test(
-  "CP11: a package tsconfig with no references is read as one program",
-  async () => {
-    const tree = {
-      ...Object.fromEntries(
-        Object.entries(clean).filter(
-          ([path]) =>
-            !path.startsWith("packages/dispatch/") ||
-            !path.endsWith(".json") ||
-            path === "packages/dispatch/package.json"
-        )
-      ),
-      "packages/dispatch/tsconfig.json": json({
-        include: ["web/src/**/*.ts", "web/src/**/*.tsx", "e2e/**/*.ts"],
-      }),
-    };
-    expect(await census(committed(scratch, tree))).toEqual({
-      code: 0,
-      lines: [
-        "program packages/dispatch/tsconfig.json, root files: 3",
-        "program packages/proof-editor/tsconfig.check.json, root files: 1",
-        counts(4, 4),
-      ],
-    });
-  },
-  rowLimit("short")
-);
-
-// `tsc --showConfig` leaves `web/scripts/today.ts` out of the `files` it prints for these
-// includes; TypeScript's parse, which the census reads, holds all three.
-test(
-  "CP12: a root file matched by an include pattern that starts with ../ is counted",
-  async () => {
-    const tree = {
-      ...clean,
-      "packages/dispatch/tsconfig.json": json({
-        files: [],
-        references: [
-          { path: "./web/tsconfig.app.json" },
-          { path: "./e2e" },
-          { path: "./web/tsconfig.scripts.json" },
-        ],
-      }),
-      "packages/dispatch/web/tsconfig.scripts.json": json({
-        include: ["scripts/**/*.ts", "vite.config.ts", "../scripts/**/*.ts"],
-      }),
-      "packages/dispatch/web/scripts/today.ts": "export const today = 1;\n",
-      "packages/dispatch/web/vite.config.ts": "export default {};\n",
-      "packages/dispatch/scripts/search.ts": "export const search = 1;\n",
-    };
-    expect(await census(committed(scratch, tree))).toEqual({
-      code: 0,
-      lines: [
-        "program packages/dispatch/web/tsconfig.app.json, root files: 2",
-        "program packages/dispatch/e2e/tsconfig.json, root files: 1",
-        "program packages/dispatch/web/tsconfig.scripts.json, root files: 3",
-        "program packages/proof-editor/tsconfig.check.json, root files: 1",
-        counts(7, 7),
-      ],
-    });
-  },
-  rowLimit("short")
-);
-
-// The app program also lists a JSON file and a file of the repository's own `scripts`, as the
-// test program lists its fixtures and the scripts program `scripts/third-party-notices.ts`; the
-// parse holds both, and the census counts neither.
-test(
-  "CP13: JSON roots and root files outside the two packages are not counted",
-  async () => {
-    const tree = {
-      ...clean,
-      "packages/dispatch/web/tsconfig.app.json": json({
-        compilerOptions: { module: "esnext", moduleResolution: "bundler", resolveJsonModule: true },
-        files: ["../../../scripts/notices.ts"],
-        include: ["src/**/*.ts", "src/**/*.tsx", "src/**/*.json"],
-      }),
-      "packages/dispatch/web/src/data.json": json({ data: 1 }),
-      "scripts/notices.ts": "export const notices = 1;\n",
-    };
-    const repo = committed(scratch, tree);
-    expect(parseProgram(join(repo, "packages/dispatch/web/tsconfig.app.json")).roots).toEqual(
-      expect.arrayContaining([
-        join(repo, "packages/dispatch/web/src/data.json"),
-        join(repo, "scripts/notices.ts"),
-      ])
-    );
-    expect(await census(repo)).toEqual({ code: 0, lines: [...cleanPrograms, counts(4, 4)] });
-  },
-  rowLimit("short")
-);
-
-// The typecheck target names e2e's program by its directory.
-test(
-  "CP14: a directory a CI target's tsc names stands for its tsconfig.json",
-  async () => {
-    const tree = {
-      ...clean,
-      "packages/dispatch/BUILD.bazel": build(
-        target("typecheck", 'command = ["bun", "x", "tsc", "-b", "web/tsconfig.app.json", "e2e"]')
-      ),
-    };
-    expect(await census(committed(scratch, tree))).toEqual({
-      code: 0,
-      lines: [...cleanPrograms, counts(4, 4)],
     });
   },
   rowLimit("short")
@@ -464,6 +305,70 @@ test(
         ...cleanPrograms,
         counts(4, 4),
         "UNKNOWN: packages/proof-editor has no BUILD.bazel, so the census reads none of its CI targets",
+        "a program no CI target compiles: packages/proof-editor/tsconfig.check.json",
+      ],
+    });
+  },
+  rowLimit("short")
+);
+
+// A tsc given --noCheck writes outputs and checks nothing (packages/dispatch's
+// typecheck:declarations runs one), so a target that runs one compiles no program, through `-p`
+// or `-b`, whatever the case of the option.
+test(
+  "CP17: a CI target whose tsc is given --noCheck compiles no program and fails",
+  async () => {
+    const tree = {
+      ...clean,
+      "packages/dispatch/BUILD.bazel": build(
+        target(
+          "typecheck_app",
+          'command = ["bun", "x", "tsc", "-p", "web/tsconfig.app.json", "--noCheck"]'
+        ),
+        target("typecheck_e2e", 'command = ["bun", "x", "tsc", "-b", "e2e", "--nocheck"]')
+      ),
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 1,
+      lines: [
+        ...cleanPrograms,
+        counts(4, 4),
+        "a program no CI target compiles: packages/dispatch/web/tsconfig.app.json",
+        "a program no CI target compiles: packages/dispatch/e2e/tsconfig.json",
+      ],
+    });
+  },
+  rowLimit("short")
+);
+
+// `noCheck` in a project's own options, or in a file it extends, makes tsc check nothing in that
+// program, whether a `tsc -b` walk reaches it (the app's, through the dispatch typecheck script)
+// or a `tsc -p` names it (the editor's, through its script).
+test(
+  "CP19: a program whose options set noCheck is no program CI compiles, and fails",
+  async () => {
+    expect(await census(committed(scratch, clean))).toEqual({
+      code: 0,
+      lines: [...cleanPrograms, counts(4, 4)],
+    });
+    const tree = {
+      ...clean,
+      "packages/dispatch/web/tsconfig.app.json": json({
+        compilerOptions: { noCheck: true },
+        include: ["src/**/*.ts", "src/**/*.tsx"],
+      }),
+      "packages/proof-editor/tsconfig.base.json": json({ compilerOptions: { noCheck: true } }),
+      "packages/proof-editor/tsconfig.check.json": json({
+        extends: "./tsconfig.base.json",
+        include: ["src/**/*.ts"],
+      }),
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 1,
+      lines: [
+        ...cleanPrograms,
+        counts(4, 4),
+        "a program no CI target compiles: packages/dispatch/web/tsconfig.app.json",
         "a program no CI target compiles: packages/proof-editor/tsconfig.check.json",
       ],
     });

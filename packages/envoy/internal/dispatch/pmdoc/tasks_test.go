@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -152,6 +153,27 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 		if fromTree := CountTasks(doc); fromMarkdown != fromTree {
 			t.Fatalf("CountTasksMarkdown(%q) = %+v, CountTasks = %+v", markdown, fromMarkdown, fromTree)
 		}
+	}
+	for _, fx := range taskFormCorpus(t) {
+		t.Run(fx.Name, func(t *testing.T) {
+			doc, err := ParseRendering(fx.Markdown)
+			if err != nil {
+				t.Fatalf("ParseRendering: %v", err)
+			}
+			fromMarkdown, err := CountTasksMarkdown(fx.Markdown)
+			if err != nil {
+				t.Fatalf("CountTasksMarkdown: %v", err)
+			}
+			fromTree := CountTasks(doc)
+			if fromMarkdown != fromTree {
+				t.Errorf("CountTasksMarkdown = %+v, CountTasks = %+v", fromMarkdown, fromTree)
+			}
+			if slices.Contains(taskHeadingBoxFixtures, fx.Name) {
+				if fromMarkdown != (TaskProgress{}) || fromTree != (TaskProgress{}) {
+					t.Errorf("heading boxes counted as tasks: markdown %+v, tree %+v; want 0/0", fromMarkdown, fromTree)
+				}
+			}
+		})
 	}
 	if _, err := CountTasksMarkdown(strings.Repeat("> ", 200) + "- [x] deep\n"); err == nil {
 		t.Fatal("CountTasksMarkdown read markdown nested past the reader's bound")

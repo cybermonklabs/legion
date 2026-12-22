@@ -23,4 +23,12 @@ func TestAnOpenedReadCarriesTheBaseTheListAnswerNames(t *testing.T) {
 	if reopened.Base != "main" || !reopened.Reopened {
 		t.Fatalf("the read of a pull request recorded closed carries base %q, reopened %t; want main, a reopen", reopened.Base, reopened.Reopened)
 	}
+	if fact.Draft == nil || *fact.Draft || reopened.Draft == nil || *reopened.Draft {
+		t.Fatalf("ready reads carry draft %v and %v, want false", fact.Draft, reopened.Draft)
+	}
+	pull.Draft = true
+	draft, _ := OpenedRead("LEGION", "sjawhar/legion", "legion/LEGION-208", pull, 1, nil)
+	if draft.Draft == nil || !*draft.Draft {
+		t.Fatalf("draft read carries draft %v, want true", draft.Draft)
+	}
 }

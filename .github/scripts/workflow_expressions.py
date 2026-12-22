@@ -1,7 +1,8 @@
 """Shared GitHub expression, matrix and caller-input reader.
 
-The configured planner owns CI selection. This module evaluates literal workflow contexts for
-the retained inventory, image, cache and measured-placement readers; it has no router CLI.
+The Bazel graph owns CI selection (.github/scripts/ci-targets/targets.py). This module evaluates
+literal workflow contexts for the readers that import it, ci-route.test.sh's reading of every
+job's `if:` among them; it decides no route.
 """
 
 import json
@@ -53,10 +54,14 @@ def known(value):
 # Read only explicitly modelled contexts. An unresolved reference is never false or empty
 # selection. Callers supply their concrete workflow, job, matrix and event values.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
+                      r"|github\.triggering_actor|github\.job"
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
-                      r"|github\.event\.merge_group\.base_sha"
+                      r"|github\.event\.pull_request\.head\.sha|github\.event\.action|github\.event\.label\.name"
+                      r"|github\.event\.workflow_run\.(?:event|conclusion|head_repository\.full_name)"
+                      r"|github\.event\.merge_group\.base_sha|github\.workflow"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
+                      r"|env\.CI_DAILY_PAIR"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 
@@ -347,16 +352,20 @@ class Evaluator:
                 return json.loads(text_of(args[0]))
             except ValueError as error:
                 raise Refused(f"fromJSON({args[0]!r}) is not JSON: {error}") from error
+        if function == "startswith" and len(args) == 2:
+            return starts_with(*args)
         if function == "format":
             return formatted(args[0], args[1:])
         raise Refused(f"function {function} with {len(args)} arguments is not modelled")
 
     def lookup(self, path):
         parts = path.split(".")
-        # A repository variable reads as unset, as on a repository that sets none: GitHub reads an
-        # unset one as empty.
+        # A repository variable reads from the context's vars where the caller gives them, and
+        # otherwise as unset, as on a repository that sets none: GitHub reads an unset one as empty.
         if parts[0].lower() == "vars":
-            return ""
+            given = (self.context.get("vars") or {}) if isinstance(self.context, dict) else {}
+            name = ".".join(parts[1:]).lower()
+            return next((str(value) for key, value in given.items() if str(key).lower() == name), "")
         value = self.context
         for at, part in enumerate(parts):
             if isinstance(value, Unknown):
@@ -398,6 +407,15 @@ def text_of(value):
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+def starts_with(search, prefix):
+    """startsWith() as GitHub defines it: both values are primitives cast to strings as text_of
+    writes them (null as nothing, a boolean as true or false, a whole number without a fraction),
+    compared ignoring case; an array or an object on either side is false, never an error."""
+    if isinstance(search, (dict, list)) or isinstance(prefix, (dict, list)):
+        return False
+    return text_of(search).lower().startswith(text_of(prefix).lower())
 
 
 def input_enabled(value=True):

@@ -21,9 +21,12 @@ type serverWriteState struct {
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
 	// unguardedReplacements counts the document replacements stored naming no token
-	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
-	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.
+	// (noteUnguardedReplacement), documentRepairs the repairs of documents outside the Proof
+	// schema (noteDocumentRepair), and unguardedFileReplacements the file and picture
+	// replacements stored naming no token (noteUnguardedFileReplacement); nil, which counts
+	// nothing, where Deps.Metrics is nil.
 	unguardedReplacements     *metrics.Counter
+	documentRepairs           *metrics.Counter
 	unguardedFileReplacements *metrics.Counter
 	// inboxStatementBound overrides the statement_timeout of the mark-all's and the dismissal's
 	// transactions (boundInboxStatements); zero, which every server the deployment builds leaves
@@ -78,10 +81,13 @@ type serverWriteState struct {
 	// it, to time the delete without its settle beside the delete with it
 	// (BenchmarkDeleteOfAPendingInsertSettle).
 	deleteLeavesSettlement bool
-	// slowWrites is the slow-write test hook's delay for each keyed method and path it was armed
-	// for (POST /api/v1/writes/_test/slow and POST /api/v2/_test/writes/slow), by "METHOD path"; it
-	// holds nothing on a server without TestHooksEnabled, which mounts no hook.
+	// slowWrites is the slow-write test hook's slowWriteArm for each keyed method and path it was
+	// armed for (POST /api/v1/writes/_test/slow and POST /api/v2/_test/writes/slow), by "METHOD
+	// path"; it holds nothing on a server without TestHooksEnabled, which mounts no hook.
 	slowWrites sync.Map
+	// slowWritesArming orders the hook's arms and disarms of slowWrites, so that a re-arm keeps
+	// the channel a disarm closes and no channel is closed twice.
+	slowWritesArming sync.Mutex
 	// slowWriteRuns is the slowWriteRecord of each route the slow-write test hook has delayed a
 	// run of, by the same "METHOD path" slowWrites uses. A disarm takes the route out of
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the

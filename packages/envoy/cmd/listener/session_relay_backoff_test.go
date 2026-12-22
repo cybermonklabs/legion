@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,6 +19,127 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// relayRestartLost and relayPullLost are the lines a relay writes when a restart's consumer call,
+// or its pull, lost its connection (sessionRelays.connectionLost).
+const (
+	relayRestartLost = "session relay lost its NATS connection to restart the session's consumer; it restarts at the ack floor once the connection is back"
+	relayPullLost    = "session relay lost its NATS connection to pull the session's consumer; it restarts at the ack floor once the connection is back"
+)
+
+// A relay whose second loss in a row comes within relayRetryFirst of the time its restart took the
+// session's lock, with no frame sent since, waits out the retry backoff once the connection is back
+// rather than restarting at once, and the time that restart waited in line for the session's lock
+// is no part of how quickly it was lost (relayRun.lockedAt). Both losses come through a real cut
+// of the session-consumer connection, at a proxy the row cuts, where the injected rows below
+// (TestARelayBacksOffAQuickSecondInjectedLoss) fail a consumer read instead. The first loss is the
+// pull's: the relay waits for the connection holding nothing, and once it is back restarts at once,
+// which takes the session's lock the row holds. While that restart waits in line the row cuts the
+// connection again and moves the relay's clock 1.1 s, past relayRetryFirst, then lets the lock go:
+// the restart's consumer call answers the loss at once (the session consumers answer a request made
+// while their connection is down with the loss, unsent), the second loss in a row, quick from the
+// lock. The row takes the session's lock back as the restart lets it go, so a restart made with no
+// backoff waits in line for it again, and restores the connection once the relay has logged the
+// loss. Then either the relay arms its retry wait on the fake, relayRetryFirst from now, or its next
+// restart joins the session's lock: the first passes the row, the second fails it.
+//
+// The controls are the relay without the quick-loss backoff, which restarts at once after every
+// reconnect, and the loss timed from before the restart's wait in line: that restart reads as a
+// loss 1.1 s after its run began, no quick one, and restarts at once too. Either fails the row at
+// the next restart's wait for the lock.
+func TestARelayWhoseRestartWaitsInLineStillBacksOffAQuickSecondLoss(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	t.Cleanup(proxy.Restore)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	// Prompt reconnect shortens nats.go's own retry timer for the session-consumer connection alone.
+	// The row waits for each reconnect it needs and never reads how long it took.
+	consumerRig := newSessionConsumerRigWithConnections(t, client, url, proxy.URL(), nil, []bus.ConnectOption{bus.WithPromptReconnect()})
+	sessionID := "ses_relay_quick_loss_" + id.New()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	standIn := startSessionStandIn(t, url, sessionID, answerDone)
+	consumerRig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig := startUnownedRelayRig(t, consumerRig, url, nil)
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock = fake
+	rig.relays.setOwned(true)
+	first, firstSeq := rig.storeEvent(t, agent)
+	requireFrames(t, standIn.receive(t, 1), first)
+	awaitAcked(t, rig.consumers, sessionID, firstSeq)
+
+	locks := &rig.deps.consumers.locks
+	// release lets the session's lock go when the row holds it, nil while it does not. The row
+	// lets it go at its end before the relays stop, so no restart in line for it keeps their stop
+	// waiting (cleanups run last first).
+	release := locks.lock(sessionID)
+	t.Cleanup(func() {
+		if release != nil {
+			release()
+		}
+	})
+	logged := func(line string) int {
+		return len(linesIn(rig.harness.logs.String(), line, map[string]any{"session_id": sessionID}))
+	}
+
+	// The first loss: the pull's. Once the connection is back the relay restarts at once, and
+	// that restart waits in line for the lock the row holds.
+	proxy.Cut()
+	testwait.Until(t, "the relay to log its pull's loss", func() (int, bool) {
+		lost := logged(relayPullLost)
+		return lost, lost == 1
+	})
+	proxy.Restore()
+	awaitLockUsers(t, locks, sessionID, 2)
+
+	// The second loss: the restart's own consumer call, made with the connection down again,
+	// after the restart waited 1.1 s on the relay's clock in line for the lock.
+	proxy.Cut()
+	testwait.Until(t, "the session-consumer connection to read down through the cut", func() (string, bool) {
+		err := sessionConsumerCall(rig, sessionID)
+		return fmt.Sprint(err), errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
+	})
+	fake.Advance(1100 * time.Millisecond)
+	unlock := release
+	release = nil
+	unlock()
+	// The restart waits in line already, and the lock's queue is first in, first out (a send on
+	// its token channel), so the restart takes the lock before the row takes it back.
+	taken := make(chan func(), 1)
+	go func() { taken <- locks.lock(sessionID) }()
+	testwait.Until(t, "the relay to log its restart's loss", func() (int, bool) {
+		lost := logged(relayRestartLost)
+		return lost, lost == 1
+	})
+	release = testwait.Receive(t, "the row to take the session's lock back as the lost restart lets it go", taken)
+	backoff := fake.Now().Add(relayRetryFirst)
+	proxy.Restore()
+
+	testwait.Until(t, "the relay to arm its retry backoff after its quick second loss, or to restart at once", func() (string, bool) {
+		if slices.ContainsFunc(fake.Armed(), backoff.Equal) {
+			return "the retry backoff armed", true
+		}
+		if users := lockUsers(locks, sessionID); users >= 2 {
+			t.Fatalf("the relay restarted at once after a second loss in a row that came at once after its restart took the session's lock (it had waited %s in line), want it to wait its %s retry backoff first: %d callers hold or wait for the lock",
+				1100*time.Millisecond, relayRetryFirst, users)
+		}
+		return fmt.Sprintf("armed %v", fake.Armed()), false
+	})
+}
+
+// sessionConsumerCall reads sessionID's consumer on the listener's own session-consumer
+// connection, the one the relay restarts and pulls on: it fails at once while nats.go reconnects
+// that connection, and answers once the connection is back.
+func sessionConsumerCall(rig *relayRig, sessionID string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err := rig.deps.consumers.consumers.Info(ctx, sessionID)
+	return err
+}
 
 // A run whose pull heard the server until at least relayRetryMax after its restart took the lock
 // puts the retry backoff back to relayRetryFirst. Three failed creates raise the wait to 1, 2 and

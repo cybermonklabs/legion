@@ -3,6 +3,7 @@ import { type ComponentProps, useLayoutEffect, useState } from "react";
 
 import type { WriteBounds } from "../../api/client";
 import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
+import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
@@ -63,6 +64,9 @@ export function useAskRewrite({
 }): AskRewrite {
   const queryClient = useQueryClient();
   const [showingOriginal, setShowingOriginal] = useState(false);
+  // The reader's newest press, and the ask it rewrites: the page's measure of what that press
+  // drew (`useModelAidMark`).
+  const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
   const rewriting = useKeyedWrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
@@ -108,8 +112,20 @@ export function useAskRewrite({
   const startRewrite = () => {
     if (!isOpen || isApproval || rewriteRunning) return;
     setShowingOriginal(false);
+    setPress({ askId: ask.id, at: performance.now() });
     rewriting.mutate({ ask, questionWords: questionLabel() });
   };
+  useModelAidMark(
+    "rewrite",
+    press?.askId === ask.id ? press : undefined,
+    rewriteRunning
+      ? "running"
+      : shownRewrite?.state === "rewritten"
+        ? "words"
+        : shownRewrite?.state === "failed"
+          ? "failure"
+          : "idle"
+  );
   const toggleOriginal = () => setShowingOriginal((shown) => !shown);
   return {
     badge: {
