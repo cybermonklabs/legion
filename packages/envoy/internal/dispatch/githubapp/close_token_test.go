@@ -78,7 +78,9 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the run read did not use the token the scoped mint answered")
 			}
-			fmt.Fprint(w, `{"id":5,"status":"in_progress"}`)
+			if _, err := fmt.Fprint(w, `{"id":5,"status":"in_progress"}`); err != nil {
+				t.Errorf("write run 5's read: %v", err)
+			}
 		case "GET /repos/acme/web/actions/workflows/ci.yaml/runs", "GET /repos/acme/web/actions/runs/5/jobs",
 			"GET /repos/acme/web/actions/runs/5/attempts/1/jobs", "GET /repos/acme/web/actions/runs/5/artifacts",
 			"GET /repos/acme/web/actions/artifacts":
@@ -204,7 +206,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
 		"BranchRuleChecks": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DeliveryPage": true, "DeliveryPermissions": true,
-		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "HasCommit": true,
+		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "GraphQLTimed": true, "HasCommit": true,
 		"Repository": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,

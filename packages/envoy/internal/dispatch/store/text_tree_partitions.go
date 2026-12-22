@@ -33,14 +33,14 @@ import (
 // (EnsureTextTreePartition): without it, two sessions making one version's partition at once both
 // create the table and one fails on pg_type's unique key. A repair of a detach-pending partition
 // holds it at session level (withTextTreePartitionKeyHeld). Exported for a test that holds it to
-// keep a boot's repair waiting.
+// keep a repair waiting.
 const TextTreePartitionLockKey int64 = 0x5454524550415254
 
 const (
 	// textTreeEnsureLockTimeout bounds each lock an ensure waits for: the advisory lock another
 	// ensure holds, and SHARE UPDATE EXCLUSIVE on text_trees for its ATTACH, which a retention's
-	// detach or FINALIZE in another process holds for at most textTreeDetachStatementTimeout. The
-	// boot tries again after it (cmd/dispatch).
+	// detach or FINALIZE in another process holds for at most textTreeDetachStatementTimeout. A
+	// step-off boot and envoy-dispatch migrate try again after it (cmd/dispatch).
 	textTreeEnsureLockTimeout = 500 * time.Millisecond
 	// textTreeDetachStatementTimeout and textTreeDetachLockTimeout are the statement_timeout and the
 	// lock_timeout of the retention's and the repairs' DETACH ... CONCURRENTLY and FINALIZE
@@ -49,25 +49,26 @@ const (
 	// that read the partition by name, FINALIZE behind every older snapshot in the database, and
 	// FINALIZE ACCESS EXCLUSIVE on the pending partition too - which holds back an ensure's ATTACH
 	// and its make under the partition key; those time out at textTreeEnsureLockTimeout and are tried
-	// again, by the boot for a minute. No read or store waits on them: the read of the partitions
-	// opens no partition (TextTreePartitions). So they wait long, and the lock timeout is set
-	// explicitly so a pool's own lock_timeout cannot cut a wait shorter: a 2 s one made a detach
-	// beside a reader of a few seconds fail and leave the partition pending.
+	// again, by a step-off boot or envoy-dispatch migrate for a minute. No read or store waits on
+	// them: the read of the partitions opens no partition (TextTreePartitions). So they wait long,
+	// and the lock timeout is set explicitly so a pool's own lock_timeout cannot cut a wait shorter:
+	// a 2 s one made a detach beside a reader of a few seconds fail and leave the partition pending.
 	//
 	// Every wait of theirs is a lock wait, which the lock timeout bounds, each wait on its own: on a
 	// lock of text_trees or of the partition, and the wait for older transactions, a ShareLock on
 	// each one's virtualxid (pg_locks shows FINALIZE behind an old snapshot so on PostgreSQL 18.6,
 	// wait event Lock/virtualxid, and lock_timeout ends it with 55P03). So each single wait ends at
-	// the 14 s lock timeout with 55P03, which the boot tries again within its window and the fill
-	// and retention on their next pass. Besides their waits the two statements do catalog work only,
-	// so the statement timeout is long, 55 s, under the boot's 60 s window: it ends a statement stuck
-	// in its own catalog work, or a rare chain of four or more lock waits, each ending just under
-	// 14 s, that together pass 55 s, with 57014, which no caller tries again, since a statement
+	// the 14 s lock timeout with 55P03, which a step-off boot or envoy-dispatch migrate tries again
+	// within its window and the fill and retention on their next pass. Besides their waits the two
+	// statements do catalog work only, so the statement timeout is long, 55 s, under the 60 s window
+	// in which a step-off boot or envoy-dispatch migrate tries its ensure again: it ends a statement
+	// stuck in its own catalog work, or a rare chain of four or more lock waits, each ending just
+	// under 14 s, that together pass 55 s, with 57014, which no caller tries again, since a statement
 	// timeout can be a genuinely slow statement; the next fill pass repairs a partition left pending
 	// that way. At 15 s it ended a FINALIZE that had waited 2 s for text_trees during its wait for an
 	// old transaction, with 57014, and the boot gave up with most of its window left. A detach or
-	// FINALIZE that times out leaves the partition pending, which the next pass or boot attempt
-	// finishes.
+	// FINALIZE that times out leaves the partition pending, which the next fill or retention pass, or
+	// the next try of a step-off boot or envoy-dispatch migrate, finishes.
 	textTreeDetachStatementTimeout = 55 * time.Second
 	textTreeDetachLockTimeout      = 14 * time.Second
 	// textTreeDropLockTimeout bounds the guarded drop's wait for ACCESS EXCLUSIVE on the table it
@@ -90,8 +91,8 @@ const (
 
 // ErrTextTreePartitionRepairBusy is what a repair of a detach-pending partition answers when another
 // session holds TextTreePartitionLockKey: another process is repairing it, or changing the
-// partitions. The repair is skipped; its caller - the boot, which tries again within its window, or
-// the fill pass, whose next pass does - tries again later.
+// partitions. The repair is skipped; its caller - a step-off boot or envoy-dispatch migrate, which
+// tries again within its window, or the fill pass, whose next pass does - tries again later.
 var ErrTextTreePartitionRepairBusy = errors.New("another session holds the display tree partition key, repairing a pending partition or changing the partitions; try again")
 
 // TextTreePartition is one partition of text_trees: its name, its bound - from From
@@ -190,25 +191,26 @@ func isNoTextTreePartition(err error) bool {
 const textTreesPartitioningVersionList = "20261221081300, 20261221081301, 20261221081302"
 
 // textTreesRollbackVersionsDelete deletes the versions of the three migrations that partition
-// text_trees, so that the next boot of a build that holds them runs them again.
+// text_trees, so that the next migrations of a build that holds them run them again.
 const textTreesRollbackVersionsDelete = "delete from public.schema_migrations where version in (" + textTreesPartitioningVersionList + ");"
 
 // textTreesMigrationsDirectory is the repository directory that holds the partitioning migrations'
-// down files. The image holds only the binary they are compiled into, so the boot's refusal
+// down files. The image holds only the binary they are compiled into, so the refusal
 // (CheckTextTreesPartitioned) sends an operator to a checkout for them.
 const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/migrations"
 
 // TextTreesRecoveryCommand runs, in one transaction, the three partitioning migrations' down files
 // in a rollback's order (20261221081302's, 20261221081301's, then 20261221081300's) and then
-// deletes their versions, under a 5 s lock_timeout, so that the next boot of this build partitions
-// text_trees again. It serves every state a rollback leaves: all three files run, M3's alone, M3's
-// and M2's, or any of them in another order, since each file changes nothing that the ones before
-// it took back, and on a plain text_trees with no CHECK none of them changes anything. It is only
-// for when a build that holds the three migrations is the deployment's target, though pods of the
-// revert may still serve while that build rolls out; never while a revert build is the target: a
-// revert keeps the three up files, so after the delete a revert build's next boot runs them again
-// and partitions text_trees under a build that cannot make a partition for a new version. Run it
-// from textTreesMigrationsDirectory. CheckTextTreesPartitioned prints it, and
+// deletes their versions, under a 5 s lock_timeout, so that this build's next migrations
+// (envoy-dispatch migrate, or a step-off boot) partition text_trees again. It serves every state a
+// rollback leaves: all three files run, M3's alone, M3's and M2's, or any of them in another
+// order, since each file changes nothing that the ones before it took back, and on a plain
+// text_trees with no CHECK none of them changes anything. It is only for when a build that holds
+// the three migrations is the deployment's target, though pods of the revert may still serve while
+// that build rolls out; never while a revert build is the target: a revert keeps the three up
+// files, so after the delete a revert build's next migrations run them again and partition
+// text_trees under a build that cannot make a partition for a new version. Run it from
+// textTreesMigrationsDirectory. CheckTextTreesPartitioned prints it, and
 // 20261221081302_text_trees_partitioned.down.sql's header gives the same command.
 const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261221081302_text_trees_partitioned.down.sql -f 20261221081301_text_trees_legacy_validate.down.sql -f 20261221081300_text_trees_legacy_check.down.sql -c "` + textTreesRollbackVersionsDelete + `"`
 
@@ -217,12 +219,13 @@ const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" 
 // migration leaves it, and so does a rollback by hand that ran some or all of the three down files
 // but not the delete of their versions; one that ran M3's file and not M1's leaves M1's CHECK on the
 // table too. In that state this build's migrations run nothing, its ensure can attach no partition
-// (42809), and every store would fail, so the boot calls it right after its migrations and refuses
-// to start on its error: a pod of this build recreated during a revert's roll fails until the
-// revert replaces it. The error gives the recovery: the checkout of the repository at commit, this
-// build's (empty where the binary records none), that holds the down files, the database's URL in
-// DATABASE_URL, and last TextTreesRecoveryCommand, which leaves text_trees plain with no CHECK and
-// deletes the versions in every such state, so the next boot partitions the table again.
+// (42809), and every store would fail, so envoy-dispatch migrate and every boot call it, a step-off
+// boot right after its migrations, and stop on its error: a pod of this build recreated
+// during a revert's roll fails until the revert replaces it. The error gives the recovery: the
+// checkout of the repository at commit, this build's (empty where the binary records none), that
+// holds the down files, the database's URL in DATABASE_URL, and last TextTreesRecoveryCommand,
+// which leaves text_trees plain with no CHECK and deletes the versions in every such state, so this
+// build's next migrations partition the table again.
 func CheckTextTreesPartitioned(ctx context.Context, q Queryer, commit string) error {
 	var kind string
 	var recorded int
@@ -239,9 +242,9 @@ func CheckTextTreesPartitioned(ctx context.Context, q Queryer, commit string) er
 	}
 	return fmt.Errorf("text_trees is not partitioned (relkind %q) although schema_migrations records %d of the 3 migrations that partition it (%s): "+
 		"a revert or a rollback by hand ran some or all of their down files, and this build stores display trees only in a partitioned text_trees. "+
-		"To serve this build, run the three down files in order and then delete those versions, in one transaction, and restart it: its next boot partitions text_trees again. "+
+		"To serve this build, run the three down files in order and then delete those versions, in one transaction, and run this build's migrations again (envoy-dispatch migrate, or a restart of a server without the migrate step): they partition text_trees again. "+
 		"Each down file changes nothing that the ones before it already took back, so the command below serves whichever of them ran. "+
-		"Run it only to start this build, never while a revert build is deployed: a revert keeps these three migrations, so after the delete its next boot would run them again and partition text_trees under a build that cannot make a partition for a new version. "+
+		"Run it only to start this build, never while a revert build is deployed: a revert keeps these three migrations, so after the delete its next migrations would run them again and partition text_trees under a build that cannot make a partition for a new version. "+
 		"This image holds only the binary they are compiled into: take the files from %s in github.com/cybermonklabs/legion at %s, "+
 		"and in that directory, with DATABASE_URL set to this database's URL, run: %s",
 		kind, recorded, textTreesPartitioningVersionList, textTreesMigrationsDirectory, source, TextTreesRecoveryCommand)
@@ -280,10 +283,11 @@ func (e *ensuredVersions) forget(version int) {
 // partition covering it (isNoTextTreePartition) - retention dropped it since - forgets the version,
 // makes the partition again and runs once more.
 //
-// It serves the request path's stores and the fill's, and never repairs a detach-pending partition:
-// where only such a partition covers version it returns at once with an error that names it, since
-// FINALIZE waits for every older snapshot in the database and would hold a connection of pool for as
-// long. The boot and the fill pass repair it (EnsureTextTreePartition).
+// It serves every store of a tree, a request's, a row-writing loop's and the fill's, and never
+// repairs a detach-pending partition: where only such a partition covers version it returns at once
+// with an error that names it, since FINALIZE waits for every older snapshot in the database and
+// would hold a connection of pool for as long. envoy-dispatch migrate, a step-off boot and the fill
+// pass repair it (EnsureTextTreePartition).
 func InsertTextTrees(ctx context.Context, pool *Pool, version int, insert func(context.Context) error) error {
 	if err := ensureTextTreePartitionOnce(ctx, pool, version); err != nil {
 		return err
@@ -342,8 +346,9 @@ func coveringTextTreePartition(partitions []TextTreePartition, version int) (Tex
 // EnsureTextTreePartition makes text_trees_v<version>, attached for version to version+1, unless an
 // attached partition covers version already, and records version in pool's set of ensured versions.
 // It is the plain ensure (ensureTextTreePartition, below) with the repair of a detach-pending
-// partition on top, so only the boot and the fill pass call it, work that is already single and off
-// the request path; a store runs the plain ensure alone (InsertTextTrees).
+// partition on top, so only envoy-dispatch migrate, a step-off boot and the fill pass call it, work
+// that is already single and off the request path; a store runs the plain ensure alone
+// (InsertTextTrees).
 //
 // Where only a partition whose detach is pending covers version - a newer build's retention was
 // interrupted detaching it, and a rollback brought back a build at that version - the plain ensure
@@ -405,7 +410,7 @@ func ensureTextTreePartition(ctx context.Context, pool *Pool, version int) error
 			pool.textTreeVersions().add(version)
 			return nil
 		case errors.As(err, new(textTreePendingError)):
-			return fmt.Errorf("make the partition of display tree version %d: %w: the boot or the display tree fill finishes its detach", version, err)
+			return fmt.Errorf("make the partition of display tree version %d: %w: envoy-dispatch migrate, a step-off boot or the display tree fill finishes its detach", version, err)
 		case errors.Is(err, errTextTreeNameHeld):
 			if _, err := guardedDropTextTreePartition(ctx, pool, name); err != nil {
 				return fmt.Errorf("make the partition of display tree version %d: drop the standalone table %s that holds its name: %w", version, name, err)
@@ -588,8 +593,9 @@ func finalizePendingTextTreePartition(ctx context.Context, conn *pgxpool.Conn, n
 // detach with FINALIZE under the detach's timeouts (finalizePendingTextTreePartition), and then, in a
 // transaction of the same connection under the key, attaches the same table again for its bound, so
 // its version keeps its trees. Retention runs it for a pending partition its bound keeps, and the
-// boot's and the fill pass's ensure for a version only a pending partition covers. Where another
-// session holds the key it answers ErrTextTreePartitionRepairBusy.
+// ensure of envoy-dispatch migrate, of a step-off boot and of the fill pass for a version only a
+// pending partition covers. Where another session holds the key it answers
+// ErrTextTreePartitionRepairBusy.
 //
 // FINALIZE, like a finished DETACH ... CONCURRENTLY, leaves on the table a CHECK constraint
 // matching its bound (checked on PostgreSQL 18.6), so the ATTACH reads no row. Where a partition

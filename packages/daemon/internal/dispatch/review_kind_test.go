@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 // reviewsCapture is one answer of testdata/reviews, as a real Dispatch served it (its README names
@@ -55,7 +57,7 @@ func capturedDocument(t *testing.T, reviews, artifact []byte) (*HTTPClient, stri
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	return New(server.URL, BearerTransport(dispatchToken, nil)), head.ID
+	return New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)), head.ID
 }
 
 // changedCapture is body, a capture, with key of the one object at finds in it set to value, the
