@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -451,4 +452,69 @@ func (m *fullCheckoutModel) holdingTurns() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.holding
+}
+
+// fullCheckoutWarmupEnds are the words of each line the implementer's CodeGraph warm-up ends on
+// (workspace's warmCodegraphIndexOn): built, capped, timed out, killed, failed, skipped, not run,
+// its build left unrecorded, no repair made, or its process ended first.
+var fullCheckoutWarmupEnds = []string{"built the index", "ended at its memory cap", "timed out after", "was ended by", "failed for",
+	"skipped", "could not run", "could not record its build:", "makes no repair", "ended with its process before"}
+
+// codegraphWarmupEnded waits for the end of the CodeGraph warm-up the implementer's shim runs over
+// the workspace in the background at its start, which reads the whole tree for up to 30 minutes:
+// run beside the probes and not beside the round's read, it would make the probes slower than the
+// read. The launcher's log carries the warm-up's lines behind the role's name, and the warm-up
+// writes its last line before it lets its lease under the index go, so each poll reads both: an end
+// line of this role's warm-up of this workspace, and no lease. The origin's tree holds no
+// `.codegraph/`, so the warm-up of a fresh workspace takes its `init` path, every end of which
+// writes a line; the ends that write none need an index the workspace already holds.
+func (f *fullCheckoutRun) codegraphWarmupEnded(s *fullCheckoutStep) {
+	prefix := string(claim.RoleImplementer) + ": [legion] codegraph"
+	ended := s.await(fullCheckoutWarmupWait, "the end of the implementer's CodeGraph warm-up over "+f.report.Workspace+", its lease gone", func() (bool, string) {
+		logged, err := f.kube.CoreV1().Pods(f.pod.Namespace).GetLogs(f.pod.Name, &corev1.PodLogOptions{Container: runtime.IssuePodContainer}).DoRaw(testwait.Context(f.t))
+		if err != nil {
+			s.fail("read the launcher's log of pod %s: %v", f.pod.Name, err)
+		}
+		last, end := "", ""
+		for line := range strings.Lines(string(logged)) {
+			line = strings.TrimSpace(line)
+			// The warm-up names its workspace followed by a space or a colon.
+			ws := " " + f.report.Workspace
+			if !strings.HasPrefix(line, prefix) || (!strings.Contains(line, ws+" ") && !strings.Contains(line, ws+":")) {
+				continue
+			}
+			last = line
+			if slices.ContainsFunc(fullCheckoutWarmupEnds, func(word string) bool { return strings.Contains(line, word) }) {
+				end = line
+			}
+		}
+		if end == "" {
+			return false, fmt.Sprintf("no end line; the last warm-up line: %q", last)
+		}
+		if lease := f.codegraphLease(s); lease != "absent" {
+			return false, fmt.Sprintf("the end line %q, and the lease is %s", end, lease)
+		}
+		return true, end
+	})
+	f.report.CodegraphWarmup = ended
+	s.note("the implementer's CodeGraph warm-up ended, its lease gone: %q", ended)
+}
+
+// codegraphLease is whether a CodeGraph warm-up's lease is in the workspace's index, as the shim
+// sees it: "present" or "absent".
+func (f *fullCheckoutRun) codegraphLease(s *fullCheckoutStep) string {
+	lease := f.report.Workspace + "/.codegraph/legion-warm.lock"
+	there, err := f.asShim("sh", "-c", `if [ -e "$1" ] || [ -L "$1" ]; then echo present; else echo absent; fi`, "lease", lease)
+	if err != nil || (there != "present" && there != "absent") {
+		s.fail("read the CodeGraph warm-up's lease %s as the shim sees it: %q (%v)", lease, there, err)
+	}
+	return there
+}
+
+// codegraphLeaseGone fails the step where a CodeGraph warm-up holds its lease in the workspace's
+// index again.
+func (f *fullCheckoutRun) codegraphLeaseGone(s *fullCheckoutStep) {
+	if lease := f.codegraphLease(s); lease != "absent" {
+		s.fail("the CodeGraph warm-up's lease in %s/.codegraph is %s, where no warm-up runs", f.report.Workspace, lease)
+	}
 }
