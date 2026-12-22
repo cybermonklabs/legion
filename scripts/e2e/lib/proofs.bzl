@@ -276,6 +276,9 @@ def live_proofs():
             commands.extend(["LEGION_TEST_BUILD_LISTENER", "LEGION_TEST_BUILD_FIXTUREBUCKETS"])
         else:
             files["LEGION_E2E_RELEASE_LISTENER"] = "@live_rig_listener_amd64//:envoy-listener"
+        helpers = ["//scripts/e2e/lib:live-rig.sh", "//scripts/e2e/lib:process-tree.sh"]
+        if script == "live-rig-smoke.sh":
+            helpers.append("//scripts/e2e/lib:subreaper")
         daemon_proof_test(
             script = script,
             size = "large",
@@ -283,7 +286,7 @@ def live_proofs():
             envoy = commands,
             legion = True,
             tools = ["bun", "gh", "omp", "tmux"],
-            data = files.values() + ["//scripts/e2e/lib:live-rig.sh", "//scripts/e2e/lib:process-tree.sh"],
+            data = files.values() + helpers,
             env = {key: _runfile(label) for key, label in files.items()},
         )
     fixture_proof_test(
