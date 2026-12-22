@@ -613,6 +613,25 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	}
 }
 
+// aws:EventStore requires only its two images, the NATS servers and the reader's seed; it takes no
+// secret as an input, and outputs each password it makes as a secret beside the secret's ARN, which
+// an ECS task reads.
+func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {
+	store, ok := servedSchema(t).Resources["envoy-infra:aws:EventStore"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:EventStore")
+	require.True(t, store.IsComponent)
+	require.ElementsMatch(t, []string{"image", "readerImage", "natsUrls", "natsSeedSecretArn"}, store.RequiredInputs)
+	for name, input := range store.InputProperties {
+		require.False(t, input.Secret, "%s is not a secret input", name)
+	}
+	require.Equal(t, "#/types/envoy-infra:aws:TaskClient", store.InputProperties["clients"].Items.Ref)
+	for _, login := range []string{"schema", "reader", "dispatchReader"} {
+		require.True(t, store.Properties[login+"Password"].Secret, "%sPassword is a secret output", login)
+		require.False(t, store.Properties[login+"PasswordSecretArn"].Secret, "%sPasswordSecretArn", login)
+		require.Equal(t, "string", store.Properties[login+"User"].Type, login+"User")
+	}
+}
+
 // Every integer input of every component the plugin serves refuses a fraction through Construct,
 // as a typed SDK or Pulumi YAML program sends one, naming the component and the input, before the
 // component registers anything. Each input is sent alone: the refusal runs before the component
