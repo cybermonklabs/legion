@@ -63,5 +63,8 @@ harness_test(
     name = "entry_test_test",
     size = "small",
     src = "entry-test.test.sh",
-    data = ["entry-test.sh"],
+    data = [
+        "entry-run.sh",
+        "entry-test.sh",
+    ],
 )

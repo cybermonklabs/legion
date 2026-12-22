@@ -14,9 +14,14 @@ if ((status != 0)) && [ -d "$work/outputs" ]; then
   shopt -s nullglob
   outputs=("$work/outputs/"*)
   if ((${#outputs[@]})); then
-    failures=$(mktemp -d "${BUILD_WORKING_DIRECTORY:?run with bazel run}/lean-failures.XXXXXX")
-    cp -R "${outputs[@]}" "$failures/"
-    printf 'Saved failing inputs to %s\n' "$failures" >&2
+    if [ -n "${BUILD_WORKING_DIRECTORY:-}" ] &&
+      failures=$(mktemp -d "$BUILD_WORKING_DIRECTORY/lean-failures.XXXXXX") &&
+      cp -R "${outputs[@]}" "$failures/"; then
+      printf 'Saved failing inputs to %s\n' "$failures" >&2
+    else
+      trap - EXIT
+      printf 'Could not export failing inputs; originals remain in %s\n' "$work/outputs" >&2
+    fi
   fi
 fi
 exit "$status"

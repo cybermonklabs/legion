@@ -4,6 +4,7 @@
 set -euo pipefail
 
 script=packages/daemon/internal/core/lean/entry-test.sh
+launcher=packages/daemon/internal/core/lean/entry-run.sh
 want=4
 work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/entry-test-workers
 rm -rf "$work"
@@ -104,21 +105,33 @@ for failure in new none; do
 done
 
 # A skipped replay can return zero from the Go binary; only an explicit pass is enough.
-for result in skip pass missing; do
-  if [ "$result" = missing ]; then
-    rm "$src/_main/fake/pkg/testdata/fuzz/FuzzStub/seed-1"
-  fi
+for result in skip pass duplicate missing; do
+  replay_result=$result
+  case $result in
+    duplicate)
+      overlay=$src/_main/packages/daemon/internal/core/lean/replay/step-stub
+      mkdir -p "$overlay"
+      printf 'go test fuzz v1\nuint64(2)\n' > "$overlay/seed-1"
+      replay_result=pass
+      ;;
+    missing)
+      rm "$overlay/seed-1" "$src/_main/fake/pkg/testdata/fuzz/FuzzStub/seed-1"
+      ;;
+  esac
   run=$work/replay-$result
   mkdir -p "$run/tmp"
   status=0
   env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$run/tmp" \
-    "LEANCORES=_main/stub/leancores" "REPLAY_RESULT=$result" \
+    "LEANCORES=_main/stub/leancores" "REPLAY_RESULT=$replay_result" \
     LEANCOPY_SEED=1 LEANCOPY_DURATION=1h LEANCOPY_FAILURES=ignore \
     bash "$script" entry 2100 _main/packages/daemon/internal/core/lean/entries/step-stub.json \
     _main/fake/pkg/pkg_test_/pkg_test > "$run/out" 2>&1 || status=$?
   case "$result:$status" in
     skip:1)
       grep -Fx 'FAIL: FuzzStub/seed-1 did not pass' "$run/out" || failed=1
+      ;;
+    duplicate:1)
+      grep -Fq 'duplicate replay filename seed-1' "$run/out" || failed=1
       ;;
     missing:1)
       grep -Fx 'FAIL: no checked-in replay corpus for fake/pkg/FuzzStub' "$run/out" || failed=1
@@ -133,4 +146,35 @@ for result in skip pass missing; do
       ;;
   esac
 done
+
+# A regular file cannot contain the export directory, even when the test runs as root.
+cat > "$src/_main/stub/deadline" <<'EOF'
+#!/usr/bin/env bash
+shift
+exec "$@"
+EOF
+cat > "$src/_main/stub/failing-run" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR"
+printf 'go test fuzz v1\nuint64(2)\n' > "$TEST_UNDECLARED_OUTPUTS_DIR/reproducer"
+printf '%s\n' "$TEST_UNDECLARED_OUTPUTS_DIR/reproducer" > "$REPRODUCER_PATH"
+exit 37
+EOF
+chmod +x "$src/_main/stub/deadline" "$src/_main/stub/failing-run"
+mkdir -p "$work/export-tmp"
+: > "$work/not-a-directory"
+status=0
+env -i "PATH=$PATH" "TMPDIR=$work/export-tmp" "RUNFILES_DIR=$src" \
+  "BUILD_WORKING_DIRECTORY=$work/not-a-directory" "REPRODUCER_PATH=$work/reproducer-path" \
+  LEAN_RUN_DEADLINE=_main/stub/deadline LEAN_TOOLS_WRAPPER=_main/stub/failing-run TEST_TIMEOUT=60 \
+  bash "$launcher" > "$work/export-log" 2>&1 || status=$?
+reproducer=
+if [ -s "$work/reproducer-path" ]; then read -r reproducer < "$work/reproducer-path"; fi
+if [ "$status" != 37 ] || [ ! -s "$reproducer" ] ||
+  ! grep -Fq -- "${reproducer%/*}" "$work/export-log"; then
+  echo "FAIL: export error did not preserve the reproducer and child status (got $status)" >&2
+  cat "$work/export-log" >&2
+  failed=1
+fi
 exit "$failed"

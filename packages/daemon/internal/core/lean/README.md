@@ -48,6 +48,7 @@ A broken proof or a `#guard_msgs` axioms line fails the module's build.
 An entry's `<id>_test` runs each Go test target `go_tests` names for it, built with the tag `leancopy` and linked with the archive of its `lean.archive` (`<id>_link`, through the label_flag `:link` every Go package that links Lean takes as `cdeps`), in a writable copy of their runfiles beside the project with the source and the build of each of the entry's modules and nothing else, so each `TestLean_` test's own `lake build` finds every module it names built and no test builds Lean.
 It runs the comparisons with fixed seeds and replays the entry's checked-in Go fuzz corpus without generating new inputs.
 The corpus lives in the Go test's `testdata/fuzz/<target>` or this package's `replay/<entry-id>`; the runner requires a passing replay for every file.
+If both directories contain a file with the same name, the runner fails rather than overwriting either input.
 It also requires each test the entry names to pass, the targets' packages to match `go.packages`, and the run to finish within the entry's `limit`.
 `harness_test` runs the harness's Go test packages and checks their verdicts; it has no fuzz target.
 `leancores` refuses a theorem name registered twice, whether the two registrations are in one step entry or in different step entries.
@@ -55,7 +56,8 @@ A theorem or fault whose `module` the entry's `lean.modules` and `lean.archive` 
 So is a module of `Cores` that no step entry, model entry or the harness reaches through its `lean.modules`, its `lean.archive` and their imports: a module's target builds only for a test that reaches it, and CI builds only the tests it selects, so CI would never check that module's proofs. Add it to the `lean.modules` of the entry, model entry or harness whose proofs it holds.
 Use `bazel run //packages/daemon/internal/core/lean:step_workflow_fuzz` to generate new inputs for 30 minutes, or `bazel run //packages/daemon/internal/core/lean:step_workflow_seeded` to compare over fresh seeds for 20 minutes. Use `step_daemon_fuzz` and `step_daemon_seeded` for the daemon entry.
 The fuzz command uses a coverage-instrumented Go binary and four workers on any machine. These commands are not tests and do not run in continuous integration.
-On failure, the command prints where it saved the inputs, if any. Copy a failing fuzz file into the entry's corpus directory to replay it on each test run.
+On failure, the command prints where the failing inputs remain. If it cannot copy them to the directory where you ran Bazel, it leaves the originals in its temporary directory.
+Copy a failing fuzz file into the entry's corpus directory to replay it on each test run.
 To replay a seed from `failures.txt`, add a file to the same directory with `go test fuzz v1` on the first line and `uint64(<seed>)` on the second, as in `replay/step-daemon/seed-6580`.
 
 By hand, from the repository root, with the toolchain `lean-toolchain` names on PATH:

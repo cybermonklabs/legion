@@ -80,11 +80,18 @@ if [ "$mode" != harness ]; then
   corpus_dir=$root/_main/$fuzz_package/testdata/fuzz/$fuzz_target
   # An entry may declare corpus files here instead of adding data to the Go package's own test.
   replay_dir=$root/_main/$lean_package/replay/$id
+  shopt -s nullglob
   if [ -d "$replay_dir" ]; then
     mkdir -p "$corpus_dir"
-    cp "$replay_dir/"* "$corpus_dir/"
+    for input in "$replay_dir/"*; do
+      destination=$corpus_dir/${input##*/}
+      if [[ -e $destination || -L $destination ]]; then
+        printf 'FAIL: duplicate replay filename %s: %s and %s\n' "${input##*/}" "$input" "$destination" >&2
+        exit 1
+      fi
+      cp -- "$input" "$destination"
+    done
   fi
-  shopt -s nullglob
   corpus=("$corpus_dir/"*)
   shopt -u nullglob
   ((${#corpus[@]})) || { echo "FAIL: no checked-in replay corpus for $fuzz_package/$fuzz_target" >&2; exit 1; }
@@ -171,11 +178,8 @@ for index in "${!binaries[@]}"; do
 done
 
 if [ "$mode" = fuzz ]; then
-  echo "=== $fuzz_package -fuzz ^$fuzz_target\$"
-  cat "$events/fuzz.out"
   read -r status < "$events/fuzz.status"
   if ((status != 0)); then
-    echo "FAIL: $fuzz_target exited $status" >&2
     declare -A checked_in=()
     for input in "${corpus[@]}"; do checked_in["$input"]=1; done
     new_inputs=()
@@ -188,10 +192,13 @@ if [ "$mode" = fuzz ]; then
       mkdir -p "$outputs/$fuzz_target"
       cp "${new_inputs[@]}" "$outputs/$fuzz_target/"
     else
-      echo "No new reproducer was written; see the fuzz output above for the error." >&2
+      echo "No new reproducer was written; see the fuzz output for the error." >&2
     fi
+    echo "FAIL: $fuzz_target exited $status" >&2
     failed=1
   fi
+  echo "=== $fuzz_package -fuzz ^$fuzz_target\$"
+  cat "$events/fuzz.out"
 fi
 
 if [ "$mode" = entry ] || [ "$mode" = harness ]; then
