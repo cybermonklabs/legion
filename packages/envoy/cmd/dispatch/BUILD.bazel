@@ -97,14 +97,23 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
+# The build tag of every server build the tests start, the tag serverTag (main_test.go) gives
+# cmdtest: the go_binary rules of those builds below build with it, and _TEST_BINARIES declares them
+# under its flag, so both name one tag.
+# keep
+_SERVER_TAG = "testhooks"
+
 # ENVOY_TEST_BINARIES (internal/cmdtest): every build those tests ask for, by command name and
-# flags. The unstamped envoy-dispatch is cmdtest.Build's, with no flags, and github-native-cost is
-# the receipt reader native_receipts_test.go builds (nativeReceiptReaderCommand). A stamped build's
-# flags are cmdtest.StampedCommand's.
+# flags. The unstamped envoy-dispatch is cmdtest.Build's with _SERVER_TAG, and github-native-cost
+# is the receipt reader native_receipts_test.go builds (nativeReceiptReaderCommand). A stamped
+# build's flags are cmdtest.StampedCommand's with that tag.
 # keep
 _PLAIN_BINARY = {
     "binaries": [{
-        "flags": [],
+        "flags": [
+            "-tags",
+            _SERVER_TAG,
+        ],
         "path": "$(rlocationpath :dispatch_test_plain)",
     }],
     "command": "envoy-dispatch",
@@ -124,6 +133,8 @@ _TEST_BINARIES = [
     {
         "binaries": [{
             "flags": [
+                "-tags",
+                _SERVER_TAG,
                 "-ldflags",
                 "-X main.buildCommit=" + stamp[1],
             ],
@@ -263,16 +274,24 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The builds of the server that tests start: dispatch_test_plain, unstamped, for the tests of this
+# module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's rows,
+# and the stamped dispatch_test_* below. Each is built with testhooks, the build that holds the test
+# hooks and the DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no
+# tag.
 # keep
 go_binary(
     name = "dispatch_test_plain",
     basename = "dispatch",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 
@@ -280,6 +299,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_c1",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c1"][1]},
 )
@@ -288,6 +308,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_c2",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c2"][1]},
 )
@@ -296,6 +317,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_facts_c1",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c1"][1]},
 )
@@ -304,6 +326,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_facts_c2",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c2"][1]},
 )
@@ -312,6 +335,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_merge_group_cancel",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_merge_group_cancel"][1]},
 )
@@ -320,6 +344,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_nats_down",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
 )
@@ -329,7 +354,7 @@ go_binary(
 # keep
 go_srcs(
     name = "dispatch_go_srcs",
-    deps = [":dispatch"],
+    deps = [":dispatch_test_plain"],
 )
 
 # The three builds CHECKOUT_BUILDS and MERGE_BOT_RUNTIME take, made by one action Bazel caches from
@@ -831,6 +856,7 @@ go_binary(
     name = "dispatch_test_current",
     basename = "dispatch",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
@@ -847,6 +873,7 @@ go_binary(
     name = "dispatch_test_rank_cutover",
     basename = "dispatch",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
     x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
@@ -876,11 +903,16 @@ _CURRENT_ENV = {
         {
             "binaries": [
                 {
-                    "flags": [],
+                    "flags": [
+                        "-tags",
+                        _SERVER_TAG,
+                    ],
                     "path": "$(rlocationpath :dispatch_test_plain)",
                 },
                 {
                     "flags": [
+                        "-tags",
+                        _SERVER_TAG,
                         "-ldflags",
                         "-X main.buildCommit=" + _CURRENT_COMMIT,
                     ],
@@ -892,6 +924,8 @@ _CURRENT_ENV = {
         {
             "binaries": [{
                 "flags": [
+                    "-tags",
+                    _SERVER_TAG,
                     "-ldflags",
                     "-X main.buildCommit=" + _RANK_CUTOVER_STAMP,
                 ],
@@ -1006,6 +1040,7 @@ go_binary(
     name = "dispatch_test_basebuild_head",
     basename = "dispatch",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
@@ -1026,6 +1061,8 @@ dispatch_build_test(
         "ENVOY_TEST_BINARIES": json.encode({
             "binaries": [{
                 "flags": [
+                    "-tags",
+                    _SERVER_TAG,
                     "-ldflags",
                     "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
                 ],
