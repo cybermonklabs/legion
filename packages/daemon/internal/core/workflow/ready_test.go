@@ -221,7 +221,7 @@ func TestReadyStartPreservesFirstStartSequence(t *testing.T) {
 	if got, want := readyOps(effects), []string{"stop:a", "stop:b", "stop:c"}; !slices.Equal(got, want) {
 		t.Fatalf("the gate's ops with every first role lost = %v, want %v and no opening", got, want)
 	}
-	first := ReadyFirstStart{Generation: 1, Task: "b", Place: 1, Source: ReadyGate, Opening: true}
+	first := ReadyFirstStart{Generation: 1, Task: "b", Source: ReadyGate, Opening: true}
 	_, effects = Step(gate, NewReadyFirstStart(10, first))
 	if got, want := readyOps(effects), []string{"start:b:opening"}; !slices.Equal(got, want) {
 		t.Fatalf("b's first start = %v, want %v", got, want)
@@ -239,8 +239,8 @@ func TestReadyStartPreservesFirstStartSequence(t *testing.T) {
 	}
 }
 
-// The first start's hold reads the issue's own boundary rule (childwait.HoldsStart), on the pull
-// request the loader read after the task's branch was given: a plan the daemon chose holds its
+// The first start's hold reads the issue's own boundary rule (childwait.HoldsStart), on the task's
+// own pull request as the loader read it after the task's branch was given: a plan the daemon chose holds its
 // task's start for an unbound open child until its own pull request merges to main, a merge into
 // another issue's branch included; an owner's plan, even of one task, holds nothing; the gate's
 // opening holds nothing. A restart starts from the exact standing it read before it moved anything,
@@ -255,11 +255,14 @@ func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
 	t.Parallel()
 	planning := []LineStep{{Phase: Planning, Role: Planner, Claim: "p"}, {Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}
 	child := []OpenChild{{Key: "L-11", Status: "todo"}}
+	// base is the default task waiting at no act, its own pull request pr (Task.PullState and
+	// Task.PullMergedIntoIssueBase); the state names no pull request of its own.
 	base := func(explicit bool, open []OpenChild, pr PullRequest) State {
-		return State{Issue: "L-10", Generation: 4, ExplicitPlan: explicit, OpenChildren: open, PullRequest: pr, LastEffect: 1,
-			Tasks: []Task{{ID: "default", State: TaskRunning, WaitingForNeeds: true, Line: planning}}}
+		return State{Issue: "L-10", Generation: 4, ExplicitPlan: explicit, OpenChildren: open, LastEffect: 1,
+			Tasks: []Task{{ID: "default", State: TaskRunning, WaitingForNeeds: true, Line: planning, PullState: pr.State,
+				PullMergedIntoIssueBase: pr.MergedIntoIssueBase}}}
 	}
-	ordinary := ReadyFirstStart{Generation: 4, Task: "default", Place: 1, Source: ReadyVersion}
+	ordinary := ReadyFirstStart{Generation: 4, Task: "default", Source: ReadyVersion}
 	for _, tc := range []struct {
 		name string
 		s    State
@@ -273,7 +276,7 @@ func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
 		{"its own merge to main does not hold", base(false, child, PullRequest{State: PullRequestMerged}), ordinary, []string{"start:default"}},
 		{"an owner's one-task plan starts", base(true, child, PullRequest{State: PullRequestOpen}), ordinary, []string{"start:default"}},
 		{"the gate's opening holds nothing", base(false, child, PullRequest{State: PullRequestOpen}),
-			ReadyFirstStart{Generation: 4, Task: "default", Place: 1, Source: ReadyGate}, []string{"start:default"}},
+			ReadyFirstStart{Generation: 4, Task: "default", Source: ReadyGate}, []string{"start:default"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -291,7 +294,7 @@ func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
 		s.Tasks[0] = Task{ID: "default", At: 1, State: TaskHeld, Pass: 2, Needs: needs, Line: planning}
 		return s
 	}
-	restart := ReadyFirstStart{Generation: 4, Task: "default", Place: 1, Origin: ReadyFromRestart, Source: ReadyRestart, StoppedAt: 1, Pass: 2}
+	restart := ReadyFirstStart{Generation: 4, Task: "default", Origin: ReadyFromRestart, Source: ReadyRestart, StoppedAt: 1, Pass: 2}
 	for _, tc := range []struct {
 		name string
 		s    State
@@ -328,6 +331,10 @@ func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
 //     stands at its testing step. The loader reads the merge in the state before the event too (the
 //     engine records it first), so the step reads m's own pull request open before the event
 //     (beforeMerge), NeedsDone(c) holds after it, and the event selects c.
+//   - two rows: the pull request a run of m names (State.PullRequest, 11) is not m's own row
+//     (Task.PullNumber, 12). The merge of m's own row selects c, though the run names the other; the
+//     merge of the run's other pull request, m's own row merged before it, selects nothing: it made
+//     no need of c newly on main.
 //   - before the gate: the same merge while m and c both still wait at no act on an issue still
 //     admitted at its generation (OwnState "admitted": no task of it started) selects nothing; the
 //     gate's opening starts its tasks (readyHeld). Its control is the same state with the issue's
@@ -336,8 +343,9 @@ func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
 // Each case has a control: an asked selection (EventReady) on the same state selects the task, so a
 // selection is there to see. The faults it catches: a trigger that reads only passed, done or a
 // change of on-main between the loader's two states (m's gate wait and its merge event then select
-// nothing, and t or c waits for a later step), and a merge before the gate's opening that starts
-// the plan's tasks while the issue stands admitted.
+// nothing, and t or c waits for a later step), a merge before the gate's opening that starts the
+// plan's tasks while the issue stands admitted, and a merge read against the run's pull request in
+// place of the task's own row (the own row's merge then selects nothing, and the other's selects c).
 func TestAStepThatLetsAWaitingTasksNeedSelectsIt(t *testing.T) {
 	t.Parallel()
 	attester := Task{ID: "t", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"m"}, AttestationTargets: []string{"m"},
@@ -377,7 +385,7 @@ func TestAStepThatLetsAWaitingTasksNeedSelectsIt(t *testing.T) {
 	merged := func() State {
 		s := mergingTask()
 		s.PullRequest.State = PullRequestMerged
-		s.Tasks[0].PullState = PullRequestMerged
+		s.Tasks[0].PullState, s.Tasks[0].PullNumber = PullRequestMerged, 12
 		s.Tasks = append(s.Tasks, Task{ID: "c", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"m"},
 			Line: readyLine(Implementing, Implementer, true, false, false)})
 		return s
@@ -399,6 +407,33 @@ func TestAStepThatLetsAWaitingTasksNeedSelectsIt(t *testing.T) {
 		if got := readyOps(effects); !slices.Equal(got, []string{"prepare:c"}) {
 			t.Fatalf("m's own pull request merged to main at its testing step selected %v, want [prepare:c]; m stands at %d, state %s",
 				got, taskIn(t, next, "m").At, taskIn(t, next, "m").State)
+		}
+	})
+	// twoRows is merged with the run of m naming pull request 11, in the state ranks, while m's own
+	// row is 12; ranks is 11's state.
+	twoRows := func(ranks string) State {
+		s := merged()
+		s.PullRequest = PullRequest{State: ranks, Head: "m0", Number: 11, Task: "m"}
+		return s
+	}
+	t.Run("two rows control: an asked selection selects the ordinary dependent", func(t *testing.T) {
+		t.Parallel()
+		if _, effects := Step(twoRows(PullRequestMerged), NewReady(300, Ready{Generation: 3, Source: ReadyVersion})); !slices.Equal(readyOps(effects), []string{"prepare:c"}) {
+			t.Fatalf("an asked selection with m's own row merged selected %v, want [prepare:c]", readyOps(effects))
+		}
+	})
+	t.Run("two rows: the merge of m's own row selects c while its run names another pull request", func(t *testing.T) {
+		t.Parallel()
+		event := NewPullRequest(200, PullRequestEvent{Task: "m", PullRequest: PullRequest{State: PullRequestMerged, Head: "m1", Number: 12, Task: "m"}})
+		if _, effects := Step(twoRows(PullRequestOpen), event); !slices.Equal(readyOps(effects), []string{"prepare:c"}) {
+			t.Fatalf("the merge of m's own row 12, its run naming 11, selected %v, want [prepare:c]", readyOps(effects))
+		}
+	})
+	t.Run("two rows: the merge of the run's other pull request selects nothing on m's own row merged before", func(t *testing.T) {
+		t.Parallel()
+		event := NewPullRequest(200, PullRequestEvent{Task: "m", PullRequest: PullRequest{State: PullRequestMerged, Head: "m0", Number: 11, Task: "m"}})
+		if _, effects := Step(twoRows(PullRequestMerged), event); len(readyOps(effects)) != 0 {
+			t.Fatalf("the merge of the run's pull request 11, m's own row 12 merged before, selected %v, want nothing", readyOps(effects))
 		}
 	})
 	beforeGate := func(own string) State {
@@ -442,7 +477,7 @@ func TestAFirstStartNamesTheJoinOfItsNeeds(t *testing.T) {
 	waiting := func(onIssueBranch bool, needs []string, open []OpenChild) State {
 		n := Task{ID: "n", At: 1, State: TaskDone, PassedHead: "hn", OnIssueBranch: true, Line: readyLine(Implementing, Implementer, true, false, false)}
 		x := Task{ID: "x", State: TaskRunning, WaitingForNeeds: true, Needs: needs, OnIssueBranch: onIssueBranch, Line: planning}
-		return State{Issue: "L-10", Generation: 4, OpenChildren: open, PullRequest: PullRequest{State: PullRequestOpen}, LastEffect: 1, Tasks: []Task{n, x}}
+		return State{Issue: "L-10", Generation: 4, OpenChildren: open, LastEffect: 1, Tasks: []Task{n, x}}
 	}
 	// stopped is x stopped at its first step after two passes, needing none.
 	stopped := func(onIssueBranch bool) State {
@@ -450,8 +485,8 @@ func TestAFirstStartNamesTheJoinOfItsNeeds(t *testing.T) {
 		s.Tasks[1] = Task{ID: "x", At: 1, State: TaskHeld, Pass: 2, OnIssueBranch: onIssueBranch, Line: planning}
 		return s
 	}
-	ordinary := ReadyFirstStart{Generation: 4, Task: "x", Place: 1, Source: ReadyVersion}
-	restart := ReadyFirstStart{Generation: 4, Task: "x", Place: 1, Origin: ReadyFromRestart, Source: ReadyRestart, StoppedAt: 1, Pass: 2}
+	ordinary := ReadyFirstStart{Generation: 4, Task: "x", Source: ReadyVersion}
+	restart := ReadyFirstStart{Generation: 4, Task: "x", Origin: ReadyFromRestart, Source: ReadyRestart, StoppedAt: 1, Pass: 2}
 	for _, tc := range []struct {
 		name string
 		s    State

@@ -224,7 +224,9 @@ func openChildrenOf(children []coreworkflow.OpenChild) []record.OpenChild {
 // running, waits for the first join of the task's needs (record.Store.WaitForJoin, at the next
 // attempt), as the workflow core named for that start (coreworkflow.ReadyOp.Join): the start then
 // queues the join's task_branch row before any worker (startWith, waitForJoin), and the end of the
-// join starts the step. s's walk takes the wait.
+// join starts the step. s's walk takes the wait, and s's issue the running steps read again
+// (Engine.running), which leave out a step that waits: what reads them after (the merge forward's
+// worker of a step, RunWorkerAt) finds no worker at that step.
 func (e *Engine) joinFirst(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	since := e.now()
 	attempt, err := e.store.WaitForJoin(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, since)
@@ -232,7 +234,8 @@ func (e *Engine) joinFirst(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 		return err
 	}
 	s.walk.Wait, s.walk.WaitSince, s.walk.JoinAttempt = record.StepWaitJoin, &since, attempt
-	return nil
+	s.issue.Running, err = e.running(ctx, tx, *s)
+	return err
 }
 
 // holdFirstStep holds the start of s's task's first step, of the phase first, for open, the open

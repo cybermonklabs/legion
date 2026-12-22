@@ -996,14 +996,14 @@
 // it), selects the same way with Source "completion": the first such task in key order is
 // CompletedTask, with the role of the step it left.
 //
-// ReadyFirstStart of another generation, of a task the state does not hold, or at a place off its
-// line changes nothing. An ordinary start needs T still WaitingForNeeds with its needs done and not
+// ReadyFirstStart of another generation, of a task the state does not hold, or of a task with no
+// step changes nothing. An ordinary start needs T still WaitingForNeeds with its needs done and not
 // readyHeld; a restart needs T where the restart read it (at StoppedAt with Pass, waiting or held as
 // Waiting says) and needing no task (RestartWaits: a restart of a task that needs one leaves it
 // waiting at no act, and the selection starts it). Anything else, a replay after T moved among it,
 // starts nothing. Otherwise start_ready starts T at its first step, or holds it where the source is
 // not the gate's opening and open children hold the start by the issue's own boundary rule
-// (childwait.HoldsStart on ExplicitPlan, a merge of PullRequest to main, the children wait and the
+// (childwait.HoldsStart on ExplicitPlan, a merge of T's own pull request to main, the children wait and the
 // first step's phase): the hold names OpenChildren, and no join is queued or worker started while
 // it holds. The start or the hold names the first join (Join) where T works on a branch of its own
 // (not OnIssueBranch, read on the branch its prepare gave) or needs a task (startJoins): the one

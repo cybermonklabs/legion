@@ -44,15 +44,20 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	}
 }
 
-// Each task that starts takes its branch (startTaskCopy), and each whose first start the workflow
-// core names a join for (coreworkflow.ReadyOp.Join: a task that does not hold the issue's own
-// branch, or that needs other tasks) waits for its join (joinFirst) and queues one task_branch row
-// that names it (start): the row makes its branch on GitHub, at the work of its needs.
+// Each task that starts takes its branch (startTaskCopy): the generation's first task to start the
+// issue's own, each later one the first give of its slug. The move to its first step and the start
+// join nothing by themselves: whether a first start waits for the join of its needs is the workflow
+// core's (coreworkflow.ReadyOp.Join), which its writer writes (joinFirst), so a start the core
+// named no join for queues no task_branch row, whatever branch the task holds or whatever it needs.
 // Each case writes the plan's rows through the record and starts each task on its scope itself, as
-// WriteReadyStart does, writing the join where the case names it, so each task starts where the
-// case puts it; the third is a state no start writes (see the case). The core's rule of the join is
-// TestAFirstStartNamesTheJoinOfItsNeeds's.
-func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
+// WriteReadyStart does with no join named, so each task starts where the case puts it; the third is
+// a state no start writes (see the case). The join through the loader and the core is
+// TestEachStartOfATaskWaitsForItsJoin's, and the core's rule TestAFirstStartNamesTheJoinOfItsNeeds's.
+//
+// The faults it catches: a branch given to the wrong task or given again, and an engine that joins
+// a task's needs at its move or its start where the core named no join (the rule moveTask held
+// before the core named it).
+func TestEachTaskThatStartsTakesItsBranch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -62,37 +67,31 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 		starts []string
 		// branches is the branch each task holds after the starts.
 		branches map[string]string
-		// rows is the tasks whose first start the core names a join for, each of which queues one
-		// task_branch row naming it, in the order they were queued.
-		rows []string
 	}{
 		{
 			// Task z, needing a and b and never started, is the plan's one task that no task needs,
 			// as intake requires (record.HoldPlanSinks): without it the plan holds its issue, and
 			// the workflow core refuses the start of a (Events.Start answers the hold).
-			name:     "the second task takes the first give of its slug and queues its row",
+			name:     "the second task takes the first give of its slug",
 			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
 			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b", "z": ""},
-			rows:     []string{"b"},
 		},
 		{
-			name:     "a task that needs another queues its row",
+			name:     "a task that needs another takes the first give of its slug",
 			needs:    map[string][]string{"a": nil, "b": {"a"}},
 			starts:   []string{"a", "b"},
 			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
-			rows:     []string{"b"},
 		},
 		{
 			// A state no start writes: once plans with needs run, a task starts after the tasks it
 			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds the core's rule alone: a task that needs others joins
-			// whatever branch it holds, so its branch joins the work of its needs.
-			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
+			// given already. The case holds the give alone: the first task to start takes the
+			// issue's branch whatever it needs.
+			name:     "the first task to start takes the issue's branch whatever it needs",
 			needs:    map[string][]string{"a": {"b"}, "b": nil},
 			starts:   []string{"a"},
 			branches: map[string]string{"a": "legion/LEGION-208", "b": ""},
-			rows:     []string{"a"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,11 +125,6 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					if err := engine.moveTask(ctx, tx, &s, phase.Implementing, stepPlace(1), record.TaskRunning); err != nil {
 						return err
 					}
-					if slices.Contains(tc.rows, task) {
-						if err := engine.joinFirst(ctx, tx, &s); err != nil {
-							return err
-						}
-					}
 					if err := engine.start(ctx, tx, s, claim.RoleImplementer, record.WaitedStart{StepWaitFrom: phase.Admitted}, readPull(nil)); err != nil {
 						return err
 					}
@@ -153,16 +147,8 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			if !reflect.DeepEqual(branches, tc.branches) {
 				t.Fatalf("the branch of each task = %v, want %v", branches, tc.branches)
 			}
-			var named []string
-			for _, row := range outboxOf(t, pool, string(record.OutboxKindTaskBranch)) {
-				if row.issue != root.Key || row.payload["generation"] != float64(root.Generation) {
-					t.Fatalf("a task_branch row = %+v, want one of %s at generation %d", row, root.Key, root.Generation)
-				}
-				task, _ := row.payload["task"].(string)
-				named = append(named, task)
-			}
-			if !reflect.DeepEqual(named, tc.rows) {
-				t.Fatalf("the tasks the task_branch rows name = %v, want %v", named, tc.rows)
+			if rows := outboxOf(t, pool, string(record.OutboxKindTaskBranch)); len(rows) != 0 {
+				t.Fatalf("the task_branch rows = %+v, want none: the core named no join, so the move and the start join nothing", rows)
 			}
 		})
 	}

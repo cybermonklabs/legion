@@ -142,6 +142,10 @@ func roleBlock(id, role, text string, needs ...string) plan.Task {
 // startJoins answering true). Under either control that step queues a task_branch row, starts
 // nothing and waits, and each of the three assertions of its case fails: the two cases end no join
 // after their act (taskMovesRaw, firstStepRaw), and assert the rows and the starts before the wait.
+// It also catches the second task of the gate's opening, on a branch of its own and needing none,
+// starting with no join (its control: the core's startJoins reading the needs alone, or the loader
+// reading every task on the issue's branch, Task.OnIssueBranch): b's start then queues no row and
+// raises its entry on a branch no join made.
 func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	t.Parallel()
 	t.Run("the first start of a task with needs waits for its join", func(t *testing.T) {
@@ -261,6 +265,41 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		}
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1), record.StepWaitNone)
 	})
+	t.Run("the gate's second task, on a branch of its own and needing none, waits for its join", func(t *testing.T) {
+		t.Parallel()
+		// z, needing a and b and never started, is the plan's one task that no task needs, as intake
+		// requires (record.HoldPlanSinks).
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
+			planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+
+		firstStepRaw(t, pool, engine, root.Key)
+
+		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"b at 1"}) {
+			t.Fatalf("the task_branch rows of %s = %v, want b's one: b works on a branch of its own", root.Key, rows)
+		}
+		tasks := tasksOf(t, pool, engine, root.Key)
+		if branch, want := tasks["b"].BranchOf(root.Key), claim.IssueBranch(root.Key)+".b"; branch != want {
+			t.Fatalf("task b works on %s, want its own branch %s", branch, want)
+		}
+		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitJoin)
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 || starts[0].PlanTask != "a" {
+			t.Fatalf("the implementer's starts of %s = %+v, want a's one: b's step waits for its join", root.Key, starts)
+		}
+
+		joinEnds(t, pool, engine, root.Key, "b")
+
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1), record.StepWaitNone)
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 2 {
+			t.Fatalf("the implementer's starts of %s after b's join = %+v, want a's and b's", root.Key, starts)
+		}
+	})
 }
 
 // A join that waited at a re-admission starts again: task d, which needs c, runs at its first
@@ -356,4 +395,57 @@ func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 		t.Errorf("task a works on %s, want the issue's own branch %s", branch, claim.IssueBranch(root.Key))
 	}
 	assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)
+}
+
+// The first join's writer leaves on the issue the caller holds the running steps a fresh read of the
+// store gives, as moveTask does for its move: b, which needs a, done, moves to its first step,
+// running, on a branch of its own (startTaskCopy, moveTask, putScope), and joinFirst writes that the
+// step waits for its join. A step that waits is no running step (record.RunningOf reads none), so
+// both read none, and what reads the issue's running steps after the start's join (the merge
+// forward's worker of a step, RunWorkerAt) finds no worker of b.
+//
+// The fault it catches is a writer of the join that leaves the running steps moveTask read before
+// it (its control: joinFirst with no read of them again, under which the held issue still names
+// b's step running).
+func TestTheFirstJoinLeavesTheRunningStepsAFreshReadGives(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", root.Key, err, issue != nil)
+		}
+		s, err := engine.scopeOf(ctx, tx, *issue, "b")
+		if err != nil {
+			return err
+		}
+		if err := engine.startTaskCopy(ctx, tx, &s); err != nil {
+			return err
+		}
+		if err := engine.moveTask(ctx, tx, &s, phase.Implementing, stepPlace(1), record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := engine.putScope(ctx, tx, &s); err != nil {
+			return err
+		}
+		if err := engine.joinFirst(ctx, tx, &s); err != nil {
+			return err
+		}
+		read, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		if len(read.Running) != 0 || !slices.Equal(s.issue.Running, read.Running) {
+			t.Errorf("after b's first join, the held issue's running steps = %+v and a fresh read's = %+v, want none in both: b's step waits for its join",
+				s.issue.Running, read.Running)
+		}
+		return nil
+	})
 }

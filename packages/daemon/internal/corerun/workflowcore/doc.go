@@ -44,8 +44,7 @@
 //     own pull request, and the retro holds told for its retro's latest run. WaitingForNeeds and
 //     RecordLeft are the row's waiting and left states; FirstStepAvailability, for a waiting task,
 //     is Engine.FirstStepLost; OnIssueBranch is whether the row's branch (record.PlanTask.BranchOf)
-//     is the issue's own. A ready_first_start reads the task's own pull request
-//     (record.Store.PullRequestRowOfTask) as PullRequest. Save writes a move, a stop or a hold for
+//     is the issue's own. Save writes a move, a stop or a hold for
 //     children, the counts, the heads, the wait (a join at the core's attempt), and the retro marks.
 //     The tasks a move past a task's last step made ready are the core's to select in the same step
 //     (start_ready). An issue with no plan rows is its one task "" on today's line at the phase the
