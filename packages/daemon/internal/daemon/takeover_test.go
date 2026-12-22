@@ -172,8 +172,6 @@ func TestLiveHandoverRequiresExactAcknowledgement(t *testing.T) {
 	taker := r.workerOf(destination, claim.RoleArchitect)
 	manager := r.workerOf(source, claim.RoleArchitect)
 	unrelated := r.workerOf(other, claim.RoleArchitect)
-	manager.waitState(supervise.StateIdle)
-	unrelated.waitState(supervise.StateIdle)
 
 	generation := r.d.state().Issues[source].Generation
 	terms := takeoverTerms{Issue: source, Tree: destination, Operation: uuid.NewString()}
@@ -484,7 +482,23 @@ func TestRegisteredWorkflowHandoverKeepsActiveStepAndUsesNewManager(t *testing.T
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch to show task b waiting for sign-off", func() bool {
 		return r.personRead("/api/v1/issues/"+source, &shown) == nil && shown.Status == "needs_review"
 	})
-	awaitTakeInObservation(r, source, shown.LastSeq)
+	var events []scratchEvent
+	r.person(http.MethodGet, "/api/v1/issues/"+source+"/events?limit=200", nil, http.StatusOK, &events)
+	var acceptance scratchEvent
+	for _, event := range events {
+		if event.Type == "issue.updated" && event.status() == "needs_review" && event.Seq > acceptance.Seq {
+			acceptance = event
+		}
+	}
+	if acceptance.ID == 0 {
+		t.Fatalf("Dispatch shows %s in needs_review but its issue log has no corresponding status event", source)
+	}
+	// The issue's last_seq includes events that do not advance the issue mirror.
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the daemon to apply the acceptance status event "+acceptance.factID(), func() bool {
+		var applied bool
+		return r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from processed_events
+			where source = 'dispatch' and event_id = $1)`, acceptance.factID()).Scan(&applied) == nil && applied
+	})
 	assertOldManagerRefused(r, source, artifact, oldGrant)
 }
 
