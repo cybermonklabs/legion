@@ -1,7 +1,11 @@
 package record
 
 import (
+	"context"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -89,4 +93,86 @@ func TestADeclaredWaitGivesTheSlotBackOnlyWhileEveryActThatNeedsTheSlotWaits(t *
 			}
 		})
 	}
+}
+
+// Only a release for the workers' declared waits alone returns above the cap
+// (returnsFromDeclaredWait): LEGION-2's row was taken at noon, and a run of its generation carries
+// a declaration. A release for an issue wait (a blocked_by link or an open child) returns through
+// no declaration, whether one stood beside it or ended after it, and waits for a free row when
+// that wait ends. A declared-only release returns once its declaration ended at or after the
+// release, or while one stands with no recorded end; not through a declaration that ended before
+// the release, nor one of another generation.
+func TestOnlyAReleaseForDeclaredWaitsAloneReturnsAboveTheCap(t *testing.T) {
+	released := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	after, before := released.Add(time.Minute), released.Add(-time.Minute)
+	run := func(generation uint64, ended *time.Time) Run {
+		return Run{Ref: StepRef{task: TaskID{issue: "LEGION-2", generation: generation, id: "y"}, kind: PlaceStep, place: 1, starts: 1},
+			Wait: &RunWait{ID: "y-wait", WaitingOn: "CI on head-42", EndedAt: ended}}
+	}
+	for _, row := range []struct {
+		name     string
+		declared bool
+		run      Run
+		returns  bool
+	}{
+		{name: "a link release with a declaration standing beside work", run: run(1, nil)},
+		{name: "a link release with a declaration that ended after it", run: run(1, &after)},
+		{name: "a declared-only release with its declaration standing", declared: true, run: run(1, nil), returns: true},
+		{name: "a declared-only release whose declaration ended after it", declared: true, run: run(1, &after), returns: true},
+		{name: "control: a declared-only release whose declaration ended before it", declared: true, run: run(1, &before)},
+		{name: "control: a declared-only release with a declaration of another generation", declared: true, run: run(2, nil)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := Issue{Key: "LEGION-2", Tree: "LEGION-2", Generation: 1, ReleasedForWaitAt: &released, ReleasedForDeclaredWait: row.declared}
+			if got := returnsFromDeclaredWait(issue, row.run); got != row.returns {
+				t.Fatalf("returnsFromDeclaredWait(released for declared waits alone %t, declaration ended %v) = %t, want %t",
+					row.declared, row.run.Wait.EndedAt, got, row.returns)
+			}
+		})
+	}
+}
+
+// ReleaseSlotForWait writes the release's reason with its mark, in the one statement that takes
+// the row, and every write that clears the mark clears the reason: ClearReleasedForWait, and
+// ReleaseTreeSlots for each issue of the tree.
+func TestTheReasonOfAReleaseForAWaitIsWrittenAndClearedWithItsMark(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	const key = "LEGION-813"
+	issue := issueFixture(key)
+	at := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, phase.Implementing)
+		read := func() (bool, bool) {
+			t.Helper()
+			stored, err := records.Issue(ctx, tx, key)
+			must(t, err)
+			return stored.ReleasedForWaitAt != nil, stored.ReleasedForDeclaredWait
+		}
+		release := func(declared bool) {
+			t.Helper()
+			must(t, records.PutSlot(ctx, tx, Slot{Issue: key, Index: 0, AdmittedAt: at}))
+			must(t, records.ReleaseSlotForWait(ctx, tx, key, at, declared))
+		}
+		release(true)
+		if marked, declared := read(); !marked || !declared {
+			t.Fatalf("after a release for declared waits %s reads marked %t, declared %t; want both", key, marked, declared)
+		}
+		must(t, records.ClearReleasedForWait(ctx, tx, key))
+		if marked, declared := read(); marked || declared {
+			t.Fatalf("after the clear %s reads marked %t, declared %t; want neither", key, marked, declared)
+		}
+		release(false)
+		if marked, declared := read(); !marked || declared {
+			t.Fatalf("after a release for an issue wait %s reads marked %t, declared %t; want marked alone", key, marked, declared)
+		}
+		must(t, records.ClearReleasedForWait(ctx, tx, key))
+		release(true)
+		_, err := records.ReleaseTreeSlots(ctx, tx, key)
+		must(t, err)
+		if marked, declared := read(); marked || declared {
+			t.Fatalf("after the tree's release %s reads marked %t, declared %t; want neither", key, marked, declared)
+		}
+	})
 }

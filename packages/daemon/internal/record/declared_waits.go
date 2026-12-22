@@ -50,11 +50,12 @@ func (f LineFacts) DeclaredWait(issue Issue) (RunWait, bool) {
 // own transaction caused is recorded only when the fact settles (workflow's WaitReconciler); an
 // issue keeps the first declaration of its own that stands, whose text the line shows, and the
 // phases of what it does beside its declarations (atWorkBeside). The returns are read only where
-// an issue a wait released may no longer wait on a declaration: none stands, or something it does
-// beside them may keep a slot under the reader's rule. They are read from the latest runs of those
-// issues (Store.Runs): one whose declaration at the issue's generation ended at or after the
-// release, or has no recorded end, returns from that wait, so an act beside a standing declaration
-// takes the issue's row back. An issue that is not among issues reads none of them.
+// a release for its workers' declared waits alone (Issue.ReleasedForDeclaredWait) may no longer
+// hold the issue: no declaration stands, or something it does beside them may keep a slot under
+// the reader's rule. They are read from the latest runs of those issues (Store.Runs), each judged
+// by returnsFromDeclaredWait, so an act beside a standing declaration takes the issue's row back.
+// A release for an issue wait returns through no declaration: it waits for a free row. An issue
+// that is not among issues reads none of them.
 func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, owed []OwedStart,
 ) (map[string]RunWait, map[string][]phase.Phase, map[string]struct{}, error) {
 	byKey := make(map[string]Issue, len(issues))
@@ -101,7 +102,7 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 	var released []string
 	for _, issue := range issues {
 		_, declares := standing[issue.Key]
-		if _, works := beside[issue.Key]; issue.ReleasedForWaitAt != nil && (!declares || works) {
+		if _, works := beside[issue.Key]; issue.ReleasedForWaitAt != nil && issue.ReleasedForDeclaredWait && (!declares || works) {
 			released = append(released, issue.Key)
 		}
 	}
@@ -111,15 +112,22 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 	}
 	returns := make(map[string]struct{})
 	for _, run := range latest {
-		issue := byKey[run.Ref.Issue()]
-		if run.Wait == nil || run.Ref.Generation() != issue.Generation {
-			continue
-		}
-		if run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt) {
+		if issue := byKey[run.Ref.Issue()]; returnsFromDeclaredWait(issue, run) {
 			returns[issue.Key] = struct{}{}
 		}
 	}
 	return standing, beside, returns, nil
+}
+
+// returnsFromDeclaredWait says whether run gives issue back the row a release for its workers'
+// declared waits alone took (Issue.ReleasedForDeclaredWait): run's declaration at the issue's
+// generation ended at or after the release, or has no recorded end. A release for an issue wait
+// returns through no declaration, whether one stood beside it or ended after it.
+func returnsFromDeclaredWait(issue Issue, run Run) bool {
+	if issue.ReleasedForWaitAt == nil || !issue.ReleasedForDeclaredWait || run.Wait == nil || run.Ref.Generation() != issue.Generation {
+		return false
+	}
+	return run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt)
 }
 
 // declaredRuns is where the runs of one issue whose workers declared a standing wait stand

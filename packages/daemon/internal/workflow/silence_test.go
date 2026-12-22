@@ -795,7 +795,7 @@ func releaseSlotForAWait(t *testing.T, pool *pgxpool.Pool, key string, at time.T
 		if err := records.PutSlot(t.Context(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: at}); err != nil {
 			return err
 		}
-		return records.ReleaseSlotForWait(t.Context(), tx, key, at)
+		return records.ReleaseSlotForWait(t.Context(), tx, key, at, false)
 	})
 }
 

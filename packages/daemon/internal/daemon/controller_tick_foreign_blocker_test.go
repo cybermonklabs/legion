@@ -185,7 +185,7 @@ func seedStartedWaiter(t *testing.T, pool *store.Pool, key, blocker string) {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: at}); err != nil {
 			return err
 		}
-		return records.ReleaseSlotForWait(ctx, tx, key, at)
+		return records.ReleaseSlotForWait(ctx, tx, key, at, false)
 	}); err != nil {
 		t.Fatalf("seed the released slot of %s: %v", key, err)
 	}

@@ -167,8 +167,8 @@ func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
-func (s projectRecords) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	if err := s.Store.ReleaseSlotForWait(ctx, tx, issue, at); err != nil {
+func (s projectRecords) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time, declared bool) error {
+	if err := s.Store.ReleaseSlotForWait(ctx, tx, issue, at, declared); err != nil {
 		return err
 	}
 	s.liveOnCommit(ctx)
