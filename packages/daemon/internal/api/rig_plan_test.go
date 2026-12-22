@@ -68,8 +68,9 @@ func TestRigPlanCheck(t *testing.T) {
 		holds string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		// The rig's feature reader uses this row and the attested plan above as its control.
-		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
+		// The rig probes this shape to distinguish releases that require an attester from those
+		// that accept an implementer alone.
+		{"a lone implementer is taken", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusOK, `"id":"rig-a"`},
 		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
 		{"a role a file of the repository defines is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")},
 			map[string]string{"rig-prober.md": "---\ntype: testing\n---\n# Prober\n"}, http.StatusOK, `"id":"rig-a"`},
@@ -170,8 +171,8 @@ func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.
 	}
 }
 
-// rigPlanCheck uses the real workflow after the route's checks so a label's answer includes its
-// attestation decision as well as its role-file and step-order refusals.
+// rigPlanCheck uses the real workflow after the route's checks, so a label's answer includes its
+// role-file and step-order refusals.
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
 	steps := config.DesignGateRootIssues.Steps()

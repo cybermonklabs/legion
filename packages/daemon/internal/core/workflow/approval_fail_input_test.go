@@ -17,7 +17,7 @@ func approvedReviewState() workflow.State {
 		Tasks: []workflow.Task{
 			{ID: "a", At: 1, State: workflow.TaskPassed, PassedHead: "h1",
 				Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}}},
-			{ID: "d", At: 1, State: workflow.TaskRunning, Needs: []string{"a"},
+			{ID: "d", At: 1, State: workflow.TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"},
 				Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "v", Attests: true}}},
 		},
 		Runs: []workflow.Run{

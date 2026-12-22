@@ -19,7 +19,7 @@ func TestACarriedUnmergedNeedJoinsAsNothing(t *testing.T) {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "ia", Implements: true}
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "it", Attests: true}
 	x := Task{ID: "x", State: TaskRunning, Needs: []string{"a"}, Line: []LineStep{impl}}
-	tester := Task{ID: "t", State: TaskRunning, At: 1, Needs: []string{"a"}, Line: []LineStep{test}}
+	tester := Task{ID: "t", State: TaskRunning, At: 1, Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{test}}
 	for _, tc := range []struct {
 		name     string
 		a        Task
@@ -63,7 +63,7 @@ func TestAReturnedCarriedTaskIsItsChangesWork(t *testing.T) {
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "it", Attests: true}
 	t.Run("returnInput", func(t *testing.T) {
 		t.Parallel()
-		tester := Task{ID: "t", State: TaskRunning, At: 1, Needs: []string{"a"}, Line: []LineStep{test}}
+		tester := Task{ID: "t", State: TaskRunning, At: 1, Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{test}}
 		x := Task{ID: "x", State: TaskRunning, Needs: []string{"a"}, Line: []LineStep{impl}}
 		s := msBase()
 		s.Tasks = []Task{{ID: "a", State: TaskDone, At: 1, Line: []LineStep{impl}, EndedUnmerged: true}, tester, x}
@@ -87,7 +87,7 @@ func TestAReturnedCarriedTaskIsItsChangesWork(t *testing.T) {
 			t.Parallel()
 			s := msBase()
 			s.Tasks = []Task{{ID: "a", State: TaskPassed, At: 1, PassedHead: "h1", Line: []LineStep{impl}},
-				{ID: "t", State: TaskPassed, At: 1, Needs: []string{"a"}, Line: []LineStep{test}, EndedUnmerged: true}}
+				{ID: "t", State: TaskPassed, At: 1, Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{test}, EndedUnmerged: true}}
 			st := &stepping{s: s, at: 200}
 			st.rejoinAttester(1, carried)
 			if tester := st.s.Tasks[1]; tester.EndedUnmerged || tester.State != TaskRunning {
