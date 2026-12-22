@@ -309,7 +309,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if !e.cfg.Deployment.PodSlots && len(e.cfg.Deployment.PodVolumes) == 0 && !e.cfg.Deployment.GHDirBesideFiles {
 		return given, nil, nil
 	}
-	slots := record.AssignedPlanSlots(ctx, given.steps, claims, e.cfg.Deployment, fact.Plan.Roles)
+	slots := record.AssignedPlanSlots(given.steps, claims, fact.Plan.Roles)
 	if refused := plan.AssignedSlotRefusals(fact.Plan, e.cfg.Deployment, slots); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
@@ -424,10 +424,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
 // SentTask). Each other running task the version leaves as it was goes on as it stood too. Last,
-// once the work started, each start of a step that the engine refused because the deployment no
-// longer defined its role or model, and that the core still owes, starts where the version defines
-// that role so the step can start (definesRefusedRole, CoreEvents.HandBack), once, on the refused
-// start's own obligation.
+// once the work started, each refused start whose role has a listed model in the new version
+// can start on its original obligation (CoreEvents.HandBack).
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	ended := stopsEnded(fact, given, written)
