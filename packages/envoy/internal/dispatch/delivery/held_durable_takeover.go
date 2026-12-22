@@ -142,13 +142,14 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 }
 
 // runBeforeTakeOver runs the owner's step before a take-over changes the durable
-// (beforeTakeOver), when it names one, bounded by takeOverCallTimeout, and reports whether the
-// take-over may go on: it may not once the step fails.
+// (beforeTakeOver), when it names one, bounded by takeOverCallTimeout on the hold's clock
+// (holdClock), or by a test process's deadline in its place (intakeTuning.takeDeadline), and reports
+// whether the take-over may go on: it may not once the step fails.
 func (d *heldDurable) runBeforeTakeOver(ctx context.Context) bool {
 	if d.beforeTakeOver == nil {
 		return true
 	}
-	before, cancel := context.WithTimeout(ctx, takeOverCallTimeout)
+	before, cancel := d.tuning.takeDeadline.WithTimeout(d.holdClock, ctx, takeOverCallTimeout)
 	err := d.beforeTakeOver(before)
 	cancel()
 	if err != nil {

@@ -49,6 +49,7 @@ go_test(
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
