@@ -3,6 +3,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // The check across keys runs once every key it judges is set, so a name that is no issue role is
@@ -87,10 +89,6 @@ func TestAHooksRolesAndDefaultStepsAreJudgedOnceTheFileIsRead(t *testing.T) {
 			`hooks[0].roles names "launcher", which is not a role a hook takes (planner, implementer, tester, reviewer, merger)`},
 		{"a hook of a name outside the grammar", hook("Checker"),
 			"hooks[0].roles entry 1 is outside the role grammar: a role's name is " + roleGrammarWords},
-		// A role runs at most one step of a task.
-		{"default_steps that name a role at two steps",
-			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, tester, reviewer, tester]}\n")),
-			"projects.DEMO.default_steps: task default names the role tester at steps 2 and 4. This release of Legion does not carry it out yet."},
 		{"a refusal of an earlier key first", writeConfigFile(t, steps("  DEMO: {default_steps: [tester]}\n")+"admission_cap: 0\n"),
 			"admission_cap must be a positive integer"},
 	} {
@@ -100,6 +98,17 @@ func TestAHooksRolesAndDefaultStepsAreJudgedOnceTheFileIsRead(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("default steps keep a repeated role", func(t *testing.T) {
+		cfg, err := Load(writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, tester, reviewer, tester]}\n")), noEnv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = "implementer tester reviewer tester"
+		if got := strings.Join(plan.Written(cfg.Projects["DEMO"].DefaultSteps), " "); got != want {
+			t.Fatalf("default_steps = %q, want %q", got, want)
+		}
+	})
 
 	t.Run("the project whose key sorts first", func(t *testing.T) {
 		path := writeConfigFile(t, steps("  DEMO: {}\n  BETA: {default_steps: [tester]}\n  ACME: {default_steps: [tester]}\n"))
