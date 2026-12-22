@@ -17,7 +17,7 @@ import (
 )
 
 // lockSite is one call of the daemon's production code that takes the project barrier: the
-// runner (store.TransactScoped), or a take of the barrier inside a caller's transaction
+// scoped runner, or a take of the barrier inside a caller's transaction
 // (treelock.Take, Ensure, RequireTrees, RequireIssues), keyed by its file and enclosing function,
 // with the scope it passes as source text.
 type lockSite struct{ file, function, call, scope string }
@@ -31,6 +31,8 @@ func (s lockSite) String() string {
 var barrierCalls = map[string]int{
 	"store.TransactScoped":   3,
 	"TransactScoped":         3,
+	"store.ReadScoped":       3,
+	"ReadScoped":             3,
 	"treelock.Take":          2,
 	"treelock.Ensure":        -1,
 	"treelock.RequireTrees":  -1,
@@ -58,17 +60,84 @@ var walkedPaths = []string{"--", "*.go", ":!*_test.go", ":!**/testdata/**", ":!i
 // Its Bazel target is testonly as well.
 const testpgImport = "github.com/sjawhar/legion/daemon/internal/testpg"
 
-// calleeName is call's callee as source text, "pkg.Name" or "Name", or "" for any other callee.
-func calleeName(call *ast.CallExpr) string {
-	switch fun := call.Fun.(type) {
+// calleeName names a direct call to a function as "pkg.Name" or "Name".
+func calleeName(call *ast.CallExpr) string { return functionName(call.Fun) }
+
+func functionName(expr ast.Expr) string {
+	switch fun := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		return fun.Name
+		if fun.Obj == nil || fun.Obj.Kind == ast.Fun {
+			return fun.Name
+		}
 	case *ast.SelectorExpr:
-		if pkg, ok := fun.X.(*ast.Ident); ok {
+		if pkg, ok := fun.X.(*ast.Ident); ok && (pkg.Obj == nil || pkg.Obj.Kind == ast.Pkg) {
 			return pkg.Name + "." + fun.Sel.Name
 		}
 	}
 	return ""
+}
+
+type barrierBinding struct {
+	names   []string
+	index   int
+	unknown bool
+}
+
+// barrierBindings records every value assigned to a local function variable, even in nested
+// closures. Use the parser's binding identity so that a shadowed name does not share its values.
+// A variable that can be assigned an unknown function, including through its address, cannot
+// certify a barrier take.
+func barrierBindings(body *ast.BlockStmt) map[*ast.Object]barrierBinding {
+	bindings := make(map[*ast.Object]barrierBinding)
+	record := func(target, value ast.Expr) {
+		id, ok := ast.Unparen(target).(*ast.Ident)
+		if !ok || id.Obj == nil || id.Obj.Kind != ast.Var {
+			return
+		}
+		decl, ok := id.Obj.Decl.(ast.Node)
+		if !ok || decl.Pos() < body.Pos() || decl.End() > body.End() {
+			return
+		}
+		binding := bindings[id.Obj]
+		name := functionName(value)
+		index, takes := barrierCalls[name]
+		if !takes || (len(binding.names) > 0 && index != binding.index) {
+			binding.unknown = true
+		} else if !slices.Contains(binding.names, name) {
+			binding.names = append(binding.names, name)
+			binding.index = index
+		}
+		bindings[id.Obj] = binding
+	}
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			for i, target := range node.Lhs {
+				var value ast.Expr
+				if len(node.Lhs) == len(node.Rhs) {
+					value = node.Rhs[i]
+				}
+				record(target, value)
+			}
+		case *ast.ValueSpec:
+			for i, target := range node.Names {
+				var value ast.Expr
+				if len(node.Names) == len(node.Values) {
+					value = node.Values[i]
+				}
+				record(target, value)
+			}
+		case *ast.RangeStmt:
+			record(node.Key, nil)
+			record(node.Value, nil)
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				record(node.X, nil)
+			}
+		}
+		return true
+	})
+	return bindings
 }
 
 // walkLockSites parses every production file of module and answers each site that takes the
@@ -126,6 +195,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 					function = ident.Name + "." + function
 				}
 			}
+			bindings := barrierBindings(fn.Body)
 			var stack []ast.Node
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				if node == nil {
@@ -150,7 +220,20 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: waives a held record's barrier (treelock.Held.WaiveForTests), which panics outside a test binary",
 						path, fset.Position(call.Pos()).Line, function))
 				}
-				if index, ok := barrierCalls[callee]; ok {
+				index, takes := barrierCalls[callee]
+				if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && id.Obj != nil && id.Obj.Kind == ast.Var {
+					binding := bindings[id.Obj]
+					takes = len(binding.names) > 0 && !binding.unknown
+					if len(binding.names) > 0 && !takes {
+						wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: %s may call a non-barrier function",
+							path, fset.Position(call.Pos()).Line, function, id.Name))
+					}
+					if takes {
+						slices.Sort(binding.names)
+						callee, index = strings.Join(binding.names, "|"), binding.index
+					}
+				}
+				if takes {
 					scope := callee
 					if index >= 0 && index < len(call.Args) {
 						var text bytes.Buffer
@@ -160,7 +243,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 					}
 					sites = append(sites, lockSite{file: path, function: function, call: callee, scope: scope})
 				}
-				if _, take := barrierCalls[callee]; take && !strings.HasPrefix(callee, "treelock.") {
+				if takes && !strings.HasPrefix(callee, "treelock.") {
 					return true
 				}
 				if !lifecycleTakes[callee] && !strings.HasPrefix(callee, "treelock.") {
@@ -239,7 +322,7 @@ var wantLockSites = []string{
 	"internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/repositories.go workflowRuntime.followListing store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/repositories.go workflowRuntime.refreshLive store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/repositories.go workflowRuntime.refreshLive store.ReadScoped(treelock.Exclusive())",
 	"internal/daemon/supervisor.go supervision.countLateFinal store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/wait.go workflowRuntime.waitHolds store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/workflow.go workflowRuntime.reconcileListing store.TransactScoped(treelock.Exclusive())",
@@ -254,8 +337,8 @@ var wantLockSites = []string{
 	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.declinePodDelete TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",
-	"internal/store/issue_release.go Store.issueRelease TransactScoped(treelock.Exclusive())",
-	"internal/store/issue_suspend.go Store.IssueSuspension TransactScoped(treelock.Exclusive())",
+	"internal/store/issue_release.go Store.issueRelease ReadScoped|TransactScoped(treelock.Exclusive())",
+	"internal/store/issue_suspend.go Store.IssueSuspension ReadScoped(treelock.Exclusive())",
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",
 	"internal/store/release_cancel.go Store.cancelIssueRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.AdmitClaim TransactScoped(treelock.Exclusive())",
@@ -268,7 +351,7 @@ var wantLockSites = []string{
 	"internal/store/workspace_no_reader_notice.go ReopenNoReaderNoticeTx treelock.Ensure(treelock.Ensure)",
 	"internal/store/workspace_release.go EndNoReaderNoticeTx treelock.Ensure(treelock.Ensure)",
 	"internal/store/workspace_release.go Store.ConfirmPodRelease TransactScoped(treelock.Exclusive())",
-	"internal/store/workspace_release.go Store.PodReleaseConfirmationNow TransactScoped(treelock.Exclusive())",
+	"internal/store/workspace_release.go Store.PodReleaseConfirmationNow ReadScoped(treelock.Exclusive())",
 	"internal/store/workspace_release.go Store.UsePodReleaseConfirmation TransactScoped(treelock.Exclusive())",
 	"internal/treelifecycle/lifecycle.go BindWork treelock.RequireTrees(treelock.RequireTrees)",
 	"internal/treelifecycle/lifecycle.go CheckReservation treelock.RequireTrees(treelock.RequireTrees)",
