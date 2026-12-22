@@ -85,12 +85,8 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 		t.Fatalf("seed the live tree: %v", err)
 	}
 	h.openTree(t, testDispatchProject, adoptionTree)
-	// Where the cap is the root's one slot, another tree's issue at work holds a slot too. The root
-	// an adopted child joins under now waits on that open child in awaiting_children and holds no
-	// slot (dispatch://INFRA-3320 R11), so its own row would go to the child; this issue keeps the
-	// cap full for what those tests check, which is the adoption and the wait in the line. A harness
-	// of a larger cap seeds none, for the tests that read one of its slots standing free. The
-	// slot's index is one no test seeds a slot of its own at.
+	// At cap 1, another tree holds a slot so tests of adoption without a start do not
+	// depend on what the receiving root does with its slot. Larger caps seed no filler.
 	if cap == 1 {
 		h.recordIssue(record.Issue{Key: adoptionFiller, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionFiller, Project: testDispatchProject, Title: adoptionFiller, Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "0"})
 		if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
@@ -1068,7 +1064,10 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	const parked, member, mergedMember, otherTree, liveRoot, liveMember, handedRoot = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-720", "LEGION-730", "LEGION-731", "LEGION-740"
 	const memberDoc, liveMemberDoc, mergedMemberDoc, handedRootDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d03", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d04",
 		"8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d05", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d06"
-	a := newAdoptionHarness(t, 2)
+	// The receiving root keeps its slot when the member is released. The handed-over
+	// root in the last refusal control can take a second slot, so leave a third for
+	// the member's first step.
+	a := newAdoptionHarness(t, 3)
 	lingered := time.Now().Add(-time.Hour)
 	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
 		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
@@ -1182,8 +1181,9 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	if recorder := a.release(member); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", member, recorder.Code, recorder.Body)
 	}
-	// The adoption parks it at done at generation 3, and the release's todo runs it again at 4,
-	// where a slot stands free and the gate is open, so its first step starts in the release.
+	// Adoption parks the member at done at generation 3. The release's todo puts it
+	// back in admission at generation 4, where the open gate and free slot let
+	// admission start its first step as the harness settles the release.
 	a.assertJoinedAndPlanning(member, 4)
 	stored := a.planAt(member, 4)
 	if stored == nil || stored.Version.ArtifactID != memberDoc || stored.Version.Version != 2 || stored.Version.GivenBy != a.architect.token {
