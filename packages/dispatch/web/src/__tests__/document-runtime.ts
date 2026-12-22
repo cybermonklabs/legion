@@ -29,6 +29,24 @@ import type {
 import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
+/** A connection's answer series that never begins one: rows that build a real editor over a fake
+ * connection hand it this, and the editor's carry then reads every frame alone, as it does with
+ * no series. */
+function noAnswerSeries(): DocumentConnection["answerSeries"] {
+  return {
+    addedFrom: (_client, clock) => clock,
+    carries: () => false,
+    continues: () => false,
+    deleted: () => [],
+    earlierCopies: () => [],
+    frameDeleted: () => undefined,
+    holdsRecord: () => false,
+    onEnd: () => () => {},
+    readAloneCopies: () => undefined,
+    suppresses: () => false,
+  };
+}
+
 export interface FakeEditor {
   /** What the editor lets the reader do (`access`), as created or as the host last set it. */
   access: NonNullable<EditorOptions["access"]>;
@@ -145,8 +163,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       doc.getXmlFragment("prosemirror").insert(0, [paragraph]);
     }
     const connection: FakeConnection = {
-      // The fake editor reads no series: the page hands this one on, and a row checks it does.
-      answerSeries: {} as DocumentConnection["answerSeries"],
+      answerSeries: noAnswerSeries(),
       awareness: new Awareness(doc),
       destroyed: false,
       destroy() {
