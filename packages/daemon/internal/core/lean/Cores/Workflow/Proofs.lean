@@ -1123,7 +1123,8 @@ def Passing : Prop :=
 /-- Clause 8: the report fails its phase. A review round rejected for a task whose own pull request merged to main is
 no fail: no step changes such a task except to close it (LEGION 2026-12-17 22:52Z, INFRA-3570; `MergedRejected`). -/
 def Failed : Prop :=
-  (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∨
+  (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∧
+    ciInputFailure (takenSt s t r).s (Case.task s r) r = false ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundRejected ∧
     onMain (Case.task s r) = false
 
@@ -1656,6 +1657,12 @@ def stepTaken (s : State) (t : Core.Time) (r : Report) : Stepping :=
   let row := reviewedHead s (completedRow s t r) (Case.entry s r) r
   if (Case.stands s r == StepPhase) = true then { st with s.rows := putRow st.s.rows row } else st
 
+theorem stepTaken_ciInputFailure (s : State) (t : Core.Time) (r : Report) :
+    ciInputFailure (stepTaken s t r).s (Case.task s r) r =
+      ciInputFailure (takenSt s t r).s (Case.task s r) r := by
+  unfold stepTaken
+  split <;> rfl
+
 section
 variable {s : State} {t : Core.Time} {r : Report}
 
@@ -1692,7 +1699,10 @@ theorem afterTaken_testing (hc : Case.current s r = true)
       (if (r.verdict == VerdictPass) = true then
         moveOn (stepTaken s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else if (r.verdict == VerdictFail) = true then
-        returnWork (stepTaken s t r) (Case.index s r) r.returnTo (carried s t r) "" (ended s t r) (worked s t r)
+        let (merged, next) := reportCIMergedDefects (stepTaken s t r) (Case.task s r) r
+        if merged then
+          moveOn next (Case.index s r) (carried s t r) (ended s t r) { (worked s t r) with result := ResultFailed }
+        else returnWork next (Case.index s r) r.returnTo (carried s t r) "" (ended s t r) (worked s t r)
       else stepTaken s t r)) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
     rateStep, stepTaken]
@@ -3364,7 +3374,7 @@ theorem afterTaken_fails (hv : Valid s r) (ha : s.attests = false) (hf : Failed 
         (ended s t r) (worked s t r))) := by
   have hc : Case.current s r = true := hv.2
   have hl := lateReview_off (r := r) ha
-  rcases hf with ⟨h, hfail⟩ | ⟨h, hround, hm⟩
+  rcases hf with ⟨h, hfail, hUnmarked⟩ | ⟨h, hround, hm⟩
   · have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by
       rcases h with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
     have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
@@ -3373,7 +3383,10 @@ theorem afterTaken_fails (hv : Valid s r) (ha : s.attests = false) (hf : Failed 
       rcases h with h | h <;> rw [stands_beq h] <;> decide
     have hnr : Case.stands s r ≠ Reviewing := by
       rcases h with h | h <;> rw [h] <;> decide
-    rw [show failRt s r = r.returnTo by simp [failRt, hnr], afterTaken_testing hc hl hpl hi ht, stepTaken_off ha hc]
+    rw [show failRt s r = r.returnTo by simp [failRt, hnr], afterTaken_testing hc hl hpl hi ht]
+    have hn : reportCIMergedDefects (stepTaken s t r) (Case.task s r) r = (false, stepTaken s t r) := by
+      simp only [reportCIMergedDefects, stepTaken_ciInputFailure, hUnmarked, Bool.false_eq_true, ↓reduceIte]
+    rw [hn, stepTaken_off ha hc]
     have hfp : (VerdictFail == VerdictPass) = false := by decide
     simp only [hfail, hfp, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, returnReason, hnr]
   · rw [show failRt s r = 0 by simp [failRt, h],
@@ -7603,10 +7616,11 @@ def ReturnsFrom (B : Stepping) (i : Nat) (rt : Int64) (reason : String) (s : Sta
 /-- On an attesting plan, a valid fail: a test or step fail, or a review round the reviewer rejects whose rejection of
 its inputs holds (`rejectedAttestation`). -/
 def FailedAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
-  (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∨
+  (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∧
+    ciInputFailure (takenSt s t r).s (Case.task s r) r = false ∨
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundRejected ∧
-    (reviewRejects s t r).1 = true
+    (reviewRejects s t r).1 = true ∧ (Case.task s r).ciFix = none
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (FailedAttest s t r) := by
   unfold FailedAttest; infer_instance
@@ -7909,7 +7923,7 @@ theorem afterTaken_failAttest (hv : Valid s r) (_ha : s.attests = true) (hnl : �
     cases h' : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r
     · rfl
     · exact absurd ⟨hv.2, h'⟩ hnl
-  rcases hF with ⟨hT, hfail⟩ | ⟨h, hround, hrej⟩
+  rcases hF with ⟨hT, hfail, hUnmarked⟩ | ⟨h, hround, hrej, hfix⟩
   · have hnr : Case.stands s r ≠ Reviewing := by rcases hT with h | h <;> rw [h] <;> decide
     have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by
       rcases hT with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
@@ -7920,10 +7934,12 @@ theorem afterTaken_failAttest (hv : Valid s r) (_ha : s.attests = true) (hnl : �
     rw [afterTaken_testing hc hl hpl hi ht]
     have hp' : (r.verdict == VerdictPass) = false := by rw [hfail]; decide
     have hf' : (r.verdict == VerdictFail) = true := by rw [hfail]; rfl
-    simp only [hp', hf', Bool.false_eq_true, ↓reduceIte, failBase, failRt, failReason, hnr]
+    simp only [hp', hf', Bool.false_eq_true, ↓reduceIte, failBase, failRt, failReason, hnr, reportCIMergedDefects,
+      stepTaken_ciInputFailure, hUnmarked]
   · rw [afterTaken_reviewing hc hl (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)
-      (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
-      settleRound_rejectedK (RoundRules.copy_outcome hround)]
+      (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)]
+    simp only [hfix, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+    rw [settleRound_rejectedK (RoundRules.copy_outcome hround)]
     have hrej' : (rejectedAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
         (completedRow s t r)).1 = true := hrej
     simp only [hrej', ↓reduceIte, failBase, failRt, failReason, h]
@@ -8552,13 +8568,13 @@ theorem passingAttest_cases (hv : Valid s r) (ha : s.attests = true) (hp : Passi
 /-- A failing report on an attesting plan either rejects the inputs or its rejected review cannot do so. -/
 theorem failedAttest_cases (hv : Valid s r) (ha : s.attests = true) (hf : Failed s t r) :
     FailedAttest s t r ∨ ReviewRejectRefused s t r := by
-  rcases hf with h | ⟨h, hr, -⟩
+  rcases hf with h | ⟨h, hr, _, hfix⟩
   · exact Or.inl (Or.inl h)
   · have hround : (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 =
         .roundRejected := by rw [roundRule_taken hv ha]; exact hr
     cases hrej : (reviewRejects s t r).1
     · exact Or.inr ⟨h, hround, hrej⟩
-    · exact Or.inl (Or.inr ⟨h, hround, hrej⟩)
+    · exact Or.inl (Or.inr ⟨h, hround, hrej, hfix⟩)
 section
 variable {s : State} {t : Core.Time} {r : Report}
 
@@ -10513,7 +10529,8 @@ def Passing : Prop :=
 /-- Rule 17, the phases that return at fail (doc.go:539-540), and the review round rejected (doc.go:744-745) for a task
 whose own pull request did not merge to main (LEGION 2026-12-17 22:52Z). -/
 def Failed : Prop :=
-  (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictFail ∨
+  (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictFail ∧
+    ciInputFailure (takenSt s t r).s (task s r) r = false ∨
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundRejected ∧
     onMain (task s r) = false
 
