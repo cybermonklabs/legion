@@ -2,11 +2,14 @@
 -- no idle release, and no report of claims nothing will wake.
 --
 -- The operator and the project's controller no longer suspend one agent: to stop an issue's work,
--- a person or the controller moves the issue to backlog. The daemon's own suspension and a root's
--- exit are the sources left, so the check of claims.suspended_by narrows to them. It also leaves
--- out `released`, which the preceding 20261222043457_idle_release_removed takes out. A claim that
--- records one of the three sources becomes a suspension of the daemon's own, which its phase's
--- next start or task resumes. The pod hold
+-- a person or the controller moves the issue to backlog. The daemon's own suspension, a root's
+-- exit and a project release's stop (`project_release`, which
+-- 20261222043500_claim_suspension_removed records before it drops the column) are the sources
+-- left, so the check of claims.suspended_by narrows to them, and a claim a project release stopped
+-- keeps its source. It also leaves out `released`, which the preceding
+-- 20261222043457_idle_release_removed takes out. A claim that records one of the three removed
+-- sources becomes a suspension of the daemon's own, which its phase's next start or task resumes.
+-- The pod hold
 -- streaks of the deleted hold `unowned_operator_suspended` are deleted. claims.stopped_at, which
 -- only the slots reading of a stranded claim read, and pod_releases_issue_suspending, the index
 -- only the stranded report's read of pod_resumes used, are dropped.
@@ -22,7 +25,7 @@
 --
 -- begin;
 -- alter table claims drop constraint if exists claims_suspended_by_check;
--- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit', 'controller'));
+-- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit', 'controller', 'project_release'));
 -- alter table claims add column if not exists stopped_at timestamptz;
 -- create index if not exists pod_releases_issue_suspending on pod_releases (project, issue, id) where roles <> '';
 -- delete from schema_version where version=20261222043458;
@@ -30,7 +33,7 @@
 update claims set suspended_by = 'daemon' where suspended_by in ('operator', 'controller', 'released');
 alter table claims drop constraint if exists claims_suspended_by_check;
 alter table claims add constraint claims_suspended_by_check
-  check (suspended_by in ('', 'unknown', 'daemon', 'exit'));
+  check (suspended_by in ('', 'unknown', 'daemon', 'exit', 'project_release'));
 
 delete from pod_holds where reason = 'unowned_operator_suspended';
 

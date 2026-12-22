@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -163,6 +164,11 @@ type startMarks struct {
 	// a level-entry resume. The latter uses that entry to fence its start row and queues its
 	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
+	// retryReason is the reason of a retry of the step that owes its entry again (the workflow
+	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), as the
+	// engine's restart of a held phase named its reason (task), so the restarted worker reads why it
+	// runs again. A lost worker's re-owe names none.
+	retryReason string
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a
@@ -466,16 +472,18 @@ const (
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row
 // the cap counts is its root's, the production check's look (check.go), the pod wake (wake.go),
 // the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
-// beside a member's phase worker (admit's startMidPhaseMembers) and the phase's resume task a
-// ready worker level with the entry its run names is given (catch_up.go's
-// readyWorkerTask) are enqueued directly and stay claimable at once. None of the first five puts
-// a worker to work on a phase, so none of them is the cap's to hold, and a slot they waited for
-// might never be offered. The last is sent to a worker already at work on the phase it is in —
-// its agent has just reported ready — so in a phase that keeps a slot the issue holds the row the
-// cap counts already or gave it back to wait on another issue, a wait that stops none of its
-// work, and where the rule keeps no slot the issue needs none (record.KeepsSlot), so this one has
-// nothing to wait for in any case. The work of an entry that same ready worker stands below is
-// sent through SendOwedEntry, and that start comes through here with the rest.
+// beside a member's phase worker (admit's startMidPhaseMembers), the boot's start with no task of
+// a claim the project release stopped (resume_release.go's startReleaseStopped) and the phase's
+// resume task a ready worker level with the entry its run names is given (catch_up.go's
+// readyWorkerTask) are enqueued directly and stay claimable at once. None of the first six puts
+// a worker to work on a phase it was not already at, so none of them is the cap's to hold, and a
+// slot they waited for might never be offered. The last is sent to a worker already at work on
+// the phase it is in — its agent has just reported ready — so in a phase that keeps a slot the
+// issue holds the row the cap counts already or gave it back to wait on another issue, a wait that
+// stops none of its work, and where the rule keeps no slot the issue needs none
+// (record.KeepsSlot), so this one has nothing to wait for in any case. The work of an entry that
+// same ready worker stands below is sent through SendOwedEntry, and that start comes through here
+// with the rest.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
 	recorded, err := store.Issue(ctx, tx, issue)
 	if err != nil {

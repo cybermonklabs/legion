@@ -34,10 +34,10 @@ const (
 	KindBoot      = "state_boot"
 )
 
-// Change is what one write moved of an issue's state on the lane (the fields Dispatch observes of
-// it, and its design gate's answers), a write that moves several issues (a tree's slot release)
-// queueing one Change for each: the issue and each field the write moved, from its old value to its
-// new one (FieldChange). Project is the Dispatch project key the daemon works for, and the row's
+// Change is what one write moved of an issue's state on the lane, including its generation, which
+// Dispatch observes, and its designGate answers, which Dispatch does not. A write queues one
+// Change for each issue it moved, with each field's old and new values (FieldChange).
+// Project is the Dispatch project key the daemon works for, and the row's
 // issue column holds that key too, so every state row of the project runs on its one state lane
 // (record.LaneState). Issue is the issue the change is of. Run is the id of the daemon run that
 // wrote the row. The row carries no sequence and no time: it takes both when its transaction
@@ -53,10 +53,10 @@ type Change struct {
 // Field names one field of an issue that a state change can move.
 type Field string
 
-// The six fields Dispatch observes of an issue, named as the state route serves them. stepRole is
+// The fields Dispatch observes of an issue, named as the state route serves them. stepRole is
 // the role of the running step of an issue at step or held from it, a role the deployment defines.
 //
-// designGate is a seventh field, which Dispatch does not observe: whether one step of the issue's
+// designGate is a field Dispatch does not observe: whether one step of the issue's
 // design gate stands open (record.GateOpen), the answer the daemon holds the tree's work on. The
 // lane carries it so that a reader of the bus that keeps the lane's history can tell when each
 // gate opened and closed, a fact that no other record keeps: the gate's row holds its answer now.
@@ -67,11 +67,12 @@ const (
 	FieldWaitingOn  Field = "waitingOn"
 	FieldClaim      Field = "claim"
 	FieldStepRole   Field = "stepRole"
+	FieldGeneration Field = "generation"
 	FieldDesignGate Field = "designGate"
 )
 
 // Fields is every Field, which is every field a change may name.
-var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldDesignGate}
+var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldGeneration, FieldDesignGate}
 
 // The two values of a designGate change, beside Null for a step whose gate the issue holds no row
 // of: its first registration's Old, and the New of a clear that deletes the row.
@@ -91,12 +92,13 @@ const FieldInTurn Field = "inTurn"
 // inTurn change, and is empty on a change of any other field; Step names the design gate's step
 // (record.DesignStep) on a designGate change, and is empty on a change of any other field. Old and
 // New are the field's values before and after the write: in a row, a phase string, a tree key, a
-// slot's index, the waitingOn object, the state a claim is stored in, the running step's role, or
-// null where the issue holds none (and as Old on the issue's first write); in a published change,
-// each as the state route serves it at that issue, a claim's word and its inTurn among them
-// (api.StateChangesAt); a designGate change's are GateOpen, GateClosed or Null, which the route
-// serves no member of. They are raw JSON so that a null stays null and a value is the route's own
-// encoding. A change carries both, so a nil value is refused: null is written as null (Null).
+// slot's index, the waitingOn object, the state a claim is stored in, the running step's role, the
+// issue's generation as a number, or null where the issue holds none (and as Old on the issue's
+// first write); in a published change, each as the state route serves it at that issue, a claim's
+// word and its inTurn among them (api.StateChangesAt); a designGate change's are GateOpen,
+// GateClosed or Null, which the route serves no member of. They are raw JSON so that a null stays
+// null and a value is the route's own encoding. A change carries both, so a nil value is refused:
+// null is written as null (Null).
 type FieldChange struct {
 	Field Field           `json:"field"`
 	Role  claim.Role      `json:"role,omitempty"`

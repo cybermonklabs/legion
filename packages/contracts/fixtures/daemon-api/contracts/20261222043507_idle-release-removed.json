@@ -3,6 +3,13 @@
     {
       "answer": "refusal",
       "removeKeyPaths": [
+        "heldPods",
+        "heldPods.*",
+        "heldPods.*.claims",
+        "heldPods.*.claims.*",
+        "heldPods.*.heldAt",
+        "heldPods.*.issue",
+        "heldPods.*.pause",
         "setting"
       ]
     },

@@ -18,6 +18,7 @@ go_test(
     srcs = [
         "idle_decline_test.go",
         "live_test.go",
+        "pods_test.go",
     ],
     deadline = 900,  # keep
     embed = [":pods"],

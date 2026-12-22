@@ -32,16 +32,23 @@ func (w *workflowRuntime) clockNow() time.Time {
 	return w.now()
 }
 
-// claimLaunch is the non-blocking published view of a claim and its parked launch.
+// claimLaunch is the non-blocking published view of a claim, its parked launch, and the start the
+// daemon's boot gives it after a project release.
 type claimLaunch struct {
 	machine *supervise.Machine
 	view    supervise.ClaimView
 	// parked is a launch the wake pacing parked over no process (parkedLaunch), due at turn.
 	parked bool
 	turn   time.Time
+	// bootStart is a claim the daemon's boot starts after a project release, which a delivery
+	// waits for until its session holds its role again (bootStartComing); bootUntil is the moment
+	// a claim that stands ready holds its role by, zero for none. Only deliveryLaunchOf reads them.
+	bootStart bool
+	bootUntil time.Time
 }
 
-// claimLaunchOf reads the claim of token (claimLaunch).
+// claimLaunchOf reads the claim of token (claimLaunch) from its machine's View, which never waits
+// on the decision in flight. An outbox with no supervisor, a test's, reads no claim.
 func (r *outbox) claimLaunchOf(token claim.Token) claimLaunch {
 	if r.supervisor == nil {
 		return claimLaunch{}
@@ -53,6 +60,21 @@ func (r *outbox) claimLaunchOf(token claim.Token) claimLaunch {
 	launch := claimLaunch{machine: machine, view: machine.View()}
 	launch.turn, launch.parked = parkedLaunch(launch.view)
 	return launch
+}
+
+// deliveryLaunchOf is claimLaunchOf for a delivery row's attempt, which also reads whether the
+// start the daemon's boot gives a claim the project release stopped is coming (bootStartComing):
+// a failed read is the attempt's error.
+func (r *outbox) deliveryLaunchOf(ctx context.Context, token claim.Token) (claimLaunch, error) {
+	launch := r.claimLaunchOf(token)
+	if launch.machine == nil {
+		return launch, nil
+	}
+	var err error
+	if launch.bootUntil, launch.bootStart, err = r.bootStartComing(ctx, launch.view); err != nil {
+		return claimLaunch{}, err
+	}
+	return launch, nil
 }
 
 // parkedLaunch is whether view's launch is parked by the wake pacing over no process, and that
@@ -74,7 +96,7 @@ func parkedLaunch(view supervise.ClaimView) (turn time.Time, parked bool) {
 // process (parkedLaunch's turn), with text as its message: the row runs again at turn, or
 // parkedWakeBound from now when that comes first, and reads the claim again then. A turn already
 // past is the backoff's, as every moment a wait.Until names is once it has passed (retry). The
-// wait is routine (routineWaiting): the launch's turn ends it, or an earlier end of the park the
+// wait is routine (wait.Routine): the launch's turn ends it, or an earlier end of the park the
 // row's next read finds, so nobody has to act on it, and a park of an hour would otherwise be
 // logged as a warning at every attempt from the seventh (waitWarnAttempts).
 func (r *outbox) parkedWait(turn time.Time, text string) error {
@@ -82,7 +104,7 @@ func (r *outbox) parkedWait(turn time.Time, text string) error {
 	if turn.Before(at) {
 		at = turn
 	}
-	return routineWaiting{err: wait.Until(at, text)}
+	return wait.Routine(wait.Until(at, text))
 }
 
 // forgetIssuePods forgets what the daemon recorded of a finished issue's pods: the decline of a

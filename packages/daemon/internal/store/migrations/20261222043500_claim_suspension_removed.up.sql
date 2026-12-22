@@ -16,24 +16,35 @@
 -- more and its strict decoding of the row refuses: the mark is taken off and the start kept, since
 -- it is the start of the root architect that this release's own wake of an ended session queues,
 -- and its task, that the architect's own exit ended its session and this message starts it again,
--- stays true.
+-- stays true. A claim a project release stopped (`project_release`, 20261221094715_project_release)
+-- is queued too, and its token is first copied into claims_release_stopped_from_suspension, since
+-- the next boot starts such a claim again: 20261222144251_claims_release_stopped marks each of
+-- them claims.release_stopped and drops the table.
 -- The way back, run with every daemon stopped before an older release boots, restores both columns
 -- with their defaults and checks, and the check of claims.state as it stood, and names a pending
--- `end_session` row `suspend` again. The claims this migration released stay queued with no
--- process, which the release before starts by its own rules; a start whose `exitWake` this
--- migration took off is a plain start of its architect to that release, which starts the queued
--- claim, so the way back puts no mark back.
+-- `end_session` row `suspend` again. A claim the table names that is still queued is suspended by
+-- `project_release` again, which the release before's boot starts, and the table is dropped. The
+-- other claims this migration released stay queued with no process, which the release before
+-- starts by its own rules; a start whose `exitWake` this migration took off is a plain start of its
+-- architect to that release, which starts the queued claim, so the way back puts no mark back.
 --
 -- begin;
 -- alter table claims drop constraint if exists claims_state_check;
 -- alter table claims add constraint claims_state_check check (state in ('queued', 'launch_uncertain', 'launching', 'shim_connected', 'registered', 'ready', 'working', 'idle', 'suspended', 'failed', 'retired'));
 -- alter table claims add column if not exists suspended_by text not null default '';
 -- alter table claims drop constraint if exists claims_suspended_by_check;
--- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'daemon', 'exit'));
+-- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'daemon', 'exit', 'project_release'));
 -- alter table claims add column if not exists step_suspended boolean not null default false;
+-- create table if not exists claims_release_stopped_from_suspension (token text primary key);
+-- update claims set state = 'suspended', suspended_by = 'project_release'
+--   where state = 'queued' and token in (select token from claims_release_stopped_from_suspension);
+-- drop table if exists claims_release_stopped_from_suspension;
 -- update outbox set payload = jsonb_set(payload, '{op}', '"suspend"') where kind = 'supervise' and payload->>'op' = 'end_session';
 -- delete from schema_version where version = 20261222043500;
 -- commit;
+create table claims_release_stopped_from_suspension (token text primary key);
+insert into claims_release_stopped_from_suspension (token)
+  select token from claims where state = 'suspended' and suspended_by = 'project_release';
 update claims set state = 'queued', locator = null where state = 'suspended';
 update outbox set payload = jsonb_set(payload, '{op}', '"end_session"') where kind = 'supervise' and payload->>'op' = 'suspend';
 update outbox set payload = payload - 'exitWake' where kind = 'supervise' and payload ? 'exitWake';

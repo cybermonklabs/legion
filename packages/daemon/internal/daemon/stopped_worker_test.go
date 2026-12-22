@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -49,7 +50,7 @@ func stoppedWorkerDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.ControllerWakeInterval = stopTickInterval
-	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project)
+	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project, nil)
 	rt := fake.NewRuntime()
 	// A pods runtime provisions each claim's workspace itself, so the daemon clones and fetches
 	// nothing: these issues name a repository that exists in no GitHub these tests reach. The
@@ -311,7 +312,7 @@ func workingPane(token claim.Token) *runtime.Locator {
 func seedWaitingMember(t *testing.T, dsn string, member record.Issue, worker supervise.Claim, owed record.SuperviseRequest) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -455,7 +456,7 @@ func TestAStopKeepsTheOwedStartOfAWaitingIssue(t *testing.T) {
 //
 // The stop and the slot coming free reach the daemon as one state, so the pass that hands out the
 // slot has the stopped claim in front of it. The test makes both while it holds the lock every
-// fact applies under (intake.SerializeFacts, which boot_replay_test.go's live fact holds in the
+// fact applies under (the project barrier, which boot_replay_test.go's live fact holds in the
 // same way). The daemon's own ticks wait on that lock, and the first pass to take it once the
 // test lets it go is the pass this test is about: one pass, with the stopped claim and the free
 // slot both in front of it.
@@ -504,8 +505,8 @@ func TestAFreedSlotGoesToTheStoppedIssueInItsTurn(t *testing.T) {
 	// A failed read below must not leave the lock held: the pool's close at cleanup waits for
 	// this connection.
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), lock); err != nil {
-		t.Fatalf("take the lock every fact applies under, which holds the daemon's passes: %v", err)
+	if err := testpg.TakeExclusive(context.Background(), lock); err != nil {
+		t.Fatalf("take the project barrier exclusive, which holds the daemon's passes: %v", err)
 	}
 	theOperatorStops(t, d, stoppedTester)
 	finish(t, pool, record.NewStore(), other)
@@ -633,21 +634,14 @@ func completionRunner(pool *store.Pool, engine *workflow.Engine) workflowcore.Co
 	return workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
 }
 
-// heldAndRetried is the held phase's retry, one of the workflow's ways back from a stop: the stop
-// fails no claim, so the hold is applied here as the daemon applies it when the worker of a live
-// phase is gone (workflow's claimFailed), the issue is read standing at held, and the architect's
-// retry of that held phase is applied. The failure carries what the daemon's own carries beside
-// its sentence (applyTerminal): the cause of a process that died until its deaths ran out, those
-// counters, and the limits they ran out against. What the retry then writes is each caller's own
-// read: the phase it put the issue back in, the start rows it wrote, or the launch they reach.
-func heldAndRetried(t *testing.T, pool store.TxPool, d *daemon, engine *workflow.Engine, issue string, role claim.Role) {
+// retriedByTheOperator applies `legion claims retry` after a stop. The stop neither fails the
+// claim nor holds the issue. The retry owes the step's entry again without changing the phase.
+// Callers check the resulting start rows or the launch they produce.
+func retriedByTheOperator(t *testing.T, pool store.TxPool, d *daemon, engine *workflow.Engine, issue string, role claim.Role) {
 	t.Helper()
-	applyFact(t, pool, "api", "worker-died:"+issue, intake.ClaimFailed{Issue: issue, Role: role,
-		Reason: "the operator stopped it", Cause: supervise.CauseDied, Budgets: supervise.Budgets{LaunchFailures: 2, Deaths: 3},
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}}, engine)
-	if held := d.state().Issues[issue].Phase; held != phase.Held {
-		t.Fatalf("%s stands at %s, want %s: the worker of its phase is gone, so the phase is held for its architect to decide",
-			issue, held, phase.Held)
+	stood := d.state().Issues[issue].Phase
+	applyFact(t, pool, "api", "retry:"+issue, intake.RestartPhase{Issue: issue, Role: role}, engine)
+	if stands := d.state().Issues[issue].Phase; stands != stood {
+		t.Fatalf("%s stands at %s after the operator's retry, want %s: the retry starts the worker of the phase it stands in", issue, stands, stood)
 	}
-	applyFact(t, pool, "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
 }

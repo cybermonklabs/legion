@@ -65,7 +65,7 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 				Phase: phase.Implementing, Generation: 1}); err != nil {
 				t.Fatalf("deliver the implementer's task: %v", err)
 			}
-			writing.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
 			if view := writing.View(); view.State != supervise.StateWorking {
 				t.Fatalf("the implementer is %s after its agent answered busy, want it working", view.State)
 			}
@@ -76,7 +76,7 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 				Phase: phase.Testing, Generation: 1}); err != nil {
 				t.Fatalf("deliver the tester's task: %v", err)
 			}
-			waiting.Wait()
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
 				t.Fatalf("the tester was prompted %+v while the implementer's busy turn ran, want its own task at once, once", prompts)
 			}
@@ -95,11 +95,11 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 				return writing.View().State == supervise.StateIdle
 			})
 			// A send the turn's end made would run on the machine's send goroutine: wait for it.
-			writing.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
 			if sent := implementerConn.Prompts(); len(sent) != 1 {
 				t.Fatalf("the implementer was sent %+v, want the one send its agent answered busy and no resend for the finished phase", sent)
 			}
-			waiting.Wait()
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 			if prompts := testerConn.Prompts(); len(prompts) != 1 {
 				t.Fatalf("the tester was prompted %+v once the implementer's turn ended, want its one task alone", prompts)
 			}
@@ -132,7 +132,7 @@ func TestABusyRecordedClaimIsNotBackstopped(t *testing.T) {
 	if err := m.Handle(context.Background(), supervise.RequestDeliver{Claim: idle.Token, Task: "work the phase", ID: "outbox:3"}); err != nil {
 		t.Fatalf("deliver the task: %v", err)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	held := m.Claim()
 	if held.State != supervise.StateWorking {
 		t.Fatalf("the claim is %s after the busy answer, want it recorded working", held.State)

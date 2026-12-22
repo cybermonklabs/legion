@@ -266,7 +266,7 @@ func (s *supervision) decideRequestedPodUpdate(ctx context.Context, issue string
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
-	clock := s.roundClockAt(now)
+	clock := s.roundClockAt(now, podPause{})
 	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,

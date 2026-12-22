@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -292,7 +293,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			h.store.fillHolds(h.token, 2)
 			refuse()
 			_, err := h.m.ReleaseNames(h.ctx)
-			h.m.Wait()
+			testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 			return err
 		}},
 	} {
@@ -414,6 +415,7 @@ var rebuildFields = map[string]string{
 	"processGone":           built,
 	"goneDeath":             built,
 	"relaunch":              built + ", and set for a row that names a launch no process carries (D4)",
+	"launchCheckWaiting":    built,
 	"podRoundWaiting":       built,
 	"awaitsPod":             built,
 	"wake":                  built,

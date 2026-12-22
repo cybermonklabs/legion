@@ -56,9 +56,9 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // own roles work in that pod. A closed check of the issue's merge that names no generation, as one
 // that closed under an older binary does, stays as it is: it counts for no generation
 // (record.ProductionCheck.CountsFor), so the change's end with no pull request still opens the
-// check of the change's own generation (endChange). Then the reasons are marked as carried by the
-// new generation, so the merge of this change ends them and no later reason starts a second change
-// for them; the record takes its next generation in place, at admitted with the status todo, the
+// check of the change's own generation (endChange). A carried commit still needs containment
+// evidence after a merge, so starting another change takes any such commit that is unproved.
+// The record takes its next generation in place, at admitted with the status todo, the
 // merge snapshot, the mark of the close on checks and the count of changes carried, and the merge
 // its branch starts from is written beside it (record.Store.PutNextChangeStart); the generation's
 // facts are cleared with the gate kept (record.Store.ClearChangeGeneration), so the change asks no
@@ -121,7 +121,8 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	for _, reason := range reasons {
 		ids = append(ids, reason.ID)
 	}
-	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, "", ids); err != nil {
+	carried, err := e.store.CarryNextChangeDefects(ctx, tx, issue.Key, next, ids)
+	if err != nil {
 		return nil, err
 	}
 	// The todo is the row of its own kind, record.NextChangeStatusRow (nextChangeStatus), observed
@@ -158,8 +159,14 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		started.CloseWaitSince = &since
 	}
 	// The stored wait names the change and each reason it carries, which close-wait.md's next
-	// version says, so the reasons are carried above before it is read.
-	view, err := e.closeWait(ctx, tx, started)
+	// version says, so the reasons are carried above before it is read. The change's start is the
+	// entry of its generation: only a read of that generation begun after it counts, so a
+	// read in flight across the start, or of the run before, never ends the change.
+	entering, err := enteredAt(started, now)
+	if err != nil {
+		return nil, err
+	}
+	view, err := e.closeWaitFrom(ctx, tx, started, entering)
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +175,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil, err
 	}
 	stored := e.waitOf(started, view, old, now)
+	stored.Entered, stored.EnteredGeneration = view.facts.Entered, view.facts.EnteredGeneration
 	if err := putStoredWait(&started, stored); err != nil {
 		return nil, err
 	}
@@ -196,9 +204,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil, err
 	}
 	e.logOnCommit(ctx, "workflow: the next change of an issue starts", "issue", started.Key, "tree", started.Tree,
-		"generation", next, "changes", started.NextChanges, "reasons", ids)
+		"generation", next, "changes", started.NextChanges, "reason_count", len(carried))
 	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
-		Reason: nextChangeReason(started, reasons)}); err != nil {
+		Reason: nextChangeReason(started, carried)}); err != nil {
 		return nil, err
 	}
 	return &started, nil
@@ -414,6 +422,40 @@ func checkFailedText(failed record.CheckWait) string {
 	return text
 }
 
+// recordUnmergedReasons records one next-change reason per unmerged commit that has no open
+// reason yet. A head still missing after a merged change carried it reopens its existing reason.
+func (e *Engine) recordUnmergedReasons(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
+	if len(view.wait.Unmerged) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(view.wait.Unmerged))
+	for _, defect := range view.facts.Defects {
+		if defect.Kind == record.DefectKindUnmergedHead {
+			seen[defect.Head] = struct{}{}
+		}
+	}
+	for _, unmerged := range view.wait.Unmerged {
+		if _, known := seen[unmerged.Head]; known {
+			continue
+		}
+		id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindUnmergedHead,
+			Text: unmergedHeadText(unmerged), Head: unmerged.Head, UnmergedTask: unmerged.Task, ReportedAt: e.now()})
+		if err != nil {
+			return err
+		}
+		seen[unmerged.Head] = struct{}{}
+		e.logOnCommit(ctx, "workflow: a task's passed head that no merged head holds is a reason of the next change", "issue", issue.Key,
+			"generation", issue.Generation, "task", unmerged.Task, "head", unmerged.Head, "defect", id)
+	}
+	return nil
+}
+
+// unmergedHeadText is what an unmerged head's reason says (Close.Unmerged.reasonText).
+func unmergedHeadText(unmerged record.UnmergedHead) string {
+	return "task " + unmerged.Task + " passed at " + unmerged.Head + ", which no merged head holds: this change carries that head as its input, so its work is not lost. " +
+		"Merge that commit itself into the change: a cherry-pick or a rebase makes another commit, which does not count"
+}
+
 // changeDue says whether the next change of issue may start now (D7): never before the merge of
 // the reviewed work, so the change starts at the later of the first read of the checks that
 // counts after the entry into verifying and the merger's completion of the generation that
@@ -490,13 +532,7 @@ const (
 	changeOpenedPR         changeCause = "opened_pr"
 )
 
-// changeUnresolved is why a reason the issue's open change carries is not resolved (D7, B08),
-// changeResolved where each is: only a counted read of the issue's own generation decides
-// (record.CloseWait.Unread: a counted read exists, answered, began after the newest entry into
-// verifying and holds the newest merge for each check), so with none it answers changeUnread. A
-// read begun before the change started is of the generation the change replaced
-// (changeReadOfOtherRun), so even a change whose every reason was withdrawn still waits for a read
-// of its own. A check's reason is resolved by that check passing in that read or no longer being
+// A check's reason is resolved by that check passing in the counted read or no longer being
 // listed in it (waitsInRead: a check with no result or an unknown answer has not passed, so it
 // resolves nothing), unless a version no person approved removed or reworded the check where the
 // daemon can see it (awaitsApproval: such a version changes no check, R22 and R37).
@@ -507,11 +543,11 @@ const (
 // changeReasonUnresolved. The other terms of the close are not asked: the open change, the
 // superseded check and the check not yet opened hold nothing here.
 func changeUnresolved(issue record.Issue, view closeView) changeCause {
+	if read := view.facts.Read; read != nil && read.Generation != issue.Generation {
+		return changeReadOfOtherRun
+	}
 	if view.wait.Unread {
 		return changeUnread
-	}
-	if view.facts.Read.Generation != issue.Generation {
-		return changeReadOfOtherRun
 	}
 	production := false
 	for _, defect := range view.facts.Defects {
@@ -521,7 +557,7 @@ func changeUnresolved(issue record.Issue, view closeView) changeCause {
 		switch defect.Kind {
 		case record.DefectKindProduction:
 			production = true
-			if !productionRecovered(issue, defect, view.facts.Production, view.facts.Read.ReadAt) {
+			if !productionRecovered(issue, defect, view.assessed, view.facts.Read.ReadAt) {
 				return changeReasonUnresolved
 			}
 		case record.DefectKindCheck:
@@ -616,7 +652,11 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if err != nil {
 		return err
 	}
-	after, err := e.closeWaitFrom(ctx, tx, ended, now)
+	entering, err := enteredAt(ended, now)
+	if err != nil {
+		return err
+	}
+	after, err := e.closeWaitFrom(ctx, tx, ended, entering)
 	if err != nil {
 		return err
 	}
@@ -625,7 +665,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		return err
 	}
 	stored := e.waitOf(ended, after, old, now)
-	stored.Entered = now
+	stored.Entered, stored.EnteredGeneration = after.facts.Entered, after.facts.EnteredGeneration
 	stored.Ended = &record.WaitChangeEnd{Generation: issue.NextChange, At: now}
 	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
 	if err := putStoredWait(&ended, stored); err != nil {
@@ -645,19 +685,17 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if checkHeldBack(after.wait) || e.checkRole() == "" {
 		return nil
 	}
-	return e.openChecksInVerifying(ctx, tx, ended, after.facts.Production)
+	return e.openChecksInVerifying(ctx, tx, ended, after.assessed)
 }
 
-// changeMerged ends the issue's open next change at its merge: issues.next_change is cleared and
-// each reason that change carries is marked merged (record.Store.MergeDefects), so a reason a
-// merged change carried holds the close no more and starts no change after it. It answers the
-// issue as the end left it and what the stored wait says of that end. A merge of a generation
-// that is no open change of the issue ends nothing.
+// changeMerged ends the issue's open next change at its merge and records the receipt on the
+// reasons it carried (record.Store.MergeDefects). The receipt is not proof that the merge
+// contains a carried commit. It answers the issue as the end left it and what the stored wait
+// says of that end. A merge outside an open change records receipts without ending a change.
 func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, at time.Time) (record.Issue, *record.WaitChangeEnd, error) {
 	carried := issue.Generation
 	if issue.NextChange != carried {
-		// The generation that merged is no open change of the issue, so the reasons it carries
-		// are the ones a return carried into it (D7), which this merge ends all the same.
+		// A task's return can carry reasons into an ordinary run without opening a next change.
 		if err := e.store.MergeDefects(ctx, tx, issue.Key, carried, at); err != nil {
 			return issue, nil, err
 		}
@@ -757,6 +795,9 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if err := e.recordCheckReasons(ctx, tx, *issue, view); err != nil {
 		return false, err
 	}
+	if err := e.recordUnmergedReasons(ctx, tx, *issue, view); err != nil {
+		return false, err
+	}
 	if view, err = e.closeWait(ctx, tx, *issue); err != nil {
 		return false, err
 	}
@@ -799,7 +840,7 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 // read them. Once tx commits, a change that stays open logs why, by its cause: it opened a pull
 // request of its own (opened_pr), its newest read does not count (unread), that read is of another
 // generation (read_generation_differs), or a reason it carries is not resolved (unresolved_reason).
-func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
+func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal, workFinished bool) error {
 	if !worksOpenChange(issue) {
 		e.logOnCommit(ctx, "workflow: an issue at done works no change, so its open change is not judged", "issue", issue.Key,
 			"phase", issue.Phase, "status", issue.Status, "generation", issue.Generation, "change", issue.NextChange)
@@ -810,6 +851,9 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if err := e.recordCheckReasons(ctx, tx, issue, view); err != nil {
+		return err
+	}
+	if err := e.recordUnmergedReasons(ctx, tx, issue, view); err != nil {
 		return err
 	}
 	if view, err = e.closeWait(ctx, tx, issue); err != nil {
@@ -832,6 +876,13 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	cause := changeUnresolved(issue, view)
 	if none && cause == changeResolved {
 		return e.endChange(ctx, tx, issue, withdrawn)
+	}
+	if none && workFinished {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+			"The tasks for change %d of %s finished without opening a pull request. The change is still open. Review close-wait.md and give the change more work if needed.",
+			issue.NextChange, issue.Key)}); err != nil {
+			return err
+		}
 	}
 	resolved := cause == changeResolved
 	if !none {

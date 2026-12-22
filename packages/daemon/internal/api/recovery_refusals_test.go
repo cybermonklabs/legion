@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -146,7 +147,7 @@ func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.O
 	}
 	release()
 
-	recorder := <-answered
+	recorder := testwait.Receive(t, "the compaction's answer", answered)
 	settled(h, token)
 	if observation.Kind == runtime.StaleAddress {
 		if recorder.Code != http.StatusOK {
@@ -266,7 +267,7 @@ func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	if err := m.Handle(h.ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"}); err != nil {
 		t.Fatalf("the sweep's post of %s's stale plugin: %v", token, err)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("the turn %s's live process takes under the park: %v", token, err)
 	}
@@ -458,7 +459,7 @@ func workingAfterTheRelaunchWasRefused(t *testing.T, h *harness, cause refusedRe
 	}
 	release()
 
-	recorder := <-answered
+	recorder := testwait.Receive(t, "the compaction's answer", answered)
 	settled(h, token)
 	if cause.processGone {
 		if recorder.Code != http.StatusConflict {

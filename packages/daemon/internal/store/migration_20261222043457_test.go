@@ -122,7 +122,7 @@ func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommitted
 		// them: the runtime's read of a release not yet recorded, the record of the release, then
 		// the clear of its mark.
 		if !first.PodTaken {
-			inner, err := st.CommitIssueRelease(ctx, "legion", released(tc.issue, tc.row), record.OutOfWorkflow)
+			inner, err := st.CommitIssueRelease(ctx, "legion", released(tc.issue, tc.row), PauseStopFence{}, record.OutOfWorkflow)
 			if err != nil || inner.Act != ReleaseActs {
 				t.Fatalf("the runtime's read of the release of %s = %+v, %v; want it to act", tc.issue, inner, err)
 			}

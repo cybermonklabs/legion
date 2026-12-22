@@ -31,6 +31,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -76,7 +78,8 @@ var allStates = []ClaimState{
 }
 
 // States is every state a claim can be in, in the order they are declared: the one list a test
-// outside this package walks to cover each state. It is a copy, so no caller changes the
+// outside this package walks to cover each state, and the list a project release's words for how
+// a claim ended are built from (api.ReleasedClaimEnds). It is a copy, so no caller changes the
 // package's own list.
 func States() []ClaimState {
 	return slices.Clone(allStates)
@@ -184,6 +187,13 @@ type Claim struct {
 	// between the end and the claim's next start keeps or retires the task as the end did. Each end
 	// of the session writes it, and the store holds it (claims.end_kept_task).
 	EndKeptTask bool
+	// ProjectReleaseStopped is whether the project release ended the claim's session (RequestEnd's
+	// ProjectRelease), so the daemon's next boot starts the claim again where its issue still runs
+	// it (ProjectReleased). The release's end writes it true; every other end of the session writes
+	// it false (ended), and so does the admission of the claim's next launch (revive), so an
+	// operator's stop or a close after the release leaves the claim to whoever ended it last. The
+	// store holds it (claims.release_stopped).
+	ProjectReleaseStopped bool
 	// ServingGeneration is the issue generation of the last confirmed delivery this claim retired:
 	// the run it goes on working until another delivery of a run replaces it. It is the second of
 	// the three sources ServingRun reads (serving): the pending delivery whose turn is running,
@@ -1129,13 +1139,29 @@ func (m *Machine) EndSignOffMark(ctx context.Context, row int64) error {
 // the claim alone. The round does not ask such a claim, does not wait for it, and does not wake
 // it. It is a claim queued after a launch: its session was ended, so it runs no process and no
 // turn in the pod, an ask reaches no session, and a wake for the ask would start an agent the
-// desired state did not start.
+// desired state did not start. A claim the project release ended is one: it comes back only at
+// the daemon's next boot (ProjectReleased), so a round that waited for its answer would wait for
+// that boot, and its end also takes it out of the round it was in (leaveRoundForRelease).
 //
 // internal/daemon's roundAsks leaves every claim this method names out of the round's ask and its
 // wait, and PublishUpdateAsk publishes no ask to one, so the ask, the wait and the publish state
 // R1's rule once.
 func (c Claim) PassedOverByRound() bool {
 	return c.State == StateQueued && c.Launched()
+}
+
+// ProjectReleased is whether the project release ended the claim's session and the claim waits, as
+// the release left it, for the daemon's next boot, which starts it where its issue still runs it
+// (Claim.ProjectReleaseStopped; workflow's startReleaseStopped over the store's
+// ProjectReleasedClaims). The release keeps its session and the task of its phase, as a worker's
+// stop keeps them (endKeepsTask). The rules that read it do not wake it, since the boot is what
+// brings it back, but for one wake: a message to the role topic of a closed tree root's architect
+// while its tree takes a retro's wake queues that wake's start (workflow's retroWake), which the
+// release holds until the boot, and which the boot finds queued and takes as the claim's one start.
+// The boot's start of such a claim is an ordinary spawn (RequestSpawn), which the pod's start gate
+// orders as a start no request raised (spawn).
+func (c Claim) ProjectReleased() bool {
+	return c.State == StateQueued && c.ProjectReleaseStopped
 }
 
 // ClaimView is a claim as its machine last published it (Machine.View), with what only the decision
@@ -1243,6 +1269,12 @@ type Store interface {
 	// the claim it reads.
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
 }
+
+// LaunchCaller is the caller kind (githubrate.WithCaller) of every GitHub call a launch makes
+// (Machine.start): its spec's reads, a reviewer's base among them, and the runtime's mints of the
+// launch's credentials. The daemon's rate reading counts a launch's calls on each installation by
+// it; a read inside the launch that names a narrower kind (the role file's) keeps that one.
+const LaunchCaller = "launch"
 
 // Specs builds the part of a launch the claim does not carry — the pane's environment, its
 // secrets, its prompt, its workspace. The machine fills in who the launch is for: the claim's
@@ -1465,14 +1497,12 @@ type Deps struct {
 	WaitHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// WaitTaskCurrent fences a wait-time delivery by its declaration, run and session.
 	WaitTaskCurrent func(ctx context.Context, c Claim, id string) (bool, error)
-	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
-	// check is open, it is the check look names, look is its current look and is open, the issue
-	// is out of the workflow, and lookID is non-empty and equal to the check's current look id
-	// (record.LookHolds). It is asked only about a delivery that names a production check look
+	// LookHolds says whether this issue's claim role may take the current production check
+	// look with lookID (record.ReadLookHolds). It is asked only about a delivery that names a look
 	// (Delivery.CheckLook.Look > 0); every other delivery is never put to it, which the machine
 	// decides rather than this answer. A delivery carrying no look id never holds. nil holds every
 	// delivery.
-	LookHolds func(ctx context.Context, issue string, look CheckLook, lookID string) (bool, error)
+	LookHolds func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
 	// RetroWakeHolds says whether the tree root issue still takes the wake of a retro's finding
 	// whose task its architect's claim holds (Delivery.RetroWake): its tree has left the workflow
 	// or lingers, and a retro after a close of it is open or the last one ended within the hour
@@ -1611,6 +1641,15 @@ type Deps struct {
 	// charges nothing and reports no fact of the claim's launch — and asks again at its next call
 	// (staleRegistration, staleRefusesClaim, internal/api's staleClaim).
 	NoPluginInstall func(ctx context.Context, c Claim) (bool, error)
+	// ProjectReleaseHolds is whether the daemon's project release holds every start of the
+	// project now (internal/daemon's projectRelease). While it answers
+	// true no claim is handed a task (sendPending): a role whose turn ends while the release waits
+	// on its pod — the turn that answered the release's ask among them — keeps its pending task,
+	// which is sent once the daemon's next boot has started the claim again, rather than starting
+	// work it would hold its pod open for. A release whose record did not commit clears the mark
+	// in this process, and the daemon then has each machine send the task it held
+	// (ProjectReleaseCleared, internal/daemon's sendHeldTasks). Nil holds nothing.
+	ProjectReleaseHolds func() bool
 	// PaneDataDirs are the directories under which c's own agent keeps the data of the harness
 	// it runs, where the deployment runs its agents as a Unix user of their own: that user's
 	// HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code claim, that
@@ -2440,6 +2479,17 @@ type Machine struct {
 	// while it waits (laneLaunchOwed). It is memory only, as the timer is: a restart launches that
 	// claim again as an unfinished launch.
 	relaunch *waitingRelaunch
+	// launchCheckWaiting is whether the relaunch relaunchRefused last left waiting was refused
+	// with nothing but routine waits (wait.OnlyRoutine), as the launch check refuses every
+	// relaunch while a project release holds every start: the wait is logged at Info at the
+	// refusal that begins it, and at Debug at each retry it refuses after that
+	// (relaunchWaitLine). Any other refusal clears it, and so does a launch check that passes
+	// (launchAfter): the launch may then wait its turn in the pacing or at the pause's gate, and a
+	// release that marks before that turn begins a wait of its own. letGo clears it too, which a
+	// relaunch that runs (launchNow), an end of the session and a failure all pass. So the next
+	// wait logs at Info again. Memory only, as relaunch is: a restarted daemon's first refusal
+	// logs at Info.
+	launchCheckWaiting bool
 	// bootRelaunchOwed is whether the boot released this claim's unfinished launch
 	// (ReleaseUnfinishedLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
 	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch
@@ -2808,7 +2858,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
-	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
+	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod = nil, false, false, nil
 	m.wake, m.pluginRelaunch = nil, nil
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
@@ -4859,12 +4909,13 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // launch to wherever it runs — here, or at the turn of the wake the gate parks it on, which is
 // when a process the park left running is let go and what it ended is read (launchNow, letGo).
 //
-// requested is whether a request raised this launch — a task, a message, an operator's spawn,
-// resume or retry, every launch revive makes — which the pod's start gate puts first among the
-// starts waiting in the pod (podQueue.next). It travels with the launch as cause does, captured
-// in the work the wake gate may run at its turn, never on the machine, where another launch
-// could read it. A retry raised anew from the top — the lifecycle check's (again) and every one
-// relaunchLater arms — is a request's no longer, and passes false.
+// requested is whether a request raised this launch — a task, a message, an operator's spawn or
+// retry, every launch revive makes but the boot's start of a claim the project release ended
+// (spawn, Claim.ProjectReleased) — which the pod's start gate puts first among the starts waiting in the
+// pod (podQueue.next). It travels with the launch as cause does, captured in the work the wake
+// gate may run at its turn, never on the machine, where another launch could read it. A retry
+// raised anew from the top — the lifecycle check's (again) and every one relaunchLater arms — is a
+// request's no longer, and passes false.
 //
 // place is the place the caller already took for this launch in the wake pacing, nil for every
 // launch that took none, which the gate decides by the rule RequestSpawn.Place states. Only the
@@ -4904,6 +4955,9 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
 	}
+	// The check passed, so a wait it answered before has ended, though the launch may wait its turn
+	// in the pacing or at the pause's gate before letGo runs (launchCheckWaiting).
+	m.launchCheckWaiting = false
 	if left, err := m.startLeftWhileParked(ctx, m.pluginRelaunch.waitsUnder(), again); left {
 		return err
 	}
@@ -5042,7 +5096,8 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 // — waits for that write: it is made once the write lands or fails owed, and not at all where the
 // store refuses it (awaitRecord, recorded). The retries this launch arms — a failed write's here,
 // a session store's that could not answer (startWaitsForStore), a pod round's
-// (startWaitsForPodRound) — launch a claim that records no process any more, so they pass noEnd.
+// (startWaitsForPodRound), a project release's that the runtime met (startWaitsForRelease) —
+// launch a claim that records no process any more, so they pass noEnd.
 //
 // Each try of a claim of an issue pod asks the pod's start gate right before it asks the runtime
 // for its process, so no role's process starts while another role of the pod starts or loads its
@@ -5359,6 +5414,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		if errors.Is(err, runtime.ErrSessionStore) {
 			return m.startWaitsForStore(starting, err, l.charged, l.exempt)
+		}
+		if errors.Is(err, runtime.ErrProjectReleased) {
+			return m.startWaitsForRelease(starting, err, l.charged, l.exempt)
 		}
 		if errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
@@ -5685,6 +5743,38 @@ func (m *Machine) startWaitsForStore(ctx context.Context, cause error, charged, 
 	return errors.Join(err, m.persist(ctx))
 }
 
+// startWaitsForRelease is a start the runtime refused because the daemon's project release holds
+// every pod of the project (runtime.ErrProjectReleased): a launch that passed the launch check
+// before the release's mark was set — just before it, before a charged try's backoff (writeTry), or
+// before it waited at its issue pod's gate (askPod), whose grant starts it with no second check
+// (podStartDue) — and met the mark at the runtime instead. It is no fault of the claim's, so
+// nothing is charged, as for a store that could not answer. The process this launch let go is
+// stopped, as after every refused start, and the launch is tried again at the probe interval
+// (relaunchLater), where the launch check refuses it, uncharged again, for as long as the release
+// holds (relaunchRefused). The release stops the claim, or the daemon's next boot starts it.
+//
+// The refusal is the release's hold the launch check answers as a routine wait (internal/daemon's
+// errProjectReleased), met one step later, and nobody has to act on it either: this line is at
+// Info, and the decision answers the refusal marked routine (wait.Routine), which each log of a
+// decision's error that goes back to no caller writes at Debug (DecisionErrorLevel): the
+// machine's own goroutines, the daemon's feeder of a worker's events, the API's end of a start it
+// answered under way and the outbox's failed row. The mark changes nothing else: it unwraps to the
+// refusal, which stays no wait (wait.ErrWaiting) for every other reader, the outbox's backoff of
+// the row and the API's answers among them. A stop of the process or a write of the claim that
+// failed as well is answered beside the refusal unmarked, and so logged at Error.
+func (m *Machine) startWaitsForRelease(ctx context.Context, cause error, charged, exempt bool) error {
+	stopped := m.stopPrevious(ctx)
+	m.log.Info("supervise: the project release holds every pod of the project; this start charges nothing and waits",
+		"generation", m.claim.Generation, "retry", m.deps.Timeouts.Probe, "error", errors.Join(cause, stopped))
+	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, func(ctx context.Context) error {
+		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+	})
+	if failed := errors.Join(stopped, m.persist(ctx)); failed != nil {
+		return errors.Join(cause, failed)
+	}
+	return wait.Routine(cause)
+}
+
 // podRoundRetry is how long a start refused for want of its pod's update round waits before
 // trying again (startWaitsForPodRound): the round replaces the pod once every role in it has
 // answered, or at its bound (pod_update_grace_minutes), and the first try after that finds the
@@ -5971,6 +6061,7 @@ const (
 // id the file it finds is named for (holdByID). One another claim holds is refused here, as a
 // launch failure the caller charges, and nothing starts under it.
 func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	ctx = githubrate.WithCaller(ctx, LaunchCaller)
 	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
@@ -7035,7 +7126,8 @@ func (m *Machine) stopProcess(ctx context.Context, cause string) error {
 
 // letGo ends what the machine had with the claim's process: no timer watches it — the ladder's
 // wait after a provider error among them (providererror.go) — no relaunch waits on one
-// (relaunchLater), no wait for a pod's update round stands, nor the pod it was for
+// (relaunchLater), nor is a wait the launch check answered such a relaunch remembered
+// (launchCheckWaiting), no wait for a pod's update round stands, nor the pod it was for
 // (podRoundWaiting, awaitsPod: an end of its session, a retirement or a failure of the waiting
 // claim ends that wait, and every launch, whatever raised it, keeps the pod through its own try,
 // launchNow),
@@ -7127,7 +7219,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
 	}
 	m.disarmAll()
-	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
+	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod = nil, false, false, nil
 	m.wake = nil
 	if m.sendUnproven() {
 		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
@@ -7744,17 +7836,46 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // answer is written whole at Debug, so a reader of a timer's decisions still finds what it said. A
 // relaunch that waits again (ErrLaunchWaits) is logged at WARN, not as a fault: launchTries armed
 // the next try, and a reviewer waiting for its pull request waits through many of them. The whole
-// error is kept, so a write that failed beside the wait is still read in that line.
+// error is kept, so a write that failed beside the wait is still read in that line. Any other
+// failure is logged at DecisionErrorLevel.
 func (m *Machine) fire(ev Timer) {
-	switch err := m.Handle(m.worker(), ev); {
+	ctx := m.worker()
+	switch err := m.Handle(ctx, ev); {
 	case err == nil:
 	case StartLeftAlone(err):
 		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
 	case errors.Is(err, ErrLaunchWaits):
 		m.log.Warn("supervise: a timer's relaunch waits again", "timer", string(ev.Kind), "error", err)
 	default:
-		m.log.Error("supervise: timer", "timer", string(ev.Kind), "error", err)
+		m.log.Log(ctx, DecisionErrorLevel(err), timerLine, "timer", string(ev.Kind), "error", err)
 	}
+}
+
+const timerLine = "supervise: timer"
+
+// DecisionErrorLevel is the level a decision's error is logged at where it goes back to no caller,
+// held in one place because three packages log by it. Its callers are the goroutines the machine
+// starts (fire, startSend), the daemon's feeder of a worker's events (internal/daemon's
+// supervisor.decisionFailed), the end of a start whose route answered while it ran (api's
+// logStartEnded), and the line of an outbox row whose run failed with an error that is no wait
+// (internal/daemon's outbox.settle), the start, resume, retry and delivery wake rows carrying
+// their decision's error. It is Debug for an error made of nothing but routine waits
+// (wait.OnlyRoutine), which nobody has to act on, and Error for every other. A decision's error
+// joins the table row's answer with what the machine's settle and the row-move check met
+// (handle), so a routine wait joined to a fault — a store that did not answer, a row that moved
+// outside its states — is logged at Error, as the fault alone would be. The routine wait such a
+// decision answers is the project release's hold of every start until the daemon's next boot, met
+// in the launch check (internal/daemon's errProjectReleased) by a decision that holds the claim's
+// process rather than let it go — the registration deadline (registrationDeadline), which meets
+// it again at each probe interval for as long as the release holds, a prompt retirement
+// (chargePrompt), the stale-plugin lane's relaunch (refreshPlugin, relaunchStale), a parked
+// launch's turn over a claim that records its process (runWake, relaunchRefused) — or met at the
+// runtime by a start that passed the check (startWaitsForRelease).
+func DecisionErrorLevel(err error) slog.Level {
+	if wait.OnlyRoutine(err) {
+		return slog.LevelDebug
+	}
+	return slog.LevelError
 }
 
 // StartLeftAlone says whether err says only that a start was of work its issue has left
@@ -8304,7 +8425,12 @@ func HoldsCapability(state ClaimState) bool {
 // runs the start its child's first phase start queued, and holds its role from that run on, queued
 // or launching. A claim launched again over the session it kept holds its role through the launch,
 // and so does a claim a stop left queued with the session it kept: a message for the role starts
-// that same session again.
+// that same session again. So does a claim the project release ended, as the release left it: the
+// daemon's next boot starts it on that session where its issue still runs it (workflow's
+// startReleaseStopped, OutOfWorkflowStartOf for a closed issue) rather than a wake, and a delivery
+// for it waits for that start (internal/daemon's bootStartComing). The controller is the one claim
+// that boot may start on a fresh session (the controller keeper's rule), and it holds no issue's
+// role in the set Dispatch reads (internal/store's holdsIssueRole).
 //
 // It is the one rule for whether a claim holds its role, which HoldsCapability (a running process)
 // is not: the owner walk reads it (record.ArchitectRuns, and the daemon's holdsRole over the
@@ -8340,6 +8466,17 @@ func SaidReady(state ClaimState) bool {
 	return state == StateReady || state == StateWorking || state == StateIdle
 }
 
+// StartedWithoutTurn is whether a claim in state has been started and its session may not hold
+// its role yet: the claim is coming up (unready: queued, launching, shim_connected or
+// registered), or it stands ready or idle (prompted), which its agent reports before its session
+// takes the role at its first turn or at the first-turn bound (SaidReady). A working claim's
+// session holds its role, and a failed claim is not started. The daemon reads it of a claim the
+// project release ended, whose deliveries wait until its session holds its role again
+// (internal/daemon's releaseStoppedClaims).
+func StartedWithoutTurn(state ClaimState) bool {
+	return slices.Contains(unready, state) || slices.Contains(prompted, state)
+}
+
 func claimOf(ev Event) claim.Token {
 	switch ev := ev.(type) {
 	case RuntimeObservation:
@@ -8349,6 +8486,8 @@ func claimOf(ev Event) claim.Token {
 	case StreamTurnStart:
 		return ev.Claim
 	case StreamTurnEnd:
+		return ev.Claim
+	case ProjectReleaseCleared:
 		return ev.Claim
 	case StreamToolStep:
 		return ev.Claim

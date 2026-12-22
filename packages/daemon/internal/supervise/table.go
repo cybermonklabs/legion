@@ -45,6 +45,10 @@ type StreamTurnStart struct {
 // StreamTurnEnd is the agent's turn ending.
 type StreamTurnEnd struct{ Claim claim.Token }
 
+// ProjectReleaseCleared asks a claim to reconsider a send held by a project release that failed
+// to start. The send rechecks the current holds.
+type ProjectReleaseCleared struct{ Claim claim.Token }
+
 // StreamToolStep is one tool call of the agent's turn beginning or ending, as the stream read
 // the frame (stream.ToolStep): the only fact on the wire that says an agent mid-turn is still
 // moving. It is what the claim's step record is built from (toolStepped), and it is no part of
@@ -530,14 +534,18 @@ The daemon starts your process again on the new pod, in this same session. %[4]s
 // holds or could not be made (R7 of #5285, internal/daemon's keepPodForRound),
 // and each role works on in that pod; or the round was found open at the daemon's boot over drift
 // the pod's roles keep working under, and each role goes on in the pod it is in with the task the
-// round held (internal/daemon's endRoundOverDrainingDrift). A plugin
+// round held (internal/daemon's endRoundOverDrainingDrift); or the project release leaves the pod,
+// with its disk, for an operator and takes every claim of the pod out of its round, a claim of its
+// stop set there only after it asks an operator's hold of that claim, so the task the round held
+// goes to no role the release is stopping (internal/daemon's projectReleaser.hold). A plugin
 // round an earlier daemon left on the claim: no daemon on this release opens one, since the
 // stale-plugin lane relaunches a stale process rather than asking its worker anything
 // (refreshPlugin), and a claim found in one is taken out of it and left to that lane. A claim in
 // no round at all is decided nothing by this event.
 type PodUpdateEnded struct {
 	Claim claim.Token
-	// Round is the round this end is of, as the sweep read it from the claim. An end for any
+	// Round is the round this end is of, as the sweep read it from the claim, or the project
+	// release's leave of its pod (internal/daemon's projectReleaser.hold) did. An end for any
 	// other round decides nothing: the sweep posts from the claims it read at the start of a
 	// tick, and a round can be replaced by another (openPodUpdate) or ended by a registration at
 	// this daemon's contract (endCurrentPluginRound) before the post is handled, where ending
@@ -647,13 +655,26 @@ type RequestReady struct {
 //
 // CutsTurn is the end of a claim of an issue a move to backlog paused: the move freezes every
 // writer of its issue within seconds, so the end cuts a running turn off as an asked stop does,
-// its task taken back interrupted for the next launch, rather than waiting for the turn's end.
-// Every other end leaves it false and keeps the turn.
+// its task taken back interrupted for the next launch, rather than waiting for the turn's end. The
+// project release sets it once its bound has passed (below). Every other end leaves it false and
+// keeps the turn.
+//
+// ProjectRelease is the project release's end of the claim's session (internal/daemon's
+// projectReleaser), which deletes the claim's pod so the project's pods can move to another
+// cluster. It ends the session as every daemon end does, and marks the claim
+// (Claim.ProjectReleaseStopped, ProjectReleased), so the daemon's next boot starts it again; it
+// keeps the claim's phase task for that start, whatever the claim's role (endKeepsTask), and takes
+// the claim out of its update round in the end's own write (leaveRoundForRelease). Until the
+// release's bound the releaser asks without CutsTurn and asks again on ErrInTurn, so a turn ends
+// on its own; at the bound it asks with CutsTurn, which cuts the turn off and takes its task back
+// for the boot's start. A claim that runs nothing is not marked: the release ended no session of
+// it.
 type RequestEnd struct {
-	Claim    claim.Token
-	Reason   string
-	Pause    int64
-	CutsTurn bool
+	Claim          claim.Token
+	Reason         string
+	Pause          int64
+	CutsTurn       bool
+	ProjectRelease bool
 }
 
 // RequestFreshSession is an asker's fresh session of an agent (freshSessionOf): one decision that
@@ -1026,73 +1047,75 @@ type CompactEnded struct {
 	Compacted  bool
 }
 
-func (RuntimeObservation) isEvent()   {}
-func (StreamHello) isEvent()          {}
-func (StreamTurnStart) isEvent()      {}
-func (StreamTurnEnd) isEvent()        {}
-func (StreamToolStep) isEvent()       {}
-func (StreamAnswered) isEvent()       {}
-func (StreamPromptResult) isEvent()   {}
-func (StreamClosed) isEvent()         {}
-func (StreamLateRefusal) isEvent()    {}
-func (PromptAcked) isEvent()          {}
-func (PromptRefused) isEvent()        {}
-func (Timer) isEvent()                {}
-func (StalePlugin) isEvent()          {}
-func (RecordedDeath) isEvent()        {}
-func (StallBackstop) isEvent()        {}
-func (ReviewHeadMoved) isEvent()      {}
-func (TurnPastBound) isEvent()        {}
-func (PodUpdateOpen) isEvent()        {}
-func (PodUpdateEnded) isEvent()       {}
-func (RoundHoldReleased) isEvent()    {}
-func (PodUpdateSignalled) isEvent()   {}
-func (RequestSpawn) isEvent()         {}
-func (RequestRegister) isEvent()      {}
-func (RequestReady) isEvent()         {}
-func (RequestEnd) isEvent()           {}
-func (RequestFreshSession) isEvent()  {}
-func (RequestStop) isEvent()          {}
-func (RequestTreeClose) isEvent()     {}
-func (RequestSpawnRetire) isEvent()   {}
-func (RequestIssueClose) isEvent()    {}
-func (RequestOperatorClose) isEvent() {}
-func (RequestRetry) isEvent()         {}
-func (RequestAskedRetry) isEvent()    {}
-func (RequestDeliver) isEvent()       {}
-func (RequestExit) isEvent()          {}
-func (RequestTurnOutcome) isEvent()   {}
-func (RequestCompact) isEvent()       {}
-func (CompactEnded) isEvent()         {}
-func (ResumePause) isEvent()          {}
-func (MessageMarked) isEvent()        {}
-func (OverMoved) isEvent()            {}
-func (SignOffMarked) isEvent()        {}
-func (PodSessionTaken) isEvent()      {}
-func (SessionConflict) isEvent()      {}
+func (RuntimeObservation) isEvent()    {}
+func (StreamHello) isEvent()           {}
+func (StreamTurnStart) isEvent()       {}
+func (StreamTurnEnd) isEvent()         {}
+func (ProjectReleaseCleared) isEvent() {}
+func (StreamToolStep) isEvent()        {}
+func (StreamAnswered) isEvent()        {}
+func (StreamPromptResult) isEvent()    {}
+func (StreamClosed) isEvent()          {}
+func (StreamLateRefusal) isEvent()     {}
+func (PromptAcked) isEvent()           {}
+func (PromptRefused) isEvent()         {}
+func (Timer) isEvent()                 {}
+func (StalePlugin) isEvent()           {}
+func (RecordedDeath) isEvent()         {}
+func (StallBackstop) isEvent()         {}
+func (ReviewHeadMoved) isEvent()       {}
+func (TurnPastBound) isEvent()         {}
+func (PodUpdateOpen) isEvent()         {}
+func (PodUpdateEnded) isEvent()        {}
+func (RoundHoldReleased) isEvent()     {}
+func (PodUpdateSignalled) isEvent()    {}
+func (RequestSpawn) isEvent()          {}
+func (RequestRegister) isEvent()       {}
+func (RequestReady) isEvent()          {}
+func (RequestEnd) isEvent()            {}
+func (RequestFreshSession) isEvent()   {}
+func (RequestStop) isEvent()           {}
+func (RequestTreeClose) isEvent()      {}
+func (RequestSpawnRetire) isEvent()    {}
+func (RequestIssueClose) isEvent()     {}
+func (RequestOperatorClose) isEvent()  {}
+func (RequestRetry) isEvent()          {}
+func (RequestAskedRetry) isEvent()     {}
+func (RequestDeliver) isEvent()        {}
+func (RequestExit) isEvent()           {}
+func (RequestTurnOutcome) isEvent()    {}
+func (RequestCompact) isEvent()        {}
+func (CompactEnded) isEvent()          {}
+func (ResumePause) isEvent()           {}
+func (MessageMarked) isEvent()         {}
+func (OverMoved) isEvent()             {}
+func (SignOffMarked) isEvent()         {}
+func (PodSessionTaken) isEvent()       {}
+func (SessionConflict) isEvent()       {}
 
 // eventKind is what the table is keyed on beside the state: an event's type, with a Timer split
 // by its kind, because each wait means a different thing.
 type eventKind string
 
 const (
-	onObservation   eventKind = "runtime_observation"
-	onHello         eventKind = "stream_hello"
-	onTurnStart     eventKind = "stream_turn_start"
-	onTurnEnd       eventKind = "stream_turn_end"
-	onToolStep      eventKind = "stream_tool_step"
-	onAnswered      eventKind = "stream_answered"
-	onPromptResult  eventKind = "stream_prompt_result"
-	onClosed        eventKind = "stream_closed"
-	onLateRefusal   eventKind = "stream_late_refusal"
-	onAcked         eventKind = "prompt_acked"
-	onRefused       eventKind = "prompt_refused"
-	onBootTimer     eventKind = timerPrefix + eventKind(TimerBoot)
-	onDeadline      eventKind = timerPrefix + eventKind(TimerRegistration)
-	onTurnTimer     eventKind = timerPrefix + eventKind(TimerTurn)
-	onProbeTimer    eventKind = timerPrefix + eventKind(TimerProbe)
-	onRelaunchTimer eventKind = timerPrefix + eventKind(TimerRelaunch)
-	onWakeTimer     eventKind = timerPrefix + eventKind(TimerWake)
+	onObservation           eventKind = "runtime_observation"
+	onHello                 eventKind = "stream_hello"
+	onTurnStart             eventKind = "stream_turn_start"
+	onTurnEnd               eventKind = "stream_turn_end"
+	onProjectReleaseCleared eventKind = "project_release_cleared"
+	onToolStep              eventKind = "stream_tool_step"
+	onAnswered              eventKind = "stream_answered"
+	onPromptResult          eventKind = "stream_prompt_result"
+	onClosed                eventKind = "stream_closed"
+	onLateRefusal           eventKind = "stream_late_refusal"
+	onAcked                 eventKind = "prompt_acked"
+	onRefused               eventKind = "prompt_refused"
+	onBootTimer             eventKind = timerPrefix + eventKind(TimerBoot)
+	onDeadline              eventKind = timerPrefix + eventKind(TimerRegistration)
+	onTurnTimer             eventKind = timerPrefix + eventKind(TimerTurn)
+	onProbeTimer            eventKind = timerPrefix + eventKind(TimerProbe)
+	onRelaunchTimer         eventKind = timerPrefix + eventKind(TimerRelaunch)
+	onWakeTimer             eventKind = timerPrefix + eventKind(TimerWake)
 	// The wait a turn that ended in a provider error arms (promptResulted).
 	onPromptRetryTimer eventKind = timerPrefix + eventKind(TimerPromptRetry)
 	// The gate's own stop of a launch it held while the project is paused (pauseGate).
@@ -1159,6 +1182,8 @@ func kindOf(ev Event) eventKind {
 		return onTurnStart
 	case StreamTurnEnd:
 		return onTurnEnd
+	case ProjectReleaseCleared:
+		return onProjectReleaseCleared
 	case StreamToolStep:
 		return onToolStep
 	case StreamAnswered:
@@ -1449,6 +1474,12 @@ func fillTable(t *builder) {
 		[]ClaimState{StateReady, StateIdle, StateWorking}, prompted...)
 	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)
 	t.ignore(onTurnEnd, noProcess, gone...)
+
+	t.row(onProjectReleaseCleared, "the project release mark cleared: reconsider a pending send",
+		projectReleaseCleared, []ClaimState{StateWorking}, prompted...)
+	t.ignore(onProjectReleaseCleared, "a turn still runs", StateWorking)
+	t.ignore(onProjectReleaseCleared, noSend, unready...)
+	t.ignore(onProjectReleaseCleared, noSend, gone...)
 
 	// The calls of a turn, which are the one thing that says an agent mid-turn is still moving.
 	// The row writes the claim's step columns through the store's own narrow call and leaves the
@@ -3120,6 +3151,8 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	return m.sendPending(ctx)
 }
 
+func projectReleaseCleared(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
+
 // promptResulted is Oh My Pi's answer to the one question the turn frames cannot settle: which
 // turn was this prompt's. The prompt's work is over, so the delivery's life is over with it —
 // whether the claim is idle because the turn already ended (the usual order, the result landing
@@ -3715,7 +3748,13 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
+	// The daemon's next boot starts every claim the project release ended at once
+	// (workflow's startReleaseStopped), as a roles container's restart does: no request raised
+	// those starts, so the pod's start gate orders them as the starts no request raised, the role
+	// working the issue's phase first (revive's requested, podQueue.next). An operator's spawn of
+	// such a claim stays a request.
+	requested := exemptWake(ev) || !m.claim.ProjectReleased()
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
 }
 
 // register records the session the agent became, once every name of it is held to this claim
@@ -3973,7 +4012,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	// behind and the record below is cleared; the line is written once the admission lands, so a
 	// refused admission writes none. lastRefusal is the provider's words for the newest refused turn.
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
-	return m.revive(ctx, "retry", exemptWake(ev), nil, start, newSession, func() {
+	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)
@@ -4339,8 +4378,9 @@ func updateRoundOf(id string) (string, bool) {
 // confirmed is left where it is: that turn is the worker's, and its end retires the delivery
 // (settle). Every end of a round for this claim runs it — the sweep's (endPodUpdate,
 // leaveRound), the round a new one replaces (openPodUpdate), and the registration's
-// (endCurrentPluginRound) — and nothing else does: an end of the claim's session leaves the round
-// and its ask to the round's end (ended).
+// (endCurrentPluginRound). The project release's end makes the same drop in its one write instead
+// (leaveRoundForRelease), and every other end of the claim's session leaves the round and its ask
+// to the round's end (ended).
 //
 // The mark a restart armed for that ask goes in the same step, here rather than in each caller
 // (answerAskFirstAfterDrop): left armed, it would make the claim's next task the running turn's,
@@ -4348,7 +4388,7 @@ func updateRoundOf(id string) (string, bool) {
 // is answered whether or not this drop took a task back: the question is the pending delivery's,
 // and a claim that still holds one is answered nothing there.
 func (m *Machine) dropUpdateTask(ctx context.Context) error {
-	if p := m.claim.Pending; updatesRound(p, m.claim.UpdateRound) && p.ConfirmedAt.IsZero() {
+	if m.dropsUpdateTask() {
 		m.log.Info("supervise: the update round is over for this claim; the ask an older daemon queued as a task and nothing read is taken back",
 			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
 		if err := m.retirePending(ctx); err != nil {
@@ -4356,6 +4396,17 @@ func (m *Machine) dropUpdateTask(ctx context.Context) error {
 		}
 	}
 	return m.answerAskFirstAfterDrop(ctx)
+}
+
+// dropsUpdateTask is whether the claim's pending delivery is the ask of the round the claim
+// records now that no turn has confirmed: the one delivery a round leaving the claim takes back.
+// It is a question of its own, apart from the drop, for the claim that leaves its round in the
+// write that ends its session: the project release's end reads it, clears the round's fields and
+// then writes the claim and the delete together (leaveRoundForRelease), where a drop made first
+// would store a claim whose session ended that still records its round.
+func (m *Machine) dropsUpdateTask() bool {
+	p := m.claim.Pending
+	return updatesRound(p, m.claim.UpdateRound) && p.ConfirmedAt.IsZero()
 }
 
 // endPodUpdate is the round over for this claim (PodUpdateEnded): the ask it left unread goes,
@@ -4374,10 +4425,19 @@ func (m *Machine) dropUpdateTask(ctx context.Context) error {
 // is launched here, whatever state the claim is in: a claim that failed while the round ran is
 // left failed for the workflow's retry to decide, and sendPending hands a claim with no agent
 // nothing (delivery.go). Leaving the round on it instead would outlive the pod the round was
-// opened over, and the sweep reads the round of every claim. The one round that ends with its pod
-// still there is one found open at the daemon's boot over drift the pod's roles keep working under
-// (internal/daemon's endRoundOverDrainingDrift): each role goes on in that pod, and the task the
-// round held back is sent to it here.
+// opened over, and the sweep reads the round of every claim. Three kinds of round end with their
+// pod still there:
+//
+//   - One found open at the daemon's boot over drift the pod's roles keep working under
+//     (internal/daemon's endRoundOverDrainingDrift): each role goes on in that pod, and the task
+//     the round held back is sent to it here.
+//   - One whose read of its pod's workspace found work that no branch or tag on origin holds, or
+//     could not be made (internal/daemon's keepPodForRound): the round keeps the pod, each role
+//     works on in it, and the task the round held back is sent to it here.
+//   - The round of each claim of a pod the project release leaves, with its disk, for an operator
+//     (internal/daemon's projectReleaser.hold): the release asks an operator's hold of each claim
+//     of its stop set there before it ends that claim's round, so the task the round held back
+//     goes to no role the release is stopping.
 //
 // A plugin round is the other round this can find, and it leaves the claim the same way. No
 // daemon on this release opens one — the stale-plugin lane replaces a stale process and asks its
@@ -4406,12 +4466,14 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 // nothing read goes with the mark a restart armed for it (dropUpdateTask), every field the round
 // wrote goes (clearUpdate), the claim is written, and the task the round was holding back is
 // sent. It is the whole of every round's end: a pod's round, whose pod is gone by the time that
-// end is posted, or which was found open at the boot over drift its pod keeps working under
-// (endPodUpdate), and a plugin round, which no daemon on this release opens and
-// which ends wherever an earlier daemon's is found — at a registration that speaks this daemon's
-// contract (endCurrentPluginRound), or at the end the sweep posts. They differ only in what they
-// log. sendPending hands nothing to a claim that is not ready or idle, so a failed or suspended
-// claim is sent nothing by it.
+// end is posted, or which ends with its pod still there (endPodUpdate) — one that kept its pod for
+// the work on its disk (internal/daemon's keepPodForRound), one found open at the boot over drift
+// its pod keeps working under, or one on a claim of a pod the project release leaves with its disk
+// (internal/daemon's projectReleaser.hold) — and a plugin round, which no daemon on this release
+// opens and which ends wherever an earlier daemon's is found: at a registration that speaks this
+// daemon's contract (endCurrentPluginRound), at the end the sweep posts, or at the project
+// release's leave of its pod. They differ only in what they log. sendPending hands nothing to a
+// claim that is not ready or idle, so a failed or suspended claim is sent nothing by it.
 func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.dropUpdateTask(ctx); err != nil {
 		return err
@@ -4445,12 +4507,13 @@ func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
 }
 
 // clearUpdate drops every field an update round writes, which is what a round leaving this claim
-// means: the round the sweep ends (endPodUpdate), and the round a new one replaces, whose fields
-// are each the earlier round's (openPodUpdate).
+// means: the round the sweep ends (endPodUpdate), the round a new one replaces, whose fields are
+// each the earlier round's (openPodUpdate), and the round of a claim the project release ends
+// (leaveRoundForRelease), whose pod the release deletes.
 //
 // It is the one place the round a claim left goes too (UpdateLeftRound): the end of the round is
-// the only thing that may forget any part of it, and a relaunch, an end of the session, a letGo
-// and a restart each leave it exactly as it is.
+// the only thing that may forget any part of it, and a relaunch, every other end of the session,
+// a letGo and a restart each leave it exactly as it is.
 func (m *Machine) clearUpdate() {
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateHead = "", "", ""
 	m.claim.UpdateRepository = ghrepo.Repository{}

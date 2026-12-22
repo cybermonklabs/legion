@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -75,9 +76,10 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 			// the daemon refuses the operator's deliver of the Git turn while an untaken task is
 			// pending ("a delivery is already pending"). The role answers that task in a turn of
 			// its own on I1, as the rig's ordinary role does (TakeTurn), so the Git task goes once
-			// it has. The role outlives the daemon's restart as the shim does (Redials), so the I2
-			// daemon finds each I1 pod's role, its session and its writer still running.
-			plans[issue.name] = idleRigPlan{TakeTurn: true, Redials: true, Background: []string{"async-job"}, ImageDrift: work}
+			// it has. The role outlives the daemon's restart as the shim does (every rig role
+			// process redials its worker stream), so the I2 daemon finds each I1 pod's role, its
+			// session and its writer still running.
+			plans[issue.name] = idleRigPlan{TakeTurn: true, Background: []string{"async-job"}, ImageDrift: work}
 			r.pods.mu.Lock()
 			r.pods.workspaces[issue.key] = ws.Dir
 			r.pods.mu.Unlock()
@@ -85,7 +87,7 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 		}
 		r.kube.mu.Lock()
 		r.kube.onPodGone = func(pod string) {
-			r.pods.podGone(pod)
+			r.podGone(r.kube, pod)
 			if v, ok := volumes[pod]; ok {
 				if err := os.RemoveAll(v.root); err != nil {
 					t.Errorf("discard the ephemeral disk of %s: %v", pod, err)
@@ -104,7 +106,7 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 					return
 				}
 			}
-			r.podReady(pod, uid, roles)
+			r.podReady(r.kube, pod, uid, roles)
 		}
 		r.kube.mu.Unlock()
 	}}, plans, nameA, nameB)
@@ -112,7 +114,7 @@ func TestWholeDaemonImageDriftPreservesPublishedAndUnpublishedWork(t *testing.T)
 	a, b := r.issue(nameA), r.issue(nameB)
 	old := map[string]string{}
 	open := map[string]imageDriftOpenStep{}
-	st, err := store.Open(t.Context(), r.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(t.Context(), r.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

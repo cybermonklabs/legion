@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -61,7 +62,7 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 				if err := runner.execute(ctx, row); err != nil {
 					t.Fatalf("run the start %+v: %v", start, err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 				return row
 			}
 

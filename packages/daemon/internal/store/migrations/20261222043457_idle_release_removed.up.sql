@@ -34,7 +34,9 @@
 -- release, records it once and clears the mark, while every start of the issue waits for it
 -- (record's outboxInOrder); the claims it stopped come back in the pod that replaces it. A waiting
 -- workspace check loses its all-heads member, which this release neither makes nor decodes, and
--- runs as the ordinary read.
+-- runs as the ordinary read. A claim a project release stopped (`project_release`,
+-- 20261221094715_project_release) keeps that source, which
+-- 20261222043500_claim_suspension_removed records before it drops the column.
 --
 -- The release before reads and writes every table and column this drops, and the ways back of the
 -- migrations under this one read some of them (20261208231848_step_run_waits rewrites pod_resumes'
@@ -43,8 +45,11 @@
 -- constraint that admits the source `released`, makes each dropped table again, empty and in the
 -- shape the release before reads (pod_resumes with its clock trigger, its indexes, main's
 -- pod_resumes_woken_claim among them (20261215160039_pod_resumes_woken_claim), and its pause
--- key; pod_wake_backstops; pod_release_give_ups; project_pause_pod_holds; listener_reports), adds
--- the dropped columns back with their defaults, and deletes this migration's version row, so a roll
+-- key; pod_wake_backstops; pod_release_give_ups; project_pause_pod_holds; listener_reports), puts
+-- back the write fence's two triggers on each where the fence stands
+-- (20261222035058_tree_fence: <table>_tree_fence and <table>_truncate_fence; listener_reports'
+-- two only while 20261222045352, which drops them for the tree locks, is not recorded), adds the
+-- dropped columns back with their defaults, and deletes this migration's version row, so a roll
 -- forward runs this file again. pod_wake_marks stays gone: 20261105183200 dropped it, and nothing
 -- since reads it. The rows this deleted, and the claims it moved to the daemon's suspension, do not
 -- come back: that release resumes a claim the daemon suspended by its own rule. The starts this
@@ -55,7 +60,7 @@
 --
 -- begin;
 -- alter table claims drop constraint if exists claims_suspended_by_check;
--- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit', 'released', 'controller'));
+-- alter table claims add constraint claims_suspended_by_check check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit', 'released', 'controller', 'project_release'));
 -- alter table issue_releases add column if not exists wake_row bigint not null default 0, add column if not exists suspended text[] not null default '{}';
 -- alter table pod_replacements add column if not exists pause_hold_id bigint;
 -- create table if not exists listener_reports (project text primary key, ready_at timestamptz not null);
@@ -175,7 +180,7 @@ insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 update claims set suspended_by = 'daemon' where suspended_by = 'released';
 alter table claims drop constraint if exists claims_suspended_by_check;
 alter table claims add constraint claims_suspended_by_check
-  check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit', 'controller'));
+  check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit', 'controller', 'project_release'));
 
 delete from outbox where kind = 'supervise' and payload->>'op' = 'release';
 update outbox set payload = payload - 'allHeads' where kind = 'issue_bundle' and (payload ? 'allHeads');

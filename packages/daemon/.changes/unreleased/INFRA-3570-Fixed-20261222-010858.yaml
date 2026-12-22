@@ -1,0 +1,5 @@
+kind: Fixed
+body: After the two sides meet at a verified common ancestor, reviewer launch limits how much older history it reads while following unresolved paths. A branch with backdated commits still gets a turn before older history can use its object budget. The reader keeps its existing object limit and verifies the commits it uses to choose the merge base.
+time: 2026-12-22T01:08:58Z
+custom:
+    Issue: INFRA-3570

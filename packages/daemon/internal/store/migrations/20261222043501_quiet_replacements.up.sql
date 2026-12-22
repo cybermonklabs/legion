@@ -11,8 +11,11 @@
 -- is the pod judged on an older image, empty until a wake judges it. pulls takes a new value of
 -- one sequence at each write that sets a row due at once, so a wake moves or deletes only a row no
 -- such write touched since it read it, and a row deleted and written again never repeats a value.
+-- A row is of its issue's tree, so where the write fence stands (20261222035058_tree_fence) the
+-- table takes its two triggers, as every table of tree state does.
 --
--- The release before reads neither the table nor the sequence, so the way back drops them:
+-- The release before reads neither the table nor the sequence, so the way back drops them, and
+-- the triggers with the table:
 --
 -- begin;
 -- drop table quiet_replacements;
@@ -32,3 +35,12 @@ create table quiet_replacements (
 );
 
 create index quiet_replacements_due on quiet_replacements (project, due);
+
+do $$ begin
+  if to_regprocedure('legion_tree_fence()') is not null then
+    create trigger quiet_replacements_tree_fence after insert or update or delete on quiet_replacements
+      for each row execute function legion_tree_fence('issue', 'issue');
+    create trigger quiet_replacements_truncate_fence before truncate on quiet_replacements
+      for each statement execute function legion_tree_fence();
+  end if;
+end $$;
