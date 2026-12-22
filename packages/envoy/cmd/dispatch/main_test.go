@@ -1965,7 +1965,8 @@ var twoBuildCLIDir string
 // serverTag is the build tag of every Dispatch server these tests build, as it is of
 // dispatch_test_plain and the stamped dispatch_test_* targets (_SERVER_TAG in BUILD.bazel):
 // testhooks, the build that holds the test hooks and the DISPATCH_TEST_* settings the tests start
-// servers with.
+// servers with. A memory test builds no server: it starts this test binary (memoryTestServeEnv),
+// which its target builds with the memory tag alone.
 const serverTag = "testhooks"
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
