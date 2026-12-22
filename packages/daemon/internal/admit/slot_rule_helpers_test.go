@@ -168,33 +168,6 @@ func openChild(t *testing.T, pool *pgxpool.Pool, key, parent string) {
 	})
 }
 
-// prioritized is the daemon's own store with each issue's own Dispatch priority set as of names it
-// on every record the store reads of a project's live issues (record.Store.LiveIssues, the read the
-// admission pass and the line take their records from), and none where of names none. The
-// fixtures of this file write no priority, so a row whose rule reads one hands its pass the
-// records with the priorities it names here, as the daemon's store reads them back from Dispatch's
-// level (record.Issue.Priority).
-type prioritized struct {
-	record.Store
-	of map[string]record.Priority
-}
-
-func (s prioritized) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
-	issues, err := s.Store.LiveIssues(ctx, tx, project)
-	for i := range issues {
-		issues[i].Priority = s.of[issues[i].Key]
-	}
-	return issues, err
-}
-
-func (s prioritized) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
-	issue, err := s.Store.Issue(ctx, tx, key)
-	if issue != nil {
-		issue.Priority = s.of[key]
-	}
-	return issue, err
-}
-
 // lineKeys is the key of each member of line, in its order.
 func lineKeys(line []record.LineEntry) []string {
 	keys := make([]string, len(line))

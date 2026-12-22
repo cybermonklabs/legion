@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -964,34 +963,6 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	if reads.live != 0 || len(loggedAs(t, &logged, "admission: pass")) != 1 {
 		t.Fatalf("an owed pass with nothing owed read the project %d times or wrote a pass line, want no pass", reads.live)
 	}
-}
-
-// readBesideTheFacts marks the context of a read of the project that runs outside any fact, on a
-// goroutine of its own beside them, as the state route's and the entry sweep's gate's do.
-type readBesideTheFacts struct{}
-
-// factLiveReads counts the reads of the project's live records admission makes through its store
-// in the facts it applies, and holds each of them for factReadHold before it reads, as a read of a
-// large project takes its time, so the reads beside the facts land while a fact stands between
-// its count of a read and its next statement. A read whose context is marked as one beside the
-// facts (readBesideTheFacts) it neither counts nor holds. Every other read and write is the real
-// store's.
-type factLiveReads struct {
-	record.Store
-	live atomic.Int64
-}
-
-// factReadHold is how long factLiveReads holds a fact's read of the project's live records. It is
-// a sleep rather than a signal to the goroutine beside the facts: a signal would order the fact's
-// count before the read beside it, and the race detector would see no race between the two.
-const factReadHold = 20 * time.Millisecond
-
-func (s *factLiveReads) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
-	if ctx.Value(readBesideTheFacts{}) == nil {
-		s.live.Add(1)
-		time.Sleep(factReadHold)
-	}
-	return s.Store.LiveIssues(ctx, tx, project)
 }
 
 // Every listed fact's own pass pays the owed count it read when it began: a controller tick, a

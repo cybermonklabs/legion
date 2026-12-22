@@ -15,21 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// toldMarks counts the marks the engine takes of a retro-held notice (workflow's tellRetroHeld),
-// which every read of the release of a parent a Dispatch child holds before its retro takes: every
-// read and write is the real store's.
-type toldMarks struct {
-	record.Store
-	marks int
-}
-
-func (s *toldMarks) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
-	if source == "retro-held-told" {
-		s.marks++
-	}
-	return s.Store.MarkProcessed(ctx, tx, source, eventID)
-}
-
 // A parent whose plan has no acceptance step stands held before its retro while a Dispatch child of
 // it is open (record.HoldForChildren, dispatch://INFRA-3320 R8): here a child its architect filed
 // and never released, which the daemon keeps no record of. Its close in Dispatch changes the
