@@ -9,8 +9,9 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
-- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the commit-id form, the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
-  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`, and the commit-id form's Lean into the daemon's Lean copy of its workflow core.
+- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the commit-id form, the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
+  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, and `LegionProjectToken` into `listenerwire`.
+  `scripts/gen-go.ts` also writes the commit-id form's Lean into the daemon's Lean copy of its workflow core.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
@@ -24,7 +25,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 ## Invariants
 
-- A value that both languages enforce, such as a limit, is one exported constant here, emitted into Go as `contracts.<Name>`, or, for a value another Go module reads, into a public package of the Envoy module, as the commit-id form is (`commitid`, which the daemon and `tools/` import); never write it twice.
+- A value that both languages enforce, such as a limit, is one exported constant here, emitted into Go as `contracts.<Name>`, as `native.<Name>` for a word or bound of native delivery, or, for a value another Go module reads, into a public package of the Envoy module, as the commit-id form is (`commitid`, which the daemon and `tools/` import); never write it twice.
+  `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
 
 - A commit id's form is `COMMIT_ID_FORMATS` (`src/commit-id.ts`), and each Postgres check that spells it is held to `commitid.Pattern` by its store's test.
 
@@ -38,6 +40,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 ## Import rules
 
 - Import `@legion/contracts/legion-api`, never the barrel, so a bundle that does not speak to the daemon does not carry it.
+
+- Import `@legion/contracts/envoy-native`, never the barrel, so a bundle that does not speak native delivery carries none of its codecs; the barrel reaches native delivery only through the subject constants and `legionTokenProject` that `src/subject-project.ts` reads.
 
 - A Dispatch shape goes in its area's `src/dispatch-api-*.ts`, which `src/dispatch-api.ts` re-exports.
   A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`), since a bundler keeps a module's schemas with any value it uses.

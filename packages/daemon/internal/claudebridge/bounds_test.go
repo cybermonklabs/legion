@@ -18,8 +18,9 @@ import (
 
 // Each stop bound of the bridge is registered: under a deadline, a wait takes what is left of it
 // less the margin.
+//
+//nolint:paralleltest // it changes programbound's process-wide deadline.
 func TestBridgeStopBoundsUseTheProgramDeadline(t *testing.T) {
-	// Not parallel: it changes programbound's process-wide deadline.
 	end := time.Now().Add(time.Hour)
 	programbound.SetDeadline(end)
 	t.Cleanup(func() { programbound.SetDeadline(time.Time{}) })
@@ -45,8 +46,9 @@ func TestBridgeStopBoundsUseTheProgramDeadline(t *testing.T) {
 
 // The input-ending grace and the later SIGTERM grace take their bounds separately. Moving the
 // bridge's clock must kill and reap the real child even when the earlier wait had a longer bound.
+//
+//nolint:paralleltest // it changes programbound's process-wide deadline.
 func TestBridgeKillGraceUsesTheDeadlineWhenArmed(t *testing.T) {
-	// Not parallel: it changes programbound's process-wide deadline.
 	programbound.SetDeadline(time.Now().Add(time.Hour))
 	t.Cleanup(func() { programbound.SetDeadline(time.Time{}) })
 
@@ -91,8 +93,9 @@ func TestBridgeKillGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 }
 
 // The input-ending wait takes its deadline when armed, even after stopping has armed the kill wait.
+//
+//nolint:paralleltest // it changes programbound's process-wide deadline.
 func TestBridgeInputGraceUsesTheDeadlineWhenArmed(t *testing.T) {
-	// Not parallel: it changes programbound's process-wide deadline.
 	programbound.SetDeadline(time.Time{})
 	t.Cleanup(func() { programbound.SetDeadline(time.Time{}) })
 	child, exited := startBridgeGraceChild(t)
