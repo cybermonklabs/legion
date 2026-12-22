@@ -65,8 +65,7 @@ def _go_module_proxy_impl(ctx):
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
 
-        # A file of another repository (dispatch-readme-guard's revisions.bzl names one revision's
-        # go.mod and go.sum) goes at its path in that repository, as a main repository file does.
+        # Use the file's path relative to its own repository.
         root = src.owner.workspace_root
         args.add("%s=%s" % (src.path, src.path[len(root) + 1:] if root else src.short_path))
     ctx.actions.run_shell(
