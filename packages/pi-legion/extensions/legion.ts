@@ -72,6 +72,7 @@ import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
+  type ChildTrialLookup,
   type LaunchTrialPrompt,
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
@@ -189,6 +190,22 @@ export function setLegionCapabilityBudgetsForTests(budgets: CapabilityBudgets | 
 let capabilitySendTimeoutMs = CAPABILITY_SEND_TIMEOUT_MS;
 export function setLegionCapabilitySendTimeoutForTests(ms: number | undefined): void {
   capabilitySendTimeoutMs = ms ?? CAPABILITY_SEND_TIMEOUT_MS;
+}
+
+// How long a Task child's prompt waits for its root's trial answer. The prompt is decided before
+// the child's first request, so a longer wait would hold that request behind a busy root; an
+// answer past it is only journaled. Production never sets this; a test sets a bound of its own.
+const CHILD_TRIAL_LOOKUP_MS = 1_000;
+let childTrialLookupMs = CHILD_TRIAL_LOOKUP_MS;
+export function setLegionChildTrialLookupForTests(ms: number | undefined): void {
+  childTrialLookupMs = ms ?? CHILD_TRIAL_LOOKUP_MS;
+}
+
+// Settles once the newest Task child lookup that outlived its bound has ended: its reply handled,
+// or the lookup closed. Production never reads it; a test reads a child's entries after it.
+let lateChildTrialSettled: Promise<void> = Promise.resolve();
+export function lateChildTrialSettledForTests(): Promise<void> {
+  return lateChildTrialSettled;
 }
 
 async function persistedTranscript(
@@ -848,6 +865,13 @@ export default function legionExtension(pi: PiApi): void {
   let trialRootID: string | undefined;
   let trialHost: { sessionID: string; lineage: TrialPromptLineage } | undefined;
   let pendingChildTrial: { sessionID: string; records: readonly unknown[] } | undefined;
+  // Each Task child lookup still listening past its bound, until its reply or the session's end,
+  // and whether its run's first provider request has gone out.
+  const lateChildTrials = new Set<{
+    readonly sessionID: string;
+    readonly lookup: ChildTrialLookup;
+    requested: boolean;
+  }>();
   let priorPreparedChildSession: string | undefined;
 
   const attachTrialHost = (context: SessionContext): void => {
@@ -880,6 +904,50 @@ export default function legionExtension(pi: PiApi): void {
     for (const [index, record] of records.entries()) {
       if (!journaled[index]) pi.appendEntry("experiments", record);
     }
+  };
+
+  // A Task child's record where its root runs a trial and the child's prompt carries no arm.
+  const unverifiedChildTrial = (
+    reply: { readonly rootSessionID?: string },
+    lineage: TrialPromptLineage
+  ): readonly unknown[] => {
+    const rootSessionId = reply.rootSessionID ?? lineage.soleRootSessionID();
+    return [
+      {
+        v: 1,
+        live: {
+          issueKey: null,
+          ancestry: "unverified",
+          ...(rootSessionId ? { rootSessionId } : {}),
+        },
+      },
+    ];
+  };
+
+  // A child whose root answers past the bound kept its ordinary prompt, so a reply that names a
+  // trial, verified or not, journals unverified ancestry: at the run's next request if none has
+  // gone out yet, else at once.
+  const journalLateChildTrial = (
+    context: SessionContext,
+    lineage: TrialPromptLineage,
+    lookup: ChildTrialLookup
+  ): void => {
+    const sessionID = context.sessionManager.getSessionId();
+    const late = { sessionID, lookup, requested: false };
+    lateChildTrials.add(late);
+    lateChildTrialSettled = lookup.reply
+      .then(async (reply) => {
+        lateChildTrials.delete(late);
+        if (!reply || reply.kind === "no-trial") return;
+        const records = unverifiedChildTrial(reply, lineage);
+        if (late.requested) await journalTrialRecords(context, records);
+        else pendingChildTrial = { sessionID, records };
+      })
+      .catch((error: unknown) => {
+        logger.warn("legion: could not journal a Task child's late trial answer", {
+          error: messageFor(error),
+        });
+      });
   };
 
   pi.on("session_start", async (_event, context) => {
@@ -1036,6 +1104,10 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_agent_start", async (event, context) => {
     pendingChildTrial = undefined;
     const sessionID = context.sessionManager.getSessionId();
+    // A run that sent no request owes no record of its own, and this run asks again.
+    for (const late of lateChildTrials) {
+      if (late.sessionID === sessionID && !late.requested) late.lookup.close();
+    }
     const base = event.systemPrompt;
     const marker = "Live instruction trial claim is active.";
     const ordinary = () =>
@@ -1057,23 +1129,15 @@ export default function legionExtension(pi: PiApi): void {
     const roster = host.AgentRegistry?.global();
     if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
-    const answer = await lineage.resolveChild(sessionID);
-    if (!answer || answer.kind === "no-trial") return ordinary();
+    const lookup = lineage.lookupChild(sessionID, childTrialLookupMs);
+    const answer = await lookup.answer;
+    if (!answer) {
+      journalLateChildTrial(context, lineage, lookup);
+      return ordinary();
+    }
+    if (answer.kind === "no-trial") return ordinary();
     if (answer.kind === "unverified") {
-      const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
-      pendingChildTrial = {
-        sessionID,
-        records: [
-          {
-            v: 1,
-            live: {
-              issueKey: null,
-              ancestry: "unverified",
-              ...(rootSessionId ? { rootSessionId } : {}),
-            },
-          },
-        ],
-      };
+      pendingChildTrial = { sessionID, records: unverifiedChildTrial(answer, lineage) };
       return ordinary();
     }
     if (!base) return undefined;
@@ -1146,6 +1210,7 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("session_shutdown", async (_event, context) => {
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
+    for (const late of lateChildTrials) late.lookup.close();
     // The session's stop has begun: its claim boot claims nothing from here on, and a claim that
     // fails says nothing and exits nothing (R24 of dispatch://INFRA-3589). The controller's claim
     // does the same.
@@ -1416,6 +1481,9 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_provider_request", async (_event, context) => {
     const sessionID = context.sessionManager.getSessionId();
     turnOutcomes.requestSent(sessionID);
+    for (const late of lateChildTrials) {
+      if (late.sessionID === sessionID) late.requested = true;
+    }
     if (pendingChildTrial?.sessionID === sessionID) {
       await journalTrialRecords(context, pendingChildTrial.records);
     }

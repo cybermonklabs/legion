@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A Task child whose root thread answers its live instruction trial lookup after the 1 s bound
+    journals one `experiments` record of unverified ancestry, without an issue or arm, where the
+    record was lost. The child still keeps its ordinary prompt; its lookup keeps listening past the
+    bound until the root replies or the child's session ends, and the record goes out at its next
+    provider request, or at once if its first request has gone out. A late answer of no trial, or
+    no answer, journals nothing.
+time: 2026-12-22T23:16:20Z
+custom:
+    Issue: INFRA-7923
