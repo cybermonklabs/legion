@@ -241,18 +241,20 @@ const (
 // CheckAdded reads each migration head adds to base, one whose version base lacks (both sets as
 // Load gives them, in version order), as Dispatch's store holds its added migrations before the
 // merge, and answers a refusal of each statement it refuses. It keeps one map of table names as
-// the guard does, by last name, whatever the schema each is written in: from each CreateTable of
-// base, with its Partitioned, and each RenameRelation's new name there, a table of the base; then,
-// in the order the change runs them, a CreateTable adds a table the change creates (an IF NOT
-// EXISTS over a name the map holds changes nothing), a drop table removes one, a RenameRelation of
-// any spelling whose relation is a table of the map moves it, with its mark, to the new name, where
-// the name names one table alone, and an attach partition or an inherit that puts a table of the
-// base under a table the change creates makes that table the base's (addedRule.holdBase). A name
-// is a table the change creates only where every table the map holds of its last name is, so a
-// temporary table, or one of another schema, that takes the name of a table of the base leaves the
-// name the base's, whatever the search_path; a name the map does not hold, and a placeholder,
-// counts as a table of the base. It reads an index's name the same way, against each index of the
-// base (addedRule.baseIndex), a constraint's new name after a rename constraint among them.
+// the guard does, by last name, whatever the schema each is written in: the tables of the base as
+// its text leaves them (landedStatements), where each CreateTable, with its Partitioned, adds one
+// and a RenameRelation of one adds its new name, and a top-level RenameRelation also takes one
+// table of the old name away, as a top-level drop table takes one of its name away; then, in the
+// order the change runs them, a CreateTable adds a table the change creates (an IF NOT EXISTS over
+// a name the map holds changes nothing), a drop table removes one, a RenameRelation of any spelling
+// whose relation is a table of the map moves it, with its mark, to the new name, where the name
+// names one table alone, and an attach partition or an inherit that puts a table of the base under
+// a table the change creates makes that table the base's (addedRule.holdBase). A name is a table
+// the change creates only where every table the map holds of its last name is, so a temporary
+// table, or one of another schema, that takes the name of a table of the base leaves the name the
+// base's, whatever the search_path; a name the map does not hold, and a placeholder, counts as a
+// table of the base. It reads an index's name the same way, against each index of the base
+// (addedRule.baseIndex), a constraint's new name after a rename constraint among them.
 //
 // It reads each statement as Statements splits the text, with the do and function bodies the
 // statement holds (ReadStatements), and then the body of each function it calls that an earlier
@@ -288,19 +290,29 @@ func CheckAdded(base, head []Migration) []error {
 	landed := make(map[int]bool, len(base))
 	for _, migration := range base {
 		landed[migration.Version] = true
-		statements, err := ReadStatements(migration.SQL)
+		statements, topLevel, err := landedStatements(migration.SQL)
 		if err != nil {
 			// A name the map lacks counts as a table of the base, so a landed text the reader
 			// refuses only leaves the map to refuse more.
 			continue
 		}
-		for _, st := range statements {
+		for i, st := range statements {
 			rule.shadows.Note(st)
 			switch s := st.(type) {
 			case CreateTable:
 				rule.create(s, false)
+			case NoTable:
+				if s.DropKind == DropTable && topLevel[i] {
+					for _, table := range s.Dropped {
+						rule.remove(table)
+					}
+				}
 			case RenameRelation:
 				if table, ok := rule.tables[s.Relation.Name]; ok && s.Relation.Known() && s.To.Known() {
+					if topLevel[i] {
+						rule.remove(s.Relation)
+						table.count = 1
+					}
 					rule.add(s.To.Name, table)
 				}
 				if rule.indexes[s.Relation.Name] && s.To.Known() {
@@ -330,6 +342,37 @@ func CheckAdded(base, head []Migration) []error {
 		}
 	}
 	return rule.refusals
+}
+
+// landedStatements reads text, a migration of the base, as ReadStatements does, and says of each
+// statement whether it stands at the top level of text, in no do body and in no body of a function
+// or procedure text defines: only such a statement surely ran where the migration applied, so only
+// its rename or drop takes a table away from the base's map.
+func landedStatements(text string) ([]Statement, []bool, error) {
+	tokens, err := significantTokens(text)
+	if err != nil {
+		return nil, nil, err
+	}
+	var statements []Statement
+	var topLevel []bool
+	for from := 0; from < len(tokens); {
+		to := statementEnd(text, tokens, from)
+		if to > from {
+			reader := effectsReader()
+			if err := reader.readTokens(text, tokens[from:to]); err != nil {
+				return nil, nil, err
+			}
+			body := false
+			for i, st := range reader.statements {
+				_, inDo := reader.places[i]
+				statements, topLevel = append(statements, st), append(topLevel, !inDo && !body)
+				_, defines := st.(CreateFunction)
+				body = body || defines
+			}
+		}
+		from = to + 1
+	}
+	return statements, topLevel, nil
 }
 
 // addedTable is what CheckAdded's map holds of a last name: how many tables of the base and the

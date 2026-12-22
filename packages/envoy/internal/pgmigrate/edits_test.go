@@ -522,10 +522,22 @@ func requireAdded(t *testing.T, base, added map[string]string, count int, refuse
 // the do block that holds it, the unique forms with a marked unique build as their other route. A
 // table the change creates takes every form; a trigger's execute function and the alter role
 // template run nothing the reader cannot read; and a role, its grants, default privileges, a
-// policy and a function's options pass, at top level and in a do body.
+// policy and a function's options pass, at top level and in a do body. Above Dispatch's embedded
+// set as the base, the forward migration of the revert of 20261221081302 that store/README.md
+// names, the three down files in its order, passes: its build on text_trees follows its own create
+// of the table in the same arm, and the base's swap of names left one table of that name.
 func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{"0001_t.up.sql": "create table t (c int, k int);\ncreate table r (c int);\nalter table r rename to r2;\ncreate table p (id int) partition by list (id);\n"}
+	embedded := dispatchMigrations(t)
+	var revert strings.Builder
+	for _, version := range []string{"20261221081302_text_trees_partitioned", "20261221081301_text_trees_legacy_validate", "20261221081300_text_trees_legacy_check"} {
+		text, err := os.ReadFile("../dispatch/store/migrations/" + version + ".down.sql")
+		if err != nil {
+			t.Fatalf("read the down file: %v", err)
+		}
+		revert.Write(text)
+	}
 	const name, marker = "0002_added.up.sql", nonTransactionalMarker + "\n"
 	one := func(text string) map[string]string { return map[string]string{name: text} }
 	refusedAt := "REFUSED " + name + " "
@@ -535,6 +547,7 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 	}
 	for _, row := range []struct {
 		name    string
+		base    map[string]string
 		added   map[string]string
 		count   int
 		refused []string
@@ -677,10 +690,16 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "a reindex of an index the migration builds and renames", added: one("create table u (c int);\ncreate index u_c on u (c);\nalter index u_c rename to u_c2;\nreindex index u_c2;\n")},
 		{name: "a reindex after a swap of index names", added: one("create table u (c int);\ncreate index u_c on u (c);\nalter index u_c rename to u_old;\nalter index t_c rename to u_c;\nreindex index u_c;\n"), refused: []string{refusedAt + "runs reindex index u_c,", reindexRoute}},
 		{name: "a plain build of a table an earlier added migration creates", added: map[string]string{"0002_u.up.sql": "create table u (c int);\n", "0003_u_c.up.sql": "create index u_c on u (c);\n"}},
+		{name: "the forward migration of the revert of 20261221081302 above the embedded set", base: embedded,
+			added: map[string]string{"29991231000000_text_trees_unpartitioned.up.sql": revert.String()}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			requireAdded(t, base, row.added, row.count, row.refused...)
+			rowBase := row.base
+			if rowBase == nil {
+				rowBase = base
+			}
+			requireAdded(t, rowBase, row.added, row.count, row.refused...)
 		})
 	}
 }
@@ -795,9 +814,17 @@ func TestCheckAddedFollowsACallOfAnEarlierFunction(t *testing.T) {
 // leaves that name the base's, so a plain build on it is refused, qualified or not, in the same
 // migration or a later one; and a table the change creates beside a base table of its name in
 // another schema is the base's too. A temporary table of a name the base lacks is the change's.
+// The base holds the tables its text leaves: a top-level rename or drop there takes one table of
+// its name away, so the base's rename of ib_x.t leaves public.t the base's, and a table the change
+// creates under the old name of a table the base renamed, or the name of one it dropped, takes a
+// plain build; a drop in a base do body's branch or in a base function's body may never have run,
+// so a plain build on the change's table of that name is refused.
 func TestCheckAddedReadsANameAsEveryTableOfItsLastName(t *testing.T) {
 	t.Parallel()
-	base := map[string]string{"0001_t.up.sql": "create table t (c int);\ncreate schema ib_x;\ncreate table ib_x.big (n int);\n"}
+	base := map[string]string{"0001_t.up.sql": "create table t (c int);\ncreate schema ib_x;\ncreate table ib_x.big (n int);\n" +
+		"create table ib_x.t (c int);\nalter table ib_x.t rename to t9;\ncreate table ib_old (c int);\nalter table ib_old rename to ib_new;\ncreate table ib_gone (c int);\ndrop table ib_gone;\n" +
+		"create table ib_branch (c int);\ndo $$ begin if false then drop table public.ib_branch; end if; end $$;\n" +
+		"create table ib_body (c int);\ncreate function ib_drop() returns void language sql as $f$ drop table ib_body $f$;\n"}
 	const name, next = "0002_added.up.sql", "0003_next.up.sql"
 	refusedAt, refusedNext := "REFUSED "+name+" ", "REFUSED "+next+" "
 	for _, row := range []struct {
@@ -824,6 +851,12 @@ func TestCheckAddedReadsANameAsEveryTableOfItsLastName(t *testing.T) {
 		{name: "a table the change creates in public beside a base table of its name in another schema", added: "create table big (n int);\nset local search_path = ib_x, public;\ncreate index big_n on big (n);\n",
 			refused: []string{refusedAt + "runs create index big_n on big,", buildRoute}},
 		{name: "a temporary table of a new name", added: "create temp table u (c int) on commit drop;\ncreate index u_c on u (c);\n"},
+		{name: "a table the change creates under the old name of a table the base renamed", added: "create table ib_old (c int);\ncreate index ib_old_c on ib_old (c);\n"},
+		{name: "a table the change creates under the name of a table the base dropped", added: "create table ib_gone (c int);\ncreate index ib_gone_c on ib_gone (c);\n"},
+		{name: "a table the change creates under the name of a table a base do body drops in a branch", added: "create table ib_branch (c int);\ncreate index ib_branch_c on ib_branch (c);\n",
+			refused: []string{refusedAt + "runs create index ib_branch_c on ib_branch,", buildRoute}},
+		{name: "a table the change creates under the name of a table a base function's body drops", added: "create table ib_body (c int);\ncreate index ib_body_c on ib_body (c);\n",
+			refused: []string{refusedAt + "runs create index ib_body_c on ib_body,", buildRoute}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
