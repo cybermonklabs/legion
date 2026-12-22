@@ -406,7 +406,7 @@ theorem mout_refuseSpent {s : State} {t : Core.Time} {X : Stepping} {r : Report}
 theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s) : MOut s (report s t r) := by
   have hN := hc.1
   have hk : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact mout_refuse hk
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -419,6 +419,7 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h; rw [hw]; exact mout_refuse hk
   · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
     exact mout_refuse (km_ite (km_ite (KeepsMerged.emit hk) (KeepsMerged.owe hk)) hk)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mout_refuse hk
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact mout_refuseSpent hk
     · rw [hw]; exact mout_refuse hk
@@ -427,10 +428,20 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
     obtain ⟨r, hr, hk, -⟩ := KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2
     exact mout_keepsR hr hk
 
+<<<<<<< HEAD
 /-- A `Settle` ends runs, releases held retros, asks carried joins, returns lacking inputs, releases blocking
 attesters and ends the runs made over by that release. An attester already rejoined waits for its join, so the
 release does not rejoin it a second time. -/
+||||||| 78952305fa53
+/-- A `Settle`, from a state whose tasks meet the rows' contract: the attestations settle, the runs over end, each
+retro held for children is released or held again, the carried joins are asked, and the last pass returns. -/
+=======
+/-- A `Settle`, from a state whose tasks meet the rows' contract: the held verifying waits are given back where nothing
+verifies, the attestations settle, the runs over end, each retro held for children is released or held again, the
+carried joins are asked, and the last pass returns. -/
+>>>>>>> origin/main
 theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut s (settle s at_) := by
+<<<<<<< HEAD
   let S : Stepping := { s, effects := [], «at» := at_ }
   let A := settleAttestations S
   let B := endOverRuns A none
@@ -477,6 +488,18 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   change MOut s ((endOverRuns (releaseBlockingAttesters E) none).s,
     (endOverRuns (releaseBlockingAttesters E) none).effects)
   exact mout_keepsR (t := at_) (hr.trans_disjoint hr' hdis) ((KeepsMerged.endOverRuns hfinal).ref rfl)
+||||||| 78952305fa53
+  unfold settle
+  obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
+  exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
+    (KeepsMerged.endOverRuns hk))))
+=======
+  unfold settle
+  obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations
+    (KeepsMerged.releaseVerifying (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1)) hc.2.2
+  exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
+    (KeepsMerged.endOverRuns hk))))
+>>>>>>> origin/main
 
 theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
     onMain T = true → stepsPassed T = false := by

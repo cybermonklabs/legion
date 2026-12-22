@@ -57,10 +57,21 @@ theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
 
 /-- The plant meets the current `SettlePassesAt` read only at `NewSettle t`: there it is the copy. -/
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
+<<<<<<< HEAD
     ∃ A B C D E F : Stepping,
       AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
         JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
           plant s (NewSettle t) = (F.s, F.effects) := by
+||||||| 78952305fa53
+    ∃ A B C D : Stepping,
+      AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+=======
+    ∃ R A B C D : Stepping,
+      VerifyingReleased { s, effects := [], «at» := t } R ∧
+      AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+>>>>>>> origin/main
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
   exact settle_passes_step.at_newSettle s t hN
@@ -69,7 +80,17 @@ theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup
 the passes leave the tester's owed task owed, and the plant owes nothing. -/
 theorem refutes : ¬ SettlePassesAt plant := by
   intro h
+<<<<<<< HEAD
   obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ := h startState junk rfl (by decide)
+||||||| 78952305fa53
+  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
+  have hK := hA.kept
+=======
+  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
+  rw [show R = releaseVerifying { s := startState, effects := [], «at» := 300 } from hR0,
+    releaseVerifying_of_none _ (by decide +kernel)] at hA
+  have hK := hA.kept
+>>>>>>> origin/main
   have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
   subst hA0
   have hB0 : B = endOverRuns { s := startState, effects := [], «at» := 300 } none :=

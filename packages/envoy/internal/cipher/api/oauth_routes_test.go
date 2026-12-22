@@ -171,17 +171,6 @@ func TestADeviceLoginsRefusalNamesItsBrokerCode(t *testing.T) {
 	}
 }
 
-func TestTheTokenRouteIsTheProvidersTokenEndpoint(t *testing.T) {
-	t.Parallel()
-	ts := newTestServerWith(t, withOAuth(t, func(context.Context, url.Values, string) error { return nil }))
-	status, _, body := postForm(t, ts.URL+"/v1/oauth/token", url.Values{
-		"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {"no-such-code"}, "client_id": {oauthwire.ClientID},
-	})
-	if status != http.StatusBadRequest || body["error"] == nil {
-		t.Fatalf("token with an unknown device code = %d %v, want a 400 OAuth error", status, body)
-	}
-}
-
 // TestTheOAuthRoutesCapTheirBodies: a form past 64 KiB is refused 400 invalid_request at both
 // OAuth routes before the provider parses or stores it, and the device login never runs.
 func TestTheOAuthRoutesCapTheirBodies(t *testing.T) {

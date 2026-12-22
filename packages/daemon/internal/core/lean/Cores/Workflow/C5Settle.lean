@@ -479,8 +479,12 @@ theorem AddsOwes.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} 
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
-theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
-    AddsOwes a (rejoinAttester x ti) := by
+theorem AddsOwes.waitVerifying {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' adds_step
+
+theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : AddsOwes a x) :
+    AddsOwes a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
 
@@ -519,6 +523,7 @@ theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (j
   ok_unfold [Workflow.joinCarried]
   repeat' adds_step
 
+<<<<<<< HEAD
 /-- The release's rejoin of the attesters holding an agent a returned input waits for emits no run-end effect and owes
 no task: each is a rejoin. -/
 theorem AddsOwes.rejoinBlockingAttesters {a x : Stepping} {input : String} {identity : AgentIdentity}
@@ -532,6 +537,14 @@ theorem AddsOwes.releaseBlockingAttesters {a x : Stepping} (h : AddsOwes a x) :
   ok_unfold [Workflow.releaseBlockingAttesters]
   repeat' adds_step
 
+||||||| 78952305fa53
+=======
+/-- The end of the waits for a verifying emits nothing. -/
+theorem AddsOwes.releaseVerifying {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
+  repeat' adds_step
+
+>>>>>>> origin/main
 /-- The return's rewrite of the failed input of an owe it emitted, at or after `n`: the owed tasks stay, and the
 rewritten effect is of the same kind and owes the same run. -/
 theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {why : FailedInput} (h : AddsOwes a x)
@@ -616,7 +629,9 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
     show AddsOwes a (lackingStep x.s t p)
     unfold lackingStep
     split
-    · exact AddsOwes.returnMoved hp
+    · split
+      · exact AddsOwes.waitVerifying hp
+      · exact AddsOwes.returnMoved hp
     · split
       · exact AddsOwes.rejoinAttester hp
       · exact hp
@@ -635,16 +650,28 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
+<<<<<<< HEAD
 /-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
 `stopped` `end_step` is one of the two run-end passes' (`endOverRuns_pass`), each of which leaves no task owed for its
 run; the release, join and return passes between them owe a task only by an owe effect of theirs, and the release of
 the agents emits no run-end effect and owes none (`AddsOwes`). -/
+||||||| 78952305fa53
+/-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
+`stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
+release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+=======
+/-- C5 at a run's end over a whole `Settle`: the end of the waits for a verifying, the attestation pass and the join pass
+emit no run-end effect, so a `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed
+for its run; and the release, join and return passes after it owe a task only by an owe effect of theirs
+(`AddsOwes`). -/
+>>>>>>> origin/main
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
   simp only [settle] at hg ho ⊢
-  have hA := AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» })
-  generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
+  have hA := AddsOwes.settleAttestations
+    (AddsOwes.releaseVerifying (AddsOwes.refl { s := s, effects := [], «at» := e.«at» }))
+  generalize settleAttestations (releaseVerifying { s := s, effects := [], «at» := e.«at» }) = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
   have hF := AddsOwes.releaseBlockingAttesters
