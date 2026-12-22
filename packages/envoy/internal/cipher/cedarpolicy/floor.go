@@ -96,6 +96,15 @@ func NamesOneApp(p Policy, credentials map[string]policyrev.CredentialAttributes
 			}
 		}
 	}
+	compareMembership := func(value, members xast.IsNode) {
+		if set, ok := members.(xast.NodeTypeSet); ok {
+			for _, element := range set.Elements {
+				compare(value, element)
+			}
+		} else {
+			compare(value, members)
+		}
+	}
 	entity(scopedEntity(p.tree().Resource))
 	if err != nil {
 		return "", false, err
@@ -110,16 +119,11 @@ func NamesOneApp(p Policy, credentials map[string]policyrev.CredentialAttributes
 				compare(n.Left, n.Right)
 				compare(n.Right, n.Left)
 			case xast.NodeTypeIn:
-				compare(n.Left, n.Right)
-				if set, ok := n.Right.(xast.NodeTypeSet); ok {
-					for _, e := range set.Elements {
-						compare(n.Left, e)
-					}
-				}
+				compareMembership(n.Left, n.Right)
 			case xast.NodeTypeIsIn:
 				compare(n.Left, n.Entity)
 			case xast.NodeTypeContains:
-				compare(n.Right, n.Left)
+				compareMembership(n.Right, n.Left)
 			}
 			return err == nil
 		})
