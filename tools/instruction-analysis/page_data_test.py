@@ -92,20 +92,36 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual(correction['content'], '[Source line 3]\nRead the result before reporting.')
         self.assertEqual(answer['content'], '[Source line 4]\nI will fix the failed check.')
 
+    def assertViewerShowsEveryResult(self, messages):
+        # Inspect's viewer (log-viewer 0.3.291) looks for a result's call among the calls of the last
+        # message before it that is not a tool result, takes the first call of an ID, and shows a
+        # failed call's error message in place of its output.
+        ids = [call['id'] for m in messages for call in m.get('tool_calls', [])]
+        self.assertEqual(len(ids), len(set(ids)), 'a call ID repeats')
+        holder = None
+        for message in messages:
+            if message['role'] != 'tool':
+                holder = message
+                continue
+            self.assertIn(message['tool_call_id'], [call['id'] for call in holder.get('tool_calls', [])])
+            if 'error' in message:
+                self.assertIn(message['error']['message'], message['content'])
+
     def test_export_preserves_tool_errors_and_distinguishes_background_results(self):
         from export import build_packet
         item = episode(1)
         item['before'][1]['raw'] = {'content': 'exited 1', 'toolCallId': 'call', 'isError': True}
         item['after'].append({'kind': 'async_result', 'raw_line': 5, 'text': 'Delayed check failed'})
         [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
-        self.assertEqual(sample['messages'][1]['error']['type'], 'unknown')
+        self.assertEqual(sample['messages'][1]['error'], {'type': 'unknown', 'message': 'exited 1'})
         self.assertEqual(sample['messages'][1]['content'], '[Source line 2]\nexited 1')
         self.assertNotEqual(sample['messages'][-1]['role'], 'user')
         self.assertIn('Delayed check failed', sample['messages'][-1]['content'])
+        self.assertViewerShowsEveryResult(sample['messages'])
 
     def test_export_puts_each_tool_result_after_the_message_holding_its_call(self):
         # The episode builder splits one assistant message into a row per part, all on its source
-        # line. Inspect's viewer shows a tool result only under a call of the message just before it.
+        # line, a call sometimes before the text after it.
         from export import build_packet
         item = episode(1)
         item['before'] = [
@@ -118,14 +134,44 @@ class PageDataTest(unittest.TestCase):
             {'kind': 'tool_result', 'raw_line': 5, 'text': 'empty', 'tool_call_id': 'second'}]
         [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
         messages = sample['messages']
-        for before, message in zip(messages, messages[1:]):
-            if message['role'] == 'tool':
-                self.assertIn(message['tool_call_id'], [c['id'] for c in before.get('tool_calls', [])])
-        self.assertEqual([m['role'] for m in messages[:5]], ['assistant', 'assistant', 'tool', 'assistant', 'tool'])
-        self.assertEqual(messages[0]['content'], '[Source line 1]\nEarlier turn.')
-        self.assertEqual(messages[1]['content'], '[Source line 2]\nCheck the file first.')
-        self.assertEqual(messages[3]['content'], '[Source line 4]\nThen the log.')
-        self.assertEqual([c['id'] for c in messages[3]['tool_calls']], ['second'])
+        self.assertViewerShowsEveryResult(messages)
+        self.assertEqual([m['content'] for m in messages[:6]], [
+            '[Source line 1]\nEarlier turn.', '[Source line 2]\nCheck the file first.', '[Source line 3]\nexited 1',
+            '[Source line 4]\nThen the log.', '[Source line 4]', '[Source line 5]\nempty'])
+        self.assertEqual([[c['id'] for c in m.get('tool_calls', [])] for m in messages[:6]],
+                         [[], ['call'], [], [], ['second'], []])
+
+    def test_export_shows_repeated_call_ids_and_late_results(self):
+        from export import build_packet
+        item = episode(1)
+        item['before'] = [
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 1, 'text': 'a.txt', 'tool_call_id': 'same'},
+            {'kind': 'tool_result', 'raw_line': 2, 'text': 'first output', 'tool_call_id': 'same'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 3, 'text': 'b.txt', 'tool_call_id': 'same'},
+            {'kind': 'tool_result', 'raw_line': 4, 'text': 'second output', 'tool_call_id': 'same'},
+            {'kind': 'tool_call', 'role': 'bash', 'raw_line': 5, 'text': 'make check &', 'tool_call_id': 'bg'},
+            {'kind': 'assistant', 'role': 'assistant', 'raw_line': 6, 'text': 'Waiting for the check.'},
+            {'kind': 'async_result', 'raw_line': 7, 'raw': {'content': 'check failed', 'toolCallId': 'bg'}}]
+        [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
+        messages = sample['messages']
+        self.assertViewerShowsEveryResult(messages)
+        self.assertEqual([m['tool_call_id'] for m in messages if m['role'] == 'tool'], ['same', 'same (2)'])
+        self.assertEqual(messages[3]['content'], '[Source line 4]\nsecond output')
+        self.assertEqual(messages[6]['content'], '[Source line 7]\n[Result of the earlier tool call bg]\ncheck failed')
+
+    def test_export_keeps_long_parts_of_one_line_apart(self):
+        from export import build_packet
+        from sources import FIELD_LIMIT
+        item = episode(1)
+        long = 'x ' * (FIELD_LIMIT // 2 - 100)
+        item['before'] = [
+            {'kind': 'thinking', 'role': 'assistant', 'raw_line': 1, 'text': long},
+            {'kind': 'assistant', 'role': 'assistant', 'raw_line': 1, 'text': long},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 1, 'text': 'result.txt', 'tool_call_id': 'call'},
+            {'kind': 'tool_result', 'raw_line': 2, 'text': 'exited 1', 'tool_call_id': 'call'}]
+        [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
+        self.assertViewerShowsEveryResult(sample['messages'])
+        self.assertEqual([len(m['content']) > FIELD_LIMIT // 2 for m in sample['messages'][:2]], [True, True])
 
     def test_export_redacts_all_argument_keys_without_losing_colliding_values(self):
         from export import build_packet

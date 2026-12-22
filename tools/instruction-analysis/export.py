@@ -76,7 +76,8 @@ def _turn(row):
             message = {'role': 'tool', 'content': text, 'tool_call_id': call_id,
                        'function': raw.get('toolName') or row.get('role')}
             if raw.get('isError') is True:
-                message['error'] = {'type': 'unknown', 'message': 'The tool reported a failure.'}
+                # Inspect's viewer shows a failed call's error message in place of its output.
+                message['error'] = {'type': 'unknown', 'message': text}
             return message
         marker = 'Background tool result' if kind == 'async_result' else 'Unlinked tool result'
         return {'role': 'assistant', 'content': f'[{marker}]\n{text}'}
@@ -92,22 +93,66 @@ def _turn(row):
 RESULT_KINDS = {'tool_result', 'async_result'}
 
 
-def _messages(rows):
+def _grouped(rows):
     # The episode builder writes one row per part of an assistant message, each on that message's
-    # source line. Inspect's viewer shows a tool result only under a call of the message just before
-    # it, so the parts of one source line become one message: its text, then its tool calls.
-    merged = []
+    # source line, a tool call sometimes before the text after it. All calls of one source line go
+    # onto that line's last part, so a result that follows the line follows its call. Texts are not
+    # joined: each part stays within the credential scanner's limit as it was.
+    out, group = [], []
+
+    def flush():
+        if not group:
+            return
+        *head, (last, row) = group
+        calls = [call for message, _ in group for call in message.get('tool_calls', [])]
+        for message, _ in head:
+            message.pop('tool_calls', None)
+        out.extend((message, part) for message, part in head if message['content'])
+        if calls:
+            last['tool_calls'] = calls
+        out.append((last, row))
+        group.clear()
+
     for row in rows:
         message = _turn(row)
-        if (merged and message['role'] == 'assistant' and row['kind'] not in RESULT_KINDS
-                and merged[-1][1]['kind'] not in RESULT_KINDS and merged[-1][1]['raw_line'] == row['raw_line']):
-            last = merged[-1][0]
-            last['content'] = '\n'.join(text for text in (last['content'], message['content']) if text)
-            if message.get('tool_calls'):
-                last['tool_calls'] = last.get('tool_calls', []) + message['tool_calls']
+        if row['kind'] in RESULT_KINDS or message['role'] != 'assistant':
+            flush()
+            out.append((message, row))
             continue
-        merged.append((message, row))
-    return [_cited(message, row) for message, row in merged]
+        if group and group[-1][1]['raw_line'] != row['raw_line']:
+            flush()
+        group.append((message, row))
+    flush()
+    return out
+
+
+def _viewable(pairs):
+    # Inspect's viewer looks for a result's call among the calls of the last message before it that
+    # is not a tool result, and takes the first call of an ID. A repeated call ID gets a numbered
+    # copy for each later call, with its results; a result whose call is not open there is shown as
+    # text that names the call.
+    seen, current, open_calls, out = {}, {}, set(), []
+    for message, row in pairs:
+        if message['role'] == 'tool':
+            original = message['tool_call_id']
+            call_id = current.get(original, original)
+            if call_id in open_calls:
+                out.append(({**message, 'tool_call_id': call_id}, row))
+            else:
+                marker = 'Failed result' if 'error' in message else 'Result'
+                out.append(({'role': 'assistant', 'content': f'[{marker} of the earlier tool call {original}]\n'
+                             + message['content']}, row))
+            continue
+        if message.get('tool_calls'):
+            calls = []
+            for call in message['tool_calls']:
+                seen[call['id']] = seen.get(call['id'], 0) + 1
+                current[call['id']] = call['id'] if seen[call['id']] == 1 else f'{call["id"]} ({seen[call["id"]]})'
+                calls.append({**call, 'id': current[call['id']]})
+            message = {**message, 'tool_calls': calls}
+        open_calls = {call['id'] for call in message.get('tool_calls', [])}
+        out.append((message, row))
+    return [_cited(message, row) for message, row in out]
 
 
 def build_packet(batch, dataset):
@@ -116,9 +161,8 @@ def build_packet(batch, dataset):
     samples = []
     for episode, result in batch:
         correction = episode['message']['text']
-        messages = _messages(episode['before'])
-        messages.append(_cited({'role': 'user', 'content': correction}, episode['message']))
-        messages.extend(_messages(episode['after']))
+        messages = _viewable([*_grouped(episode['before']), ({'role': 'user', 'content': correction}, episode['message']),
+                              *_grouped(episode['after'])])
         for proposal in result['labels']:
             samples.append({'id': proposal['case_id'], 'epoch': 1, 'input': correction, 'target': '',
                             'messages': messages,
