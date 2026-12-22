@@ -215,10 +215,12 @@ remove_container() {
 # remove_postgres removes the run's Postgres container by the id docker answered. One whose create
 # docker answered no id for, cut off or failed, goes by its fresh name too, but its absence proves
 # nothing, since docker may still be making it, so the teardown fails with that outcome unknown.
+# Each return names its status: a bare return in the exit trap's teardown would return the status
+# of the command the run failed at.
 remove_postgres() {
   if [ -n "$rig_postgres_id" ]; then
     remove_container "$rig_postgres_id"
-    return
+    return $?
   fi
   [ -n "$rig_postgres_creating" ] || return 0
   remove_container "$pg_container" || true
@@ -558,7 +560,12 @@ store_answers() { docker exec "$rig_postgres_id" psql -U legion -d legion -tAc "
 issue_branch_row_done() {
   store_answers "select 1 from single_node_outbox_audit where op = 'DELETE' and row->>'issue' = '$issue' and row->>'kind' = 'issue_branch'"
 }
-issue_row_after() { store_answers "select 1 from single_node_outbox_audit where row->>'issue' = '$issue' and at > '$1'"; }
+# The time of the issue's first issue_branch row, less one microsecond: the end of a window that
+# holds the daemon's first rows of the issue and none of its writes.
+before_issue_branch() {
+  docker exec "$rig_postgres_id" psql -U legion -d legion -tAc "select to_char((at - interval '1 microsecond') at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+    from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue' and row->>'kind' = 'issue_branch' order by seq limit 1"
+}
 outbox_row_done() { store_answers "select 1 from single_node_outbox_audit where op = 'DELETE' and (row->>'id')::bigint = $1"; }
 issue_branch_made_after() {
   gh api "repos/$repo/activity?ref=refs/heads/legion/$issue&per_page=5" \
@@ -789,7 +796,7 @@ run_two_merges() {
 }
 
 run_counter_control() {
-  local t1 t2 generation row deleted verdict
+  local t0 t1 t2 generation row deleted verdict
   printf '%s\n' "# Counter control" "" "No work: this issue checks the run's instruments." >"$work/spec.md"
   new_run counter-control "$work/spec.md"
   begin control-unobserved
@@ -797,12 +804,16 @@ run_counter_control() {
   [[ $verdict == "daemon writes: UNKNOWN "* ]] || fail "an issue the daemon never saw reads '$verdict', not UNKNOWN"
   pass
   begin control-observed-zero
+  # The daemon's first rows of an issue come before its issue branch (the design gate and the
+  # issue's status in the same transaction), and no GitHub write can, so the window from the start
+  # to just before the issue branch row holds the daemon at work and no write.
+  t0=$(now)
   runner start >/dev/null
   runner watch --until-role architect --timeout 600 >/dev/null
   until_true 300 "the daemon's issue branch row of $issue to finish" issue_branch_row_done
-  t1=$(now)
-  until_true 300 "another outbox row of $issue after the issue branch" issue_row_after "$t1"
-  verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$t1")
+  t1=$(before_issue_branch)
+  [ -n "$t1" ] || fail "the outbox audit holds no issue_branch row of $issue"
+  verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$t0" --until "$t1")
   [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon at work and no write reads '$verdict', not ZERO 0"
   pass
   begin control-injected

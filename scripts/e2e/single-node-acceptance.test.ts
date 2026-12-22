@@ -79,6 +79,17 @@ describe("remove_postgres", () => {
   });
 });
 
+describe("the teardown from the exit trap of a failed run", () => {
+  test("a removed container still reads as removed, though the run's last command failed", () => {
+    // A bare `return` in a trap handler returns the status of the command before the trap, which
+    // in a failed run is the failure.
+    const r = teardownPart(`trap 'remove_postgres; echo "trap status $?"' EXIT; exit 3`, {
+      rig_postgres_id: "abc123",
+    });
+    expect(r.out).toContain("trap status 0");
+  });
+});
+
 describe("remove_envoy", () => {
   test("a compose project whose up answered is gone, its built image too, once docker lists nothing of it", () => {
     const r = teardownPart("remove_envoy", {
