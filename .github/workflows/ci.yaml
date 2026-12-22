@@ -1074,28 +1074,3 @@ jobs:
           CHECK: ${{ needs.gate.outputs.check }}
           WHY: ${{ needs.gate.outputs.why }}
         run: .github/scripts/ci-ok-judge.sh
-
-  release_cue:
-    needs: ci-ok
-    # A full dispatch skips jobs such as gate and daily-report even when ci-ok succeeds.
-    if: >-
-      !cancelled() && needs.ci-ok.result == 'success' &&
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      github.triggering_actor == 'github-actions[bot]' && inputs.job == '' &&
-      inputs.two-builds-previous == '' && !inputs.daily-comparison
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 2
-    continue-on-error: true
-    permissions:
-      actions: write
-    cache-mode: none
-    steps:
-      - name: Wake the production release after bypass CI
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_ACTOR" == 'github-actions[bot]' ]] || exit 0
-          if ! gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref main -f "ci_run_id=$GITHUB_RUN_ID"; then
-            echo '::error::Could not start the release. Dispatch release.yaml on main once this CI run has succeeded.'
-            exit 1
-          fi
