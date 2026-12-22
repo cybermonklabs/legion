@@ -1058,8 +1058,14 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 // (s5-plan.md:74): the issue enters verifying with no take where every selected task is finished
 // and no hold stands, or is held where a hold stands. It answers moved where the core took a merge
 // or moved the issue into verifying, the links of the set that hold the close where it held one,
-// and waits where only this process's boot held it.
+// and waits where only this process's boot held it. An issue whose status moved it out of the
+// workflow short of its close (movedOutOfWorkflow) is rechecked not at all: the core takes no merge
+// of it and makes no issue-final decision, so no link change, version or boot enters it into
+// verifying and writes testing over that move.
 func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
+	if movedOutOfWorkflow(issue) {
+		return judgedMerge{}, nil
+	}
 	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {
 		return judgedMerge{}, err
@@ -1112,6 +1118,16 @@ func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	judged.waits, err = e.awaitsBoot(ctx, tx)
 	return judged, err
+}
+
+// movedOutOfWorkflow says whether issue's status takes it out of the workflow short of its close: a
+// status of record.OutOfWorkflow other than record.DoneStatus (backlog, icebox or triage), which a
+// person's move or the owning architect's writes. done is left out: the workflow writes it itself
+// as the status of a derived done (putScopeAt), as of an issue whose last unfinished task a version
+// cancelled after an early take, which the core's issue-final decision still moves into verifying
+// (recheckMerges); a person's done closes the issue (leave), its own state done.
+func movedOutOfWorkflow(issue record.Issue) bool {
+	return issue.Status != record.DoneStatus && record.OutOfWorkflow(issue.Status)
 }
 
 // appliedMergeKey is the context key of the pull request whose fact raised a merge event of the
