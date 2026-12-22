@@ -103,6 +103,9 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 // added or removed is a file added or removed, which a diff shows by its name, and two branches
 // that each add one merge two new files.
 func routesTablePinsEveryRegisteredRoute(t *testing.T, routes, hooked []apiRoute) {
+	if refused := sightClassRefusals(routes); len(refused) != 0 {
+		t.Fatalf("the registered route table has invalid sight classes: %v", refused)
+	}
 	seen := make(map[string]struct{}, len(routes))
 	for _, route := range routes {
 		key := route.Method + " " + route.Pattern
