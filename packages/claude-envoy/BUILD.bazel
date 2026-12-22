@@ -357,8 +357,20 @@ filegroup(
     visibility = [
         "//packages/envoy-client:__pkg__",
         "//packages/pi-envoy:__pkg__",
-        "//scripts:__pkg__",
     ],
+)
+
+filegroup(
+    name = "callout_plugin",
+    srcs = [
+        ":channel_server",
+        "//:.agents/plugins/marketplace.json",
+        "//:bun_install_inputs",
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/envoy-client:dispatch_cli",
+        "//scripts:third-party-notices.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # //packages/pi-envoy:bun_test's retention regression checks this entry file's readability in the

@@ -36,7 +36,7 @@ with_tools_test(
     data = [
         "e2e/nats-callout-sessions.sh",
         "//:bazel_pins",
-        "//packages/claude-envoy:channel_server",
+        "//packages/claude-envoy:callout_plugin",
         "//packages/envoy:callout_binaries",
         "//packages/envoy/scripts:callout_stack",
         "//packages/pi-envoy:callout_clients",
