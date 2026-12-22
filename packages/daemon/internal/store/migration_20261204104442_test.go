@@ -122,6 +122,7 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 				values ('issue_branch', 'LEGION-208', '{"generation":1}', 3, now(), 'a retained failure')`)
 			pending := rowsAsText(t, st, taskPullRequestRows)
 			queueAndDecodeTaskAndWaitKinds(t, st)
+			execAll(t, st, wayBackOf(t, independentAttesterVersion, "independent attesters"))
 			for run := 1; run <= 2; run++ {
 				execAll(t, st, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 					wayBackOf(t, 20261208231848, "declared waits"), wayBackOf(t, stepRunsVersion, stepRunsRelease))

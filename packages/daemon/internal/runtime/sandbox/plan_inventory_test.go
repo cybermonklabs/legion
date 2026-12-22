@@ -93,7 +93,8 @@ func TestTheProductionPlanInventoryReusesTheSlotOfASharedKey(t *testing.T) {
 			}); err != nil || prober != deploymentImplementer {
 				t.Fatalf("StepRunClaim = %s, %v, want the key's claim %s", prober, err, deploymentImplementer)
 			}
-			if _, lack := g.r.PodLacks(testTree, "implementer", "prober"); lack.Any() {
+			judgedRole := runtime.JudgedRole(true, "implementer", "prober")
+			if _, lack := g.r.PodLacks(testTree, "implementer", judgedRole); lack.Any() {
 				t.Fatalf("the prober would wait for a new slot: %+v", lack)
 			}
 			spec := testSpec(t, prober, "prober", testTree)

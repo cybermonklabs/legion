@@ -63,9 +63,8 @@ func droppedCheckerRig(t *testing.T, keyed bool) *rig {
 // (Store.PlanAgents, through storedPlanSlots) and the claims that hold its pods' slots
 // (Store.IssuesClaims, slotHolders) from a database where key k first ran a step of the reviewer
 // and later a step of the checker, a role the deployment drops, and where the reviewer's claim
-// holds k's session at the checker's step. So k keeps the name reviewer, the name of the
-// reviewer's own claim (pods.ClaimNameReserved), which therefore gets no named slot, and a fresh
-// implementation key takes implementer-2.
+// holds k's session at the checker's step. The inventory keeps reviewer as
+// k's slot with checker as its recorded role. A fresh key takes implementer-2.
 func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 	t.Helper()
 	st := keptPodStore(t)
@@ -84,8 +83,8 @@ func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 		t.Fatalf("store the reviewer's claim at the checker's step: %v", err)
 	}
 	agents, err := st.PlanAgents(ctx, testProject, testTree)
-	if want := map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}; err != nil || !maps.Equal(agents, want) {
-		t.Fatalf("the stored plan's agents = %v (%v), want %v: no named slot for the reviewer's retained name", agents, err, want)
+	if want := map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer, "reviewer": "checker"}; err != nil || !maps.Equal(agents, want) {
+		t.Fatalf("the stored plan's agents = %v (%v), want %v: retain the shared slot and its current role", agents, err, want)
 	}
 	claims, err := st.IssuesClaims(ctx, testProject, []string{testTree})
 	if err != nil || len(claims) != 1 || claims[0].Token != reviewer || claims[0].Role != "checker" {

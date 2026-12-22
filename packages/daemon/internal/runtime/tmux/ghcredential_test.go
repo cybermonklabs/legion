@@ -209,6 +209,20 @@ func TestOwnerSlotChecksCredentialBeforeDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Once launched, the pane lists the same process and has exec'd the shim.
+	launchRun, launchProc := f.run, f.readProc
+	f.run = func(ctx context.Context, argv []string) (result, error) {
+		if verb(argv) == "list-panes" {
+			return result{stdout: "%1 4242\n"}, nil
+		}
+		return launchRun(ctx, argv)
+	}
+	f.readProc = func(path string) ([]byte, error) {
+		if path == "/proc/4242/cmdline" {
+			return []byte(strings.Join(shimArgv(), "\x00") + "\x00"), nil
+		}
+		return launchProc(path)
+	}
 	if got := f.SlotHoldsCredential(t.Context(), loc, claim.RoleArchitect); got != nil {
 		t.Fatalf("the live owner can read its default App: %v", got)
 	}
