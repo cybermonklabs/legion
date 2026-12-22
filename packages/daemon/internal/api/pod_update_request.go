@@ -135,17 +135,19 @@ func podUpdateRefusal(refusal PodUpdateRefusal) (int, string) {
 // issuePodUpdate is replace_pod: the request of the controller, or of the architect that owns the
 // issue, for the replacement of one issue's pod (PodUpdateRequest). It takes the controller's grant
 // or an architect's (podActorOf): a phase worker's grant is refused `403
-// CONTROLLER_OR_ARCHITECT_REQUIRED`. An issue of another project is refused `404 NO_CLAIM` before
-// the daemon is asked anything, since this daemon runs no claim of it. An architect's request for
-// an issue it does not own now is refused `403 ISSUE_NOT_OWNED`, and one for an issue the daemon
-// records nothing of `404 ISSUE_NOT_FOUND` (podOwner). While the project is paused it is refused
-// `409 PROJECT_PAUSED`, with the pause that stands, before the daemon is asked anything
-// (refusedForPause): a round would ask each role of the pod for a turn, which a paused project
-// starts for no role but the controller, and could then replace the pod the pause keeps for its
-// stopped roles. Every other answer is the daemon's (Options.RequestPodUpdate), which is told the
-// architect that asked, so the round's reasons name who asked: 200 with the round, opened by this
-// request or already open, which a claim of the issue records in the store by then, or a
-// PodUpdateRefused, with a Retry-After header where the refusal names a wait.
+// CONTROLLER_OR_ARCHITECT_REQUIRED`. An issue of another project is refused `404 NO_CLAIM`. An
+// architect's request for an issue it does not own now is refused `403 ISSUE_NOT_OWNED`, and one
+// for an issue the daemon records nothing of `404 ISSUE_NOT_FOUND` (podOwner).
+//
+// While the project release holds starts, the route refuses `409 PROJECT_RELEASED`
+// (releaseRefused), before the pause's refusal: a round asks each role for a turn and can
+// replace the pod, acts the release holds until the daemon's next boot. While the project is
+// paused, the route refuses `409 PROJECT_PAUSED`, with the pause that stands (refusedForPause):
+// a round would ask each role of the pod for a turn and could replace the pod the pause keeps
+// for its stopped roles. Otherwise the daemon (Options.RequestPodUpdate) is told the architect
+// that asked, so the round's reasons name who asked. It answers 200 with a round a claim of the
+// issue records in the store, opened by this request or already open, or refuses with a
+// PodUpdateRefused and a Retry-After header where the refusal names a wait.
 //
 // The round's ask, its bound and its end are the sweep's, as for a round a drift opened: the ask
 // reaches each role at the first sweep that reads the round recorded on its claim, and a round
@@ -176,7 +178,7 @@ func (s *server) issuePodUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.podOwner(w, r, actor, req.Issue, "asks for the replacement of the pod", " Nothing was opened.") {
 		return
 	}
-	if s.stopped(w, r, "the pod update of "+req.Issue) {
+	if s.stopped(w, r, "the pod update of "+req.Issue) || s.releaseRefused(w, r, "the pod update of "+req.Issue) {
 		return
 	}
 	if s.refusedForPause(w, r, "the pod update", req.Issue,

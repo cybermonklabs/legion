@@ -40,7 +40,7 @@ After the third round, as "Three rounds, then a step back" in "In an issue's pod
 ## Working with Legion
 
 - **Your blocks in `plan.md`.** Use `dispatch doc-edit` and the block rules of the `legion` tool's `handoff_complete`. That way, no edit of the architect is lost. Where the issue has no `plan.md`, make it with `dispatch artifact` first.
-  - When a person asks for an estimate, put expected work time in the task's text, in minutes or hours.
+  - Give each `plan_task` block you write a `size` as "In every role" says. If the tool's rules call for a missing `default` block, create it at the top level with the start task's text and `size`, without `steps` or `parent`. Set the `parent` named by the tool on subordinate blocks only.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

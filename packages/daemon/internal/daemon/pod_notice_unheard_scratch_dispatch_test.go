@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -19,7 +20,7 @@ func TestAnUnheardPodNoticeReachesScratchDispatchAndTheAlertTopic(t *testing.T) 
 	ctx := context.Background()
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
-	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	root := noticeTree(t, pool, records, false)
