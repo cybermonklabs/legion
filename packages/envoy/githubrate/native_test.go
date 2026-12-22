@@ -179,7 +179,7 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer invented-token")
-		response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+		response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +259,7 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.Header.Set("Authorization", "Bearer invented-token")
-			response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+			response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -313,7 +313,7 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			transport := counter.Transport(nativeTransport(func(*http.Request) (*http.Response, error) {
+			transport := counter.Transport("", nativeTransport(func(*http.Request) (*http.Response, error) {
 				if kind == "unanswered" {
 					return nil, io.ErrUnexpectedEOF
 				}
