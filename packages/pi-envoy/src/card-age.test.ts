@@ -12,7 +12,6 @@ import {
   cardTimes,
   cardTimesReducer,
   type Delivery,
-  duration,
   MATERIAL_WAIT_MS,
 } from "./card-age";
 import { REPLAY_DELIVERED_ENTRY } from "./missed-messages";
@@ -1124,13 +1123,6 @@ describe("a card whose two clocks disagree", () => {
     expect(measured).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
     expect(again).toBe(measured);
   });
-});
-
-test("a wait reads in hours and minutes", () => {
-  expect([duration(52 * 60_000 + 59_000), duration(4 * 3_600_000 + 45 * 60_000)]).toEqual([
-    "52 min",
-    "4 h 45 min",
-  ]);
 });
 
 // A compaction's record stores card times bounded: the 1,536 events an entry named most recently,

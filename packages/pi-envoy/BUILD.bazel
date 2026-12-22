@@ -56,18 +56,10 @@ _SAME_TEST_SCRIPT = same_test_script(
     "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
 )
 
-# What each lane reads beside its test files. The retention regression's real role takeover
-# preflight checks bin/envoy-channel.ts for readability; the fixture exits at trap installation
-# without running the server.
-_SUITE_DATA = _TEST_DATA + [
-    "//packages/claude-envoy:bin/envoy-channel.ts",
-]
-
 # The files each Oh My Pi lane runs, which `test:main` ignores (--path-ignore-patterns). Each runs
 # the Oh My Pi of the declared omp tool (bazel/tools/defs.bzl), whose path with-tools.sh sets in
 # LEGION_TEST_OMP, against stand-ins on the sandbox's loopback, and refuses on GitHub Actions
-# without it. The tool is x86_64 alone, so each lane carries that tag. They stay in bun_test's
-# copy, since src/fixture-secrets.test.ts reads every test file of the package.
+# without it. The tool is x86_64 alone, so each lane carries that tag.
 _ANSWERS_OMP = [
     "extensions/session-answers-omp.test.ts",
     "extensions/stale-asks-omp.test.ts",
@@ -103,7 +95,7 @@ bun_test(
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
     ),
     before = _SAME_TEST_SCRIPT,
-    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS + [
+    data = _TEST_DATA + _PACKS + [
         "//packages/contracts:daemon_api_fixtures",
     ],
     env = {
@@ -129,7 +121,7 @@ bun_test(
     timeout = "long",
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT,
-    data = _SUITE_DATA,
+    data = _TEST_DATA,
     overlay = API_GENERATED,
     script = "test:answers-omp",
     tags = ["x86_64"],
@@ -148,7 +140,7 @@ bun_test(
     timeout = "long",
     srcs = _DELIVERY_OMP,
     before = _SAME_TEST_SCRIPT,
-    data = _SUITE_DATA,
+    data = _TEST_DATA,
     overlay = API_GENERATED,
     script = "test:delivery-omp",
     services = ["nats"],
