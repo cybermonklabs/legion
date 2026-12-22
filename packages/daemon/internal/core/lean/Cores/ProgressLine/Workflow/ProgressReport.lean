@@ -236,16 +236,8 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
     rw [hw] at hp ⊢; exact invAt_refuseSpent h0 hp
   · obtain ⟨w, hw⟩ := report_author (t := t) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
-  · obtain ⟨hT, hsup⟩ := hc
-    obtain ⟨f0, -, -, -⟩ := Fresh.bools hT.1.1.1
-    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT.1
-    have fwk := OfTheWorker.bool hT
-    simp only [Case.worker] at fwk
-    have hw : ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w := by
-      navigate [↓ite_serves hT.1.1, f0, g1, g2, g3, fwk, hsup]
-      exact ⟨_, rfl⟩
-    obtain ⟨w, hw⟩ := hw
-    rw [hw] at hp ⊢; exact invAt_refuse h0 hp
+  · rw [report_superseded hc.1 hc.2] at hp ⊢
+    exact invAt_refuse h0 hp
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
   · obtain ⟨w, hw⟩ := report_behind (t := t) hc

@@ -542,16 +542,8 @@ theorem report_frame (s : State) (at_ : Core.Time) (r : Report) (hF : SelfFrame 
     rw [hw]; exact KSR.frame hF' (ksR_refuseSpent hA)
   · obtain ⟨w, hw⟩ := report_author (t := at_) hc
     rw [hw]; exact KSR.frame hF' (ksR_refuse hA)
-  · obtain ⟨hT, hsup⟩ := hc
-    obtain ⟨f0, -, -, -⟩ := Fresh.bools hT.1.1.1
-    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT.1
-    have fwk := OfTheWorker.bool hT
-    simp only [Case.worker] at fwk
-    have hw : ∃ w, report s at_ r = refuse { s, effects := [], «at» := at_ } 409 "HANDOFF_RUN_SUPERSEDED" w := by
-      navigate [↓ite_serves hT.1.1, f0, g1, g2, g3, fwk, hsup]
-      exact ⟨_, rfl⟩
-    obtain ⟨w, hw⟩ := hw
-    rw [hw]; exact KSR.frame hF' (ksR_refuse hA)
+  · rw [report_superseded hc.1 hc.2]
+    exact KSR.frame hF' (ksR_refuse hA)
   · obtain ⟨code, w, hw⟩ := report_ahead (t := at_) hc
     rw [hw]; exact KSR.frame hF' (ksR_refuse hA)
   · obtain ⟨w, hw⟩ := report_behind (t := at_) hc

@@ -258,16 +258,7 @@ theorem jhOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
     exact jhOut_refuse hk hA
-  · obtain ⟨hT, hsup⟩ := h
-    obtain ⟨f0, -, -, -⟩ := Fresh.bools hT.1.1.1
-    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT.1
-    have fwk := OfTheWorker.bool hT
-    simp only [Case.worker] at fwk
-    have hw : ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w := by
-      navigate [↓ite_serves hT.1.1, f0, g1, g2, g3, fwk, hsup]
-      exact ⟨_, rfl⟩
-    obtain ⟨w, hw⟩ := hw
-    rw [hw]
+  · rw [report_superseded h.1 h.2]
     exact jhOut_refuse hk hA
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]
