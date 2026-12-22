@@ -4039,7 +4039,7 @@ test("confirm pod release succeeds with the original records and a visible pause
 
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
-// phase ops and read_build, which every session holds; the controller's read_state, set_status,
+// phase ops and read_build, which every session holds; the controller's read_state,
 // replace_pod, confirm_pod_release, the six agent actions, pause, resume, set_p0_bound,
 // clear_p0_bound and the intake's replay_give_up and discard_give_up stay the controller's alone.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
@@ -4061,7 +4061,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "register_gate",
       "register_plan",
       "stop_task",
-      "release_children",
       "request_backward_move",
       "retry_or_escalate",
       "escalate",
@@ -4070,7 +4069,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "submit_review",
       "withdraw_defect",
       "close_root",
-      "rerun_child",
       "assign_review",
       "read_record",
       "read_release_records",
@@ -4099,7 +4097,6 @@ test("an architect's operation set is the tree's operations and none of the agen
   expect(controllerAvailable).toEqual([
     "read_build",
     "read_state",
-    "set_status",
     "replace_pod",
     "confirm_pod_release",
     "fresh_session",

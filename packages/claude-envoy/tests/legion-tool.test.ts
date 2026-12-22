@@ -11,13 +11,22 @@ import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import pkg, { name, version } from "../package.json" with { type: "json" }
-import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
+import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../src/legion-tool"
 import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
 
 /** The pane's session id, as its Dispatch state directory is named. */
 const SESSION_OF_THE_PANE = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
+
+test("the Legion MCP tool advertises no Dispatch status writes", () => {
+  const op = legionToolDefinition().inputSchema.properties?.op
+  if (typeof op !== "object") throw new Error("missing operation schema")
+  expect(op.enum).toContain("read_record")
+  for (const retired of ["set_status", "release_children", "rerun_child"]) {
+    expect(op.enum).not.toContain(retired)
+  }
+})
 
 /** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 async function daemonFixture(name: string): Promise<unknown> {

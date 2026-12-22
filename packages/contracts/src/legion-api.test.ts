@@ -103,6 +103,18 @@ import {
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
+test("the daemon contract exports no schemas for Dispatch status writes", () => {
+  expect(legionApi).toHaveProperty("LegionPodUpdateRequest");
+  for (const retired of [
+    "LegionIssueStatusRequest",
+    "LegionChildRequest",
+    "LegionWaveReleaseRequest",
+    "LegionWaveReleaseResponse",
+  ]) {
+    expect(legionApi).not.toHaveProperty(retired);
+  }
+});
+
 test("a look's report names its check and carries no step's record or commit", () => {
   const report = {
     grantId: "grant",
