@@ -48,7 +48,7 @@ func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Lease
 	if period <= 0 {
 		period = SettlementResumeInterval
 	}
-	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, period, duty.TickAtStart, func(ctx context.Context) {
+	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease+":"+s.processID, period, duty.TickAtStart, func(ctx context.Context) {
 		if err := s.resumeOwedSettlements(ctx, settlementResumeAge); err != nil && ctx.Err() == nil {
 			s.log().Error("dispatch: resume owed document settlements", "error", err)
 		}
