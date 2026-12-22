@@ -58,9 +58,11 @@ func TestDefaultRepositoryIDsFillRefusesANameWithAKnownDifferentID(t *testing.T)
 func TestDefaultRepositoryIDsFillRefusesAKnownDifferentOwner(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRigWithDefault(t, false)
+	if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "OLDER", "name": "Earlier owner"}); response.Code != http.StatusCreated {
+		t.Fatalf("create earlier project: %d %s", response.Code, response.Body.String())
+	}
 	seedExec(t, rig.db, "legacy default and earlier owner", `
 		update projects set default_repo = 'acme/widgets' where key = 'ACME';
-		insert into projects (key, name) values ('OLDER', 'Older');
 		insert into project_default_repo_ids (project, repo, repo_id, owner_id)
 			values ('OLDER', 'acme/widgets', 44, 12)`)
 	rig.served.fillDefaultRepositoryIDs(t.Context())
@@ -77,13 +79,14 @@ func TestChangingAProjectsRepositoryPinMarksOnlyAffectedCheckStates(t *testing.T
 	for _, method := range []string{http.MethodPut, http.MethodPatch} {
 		t.Run(method, func(t *testing.T) {
 			rig := newTestReportRigWithDefault(t, false)
-			seedExec(t, rig.db, "legacy project and issues", `
-				update projects set default_repo = 'acme/widgets' where key = 'ACME';
-				insert into projects (key, name) values ('OTHER', 'Other project');
-				insert into issues (key, project_key, number, title, created_by, rank) values
-					('ACME-1', 'ACME', 1, 'Has an open head', '{"kind":"user","id":"alice"}', 'U'),
-					('ACME-2', 'ACME', 2, 'Has no head', '{"kind":"user","id":"alice"}', 'V'),
-					('OTHER-1', 'OTHER', 1, 'Other project with an open head', '{"kind":"user","id":"alice"}', 'U')`)
+			if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "OTHER", "name": "Other project"}); response.Code != http.StatusCreated {
+				t.Fatalf("create other project: %d %s", response.Code, response.Body.String())
+			}
+			marks := marksRig{handler: rig.handler, database: rig.db}
+			marks.fileIssue(t, "ACME", 1)
+			marks.fileIssue(t, "ACME", 2)
+			marks.fileIssue(t, "OTHER", 1)
+			seedExec(t, rig.db, "legacy project default", `update projects set default_repo = 'acme/widgets' where key = 'ACME'`)
 			writePullRequestHeads(t, rig.db,
 				pullRequestHead{repo: "acme/widgets", number: 56, state: "open", issue: "ACME-1"},
 				pullRequestHead{repo: "acme/widgets", number: 57, state: "open", issue: "OTHER-1"})
