@@ -247,6 +247,8 @@ func attestSequences() []sequence {
 
 	// returning is attesting with task d, which implements and needs a, at its implementation step.
 	returning := with(attesting(), func(s *State) {
+		// A failure names the heads this attempt joined, not a later pass of an input.
+		s.Tasks[2].JoinedInputs = bothInputs
 		s.Tasks = append(s.Tasks, Task{ID: "d", Line: implementing(cImplD), At: 1, State: TaskRunning, Needs: []string{"a"}})
 		s.Runs = append(s.Runs, Run{Task: "d", Place: 1, Role: Implementer, Claim: cImplD, Entry: 3, Given: true})
 		s.Rows = []Row{{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Commit: "a1", Record: "rec-a", Version: 1, Report: implBody,
@@ -303,6 +305,7 @@ func attestSequences() []sequence {
 	// criticizing is attesting with c's step run by the deployment's critic, a role of the type
 	// review, and criticFails its fail of a.
 	criticizing := with(attesting(), func(s *State) {
+		s.Tasks[2].JoinedInputs = bothInputs
 		s.Tasks[2].Line = []LineStep{{Phase: StepPhase, Role: trCritic, Claim: trClaim, Attests: true, Type: TypeReview}}
 		s.Runs[2] = Run{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Given: true}
 	})
