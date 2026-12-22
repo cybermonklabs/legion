@@ -610,7 +610,7 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			row := string(rune('a' + i))
 			holder, role := "ses_notice_receipt_"+row, "nr"+row
 			const key = "k"
-			rig, _ := newRelayRigUnownedOnFakeClock(t)
+			rig, fake := newRelayRigUnownedOnFakeClock(t)
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
 			rig.relays.setOwned(true)
@@ -685,6 +685,11 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			case forNotice:
 				answered = notice
 			}
+			// The session takes the message a second into the rig's fake clock, which starts at the
+			// Unix epoch: a receipt is issued when the session took the message (keptRoleReceipt),
+			// and an issued_at of 0 is no envelope's (contracts.Envelope.Validate). The receipt
+			// wait the frame armed at its send is relayReceiptWait away, so nothing else moves.
+			fake.Advance(time.Second)
 			session.reply(answered, relayReplyDone)
 			awaitAcked(t, rig.consumers, holder, seq)
 			if name != forNotice {
