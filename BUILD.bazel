@@ -35,6 +35,11 @@ load("//bazel/sh:defs.bzl", "step_test")
 # .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
 # the order of that file's lists.
 # gazelle:exclude .github/scripts
+#
+# packages/envoy/infra/frontdoor-tailscale/servetest is a Go module of its own, outside go.work,
+# that requires tailscale.com, which no Bazel repository holds: only its image's build runs its
+# test (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile).
+# gazelle:exclude packages/envoy/infra/frontdoor-tailscale/servetest
 gazelle(name = "gazelle")
 
 # The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
@@ -178,6 +183,21 @@ filegroup(
 filegroup(
     name = "files_docs_all",
     srcs = glob(["docs/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# Not .git: in a linked worktree it is a file naming the main repository's git directory (REPO.bazel
+# leaves out .git only where it is a directory, as in CI's clone), and a copy of the tree that holds
+# it, as bazel/bun/runner.sh makes for //:tree, would read and write the checkout's own repository:
+# its git_index `git init` reinitialized it and indexed the copy into the worktree's index
+# (INFRA-7852).
+# keep
+filegroup(
+    name = "all_files",
+    srcs = glob(
+        ["**"],
+        exclude = [".git"],
+    ),
     visibility = ["//visibility:public"],
 )
 
