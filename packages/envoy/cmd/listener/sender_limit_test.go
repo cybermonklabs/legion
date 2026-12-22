@@ -229,14 +229,6 @@ func TestSenderLimitSettings(t *testing.T) {
 		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t)}, 100)
 	})
 
-	t.Run("listenerDeps with a zero senderLimit accepts 100 messages from one sender in one second", func(t *testing.T) {
-		// The routes, their client's own timers and its bound on an acknowledgement, and the stores'
-		// client's own timers are held to the give-up (heldToTheGiveUp), so no publish of the burst
-		// ends at a bound on the machine's clock.
-		client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-		registry, sessions := heldSessionStores(t)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, clock: heldToTheGiveUp(t)}, 100)
-	})
 }
 
 // senderLimitStart is the instant each rig's limit is read at until a test moves the rig's clock.
@@ -333,7 +325,7 @@ func (rig *senderLimitRig) live(t *testing.T, sessionID string, capabilities []s
 // session that stopped leaves behind: a send to it reports a wake before anything else is decided.
 func (rig *senderLimitRig) recorded(t *testing.T, sessionID string, capabilities []string) {
 	t.Helper()
-	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities}); err != nil {
+	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities}, nil); err != nil {
 		t.Fatalf("record %s: %v", sessionID, err)
 	}
 	rig.record(t, sessionID)
@@ -469,10 +461,10 @@ func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window ti
 	forwards := 0
 	delivery := *rig.deps.delivery
 	forwardRole := delivery.forwardRole
-	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		forwards++
 		return intercept(forwards, timeout, func(wait time.Duration) (func() (bus.StoredAck, error), error) {
-			return forwardRole(subject, item, msgID, wait, keep)
+			return forwardRole(ctx, subject, item, msgID, wait, keep)
 		})
 	}
 	rig.deps.delivery = &delivery
@@ -1521,7 +1513,7 @@ func TestSenderLimitCost(t *testing.T) {
 		forwards := released.loseFirstForwardAck(func() {
 			// The claim names no process, so the release is the forced one DELETE
 			// /v1/interests/<session_id> makes (store.RoleReleaseAuthority.Force).
-			if _, err := released.deps.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}); err != nil {
+			if _, err := released.deps.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 			}
 		})

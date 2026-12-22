@@ -174,10 +174,10 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 // hand-back has landed (passStop). The row then moves the hold clock to the loss deadline, which
 // passes the finalizer's next tick, and past the wait the loss watcher arms for a flush's answer
 // there, until the connection is closed (loseHoldUntilSevered), and only then lapses the hold's row
-// on the database's clock (lapseHoldRow), which it keeps live until then as the renewals the hold
-// clock never reaches would (keepHoldRowLive), and has the standby, which tries for the hold only
-// where the row moves its own fake (holdTries), take the durable over. Each flush the stop and the
-// finalizer make on the frozen link waits out nats.go's own span (intakeFlushWait, a wall-clock
+// on the database's clock (lapseHoldRow), which stays live until then because the holder's takes
+// and renewals give it a day (startHolderAndStandby), and has the standby, which tries for the hold
+// only where the row moves its own fake (holdTries), take the durable over. Each flush the stop and
+// the finalizer make on the frozen link waits out nats.go's own span (intakeFlushWait, a wall-clock
 // timeout inside bus.Client.ConfirmMarked that no clock of this module reaches).
 func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *testing.T) {
 	t.Parallel()
