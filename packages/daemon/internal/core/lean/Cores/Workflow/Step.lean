@@ -353,27 +353,44 @@ private def tellStaleAcceptance (st : Stepping) (t : Task) (place : Int64) : Ste
       to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place,
       why := s!"New work at head {head} made task {t.id}'s acceptance stale. Read the new work and call sign_off again before the merger proceeds." } }).2
 
-private def clearAcceptance (st : Stepping) (t : Task) (places : List Int64) : Stepping :=
-  places.foldl (fun st place =>
-    let step := (stepAt t place).1
-    if !lastAcceptance t place step then st
-    else
-      let (row, found) := rowOf st.s.rows t.id place step.role
-      if found && row.completed != 0 then
-        { st with s.rows := putRow st.s.rows { row with completed := 0 } }
-      else st) st
+theorem tellStaleAcceptance_effects_prefix (st : Stepping) (t : Task) (place : Int64) :
+    st.effects <+: (tellStaleAcceptance st t place).effects := by
+  unfold tellStaleAcceptance
+  repeat' split <;> first | exact List.prefix_refl _ | exact List.prefix_append _ _
+
+private def clearAcceptanceAt (t : Task) (st : Stepping) (place : Int64) : Stepping :=
+  let step := (stepAt t place).1
+  if !lastAcceptance t place step then st
+  else
+    let (row, found) := rowOf st.s.rows t.id place step.role
+    if found && row.completed != 0 then
+      { st with s.rows := putRow st.s.rows { row with completed := 0 } }
+    else st
+
+def clearAcceptance (st : Stepping) (t : Task) (places : List Int64) : Stepping :=
+  places.foldl (clearAcceptanceAt t) st
 
 theorem clearAcceptance_keeps_tasks (st : Stepping) (t : Task) (places : List Int64) :
     (clearAcceptance st t places).s.tasks = st.s.tasks := by
   induction places generalizing st with
   | nil => rfl
   | cons place rest ih =>
-    unfold clearAcceptance
-    simp only [List.foldl_cons]
-    rw [show ∀ x, (List.foldl _ x rest).s.tasks = x.s.tasks from fun x => ih x]
-    split
-    · rfl
-    · split <;> rfl
+    change (clearAcceptance (clearAcceptanceAt t st place) t rest).s.tasks = _
+    rw [ih]
+    unfold clearAcceptanceAt
+    dsimp only
+    repeat' split <;> rfl
+
+theorem clearAcceptance_keeps_effects (st : Stepping) (t : Task) (places : List Int64) :
+    (clearAcceptance st t places).effects = st.effects := by
+  induction places generalizing st with
+  | nil => rfl
+  | cons place rest ih =>
+    change (clearAcceptance (clearAcceptanceAt t st place) t rest).effects = _
+    rw [ih]
+    unfold clearAcceptanceAt
+    dsimp only
+    repeat' split <;> rfl
 
 /-- `t`'s reruns joined with `stale`, each place once, in line order. -/
 def joinReruns (t : Task) (stale : List Int64) : List Int64 :=
@@ -426,7 +443,7 @@ theorem oweRerun_keeps_tasks (st : Stepping) (ti : Nat) (why : String) :
     · split
       · unfold tellStaleAcceptance
         dsimp only
-        split <;> rfl
+        repeat' split <;> rfl
       · rfl
     · rfl
 

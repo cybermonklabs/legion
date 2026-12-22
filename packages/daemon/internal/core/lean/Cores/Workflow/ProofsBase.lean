@@ -481,14 +481,13 @@ theorem mootOwed_eq (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) 
     simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, hall]
   · simp only [bne_iff_ne, ne_eq, hlen, not_false_eq_true, ↓reduceIte, Id.run_pure]
 
-/-- `clearRejoinedRound` writes the rows and the linked pull requests alone: each row of the entered step's key is the
-`rejoinedRow`, and at a reviewer's step no linked pull request holds a decision (LEGION 2026-12-19 11:30:16Z). -/
+/-- A rejoin resets the entered row. It also resets linked decisions when the task's review covers links. -/
 theorem clearRejoinedRound_eq (st : Stepping) (t : Task) (place : Int64) (step : LineStep) :
     clearRejoinedRound st t place step =
       { st with s.rows := st.s.rows.map (fun row =>
                   if row.task == t.id && row.place == place && row.role == step.role then rejoinedRow row step.phase
                   else row),
-                s.linked := if step.role == Reviewer then withoutLinkedDecisions st.s.linked else st.s.linked } := by
+                s.linked := if reviewStep step && worksLinks t then withoutLinkedDecisions st.s.linked else st.s.linked } := by
   unfold clearRejoinedRound
   dsimp only [Id.run, pure, bind]
   split <;> rfl

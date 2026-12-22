@@ -2,22 +2,11 @@ import Cores.Workflow.AttestRules
 import Cores.Workflow.Step
 
 /-!
-# LateReportTaken: a late report of merged work is taken, as main takes it
+# A review of merged inputs is not refused for naming them
 
-LEGION's decision of 2026-12-18 17:14Z (INFRA-3570): the cutover changes nothing main does, so row 7's refusal of a
-LATE report of merged work is not in it. Main takes such a report: a late attestation report keeps no evidence
-(`workflow/attestation.go:43-45` at main 689380f4, `completionAttestations` returning `nil, nil` where
-`intake.LateAttestationReport` holds), and `onMainFailure` reads that evidence (`:510-529`), whose `failureOnMain`
-answers false for an empty list (`:182-188`). ClassifyC's row 5a.1 measured the difference the refusal added:
-`TestRows78LateReportOfMergedInputIsTaken` passes on main 689380f4 and on 104a8d82^, and fails on 104a8d82 and
-5c204dbd with "409 FAILED_INPUTS_ON_MAIN task c fails only implementation inputs [a]"
-(`local/classify-ClassifyC.md`, row 5a.1).
-
-`attestCodeOld` is the copy's rule 14c without this change: the merged `attestCode` (with held completion's `Settled`
-handoff clause, LEGION 2026-12-18 09:36Z and 15:40Z) with only row 7's clause reverted, so its second
-FAILED_INPUTS_ON_MAIN branch reads no `late`, as at `infra-6532/cutover-copy-1-on-main` 498990ec and on the shared
-follow-up `infra-6532/row7-late-refusal`. `TakesLateReport` states the narrowed rule over any such code function. The
-copy keeps it; the old one does not, at the state ClassifyC measured.
+The historical refusal rejected a review solely because its failed input was already
+on main. The live rule still refuses a report while its attestation waits. Once ready,
+the same review records a failed result without returning the input's work.
 -/
 
 namespace Workflow.Faults.LateReportTaken
@@ -43,11 +32,11 @@ def attestCodeOld (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
   else if ∃ i ∈ (completionInputs s t t.«at»).1, OldAt t r i then "ATTESTATION_OLD_HEAD"
   else ""
 
-/-- A late report is never refused for the work its failure NAMES: where it would not send the task itself back
-(`OwnOnMain`, the refusal LEGION's rule of 2026-12-17 22:52Z keeps, on which `MergedNeverBack` rests), the code of a
-late report is not FAILED_INPUTS_ON_MAIN (LEGION 2026-12-18 17:14Z). -/
+/-- A review may refuse for an attestation wait, but not because its failed inputs are already on main. -/
 def TakesLateReport (code : State → Task → Row → Run → Report → Bool → Bool → String) : Prop :=
-  ∀ s t row entry r current, ¬ OwnOnMain t row r → code s t row entry r current true ≠ "FAILED_INPUTS_ON_MAIN"
+  ∀ s t row entry r current late,
+    (r.role == Reviewer || (stepAt t t.«at»).1.type == TypeReview || entry.reviewType) = true →
+    code s t row entry r current late ≠ "FAILED_INPUTS_ON_MAIN"
 
 /-- `namedCode` never answers FAILED_INPUTS_ON_MAIN: it has four codes of its own. -/
 theorem namedCode_ne_onMain (inputs : List String) (row : Row) (r : Report) :
@@ -56,14 +45,29 @@ theorem namedCode_ne_onMain (inputs : List String) (row : Row) (r : Report) :
   repeat' split
   all_goals decide
 
+private theorem attestationReport_ne_onMain (task : String) (inputs failed : List String) (fails : Bool) :
+    (attestationReport task inputs failed fails).2.1 ≠ "FAILED_INPUTS_ON_MAIN" := by
+  let r : Report := { (default : Report) with
+    role := "", verdict := if fails then VerdictFail else VerdictPass, failedTasks := failed }
+  have hP : fails = true ↔ Fails default r := by
+    cases fails <;> simp [Fails, r, Reviewer, VerdictPass, VerdictFail]
+  rcases h : attestationReport task inputs failed fails with ⟨f, c, w⟩
+  have h' : attestationReport task inputs r.failedTasks fails = (f, c, w) := h
+  change c ≠ "FAILED_INPUTS_ON_MAIN"
+  rw [(report_rule h' hP).1]
+  exact namedCode_ne_onMain inputs default r
+
 /-- The copy keeps it. -/
 theorem attestCode_takes_late : TakesLateReport attestCode := by
-  intro s t row entry r current hown
-  simp only [attestCode, attestCodeAt, hown, and_false, Bool.true_eq_false, false_and, or_true, ↓reduceIte]
-  repeat' split
-  all_goals first
-    | exact namedCode_ne_onMain _ _ _
-    | decide
+  intro s t row entry r current late hreview
+  unfold attestCode attestCodeAt
+  simp only [hreview, Bool.true_eq_false, Bool.true_or, Bool.true_and, and_false, false_and, ↓reduceIte]
+  have hc := attestationReport_ne_onMain t.id (attestedInputs s t t.«at») r.failedTasks
+    (r.verdict == VerdictFail || !r.failedTasks.isEmpty)
+  generalize attestationReport t.id (attestedInputs s t t.«at») r.failedTasks
+    (r.verdict == VerdictFail || !r.failedTasks.isEmpty) = a at hc ⊢
+  rcases a with ⟨failed, code, words⟩
+  repeat' split <;> first | exact hc | decide
 
 /-! ## ClassifyC's state: the reviewer's late report of a merged input -/
 
@@ -119,7 +123,11 @@ def lateReport : Report :=
 /-- The same review after the task is ready to complete. -/
 def currentState : State :=
   { lateState with
-    tasks := [aTask, { cTask with wait := "" }],
+    tasks := [aTask, { cTask with
+      wait := ""
+      joinedInputs := cTask.joinedInputs ++ [{ key := "head:c", head := "c1" }]
+      readCompared := [{ key := "a", head := "a1" }]
+      readComparedKnown := true }],
     rows := [{ reviewerRow with completed := 50 }] }
 
 /-! ## The facts, the controls and the refutation -/
@@ -130,7 +138,7 @@ theorem facts :
       lateReport = false ∧
     (¬ OwnOnMain cTask reviewerRow lateReport) ∧
     attestCodeOld lateState cTask reviewerRow reviewerRun lateReport true true = "FAILED_INPUTS_ON_MAIN" ∧
-    attestCode lateState cTask reviewerRow reviewerRun lateReport true true = "" := by
+    attestCode lateState cTask reviewerRow reviewerRun lateReport true true = "ATTESTATION_WAITING" := by
   decide +kernel
 
 /-- Waiting refuses the report without a write. A ready review of merged inputs records
@@ -143,21 +151,21 @@ theorem controls :
     (ready.1.tasks.getD 1 default).«at» = 2 ∧ (ready.1.tasks.getD 0 default).pass = aTask.pass ∧
     ready.2.any (fun f => f.kind == EffectEndStep && f.step.role == Reviewer && f.step.result == ResultFailed &&
       f.step.returnedTo == 0) = true ∧
-    attestCode currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateReport
-      true false = "FAILED_INPUTS_ON_MAIN" ∧
+    attestCode currentState (currentState.tasks.getD 1 default) { reviewerRow with completed := 50 } reviewerRun lateReport
+      true false = "" ∧
     attestCodeOld currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateReport
       true false = "FAILED_INPUTS_ON_MAIN" ∧
     attestCode { lateState with tasks := [{ aTask with pullState := PullRequestOpen }, cTask] } cTask reviewerRow
-      reviewerRun lateReport true true = "" ∧
+      reviewerRun lateReport true true = "ATTESTATION_WAITING" ∧
     attestCodeOld { lateState with tasks := [{ aTask with pullState := PullRequestOpen }, cTask] } cTask reviewerRow
       reviewerRun lateReport true true = "" := by
   repeat' apply And.intro
   all_goals decide +kernel
 
-/-- The rule 14c of 498990ec refuses the late report that main takes. -/
+/-- The historical refusal returns the prohibited code for an actual review. -/
 theorem refutes : ¬ TakesLateReport attestCodeOld := by
   intro h
-  exact h lateState cTask reviewerRow reviewerRun lateReport true facts.2.2.1 facts.2.2.2.1
+  exact h lateState cTask reviewerRow reviewerRun lateReport true true (by decide) facts.2.2.2.1
 
 /-- info: 'Workflow.Faults.LateReportTaken.attestCode_takes_late' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attestCode_takes_late
