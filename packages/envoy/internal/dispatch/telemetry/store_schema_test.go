@@ -267,16 +267,18 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
 // project deploys migration, each of which it reads through its public view; the prerequisite
 // edges migration's records and waits, which it reads only as edges through
-// issue_blocked_by_edges_public; and Dispatch's views (dispatchReadViews), each read through its
-// public view too. events.github_rate's malformed count, events.github_rate_malformed, names no
-// project, and legion_reader reads it.
+// issue_blocked_by_edges_public; the step and repository CI views, each of which it reads through
+// its public view, and their inputs; and Dispatch's views (dispatchReadViews), each read through
+// its public view too. events.github_rate's malformed count, events.github_rate_malformed, names
+// no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths"}, timelineViews, versionsBlockersViews, acceptanceEdgesViews,
-	projectDeploysViews, prerequisiteEdgesObjects, dispatchReadViews)
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths",
+	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves"}, timelineViews,
+	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, dispatchReadViews)
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, and the visit versions of
@@ -305,14 +307,21 @@ var projectDeploysViews = []string{"project_deploys"}
 // pull requests of projects not marked public.
 var prerequisiteEdgesObjects = []string{"pull_request_prerequisite_records", "pull_request_prerequisites"}
 
-// dispatchReadViews are the views of the numbers Dispatch shows, 20261222100642_dispatch_reads;
+// repositoryCIViews are the repository CI views of 20261222110830_repository_ci; each has a public
+// view, <name>_public, that legion_reader reads.
+var repositoryCIViews = []string{"repository_ci_runs", "repository_ci_jobs", "repository_ci_job_times", "repository_ci_queue_times",
+	"repository_ci_queue_removals", "repository_ci_rework", "repository_ci_rework_summary", "repository_ci_runner_minutes",
+	"repository_ci_merges", "repository_ci_waits", "repository_ci_wait_summary", "repository_ci_wait_parts",
+	"repository_ci_wait_part_ranks", "repository_ci_r5_counts", "repository_ci_ceilings", "repository_ci_completeness"}
+
+// dispatchReadViews are the views of the numbers Dispatch shows, 20261222150030_dispatch_reads;
 // each has a public view, <name>_public, that legion_reader reads.
 var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures", "project_ci_runs", "project_ci_jobs", "project_lead_times"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
-// them reads no issue, as no project is named NONE.
+// them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
-	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'"}
+	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']"}
 
 // sampleArguments gives each parameterized view of the store the argument list a read of it takes,
 // with a sample value (sampleValues) for each parameter system.tables lists for it
@@ -358,8 +367,9 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 // query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
 // as no limit; a read past a limit fails, and no query of it runs on more than 2 threads. Each
 // limit's control is the same query as legion_reader, which runs under no such limit and answers
-// it. Both roles carry the join setting (query_plan_join_swap_table = 0) with no setting on the
-// query; its control is the admin login.
+// it. Both roles carry the join setting (query_plan_join_swap_table = 0) and read with the query
+// condition cache off (use_query_condition_cache = 0) with no setting on the query; their control
+// is the admin login.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
@@ -369,7 +379,8 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		made = append(made, lane.view)
 	}
 	made = append(made, repositoryViews...)
-	for _, view := range slices.Concat(timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, dispatchReadViews) {
+	made = append(made, "ci_job_steps_public")
+	for _, view := range slices.Concat(timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, repositoryCIViews, dispatchReadViews) {
 		made = append(made, view+"_public")
 	}
 	for _, want := range made {
@@ -408,17 +419,19 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	if got, want := store.Query(t, telemetrytest.DispatchReader, settings), "5\t2\t2000000000\t200000000\t100000\tthrow\tthrow\tthrow"; got != want {
 		t.Errorf("legion_dispatch_reader's limits are %q, want %q", got, want)
 	}
-	// Both roles keep each join's right side as a view writes it, from the role, with no setting
-	// on the query (the timeline migration's ALTER ROLE, which kept the limits above). The control
-	// is the admin login, which holds neither role and reads ClickHouse's default.
-	const swap = "SELECT getSetting('query_plan_join_swap_table')"
+	// Both roles keep each join's right side as a view writes it (the timeline migration's ALTER
+	// ROLE) and read with the query condition cache off (the reader query condition cache
+	// migration's), from the role, with no setting on the query, and both migrations
+	// kept the limits above. The control is the admin login, which holds neither role and reads
+	// ClickHouse's defaults.
+	const roleSettings = "SELECT getSetting('query_plan_join_swap_table'), getSetting('use_query_condition_cache')"
 	for _, login := range []telemetry.Login{telemetrytest.DispatchReader, telemetrytest.Reader} {
-		if got := store.Query(t, login, swap); got != "false" {
-			t.Errorf("%s reads with query_plan_join_swap_table %q, want false from its role", login.User, got)
+		if got := store.Query(t, login, roleSettings); got != "false\tfalse" {
+			t.Errorf("%s reads with query_plan_join_swap_table and use_query_condition_cache %q, want false and false from its role", login.User, got)
 		}
 	}
-	if got := store.Query(t, telemetrytest.Admin, swap); got != "auto" {
-		t.Errorf("control: the admin login, of no reader role, reads with query_plan_join_swap_table %q, want ClickHouse's default auto", got)
+	if got := store.Query(t, telemetrytest.Admin, roleSettings); got != "auto\ttrue" {
+		t.Errorf("control: the admin login, of no reader role, reads with query_plan_join_swap_table and use_query_condition_cache %q, want ClickHouse's defaults auto and true", got)
 	}
 	for _, row := range []struct {
 		what, query string

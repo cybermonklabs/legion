@@ -449,7 +449,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Fatalf("migrate through issue_sessions and its read indexes: %v", err)
 	}
 	// The reads below read legion_current.changed_at through legion.ReadCurrentOf, a column a later
-	// migration (20261222125900_legion_current_changed_at) adds; it holds null on these rows, which
+	// migration (20261222150000_legion_current_changed_at) adds; it holds null on these rows, which
 	// the reads take as observed_at, so the schema here gains the column alone.
 	if _, err := database.Pool.Exec(ctx, `alter table legion_current add column changed_at timestamptz`); err != nil {
 		t.Fatalf("add legion_current.changed_at: %v", err)

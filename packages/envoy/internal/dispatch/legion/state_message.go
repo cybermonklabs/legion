@@ -89,7 +89,7 @@ func holdPart(ctx context.Context, tx pgx.Tx, project string, message stateMessa
 // A batch's rows keep their own times: the batch is one daemon transaction, at one `at`. Each row
 // also carries that `at` as it came, its changed_at, the moment its value changed on the daemon,
 // which legion_current takes as the moment the field took its value (migration
-// 20261222125900_legion_current_changed_at), whatever the observed_at its order took. The insert
+// 20261222150000_legion_current_changed_at), whatever the observed_at its order took. The insert
 // runs under the observations' lock in the same round trip (insertObservations).
 func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, observations []Observation) (int64, error) {
 	issueKeys, fields, values := observationColumns(observations)
