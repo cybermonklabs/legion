@@ -92,7 +92,7 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	requireReceipt := getenv("KUBERNETES_SERVICE_HOST") != ""
 	cfg, err := config.LoadGateInputs(getenv)
 	var report policygate.Report
-	if errors.Is(err, config.ErrGateOwnerTableUnavailable) {
+	if errors.Is(err, config.ErrGateOwnerTableUnavailable) || errors.Is(err, config.ErrGateOwnerTableInvalid) {
 		report.Unknown = []string{err.Error()}
 	} else if err != nil {
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
@@ -130,6 +130,10 @@ func runGateOwnersOnly(stdout, stderr io.Writer, getenv func(string) string, lis
 		return 2
 	}
 	if listingFile == "" {
+		if err := cedarconvert.CheckOwnerTableValues(owners); err != nil {
+			fmt.Fprintf(stderr, "policy gate: %v\n", err)
+			return 2
+		}
 		return 0
 	}
 	data, err := os.ReadFile(listingFile)

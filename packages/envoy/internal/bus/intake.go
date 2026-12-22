@@ -20,7 +20,7 @@ const (
 )
 
 // SenderToken is the lowercase hex of the first 16 bytes of the sender ID's SHA-256.
-// Subjects, message IDs and object names use it instead of an unbounded sender ID.
+// It is the ordinary supplied-ID receipt token; App-scoped status and missing-ID Slack use other forms.
 func SenderToken(senderID string) string {
 	sum := sha256.Sum256([]byte(senderID))
 	return hex.EncodeToString(sum[:16])

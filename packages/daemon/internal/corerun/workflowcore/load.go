@@ -328,6 +328,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
 		return workflow.Task{}, err
@@ -545,6 +546,9 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 	phases, err := c.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
+	}
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.phaseRows = phases
 	}
 	signOffs, err := record.SignOffsOf(ctx, tx, issue.Key)
 	if err != nil {
@@ -784,6 +788,24 @@ func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
 		read.Earlier = append(read.Earlier, workflow.LandedMergeForward{Head: landed.Head, Landed: landed.Landed})
 	}
 	return read
+}
+
+// forwardOf is Dispatch's answer, of the pull request's newest forward-merge observation, to whether
+// only merges of main lead from its From to its Head, as the core reads it (workflow.Forward): the
+// pair and whether the read found it so, where the answer decides it
+// (dispatch.ForwardMergeAnswer.Carries). It is no answer, From "", where the pull request holds no
+// observation, its read is pending, Dispatch could not read it, or the answer decides nothing (a
+// response from a Dispatch built before base_merges_only, which holds no such field): the task then
+// waits, and is neither carried nor sent back.
+func forwardOf(read *record.ForwardRead) workflow.Forward {
+	if read == nil || read.Answer == nil {
+		return workflow.Forward{}
+	}
+	carries, decided := read.Answer.Carries()
+	if !decided {
+		return workflow.Forward{}
+	}
+	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
 // decisionOf is d as the core reads a review decision, the zero decision for none.

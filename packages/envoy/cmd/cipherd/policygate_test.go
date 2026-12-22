@@ -96,7 +96,8 @@ func TestPolicyGateOwnersOnly(t *testing.T) {
 		{"not-a-listing", `null`, `{}`, 2, []string{"listing"}},
 		{"malformed-row", `[{"name":"OTHER"}]`, `{}`, 2, []string{"listing rows require name and type"}},
 		{"syntax-only", "", `{"TAG_APP":"group:eng@example.com"}`, 0, nil},
-		{"syntax-only-does-not-resolve", "", `{"TAG_APP":"Group:ENG@example.com"}`, 0, nil},
+		{"syntax-only-invalid-values", "", `{"BAD_GROUP":"Group:ENG@example.com","EMPTY":"","ME":"me","SERVICE":"legion-daemon","SHARED":"shared"}`, 2,
+			[]string{"BAD_GROUP", "EMPTY", "ME", "SERVICE", "SHARED"}},
 		{"syntax-only-missing", "", "", 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
 		{"syntax-only-duplicate", "", `{"TAG_APP":"group:eng@example.com","TAG_APP":"ada@example.com"}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
 		{"syntax-only-malformed", "", `{"TAG_APP":null}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
@@ -193,13 +194,12 @@ func TestPolicyGateRequiresAnOwnerTable(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, contents string
-		code           int
 	}{
-		{"unset", "", 3},
-		{"unreadable", "", 3},
-		{"directory", "", 3},
-		{"malformed", `{"APP":[]}`, 2},
-		{"duplicate", `{"APP":"ada@example.com","APP":"ada@example.com"}`, 2},
+		{"unset", ""},
+		{"unreadable", ""},
+		{"directory", ""},
+		{"malformed", `{"APP":[]}`},
+		{"duplicate", `{"APP":"ada@example.com","APP":"ada@example.com"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -219,14 +219,8 @@ func TestPolicyGateRequiresAnOwnerTable(t *testing.T) {
 			}
 			var out, stderr bytes.Buffer
 			code := runPolicyGate(t.Context(), []string{"gate", "github-apps", "--report", report}, &out, &stderr, func(key string) string { return env[key] }, gateDependencies{termination: termination})
-			if code != tc.code {
-				t.Fatalf("exit %d, want %d; stdout %q, stderr %q", code, tc.code, out.String(), stderr.String())
-			}
-			if code == 2 {
-				if out.Len() != 0 || !strings.Contains(stderr.String(), "BROKER_POLICY_GATE_OWNERS") {
-					t.Fatalf("malformed table: stdout %q, stderr %q", out.String(), stderr.String())
-				}
-				return
+			if code != 3 {
+				t.Fatalf("exit %d, want 3; stdout %q, stderr %q", code, out.String(), stderr.String())
 			}
 			var summary struct {
 				ExitCode int      `json:"exit_code"`

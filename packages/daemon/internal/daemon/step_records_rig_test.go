@@ -106,8 +106,9 @@ type stepRecordsRig struct {
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
 	// clock, where it is set, is the clock each later boot's daemon runs on (overrides.clock) in
-	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
-	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
+	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where what it
+	// reaches comes due only on the daemon's clock, as the obligations the entry sweep finds due do
+	// (newObligationSweepRig).
 	clock supervise.Clock
 	// environ is the environment each boot's daemon reads (overrides.environ), nil for the test
 	// process's own.
@@ -644,11 +645,9 @@ func (r *stepRecordsRig) retro() {
 }
 
 // rate is the implementer's retro, whose completion (retroCompletion) gives the rating of the plan
-// with its reason, which a pane at api.PlanRatingContract or later must give
-// (PLAN_RATING_REQUIRED), and leaves the issue in merging: on the line of the release before
+// with its reason, and leaves the issue in merging: on the line of the release before
 // (walkIssue.retroBefore) the retro's completion moves it there, and the retro beside the merge,
-// a task of no phase, moves it nowhere. A nil rating is a retro with none, a pane's of the plugin
-// before that contract.
+// a task of no phase, moves it nowhere. A nil rating is a retro that gives none, which is taken.
 func (r *stepRecordsRig) rate(rating *record.PlanRating) {
 	r.t.Helper()
 	r.work(claim.RoleImplementer, "", r.retroCompletion(rating), phase.Merging)
@@ -1280,6 +1279,8 @@ type stepRecordRead struct {
 	// the record names none.
 	StartCommit *string `json:"start_commit"`
 	EndCommit   *string `json:"end_commit"`
+	Repo        *string `json:"repo"`
+	PullRequest *int    `json:"pull_request"`
 }
 
 // stepAnswerRead is one model of a record's answers and the calls it answered.
@@ -1345,14 +1346,19 @@ func withOwners(t *testing.T, want []stepWant, owners ...*stepOwner) []stepWant 
 // exactly (owner), and each other of kind step with its session and the model that answered it.
 // The error names the first record that is missing or wrong.
 func stepsHold(read stepRecordsRead, want []stepWant) error {
+	return taskStepsHold(read, "default", want)
+}
+
+// taskStepsHold is stepsHold for the records of task.
+func taskStepsHold(read stepRecordsRead, task string, want []stepWant) error {
 	for _, w := range want {
 		got := read.find(w.kind, w.step, w.attempt)
 		name := fmt.Sprintf("%s %d attempt %d", w.kind, w.step, w.attempt)
 		switch {
 		case got.ID == "":
 			return fmt.Errorf("the read holds no record of %s", name)
-		case got.Task != "default" || got.Role != w.role || got.Type != w.typ || got.Agent == "":
-			return fmt.Errorf("%s is task %q, role %q, type %q, agent %q; want task default, role %q, type %q and an agent", name, got.Task, got.Role, got.Type, got.Agent, w.role, w.typ)
+		case got.Task != task || got.Role != w.role || got.Type != w.typ || got.Agent == "":
+			return fmt.Errorf("%s is task %q, role %q, type %q, agent %q; want task %s, role %q, type %q and an agent", name, got.Task, got.Role, got.Type, got.Agent, task, w.role, w.typ)
 		case got.StartedAt == nil || got.EndedAt == nil || got.Result != w.result:
 			return fmt.Errorf("%s started %v, ended %v with result %q; want a start, an end and %q", name, got.StartedAt, got.EndedAt, got.Result, w.result)
 		case (got.ReturnedTo == nil) != (w.returnedTo == nil) || got.ReturnedTo != nil && *got.ReturnedTo != *w.returnedTo:
@@ -1659,10 +1665,10 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // as it takes a role's.
 //
 // The walk takes no other task of the architect's: its steps are turns the walk begins itself (ownTurn).
-// The architect's send in flight holds adoption of the issue's shared working copy
-// (supervise's IssueInTurn), but its live turn does not. These automatic architect turns still
-// run and settle their reports, without the walk taking their tasks. The model answers nothing
-// in these turns, so a record of the architect's step names the model of the walk's own turn.
+// These automatic architect turns run and settle their reports without the walk taking their
+// tasks, and, as every turn and send of a claim, hold no task of another claim of the issue.
+// The model answers nothing in these turns, so a record of the architect's step names the model of
+// the walk's own turn.
 //
 // The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
 // waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits
@@ -1797,7 +1803,13 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	for last := c.aloneTurns.open(); starts && last != nil; last = c.aloneTurns.open() {
 		c.mu.Unlock()
-		<-last
+		select {
+		case <-last:
+		case <-testwait.Context(c.r.t).Done():
+			// send runs on beginAtArrival's goroutine too, where no method of t may stop it; the
+			// test's own wait for the turn (awaitTurn, begunAt) fails by name.
+			return
+		}
 		c.mu.Lock()
 	}
 	if starts {
@@ -1958,8 +1970,8 @@ func (c *stepClaimant) ownTurn() {
 // so the next start line is this turn's, whichever delivery the daemon names on it. The claim's
 // state does not show it: a turn alone whose agent_end the daemon has not read yet holds the claim
 // working past the agent_start ownTurn wrote after it, and a report sent then is read as the
-// earlier turn's, so the daemon holds a phase task's adoption of the working copy for the report
-// it still awaits until a timer the rig's clock never fires (supervise's TimerAdoptionRetry).
+// earlier turn's, which leaves this turn with no report of its own: a reader that weighs a claim's
+// report against the start of its last turn reads this turn as unreported (claim.ReadSessionWork).
 // A mark of -1 waits for nothing: the session was in a turn of the walk's when the agent_start
 // went out, and a pane still at its task across a restart, which is every ownTurn that follows
 // one, joins that turn, whose start the daemon logged before the mark.
@@ -2321,13 +2333,16 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
 			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
 			g.mu.Lock()
-			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			var head string
+			if i := slices.IndexFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch }); i >= 0 {
+				head = cmp.Or(g.pulls[i].head, stepRecordsHead)
+			}
 			g.mu.Unlock()
-			if !opened {
+			if head == "" {
 				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": head, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)

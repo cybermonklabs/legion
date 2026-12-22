@@ -52,6 +52,17 @@ func (e *InvalidOwnersError) Error() string {
 	return message.String()
 }
 
+// CheckOwnerTableValues validates the table without a listing of credentials.
+func CheckOwnerTableValues(owners map[string]string) error {
+	var problems []policy.OwnerProblem
+	for name, value := range owners {
+		if reason := ownerTableValueProblem(value, policy.CanonicalConversionOwner(value)); reason != "" {
+			problems = append(problems, policy.OwnerProblem{Name: name, Reason: reason, Value: describeOwnerValue(value)})
+		}
+	}
+	return invalidOwners(problems)
+}
+
 func CheckOwners(in Inputs) error {
 	var problems []policy.OwnerProblem
 	for name, source := range in.Sources {
@@ -61,14 +72,10 @@ func CheckOwners(in Inputs) error {
 		value, listed := in.Owners[name]
 		owner := policy.CanonicalConversionOwner(value)
 		legacy := policy.CanonicalConversionOwner(source.Owner)
-		reason := policy.ConversionOwnerProblem(owner)
+		reason := ownerTableValueProblem(value, owner)
 		switch {
 		case !listed:
 			reason = "missing from the owner table"
-		case owner == "":
-			reason = "owner table value is empty"
-		case strings.HasPrefix(owner, "group:") && (value != owner || reason != ""):
-			reason = "group owner must use group:<lowercase email>"
 		case reason == "" && legacy != owner && policy.ConversionOwnerProblem(legacy) == "":
 			reason = "owner-table-differs"
 		}
@@ -87,6 +94,21 @@ func CheckOwners(in Inputs) error {
 			})
 		}
 	}
+	return invalidOwners(problems)
+}
+
+func ownerTableValueProblem(value, owner string) string {
+	if owner == "" {
+		return "owner table value is empty"
+	}
+	reason := policy.ConversionOwnerProblem(owner)
+	if strings.HasPrefix(owner, "group:") && (value != owner || reason != "") {
+		return "group owner must use group:<lowercase email>"
+	}
+	return reason
+}
+
+func invalidOwners(problems []policy.OwnerProblem) error {
 	if len(problems) == 0 {
 		return nil
 	}

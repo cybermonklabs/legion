@@ -23,6 +23,7 @@ import (
 const gateOwnersSetting = "BROKER_POLICY_GATE_OWNERS"
 
 var ErrGateOwnerTableUnavailable = errors.New(gateOwnersSetting + " table unavailable")
+var ErrGateOwnerTableInvalid = errors.New(gateOwnersSetting + " must name a file containing one JSON object of strings with unique names")
 
 type GateInputs struct {
 	PolicyInputs
@@ -160,7 +161,7 @@ func ownerTableError(err error) error {
 	if errors.As(err, &pathErr) {
 		return fmt.Errorf("%w: cannot read the file: %s", ErrGateOwnerTableUnavailable, fileerr.Class(pathErr))
 	}
-	return errors.New(gateOwnersSetting + " must name a file containing one JSON object of strings with unique names")
+	return ErrGateOwnerTableInvalid
 }
 
 func gateAPIAccounts(value string) ([]apiAccountEntry, error) {
