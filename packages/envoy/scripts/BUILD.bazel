@@ -885,8 +885,7 @@ go_srcs(
 # keep
 harness_test(
     name = "callout_check_stack_test",
-    size = "large",
-    timeout = "long",
+    size = "medium",
     src = "callout-check.sh",
     args = [
         "--binaries",
@@ -899,7 +898,7 @@ harness_test(
         "//bazel/postgres:bin_postgres",
         "//scripts/e2e/lib:all_files",
     ],
-    deadline = 360,
+    deadline = 300,
     env = {
         "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
         "TMPDIR": "/tmp",
