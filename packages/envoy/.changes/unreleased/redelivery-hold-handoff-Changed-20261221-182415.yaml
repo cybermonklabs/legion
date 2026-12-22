@@ -47,7 +47,8 @@ body: |-
   closes the gate,
   waits until every request the listener can have sent under it has ended, however long the
   listener's read of the gate took (the latest `until` less 25 seconds, plus 20 for the request, 3
-  for its strike and 1 for the clocks' offset: at most 28 seconds after SIGTERM), carries the
+  for its strike and 1 for the clocks' offset: at most 28 seconds after SIGTERM, and never longer
+  than that, since a gate open further ahead was written by no Dispatch of this release), carries the
   listener's `hold` into the backoff's scope, lowers the fence to the end of that hold or to now,
   and only then gives the lease back (`dispatch: webhook redelivery gate: handed the earlier sweep
   back its lease`, with `drained_until`). A holder that is killed leaves the fence up: no earlier
