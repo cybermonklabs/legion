@@ -461,6 +461,13 @@ func settleSequences() []sequence {
 			steps:   []step{unchanged(300, with(carried, func(s *State) { s.Lingers = true }))},
 		},
 		{
+			name: "a settle joins nothing of an issue that takes no agents (Dispatch backlog of it or above it, R36): the wait stays " +
+				"unqueued for the settle of the todo that ends the backlog",
+			control: "the join reads no exit from the workflow",
+			start:   with(carried, func(s *State) { s.OutOfWorkflow = true }),
+			steps:   []step{unchanged(300, with(carried, func(s *State) { s.OutOfWorkflow = true }))},
+		},
+		{
 			name: "a settle of a parent held for the issues beneath it tells its own hold, and changes none of the tree's other issues, " +
 				"their links nor its own release",
 			control: "a settle releases the parent past the issues beneath it; or it writes a fact of another issue",

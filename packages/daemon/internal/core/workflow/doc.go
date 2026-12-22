@@ -827,9 +827,11 @@
 //     moved back, with no reason and no notice of the move, carrying the report of its last step:
 //     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
 //     Body, under its phase's handoff word where the step's role writes that record.
-//   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
-//     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
-//     and Phase of its step at At, and JoinUnqueued becomes false.
+//   - Where Lingers and OutOfWorkflow are false, each running task whose Wait is join, JoinUnqueued
+//     and not AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role,
+//     Place and Phase of its step at At, and JoinUnqueued becomes false. An issue that takes no
+//     agents (Dispatch backlog of it or of an issue above it, R36) makes no join: the settle of the
+//     todo that ends the backlog makes it.
 //   - Where Attests and Lingers is false, each task of the state this pass
 //     begins with whose work is not on main (a merge into another issue's branch is no merge of its
 //     work), that passed or merges and waits for attestation at the merge's gate, and that is in one
