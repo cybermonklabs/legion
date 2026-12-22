@@ -108,8 +108,8 @@ type Engine interface {
 	// CommentReviews is the project's `review_on_github: comment` (workflow.Config.CommentReviews),
 	// which the loader gives every pull request (workflow.PullRequest.CommentReviews).
 	CommentReviews() bool
-	// RepositoryRenames is the deployment's repository equivalence, under which Events.PullRequest
-	// finds the stored row of an event's pull request (storedPullRequest).
+	// RepositoryRenames is the deployment's repository equivalence. The
+	// runner uses it to find pull request rows and Dispatch's CI states.
 	RepositoryRenames() ghrepo.Renames
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
@@ -151,11 +151,8 @@ type Engine interface {
 	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
 	// for a merge run while the tree lingers (State.MergeCannotLand).
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// TestingLeavesCI is the engine's Config.TestingLeavesCI (State.LeavesCI), and
-	// RepositoryRenames its repository equivalence, under whose key the loader reads the check
-	// states Dispatch published at a tested head (State.Tested).
+	// TestingLeavesCI reports whether a tester leaves CI outcomes to the fix and done rules.
 	TestingLeavesCI() bool
-	RepositoryRenames() ghrepo.Renames
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
