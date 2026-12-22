@@ -57,6 +57,7 @@ go_test(
         "held_record_test.go",
         "held_refusals_test.go",
         "held_route_test.go",
+        "held_route_webhook_test.go",
         "jetstream_twins_test.go",
         "legacy_test.go",
         "loop_test.go",

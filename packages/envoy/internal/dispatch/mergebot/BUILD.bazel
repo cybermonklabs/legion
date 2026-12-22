@@ -45,6 +45,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/eventline",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
@@ -82,6 +83,7 @@ go_test(
         "cause_retry_test.go",
         "cause_test.go",
         "check_producers_test.go",
+        "consumer_lines_test.go",
         "consumer_parking_test.go",
         "consumer_stream_test.go",
         "consumer_test.go",
@@ -189,6 +191,8 @@ go_test(
     tools = ["source_tree"],  # keep
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
