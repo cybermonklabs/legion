@@ -33,7 +33,7 @@ const LOCKFILES = [
   "pnpm-lock.yaml",
 ];
 
-export function category(path: string): string {
+function category(path: string): string {
   const base = path.slice(path.lastIndexOf("/") + 1);
   if (base === "CHANGELOG.md" || `/${path}`.includes("/.changes/")) return "changelog";
   if (base === "AGENTS.md" || base === "CLAUDE.md") return "agents-doc";
