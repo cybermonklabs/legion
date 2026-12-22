@@ -98,8 +98,63 @@ theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllE
   rw [show pendAfter [] avail = [] from pendAfter_agentAvailable _ _ _] at a3
   exact (acts_keep hE hME hW post _ [] a3 am' hpost).1
 
-/-- The copy's `step` keeps the invariant at every event where it keeps it at each kind the step reads; any other event
-changes nothing (`Step.lean:1950-1965`). -/
+private theorem allEventsKeep_under {scope : State → Prop}
+    (hcase : ∀ (kind : EventKind), kind ∈
+      [EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent, EventSettle,
+        EventSettleStart, EventWorkPoint, EventSignOff, EventBackward, EventRetry, EventWorkerLost] →
+      ∀ e s P, e.kind = kind → scope s → InvAt P s → EventOK s e →
+        IdsPositive (step s e).2 → InvAt (pendAfter P e) (step s e).1) :
+    ∀ e s P, scope s → InvAt P s → EventOK s e →
+      IdsPositive (step s e).2 → InvAt (pendAfter P e) (step s e).1 := by
+  intro e s P hj h hok hid
+  by_cases k1 : e.kind = EventReport
+  · exact hcase _ (by simp) e s P k1 hj h hok hid
+  by_cases k2 : e.kind = EventDelivered
+  · exact hcase _ (by simp) e s P k2 hj h hok hid
+  by_cases k3 : e.kind = EventPullRequest
+  · exact hcase _ (by simp) e s P k3 hj h hok hid
+  by_cases k4 : e.kind = EventAgentAvailable
+  · exact hcase _ (by simp) e s P k4 hj h hok hid
+  by_cases k5 : e.kind = EventAwaitAgent
+  · exact hcase _ (by simp) e s P k5 hj h hok hid
+  by_cases k6 : e.kind = EventSettle
+  · exact hcase _ (by simp) e s P k6 hj h hok hid
+  by_cases k7 : e.kind = EventSettleStart
+  · exact hcase _ (by simp) e s P k7 hj h hok hid
+  by_cases k8 : e.kind = EventWorkPoint
+  · exact hcase _ (by simp) e s P k8 hj h hok hid
+  by_cases k9 : e.kind = EventSignOff
+  · exact hcase _ (by simp) e s P k9 hj h hok hid
+  by_cases k10 : e.kind = EventBackward
+  · exact hcase _ (by simp) e s P k10 hj h hok hid
+  by_cases k11 : e.kind = EventRetry
+  · exact hcase _ (by simp) e s P k11 hj h hok hid
+  by_cases k12 : e.kind = EventWorkerLost
+  · exact hcase _ (by simp) e s P k12 hj h hok hid
+  have hstep : step s e = (s, []) := by
+    unfold step
+    simp [k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12]
+  have hpend : pendAfter P e = P := by simp [pendAfter, k5, k7]
+  rw [hstep, hpend]
+  exact h
+
+/-- The copy's dispatcher uses the matching event proof on a plan with no joined steps. -/
+theorem allEventsKeepJoinFree_step (hR : EventKeepsJoinFree step EventReport)
+    (hD : EventKeepsJoinFree step EventDelivered) (hP : EventKeepsJoinFree step EventPullRequest)
+    (hA : EventKeepsJoinFree step EventAgentAvailable) (hW : EventKeepsJoinFree step EventAwaitAgent)
+    (hS : EventKeepsJoinFree step EventSettle) (hT : EventKeepsJoinFree step EventSettleStart)
+    (hO : EventKeepsJoinFree step EventWorkPoint) (hF : EventKeepsJoinFree step EventSignOff)
+    (hB : EventKeepsJoinFree step EventBackward) (hY : EventKeepsJoinFree step EventRetry)
+    (hL : EventKeepsJoinFree step EventWorkerLost) :
+    ∀ e s P, JoinFree s → InvAt P s → EventOK s e →
+      IdsPositive (step s e).2 → InvAt (pendAfter P e) (step s e).1 := by
+  apply allEventsKeep_under
+  intro kind hk
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+  rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals assumption
+
+/-- The copy's dispatcher uses the matching event proof without a line premise when every case is unrestricted. -/
 theorem allEventsKeep_step (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
     (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
     (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
@@ -107,36 +162,23 @@ theorem allEventsKeep_step (hR : EventKeeps step EventReport) (hD : EventKeeps s
     (hF : EventKeeps step EventSignOff) (hB : EventKeeps step EventBackward) (hY : EventKeeps step EventRetry)
     (hL : EventKeeps step EventWorkerLost) : AllEventsKeep step := by
   intro e s P h hok hid
-  by_cases k1 : e.kind = EventReport
-  · exact hR e s P k1 h hok hid
-  by_cases k2 : e.kind = EventDelivered
-  · exact hD e s P k2 h hok hid
-  by_cases k3 : e.kind = EventPullRequest
-  · exact hP e s P k3 h hok hid
-  by_cases k4 : e.kind = EventAgentAvailable
-  · exact hA e s P k4 h hok hid
-  by_cases k5 : e.kind = EventAwaitAgent
-  · exact hW e s P k5 h hok hid
-  by_cases k6 : e.kind = EventSettle
-  · exact hS e s P k6 h hok hid
-  by_cases k7 : e.kind = EventSettleStart
-  · exact hT e s P k7 h hok hid
-  by_cases k8 : e.kind = EventWorkPoint
-  · exact hO e s P k8 h hok hid
-  by_cases k9 : e.kind = EventSignOff
-  · exact hF e s P k9 h hok hid
-  by_cases k10 : e.kind = EventBackward
-  · exact hB e s P k10 h hok hid
-  by_cases k11 : e.kind = EventRetry
-  · exact hY e s P k11 h hok hid
-  by_cases k12 : e.kind = EventWorkerLost
-  · exact hL e s P k12 h hok hid
-  have hstep : step s e = (s, []) := by
-    unfold step
-    simp [k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12]
-  have hpend : pendAfter P e = P := by simp [pendAfter, k5, k7]
-  rw [hstep, hpend]
-  exact h
+  refine allEventsKeep_under (scope := fun _ => True) ?_ e s P trivial h hok hid
+  intro kind hk e s P he _ h hok hid
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+  rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals first
+    | exact hR e s P he h hok hid
+    | exact hD e s P he h hok hid
+    | exact hP e s P he h hok hid
+    | exact hA e s P he h hok hid
+    | exact hW e s P he h hok hid
+    | exact hS e s P he h hok hid
+    | exact hT e s P he h hok hid
+    | exact hO e s P he h hok hid
+    | exact hF e s P he h hok hid
+    | exact hB e s P he h hok hid
+    | exact hY e s P he h hok hid
+    | exact hL e s P he h hok hid
 
 end Progress
 end Workflow
