@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestConcurrentFactsKeepAdmissionPassStateSeparate bypasses the fact serializer
@@ -57,7 +58,7 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "the three workers' transactions to end", wg.Wait)
 	close(errs)
 	for err := range errs {
 		t.Error(err)
