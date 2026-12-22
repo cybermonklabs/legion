@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch refuses a block manifest that declares `reading` and makes a type wait on a person without listing it among the parents of `reading`, where the decisions step's restore of an issue holding such a block failed on every pass. A `doc-edit` move of an option out of an open block of any type that waits on a person is refused, as it is for an `ask` block; it stood for every other waiting type. An option of a waiting block nested in another one's option is the inner block's, so moving it into the outer block's options is refused while the inner block is open; it stood. So is a move that takes an option of an open block, or its whole option list, under another of its options, which took options off the list the ask holds; it stood.
+time: 2026-12-20T21:03:34.848147128Z
+custom:
+    Issue: pr11303
