@@ -21,6 +21,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -1563,6 +1564,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	eventline.Start(eventline.Listener, instance, eventline.AwaitRolesHeld())
 	// Go's default logger, which carries internal/bus's lines and the webhooks' plain ones, gets no
 	// instance prefix: the deployed CloudWatch text filters (infra/aws/rendering/metricfilters.go)
 	// match fields by position after the date and time, and a word there would stop three alarms.

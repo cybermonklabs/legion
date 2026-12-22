@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -165,6 +166,7 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 	kv := c.registry.interests()
 	var pass interestPass
 	read1, err := kv.ReadStreamState(context.Background())
+	eventline.APIError("interestMarkerCollector.pass", "STREAM.INFO", err)
 	if err != nil {
 		c.refuse(slog.LevelWarn, "its first read of the bucket's stream failed", &pass, slog.String("error", err.Error()))
 		return 0, fmt.Errorf("interest markers: read the bucket's stream: %w", err)
@@ -192,6 +194,7 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 		afterScan(&pass)
 	}
 	read2, err := kv.ReadStreamState(context.Background())
+	eventline.APIError("interestMarkerCollector.pass", "STREAM.INFO", err)
 	if err != nil {
 		c.refuse(slog.LevelWarn, "its second read of the bucket's stream failed", &pass, slog.String("error", err.Error()))
 		return 0, fmt.Errorf("interest markers: read the bucket's stream again: %w", err)
@@ -221,7 +224,9 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 		c.refuse(slog.LevelDebug, "the oldest live key was written less than the purge age before the newest", &pass)
 		return 0, nil
 	}
-	if err := js.PurgeStream(pass.read2.Name, &nats.StreamPurgeRequest{Sequence: pass.floor}); err != nil {
+	err = js.PurgeStream(pass.read2.Name, &nats.StreamPurgeRequest{Sequence: pass.floor})
+	eventline.APIError("interestMarkerCollector.pass", "STREAM.PURGE", err)
+	if err != nil {
 		// A purge the server refuses -- a NATS user without STREAM.PURGE on this stream -- leaves
 		// every marker where it was and the listener serving. It says so once rather than every
 		// five minutes, since the grant does not change on its own. js is the client's own
@@ -241,6 +246,7 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 	// between is counted as this pass's too, so a sum of purged across the fleet overstates what
 	// was removed.
 	purgedStream, err := kv.ReadStreamState(context.Background())
+	eventline.APIError("interestMarkerCollector.pass", "STREAM.INFO", err)
 	if err != nil {
 		// The purge is done; only its count is unknown.
 		c.logPass(slog.LevelWarn, "interest markers collected", &pass,

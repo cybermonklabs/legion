@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -768,7 +769,9 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	// configured ttl if it fails or reports no TTL. Every read of the bucket adopts its MaxAge
 	// again (sessionCache.BeginRead), so a bucket recreated with another TTL expires by its own.
 	ttl := opts.ttl
-	if status, statusErr := kv.Status(); statusErr == nil {
+	status, statusErr := kv.Status()
+	eventline.APIError("OpenSessionRegistry", "STREAM.INFO", statusErr)
+	if statusErr == nil {
 		if bucketTTL := status.TTL(); bucketTTL > 0 {
 			ttl = bucketTTL
 		}
@@ -1135,6 +1138,7 @@ func (r *SessionRegistry) applyMaxAge(ctx context.Context) error {
 	}
 	kv, _ := r.watcher.Handle()
 	status, err := kv.Status()
+	eventline.APIError("SessionRegistry.applyMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read the %s bucket's maximum age: %w", bus.SessionBucket, err)
 	}
@@ -1985,6 +1989,7 @@ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (SessionEntry, error) {
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
+	eventline.APIError("SessionRegistry.Refresh", "DIRECT.GET", err)
 	if !answered {
 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}

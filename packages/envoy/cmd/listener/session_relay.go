@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -2902,6 +2903,7 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	stored, _, err := bus.BoundedOnConnection(ctx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
 		return m.cfg.client.JS().GetMsg(bus.Stream, frame.streamSeq, nats.Context(ctx))
 	})
+	eventline.APIError("sessionRelays.probeIncarnationMatches", "STREAM.MSG.GET", err)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return nil, nil, probeMismatch

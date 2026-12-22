@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // ErrRefilling is what Servable answers while the copy cannot be served: no read has completed
@@ -166,6 +168,7 @@ type Progress struct {
 // ends the wait.
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
 	state, err := w.KV().ReadStreamState(ctx)
+	eventline.APIError("Watcher.WaitCaughtUp", "STREAM.INFO", err)
 	if err != nil {
 		return Progress{}, err
 	}

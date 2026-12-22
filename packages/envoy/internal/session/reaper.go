@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -304,6 +305,7 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 // that reports the record kept.
 func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessionID string) (revision uint64, lastSeen int64, err error) {
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
+	eventline.APIError("SessionRegistry.judgeGone", "DIRECT.GET", err)
 	if !answered {
 		return 0, 0, fmt.Errorf("read session %s's record before deleting it: %w", sessionID, err)
 	}
@@ -346,6 +348,7 @@ func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
 		return nats.StreamState{}
 	}
 	info, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
+	eventline.APIError("SessionReaper.streamState", "STREAM.INFO", err)
 	if err != nil {
 		return nats.StreamState{}
 	}

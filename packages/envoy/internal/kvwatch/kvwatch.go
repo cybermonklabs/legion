@@ -56,6 +56,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -579,6 +580,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	started := time.Now()
 	sent := w.now()
 	state, err := kv.ReadStreamState(run)
+	eventline.APIError("Watcher.watch", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}

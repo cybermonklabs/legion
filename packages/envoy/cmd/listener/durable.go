@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -271,6 +272,7 @@ func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string
 			return err
 		}
 		_, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
+		eventline.APIError("ensureFixedDurable", "CONSUMER.CREATE", err)
 		return err
 	}
 	return correctListenerDurable(ctx, client, info, subjects)
@@ -308,6 +310,7 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 		return err
 	}
 	_, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
+	eventline.APIError("correctListenerDurable", "CONSUMER.CREATE", err)
 	return err
 }
 

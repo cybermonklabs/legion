@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
@@ -166,6 +167,7 @@ func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, 
 			return store.RoleClaim{}, err
 		}
 		entry, err := kv.Get(role)
+		eventline.APIError("Buckets.RoleClaim", "DIRECT.GET", err)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return store.RoleClaim{}, nil
 		}
@@ -195,7 +197,9 @@ func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.Session
 		if err != nil {
 			return nil, err
 		}
-		return kv.Get(sessionID)
+		read, err := kv.Get(sessionID)
+		eventline.APIError("Buckets.Holder", "DIRECT.GET", err)
+		return read, err
 	})
 	if errors.Is(err, bus.ErrRefused) {
 		return session.SessionEntry{}, fmt.Errorf("%w: %w", nats.ErrKeyNotFound, err)
