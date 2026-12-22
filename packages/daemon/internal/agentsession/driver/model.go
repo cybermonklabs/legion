@@ -151,6 +151,8 @@ func (s *session) modelFinished(r modelResult) error {
 	if err := s.catchUp(); err != nil {
 		return err
 	}
+	// A failed attempt the step retries is fed as no core event, so judge its spend here.
+	s.stopAtCostLimit()
 	if !retry || !s.stillCalling(e) {
 		return nil
 	}

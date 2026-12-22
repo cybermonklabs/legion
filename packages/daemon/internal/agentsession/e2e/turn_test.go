@@ -162,7 +162,11 @@ func TestNotesBelongToTheirSession(t *testing.T) {
 }
 
 func TestEveryTurnEndCode(t *testing.T) {
-	r := newRig(t, together)
+	forEachMode(t, testEveryTurnEndCode)
+}
+
+func testEveryTurnEndCode(t *testing.T, m mode) {
+	r := newRig(t, m)
 	r.driverArgs = []string{"--cost-limit", "0.01"}
 	r.file("models.yaml", fmt.Sprintf(`providers:
   mock:

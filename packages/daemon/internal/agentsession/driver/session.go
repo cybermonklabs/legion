@@ -268,10 +268,8 @@ func (s *session) resume() error {
 			return err
 		}
 	}
-	if s.turnAtCostLimit() {
-		// Put any missing cost cancellation ahead of recovered tool and model work.
-		s.queue = slices.Insert(s.queue, 0, s.apply(core.LimitReached{Turn: s.state.Turn})...)
-	}
+	// A holder that lost its lease before recording the cancellation left only its spend.
+	s.stopAtCostLimit()
 	if s.head.State == sessionlog.StateEnded {
 		// A holder that died between session_ended and the children's close requests left them
 		// running; the requests are kept once each.
@@ -542,8 +540,8 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	s.facts = s.facts.add(ev, s.planned)
 	switch ce.(type) {
 	case core.Reply, core.Checkpoint:
-		if act && s.turnAtCostLimit() {
-			s.step(core.LimitReached{Turn: s.state.Turn})
+		if act {
+			s.stopAtCostLimit()
 		}
 	}
 	if cp, ok := ce.(core.Checkpoint); ok {
@@ -552,12 +550,14 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	return nil
 }
 
-// turnAtCostLimit uses the recorded spend after a live reply or checkpoint, or after the whole
-// tail on resume. By then any recorded cancellation or end of the turn has already applied.
-func (s *session) turnAtCostLimit() bool {
+// stopAtCostLimit puts the cancellation ahead of queued work, including compaction's model call.
+// The stopping flag keeps another cost check from queuing the same cancellation before it commits.
+func (s *session) stopAtCostLimit() {
 	t := s.facts.turn
-	return s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
-		int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit
+	if !s.stopping && s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
+		int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
+		s.queue = slices.Insert(s.queue, 0, s.apply(core.LimitReached{Turn: s.state.Turn})...)
+	}
 }
 
 // liveOwn says whether the loop hands ev to the live sink when it reads it back: an event this
