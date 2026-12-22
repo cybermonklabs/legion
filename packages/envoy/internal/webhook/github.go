@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -235,9 +236,44 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			log.Print(line)
 		}
+		// A CI delivery that names no pull request goes onto every record the store already holds
+		// of its commit (contracts.GithubCIUnattributed): GitHub lists only open pull requests on
+		// a check run, so a run that ends, or is rerun, after its pull request merges names none.
+		// It makes no record, and a finished default-branch Actions job is published below all the
+		// same.
+		var held []contracts.CIHead
+		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
+			heads, err := ci.RecordHeld(answer, o)
+			for _, head := range heads {
+				recorded := o
+				recorded.Number = head.Number
+				logRecorded(recorded, true)
+			}
+			recordAction := "github ci record"
+			if o.CheckName == "" {
+				recordAction = "github ci suite record"
+			}
+			// A record past its bounds refuses the run, as it refuses every run of that record, so
+			// a redelivery would meet the same refusal: it is logged on the line the
+			// webhook-refused alarm counts, and the delivery goes on to the envelope below.
+			on := failedOn{delivery: delivery, event: event}
+			if errors.Is(err, bus.ErrTooLarge) {
+				failures.logFailure(recordAction, err, on)
+			} else if err != nil {
+				failures.deliveryFailed(w, recordAction, err, on)
+				return
+			}
+			held = heads
+		}
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
-			recorded := 0
+			recorded := len(held)
 			for _, o := range obs {
+				// The held write may already have updated this task branch.
+				if o.Number == contracts.BranchCIRecord && slices.ContainsFunc(held, func(head contracts.CIHead) bool {
+					return head.Number == o.Number
+				}) {
+					continue
+				}
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
 						failures.deliveryFailed(w, "github ci suite record", err, failedOn{delivery: delivery, event: event})
@@ -270,35 +306,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
 			return
-		}
-		// A CI delivery that names no pull request goes onto every record the store already holds
-		// of its commit (contracts.GithubCIUnattributed): GitHub lists only open pull requests on
-		// a check run, so a run that ends, or is rerun, after its pull request merges names none.
-		// It makes no record, and a finished default-branch Actions job is published below all the
-		// same.
-		var held []contracts.CIHead
-		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
-			heads, err := ci.RecordHeld(answer, o)
-			for _, head := range heads {
-				recorded := o
-				recorded.Number = head.Number
-				logRecorded(recorded, true)
-			}
-			recordAction := "github ci record"
-			if o.CheckName == "" {
-				recordAction = "github ci suite record"
-			}
-			// A record past its bounds refuses the run, as it refuses every run of that record, so
-			// a redelivery would meet the same refusal: it is logged on the line the
-			// webhook-refused alarm counts, and the delivery goes on to the envelope below.
-			on := failedOn{delivery: delivery, event: event}
-			if errors.Is(err, bus.ErrTooLarge) {
-				failures.logFailure(recordAction, err, on)
-			} else if err != nil {
-				failures.deliveryFailed(w, recordAction, err, on)
-				return
-			}
-			held = heads
 		}
 		trigger := mentionTrigger
 		if trigger == "" {
