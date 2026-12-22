@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -75,7 +76,10 @@ func TestARemedysWorkingCopyIsOneLiteralShellArgument(t *testing.T) {
 func TestTheJoinRepairCommandsKeepTheWorkingCopyAsOneLiteralShellArgument(t *testing.T) {
 	t.Parallel()
 	const where = `/work/a space/'single'/"double"/$HOME/$(printf expanded)`
-	const branch, join, need = "legion/LEGION-208.d", "legion/LEGION-208.d.join", "legion/LEGION-208.c@origin"
+	const branch, join = "legion/LEGION-208.d", "legion/LEGION-208.d.join"
+	const branchRev = `exactly(remote_bookmarks(exact:"legion/LEGION-208.d", exact:"origin"), 1)`
+	const joinRev = `exactly(remote_bookmarks(exact:"legion/LEGION-208.d.join", exact:"origin"), 1)`
+	const need = `exactly(remote_bookmarks(exact:"legion/LEGION-208.c", exact:"origin"), 1)`
 	commandsPattern := regexp.MustCompile("`(jj [^`]*)`")
 	conflict := []joinConflict{{task: "c", branch: "legion/LEGION-208.c"}}
 	for _, tc := range []struct {
@@ -94,16 +98,16 @@ func TestTheJoinRepairCommandsKeepTheWorkingCopyAsOneLiteralShellArgument(t *tes
 		{"repair join", planTold{base: join, join: join, conflicts: conflict}, [][]string{
 			{"git", "fetch"},
 			{"bookmark", "track", join + "@origin"},
-			{"new", join + "@origin", need, "-m", "LEGION-208: join the work of task c"},
+			{"new", joinRev, need, "-m", "LEGION-208: join the work of task c"},
 			{"resolve", "--list"},
 			{"bookmark", "set", join, "-r", "@"},
 			{"git", "push", "--bookmark", join},
-			{"new", "heads(" + branch + "@origin | " + join + "@origin)"},
+			{"new", "heads(" + branchRev + " | " + joinRev + ")"},
 			{"resolve", "--list"},
 		}},
 		{"merge join", planTold{join: join, unmerged: true}, [][]string{
 			{"git", "fetch"},
-			{"new", branch + "@origin", join + "@origin", "-m", "LEGION-208: join the work of tasks a, c"},
+			{"new", branchRev, joinRev, "-m", "LEGION-208: join the work of tasks a, c"},
 			{"resolve", "--list"},
 			{"bookmark", "set", branch, "-r", "@"},
 			{"git", "push", "--bookmark", branch},
@@ -112,11 +116,11 @@ func TestTheJoinRepairCommandsKeepTheWorkingCopyAsOneLiteralShellArgument(t *tes
 		{"repair then merge", planTold{join: join, conflicts: conflict, unmerged: true}, [][]string{
 			{"git", "fetch"},
 			{"bookmark", "track", join + "@origin"},
-			{"new", join + "@origin", need, "-m", "LEGION-208: join the work of task c"},
+			{"new", joinRev, need, "-m", "LEGION-208: join the work of task c"},
 			{"resolve", "--list"},
 			{"bookmark", "set", join, "-r", "@"},
 			{"git", "push", "--bookmark", join},
-			{"new", branch + "@origin", join + "@origin", "-m", "LEGION-208: join the work of tasks a, c"},
+			{"new", branchRev, joinRev, "-m", "LEGION-208: join the work of tasks a, c"},
 			{"resolve", "--list"},
 			{"bookmark", "set", branch, "-r", "@"},
 			{"git", "push", "--bookmark", branch},
@@ -135,6 +139,91 @@ func TestTheJoinRepairCommandsKeepTheWorkingCopyAsOneLiteralShellArgument(t *tes
 				if !slices.Equal(got, want) {
 					t.Errorf("command %d's shell argv = %q, want %q", i+1, got, want)
 				}
+			}
+		})
+	}
+}
+
+func TestJoinRepairSelectsRemoteBranchesNotTheirTags(t *testing.T) {
+	t.Parallel()
+	const branch, join = "legion/LEGION-208.d", "legion/LEGION-208.d.join"
+	const needC, needA = "legion/LEGION-208.c", "legion/LEGION-208.a"
+	conflicts := []joinConflict{{task: "c", branch: needC}, {task: "a", branch: needA}}
+	newCommands := regexp.MustCompile("`(jj [^`]* new [^`]+)`")
+	for _, tc := range []struct {
+		name     string
+		branch   string
+		told     planTold
+		withTags bool
+		command  int
+		parents  []string
+	}{
+		{"first repair", branch, planTold{conflicts: conflicts}, true, 0, []string{branch, needC, needA}},
+		{"repair the join branch", branch, planTold{join: join, conflicts: conflicts}, true, 0, []string{join, needC, needA}},
+		// The task is still at the common base, so heads must choose the repaired join alone.
+		// The old command also succeeds here, but chooses the tag at main instead.
+		{"start from the repaired head", "main", planTold{join: join, conflicts: conflicts}, true, 1, []string{join}},
+		{"merge the join branch", branch, planTold{join: join, unmerged: true}, true, 0, []string{branch, join}},
+		{"first repair without tags", branch, planTold{conflicts: conflicts}, false, 0, []string{branch, needC, needA}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run, clone, heads, _ := fixturegit.RemoteBranchFixture(t, tc.withTags, branch, join, needC, needA)
+			if tc.told.join == "" {
+				// Give @- its own sibling commit, so each parent must survive the repair.
+				run.Run(clone, "jj", "new", heads[branch])
+			}
+			text := joinToRepair("LEGION-208", tc.branch, clone, []string{"c", "a"}, tc.told)
+			commands := newCommands.FindAllStringSubmatch(text, -1)
+			if len(commands) <= tc.command {
+				t.Fatalf("missing jj new command %d in repair instructions: %s", tc.command+1, text)
+			}
+			command := commands[tc.command][1]
+			run.Run(clone, "sh", "-c", command)
+			got := strings.Fields(run.Out(clone, "jj", "log", "-r", "@", "--no-graph", "-T",
+				`parents.map(|c| c.commit_id()).join("\n")`))
+			want := make([]string, len(tc.parents))
+			for i, parent := range tc.parents {
+				want[i] = heads[parent]
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s chose parents %q, want origin branches %q at %q", command, got, tc.parents, want)
+			}
+		})
+	}
+}
+
+func TestJoinRepairRefusesAMissingOriginParent(t *testing.T) {
+	t.Parallel()
+	const branch, join, missing = "legion/LEGION-208.d", "legion/LEGION-208.d.join", "legion/LEGION-208.c"
+	newCommands := regexp.MustCompile("`(jj [^`]* new [^`]+)`")
+	for _, tc := range []struct {
+		name    string
+		told    planTold
+		command int
+	}{
+		{"first repair without its need", planTold{conflicts: []joinConflict{{task: "c", branch: missing}}}, 0},
+		{"merge without its join branch", planTold{join: missing, unmerged: true}, 0},
+		{"start without its repaired join", planTold{join: missing, conflicts: []joinConflict{{task: "d", branch: join}}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run, clone, _, _ := fixturegit.RemoteBranchFixture(t, false, branch, join)
+			working := func() string {
+				return run.Run(clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id")
+			}
+			before := working()
+			text := joinToRepair("LEGION-208", branch, clone, []string{"c"}, tc.told)
+			commands := newCommands.FindAllStringSubmatch(text, -1)
+			if len(commands) <= tc.command {
+				t.Fatalf("missing jj new command %d in repair instructions: %s", tc.command+1, text)
+			}
+			command := commands[tc.command][1]
+			if out, err := run.Try(clone, "sh", "-c", command); err == nil || !strings.Contains(out, "expected 1 revisions") {
+				t.Fatalf("%s with origin parent absent = %q, %v; want the missing revision refused", command, out, err)
+			}
+			if after := working(); before != after {
+				t.Fatalf("the refused command moved @ from %s to %s", before, after)
 			}
 		})
 	}
