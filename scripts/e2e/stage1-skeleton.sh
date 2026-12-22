@@ -79,7 +79,7 @@ cleanup() {
 }
 
 database_sql() {
-  psql_env "$dsn_name" -X -w -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null
+  psql_env LEGION_E2E_PG_DSN -X -w -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null
 }
 
 # stop_daemon: $1 is how it was asked to stop. Bounded, and the exit status read and judged
@@ -191,6 +191,10 @@ host_legion() {
 
 if [ -n "${TEST_SRCDIR:-}" ]; then
   : "${LEGION_TEST_PG_DSN:?the stage 1 target must declare the postgres service}"
+  # The run reads its server through one name, LEGION_E2E_PG_DSN, as a direct run does: the e2e
+  # settings scan (scripts/e2e/lib/start-settings.test.ts) reads no expansion whose name is one
+  # of two. dsn_name names the declared variable in messages.
+  LEGION_E2E_PG_DSN=$LEGION_TEST_PG_DSN
   dsn_name=LEGION_TEST_PG_DSN
   binary="$TEST_SRCDIR/${LEGION_STAGE1_BIN:?the stage 1 target must declare the legion binary}"
   [ -x "$binary" ] || fail "the declared legion binary is not executable: $binary"
@@ -221,7 +225,7 @@ project="E2E$(( ($$ + $(date +%s)) % 1000000 ))"
 keep_port daemon_keeper port
 
 # Direct runs without a supplied server start their own. The Bazel service is required above.
-if [ -z "${!dsn_name:-}" ]; then
+if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
   container=legion-e2e-pg-$$
   docker ps >/dev/null
   docker run -d --name "$container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
@@ -245,7 +249,7 @@ fi
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 database=legion_e2e_stage1_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 database_url=
-run_database_url_env database_url "$dsn_name" "$database" "Stage 1 creates and drops a database there" ||
+run_database_url_env database_url LEGION_E2E_PG_DSN "$database" "Stage 1 creates and drops a database there" ||
   fail "$database_url"
 
 # The proxy and wrong-password check use the same host and port as the normal daemons.
