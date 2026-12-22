@@ -290,7 +290,12 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		stored, err = scanReadKeys(rows, len(seen))
 		return err
 	})
-	if err := t.pool.SendBatchInOneTrip(ctx, &batch).Close(); err != nil {
+	tx, err := t.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
 	return stored, nil
