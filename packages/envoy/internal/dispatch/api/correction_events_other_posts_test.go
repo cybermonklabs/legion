@@ -163,8 +163,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	// The posts in the order they are deleted, every reply ahead of the post it answers, and the
 	// insert ahead of the comment anchored on its words.
 	posts := []madePost{
-		// A message route's plain reply is a comment's plain reply, whose comment.created carries
-		// no preview of the post it answers, as the comment's plain reply's does not.
+		// Every comment.* event is built from the comment row, so a plain reply carries no reply_body preview.
 		{name: "the message's plain reply", id: messageReply.ID, author: "bob", kind: refs.ItemComment, route: messageRoute,
 			words: []string{"zarquonmessagereply"}},
 		{name: "the message's block reply", id: messageBlockReply.ID, author: "bob", kind: refs.ItemComment, route: messageRoute,

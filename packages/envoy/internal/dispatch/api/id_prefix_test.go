@@ -141,7 +141,10 @@ func newIDPrefixFixture(t *testing.T) idPrefixFixture {
 // its answer carries and the two answers a value that is no item of its kind gets.
 type idPrefixRoute struct {
 	kind string
-	path func(id string) string
+	// listed is the kind the 409 lists each candidate as: the route's own, but a message
+	// route's prefix names the comment with the same id, so its candidates are comments.
+	listed string
+	path   func(id string) string
 	// wholeID is the id the 200 carries, which proves the route acted on the resolved item.
 	wholeID func(t *testing.T, response *httptest.ResponseRecorder) string
 	// shortStatus and shortCode are the answer for a path value that is no id written short:
@@ -157,8 +160,9 @@ type idPrefixRoute struct {
 func idPrefixRoutes() []idPrefixRoute {
 	return []idPrefixRoute{
 		{
-			kind: "ask",
-			path: func(id string) string { return "/api/v1/asks/" + id },
+			kind:   "ask",
+			listed: "ask",
+			path:   func(id string) string { return "/api/v1/asks/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return decodeBody[struct {
 					Ask struct {
@@ -171,8 +175,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "comment",
-			path: func(id string) string { return "/api/v1/comments/" + id },
+			kind:   "comment",
+			listed: "comment",
+			path:   func(id string) string { return "/api/v1/comments/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return decodeBody[struct {
 					Comment struct {
@@ -185,8 +190,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "message",
-			path: func(id string) string { return "/api/v1/messages/" + id },
+			kind:   "message",
+			listed: "comment",
+			path:   func(id string) string { return "/api/v1/messages/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return decodeBody[messageRead](t, response).Message.ID
 			},
@@ -195,8 +201,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "artifact",
-			path: func(id string) string { return "/api/v1/artifacts/" + id },
+			kind:   "artifact",
+			listed: "artifact",
+			path:   func(id string) string { return "/api/v1/artifacts/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return decodeBody[struct {
 					ID string `json:"id"`
@@ -255,11 +262,11 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 			}
 			for nth, candidate := range ambiguous.Candidates {
 				want := chosenID(prefixes.two, nth+1)
-				if candidate.Kind != route.kind || candidate.ID != want {
-					t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.kind, want)
+				if candidate.Kind != route.listed || candidate.ID != want {
+					t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.listed, want)
 				}
 				// A document is addressed by its slug, every other kind by its id.
-				wantRef := "dispatch://" + fixture.issue + "/" + route.kind + "/" + want
+				wantRef := "dispatch://" + fixture.issue + "/" + route.listed + "/" + want
 				if route.kind == "artifact" {
 					wantRef = fmt.Sprintf("dispatch://%s/artifact/notes-%d-md", fixture.issue, nth+1)
 				}
@@ -400,15 +407,17 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 			values ($1::uuid, $2, $1::text || '#' || $2, 'paragraph', '', $3, 1, now())
 		`, chosenID("f0000001", 1), fmt.Sprintf("cd34ab12e%d", nth), fmt.Sprintf("Ship the **block** %d.", nth))
 	}
+	// listed is the kind each candidate is listed as: a message prefix names the comment with the
+	// same id.
 	for _, route := range []struct {
-		kind, path string
-		tree       bool
+		kind, listed, path string
+		tree               bool
 	}{
-		{"ask", "/api/v1/asks/a0000002", true},
-		{"comment", "/api/v1/comments/c0000002", true},
-		{"message", "/api/v1/messages/d0000002", true},
-		{"block", "/api/v1/artifacts/f0000001/blocks/cd34ab12", true},
-		{"artifact", "/api/v1/artifacts/f0000002", false},
+		{"ask", "ask", "/api/v1/asks/a0000002", true},
+		{"comment", "comment", "/api/v1/comments/c0000002", true},
+		{"message", "comment", "/api/v1/messages/d0000002", true},
+		{"block", "block", "/api/v1/artifacts/f0000001/blocks/cd34ab12", true},
+		{"artifact", "artifact", "/api/v1/artifacts/f0000002", false},
 	} {
 		t.Run(route.kind, func(t *testing.T) {
 			for _, candidate := range ambiguousCandidates(t, fixture.handler, route.path, false, false) {
@@ -417,8 +426,8 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 				}
 			}
 			for _, candidate := range ambiguousCandidates(t, fixture.handler, route.path, false, true) {
-				if candidate.Kind != route.kind {
-					t.Fatalf("candidate %+v, want a %s", candidate, route.kind)
+				if candidate.Kind != route.listed {
+					t.Fatalf("candidate %+v, want a %s", candidate, route.listed)
 				}
 				if !route.tree {
 					if candidate.FirstLine == "" || candidate.FirstLineTree != nil {
@@ -1044,6 +1053,8 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
 	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
 	"POST /api/v1/comments/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
+	"PUT /api/v1/comments/{id}/deliveries/{attempt}/state":   {body: map[string]any{"state": "accepted", "actor": sessionActor()}, bearer: true},
+	"POST /api/v1/comments/{id}/direct-replies":              {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
 	"PATCH /api/v1/messages/{id}":                            {body: map[string]any{"body": "A corrected message."}},
 	"POST /api/v1/messages/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": {bearer: true},
@@ -1056,7 +1067,7 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 }
 
 // unknownIDRouteRequest sends one probe of a resolving route: a cookie caller, or the agent
-// bearer the three routes a person may not call need (routes_table_test's "bearer" credential).
+// bearer the routes a person may not call need (routes_table_test's "bearer" credential).
 func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path string, probe unknownIDRouteProbe, fallback string) *httptest.ResponseRecorder {
 	t.Helper()
 	if !probe.bearer {
