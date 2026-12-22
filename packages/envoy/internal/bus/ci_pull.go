@@ -111,13 +111,15 @@ const ciPullMargin = time.Second
 
 // FetchCI pulls up to max messages from durable of the notification stream: one pull request
 // ($JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<durable>, a subject Dispatch's grant holds) that
-// expires after wait, answered on an inbox of c's connection. It returns once max messages came,
-// the server ended the request (no messages, or its expiry, with what came before), or wait and a
-// margin passed, or ctx ended; the messages that came before any of those are returned, each
-// acknowledged through its own methods. A pull the server refused answers ErrCIPullRefused with
-// whatever came before it, which the caller still has to settle. A message with a Status header and
-// no body is the pull's own status, never a stored message: a stored message carries its stream
-// metadata in its reply subject.
+// expires after wait, answered on an inbox of c's connection. The request asks for no_wait with that
+// expiry, which the server serves as one shot: it waits up to wait while the durable holds nothing,
+// and ends the request as soon as it has delivered what the durable holds, so a lone message comes
+// back at once rather than at the expiry. It returns once max messages came, the server ended the
+// request (no messages, or its expiry, with what came before), or wait and a margin passed, or ctx
+// ended; the messages that came before any of those are returned, each acknowledged through its own
+// methods. A pull the server refused answers ErrCIPullRefused with whatever came before it, which
+// the caller still has to settle. A message with a Status header and no body is the pull's own
+// status, never a stored message: a stored message carries its stream metadata in its reply subject.
 func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time.Duration) ([]CIMessage, error) {
 	conn := c.ConnectedConn()
 	if conn == nil {
@@ -132,7 +134,8 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 	request, err := json.Marshal(struct {
 		Batch   int   `json:"batch"`
 		Expires int64 `json:"expires"`
-	}{Batch: max, Expires: wait.Nanoseconds()})
+		NoWait  bool  `json:"no_wait"`
+	}{Batch: max, Expires: wait.Nanoseconds(), NoWait: true})
 	if err != nil {
 		return nil, err
 	}

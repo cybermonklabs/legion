@@ -170,17 +170,13 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 // Absent → (nil, false): no precondition. JSON null → (nil, true): the precondition is that the
 // value is unset. A string → it. Anything else → 400 INVALID_ANSWER.
 func parseAnswerPrecondition(field string, raw json.RawMessage) (value *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return nil, true, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
-	}
-	return &text, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return nil, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
+		}
+		return &text, nil
+	})
 }
 
 // parseReplacesAnswer reads expected_answer_at, the `at` of the current answer a change replaces:
@@ -816,12 +812,11 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // an answer or a resolution of a block ask writes its block, and settles the copies of it its
 // document's owner holds.
 //
-// The batch goes out after requireOpenOwner's has returned, never in it: beside an earlier build
-// in the fleet, store.LockOwnerAndRead drops the answer of the read it guards and runs that read
-// again behind the owner's row, so a read in that batch could run before the row is locked. Its
-// results are read in order up to the first statement that fails, whose error is the one answered
-// rather than the aborted transaction's that every statement after it reports; an ask whose row
-// is gone answers pgx.ErrNoRows, as readAskForTransition does.
+// The batch goes out after requireOpenOwner's has returned, so every read runs under the
+// owner's lock. Its results are read in order up to the first statement that
+// fails, whose error is the one answered rather than the aborted transaction's that every
+// statement after it reports; an ask whose row is gone answers pgx.ErrNoRows, as
+// readAskForTransition does.
 //
 // The opened event and the ledger's reads take the id as the ask's row and its events spell it,
 // which readAskForTransition reads from the row: here they go out beside the row, so they take id

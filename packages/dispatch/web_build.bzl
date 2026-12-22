@@ -26,6 +26,13 @@ mkdir -p "$output"
 cp -R "$work/out/web" "$work/out/COMMIT" "$output/"
 """
 
+# The memory the build reserves from Bazel's local resources, where Bazel reserves 250 MB for an
+# action that names none. Its Vite build's node held 3,920 or 4,686 MB (the two web builds of run
+# 50592398535's test-browser (7) ran at once, 06:47:14Z, and the line does not say which is which;
+# the larger, with a tenth more). A resource_set callback must be a top-level function.
+def _dispatch_web_build_memory(_os, _inputs_size):
+    return {"cpu": 1, "memory": 5200}
+
 def _dispatch_web_build_impl(ctx):
     if len(ctx.attr.commit) != 40:
         fail("%s: commit must be a full 40-character sha, not %r" % (ctx.label, ctx.attr.commit))
@@ -45,6 +52,7 @@ def _dispatch_web_build_impl(ctx):
         execution_requirements = {"requires-network": "1"},
         mnemonic = "DispatchWebBuild",
         progress_message = "Building the web app of %s for %%{label}" % ctx.attr.commit,
+        resource_set = _dispatch_web_build_memory,
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 

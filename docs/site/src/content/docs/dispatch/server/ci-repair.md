@@ -4,7 +4,7 @@ title: CI repair
 
 Dispatch's CI repair reads from GitHub the one CI object that a later event proves the record owes, and publishes GitHub's answer on the CI lane, where the [CI intake](/legion/dispatch/server/ci-intake/) applies it.
 It runs in each pass of the delivery reconcile, before the pass reads the delivery settings, so it runs where no delivery is configured.
-It writes no table: the view `ci_repair_needs` works out what is owed from the record's rows each pass, and the step keeps no queue, timer or row of its own.
+It writes none of the record: the view `ci_repair_needs` works out what is owed from the record's rows each pass, and the step keeps no queue, timer or row of its own. Its one write is the check-state mark (`check_states_owed`) of each pull request whose head or former head a need gave up at, since a give-up changes what that head reads (the `repair_gave_up` gap) and no message writes it.
 
 ## What it reads
 
@@ -28,12 +28,13 @@ Need 9 is of the open pull requests' heads, the merged ones' final heads, and th
 
 A need never read is due at its origin plus a grace of 2 minutes (need 6 after a completed job, needs 1 to 3, 7, 8 and 10 after the proof), at once for needs 4 and 5, and for need 9 at the object's own last delivery plus 12 minutes.
 After a read, the need is due again at the read plus the larger of 10 minutes and the time from its origin to the read, at most 6 hours.
-24 hours after its origin, with a read since, the need gives up: no more reads, and the record's reader names the object's `repair_gave_up` gap.
+24 hours after its origin, with a read since, the need gives up: no more reads, the record's reader names the object's `repair_gave_up` gap, and the step's first pass after the give-up owes the check states of each pull request whose head or former head that is, so their settles read it.
+A completion's proof time is its newest delivery or newest read that held the object, 200 with a whole body (`ok_read_at`); a failed read moves only the read time the next wait counts from, so it never moves an origin back.
 
 A pass reads only needs due by the intake's cutoff: the oldest message the intake has not committed, or now when it holds none.
 It reads nothing while `dispatch-ci` holds messages and the intake has committed nothing for 2 minutes.
 A pass reads each object once, under its earliest due need, and at most one need-9 object a head, an object that can hold the listener's settlement (GitHub Actions' or of no App) first.
-It spends at most 100 GitHub requests, one an object and one a listing page, never-read needs first.
+It spends at most 100 GitHub requests, one an object and one a listing page, never-read needs first; the GitHub client counts every request it sends, a token mint and a redirect included, and refuses each past the budget, so a read it cuts waits for the next pass.
 
 Every request carries `User-Agent: envoy-dispatch-ci-repair`, and Dispatch's rate counter counts each under the caller kind `ci_repair`.
 
@@ -41,7 +42,7 @@ Every request carries `User-Agent: envoy-dispatch-ci-repair`, and Dispatch's rat
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: each repair answer the intake applied, `changed`, `nothing_new` or `failed`; a listing counts `listed` for each run and its result once, on its last message.
 - `envoy_dispatch_ci_repair_gave_up_objects{can_hold, head_open}`: the objects whose need gave up.
-- `dispatch ci repair: gave up`, once an object, with its need and origin; `dispatch ci repair: pass`, each pass, with its cutoff, due count, reads and requests.
+- `dispatch ci repair: gave up`, once an object at a head, with its need and origin; `dispatch ci repair: pass`, each pass, with its cutoff, due count, reads and requests. A process finds a new give-up against the give-ups its previous successful pass found, so a need first read more than a day after its origin, which gives up the moment it is read, is logged too. The set is the process's own: when the reconcile lease moves to another Dispatch process, or the process restarts, its first pass logs and owes the give-ups of the last 24 hours again, a duplicate line and mark and nothing more.
 
 The test build (`testhooks`) shortens every wait to `DISPATCH_TEST_CI_OVERDUE_AFTER` where it is set; the production build has no such setting.
 

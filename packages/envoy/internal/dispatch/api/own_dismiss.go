@@ -80,7 +80,7 @@ const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`
 // root ($4) the person ($1, actor id $2) replied under, so their row stays in the Inbox, drawn
 // read; it dismisses nothing. Run in its own statement after the root lock, with a fresh
 // snapshot: a session reply that held the root first is visible here and is marked read, and a
-// later one stays unread. The Inbox's own root filter and row facts require a one-off thread with
+// later one stays unread. The Inbox's own root filter and row facts require a direct thread with
 // a session reply and supply its unread replies, so no session-wide read mark needs to move.
 var ownAgentReplyMarksRead = myAgentMarks + `
 	roots as (

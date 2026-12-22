@@ -4,8 +4,6 @@
  *  document already outside the schema, three reconnects with an edit still pending, and a
  *  page's setMarkdown of proof metadata holding a mark nested past the reader's bound, over one
  *  Postgres */
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import { DOCUMENT_TOO_LARGE_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
@@ -69,10 +67,6 @@ import { editorCreates, kindIssue, kinds, manifest, PASTED } from "./typed-kinds
  * (`yjsStateOn`), and the API read through `GET /api/v1/artifacts/{id}/text` at each process's
  * port (`processRequest`). Runs in two-process mode alone (`bun run e2e:multiprocess`).
  */
-
-/** An envoy-dispatch built from `main`, which the differential row runs both processes on before
- *  it runs them on this tree's build: a path, absolute or from packages/envoy. */
-const mainBinary = process.env.DISPATCH_E2E_MAIN_BINARY;
 
 /** One page of a context pinned to one process, on one document. */
 interface OnePage {
@@ -668,16 +662,18 @@ async function deletions(
           .poll(
             async () => {
               answer = comparableRoom(await roomOverSocket(browser, target, id, manifest.version));
-              return (
-                "close" in answer || JSON.stringify(answer) === JSON.stringify({ tree: expected })
-              );
+              return "close" in answer;
             },
             {
-              message: `Dispatch ${target.toUpperCase()}'s room took both deletions`,
+              message: `Dispatch ${target.toUpperCase()}'s socket of the bare merge, which is outside the schema`,
               timeout: 30_000,
             }
           )
           .toBe(true);
+        expect(
+          answer,
+          `Dispatch ${target.toUpperCase()}'s socket closes the bare merge for being outside the schema`
+        ).toEqual({ close: { code: DOCUMENT_SCHEMA_CLOSE_CODE, reason: "DOC_SCHEMA" } });
         outcome.rooms[target] = answer;
       }
       const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
@@ -698,6 +694,21 @@ async function deletions(
         outcome.loads[target] = comparableRoom(
           await roomOverSocket(browser, target, id, manifest.version)
         );
+        expect(
+          outcome.loads[target],
+          `Dispatch ${target.toUpperCase()}'s fresh load gives its pre-restart room's answer`
+        ).toEqual(outcome.rooms[target]);
+        // The merge is outside the schema, so no socket serves its tree; the store still holds it.
+        const { stored } = await yjsStateOn(target, id);
+        expect(
+          stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
+          `the store on ${target.toUpperCase()} holds the merge after the restart`
+        ).toEqual(expected);
+        const reread = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
+        expect(
+          comparableRead(reread.status, reread.body),
+          `Dispatch ${target.toUpperCase()}'s API read after the restart`
+        ).toEqual(outcome.reads[target]);
       }
     }
     testInfo.annotations.push({
@@ -778,47 +789,24 @@ test("two concurrent body-row deletions, from pages on one process and then on t
   testInfo.annotations.push({ description: JSON.stringify({ one, two }), type: "outcomes" });
 });
 
-// SLOW(>=2s): the deletions on both placements twice, on main's build and on this tree's, each
-// with a restart of both processes for the fresh load.
-test("the two concurrent body-row deletions give what main gives: each room, a fresh load and the API read", async ({
+// SLOW(>=2s): the deletions on both placements, with a restart of both processes for each fresh load.
+test("two concurrent body-row deletions remain applied on each room and fresh load after both processes restart", async ({
   browser,
 }, testInfo) => {
-  test.skip(
-    mainBinary === undefined || mainBinary === "",
-    "DISPATCH_E2E_MAIN_BINARY names no envoy-dispatch built from main to compare with"
-  );
-  if (mainBinary === undefined) return;
   test.setTimeout(420_000);
-  const binary = resolve(fileURLToPath(new URL("../../envoy", import.meta.url)), mainBinary);
-  const runOn = async (build: "main" | "head") => {
-    const start = async () => {
-      if (build === "main") {
-        await startProcess("a", { binary });
-        await startProcess("b", { binary });
-      } else {
-        await restoreProcesses();
-      }
-    };
-    const restart = async () => {
-      await stopProcess("a");
-      await stopProcess("b");
-      await start();
-    };
-    await start();
-    testInfo.annotations.push({
-      description: JSON.stringify(await servingCommits()),
-      type: `serving commits, ${build}`,
-    });
-    return {
-      one: await deletions(browser, testInfo, ["a", "a"], { restart, via: "socket" }),
-      two: await deletions(browser, testInfo, ["a", "b"], { restart, via: "socket" }),
-    };
+  const restart = async () => {
+    await stopProcess("a");
+    await stopProcess("b");
+    await restoreProcesses();
   };
   try {
-    const main = await runOn("main");
-    const head = await runOn("head");
-    testInfo.annotations.push({ description: JSON.stringify({ head, main }), type: "outcomes" });
-    expect(head, "this build gives what main gives for the same steps").toEqual(main);
+    testInfo.annotations.push({
+      description: JSON.stringify(await servingCommits()),
+      type: "serving commits, head",
+    });
+    const one = await deletions(browser, testInfo, ["a", "a"], { restart, via: "socket" });
+    const two = await deletions(browser, testInfo, ["a", "b"], { restart, via: "socket" });
+    testInfo.annotations.push({ description: JSON.stringify({ one, two }), type: "outcomes" });
   } finally {
     await restoreProcesses();
   }

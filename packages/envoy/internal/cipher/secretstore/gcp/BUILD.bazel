@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags gcplive
+
 # The rows whose bound is on time, which run alone (exclusive) so nothing else loads their machine.
 # keep
 ALONE = [

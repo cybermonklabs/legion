@@ -53,8 +53,9 @@ import { outage } from "./http-status";
  *  maker gave it, and may hold either alone: no mint gives either scope by default. A credential
  *  holding `approve` holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's
  *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
- *  `issue-create` where its person approved it too, and so does a project controller's own token
- *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks. The
+ *  `issue-create` where its person approved it too, and so does the token of the pod the broker's
+ *  `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod,
+ *  when that pod proves its registered key and does not ask for `read`. The
  *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and
  *  approves no credential. The approve-only token calls the approve list's routes and
  *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
@@ -321,8 +322,8 @@ export const INBOX_DISMISSED_PAGE = 200;
 
 /** The two kinds of thread row the Inbox holds, as `GET /api/v1/me/replies`'s `?kind=` and the
  *  Mark all read body both name them: a Reply row, a thread the reader wrote in where
- *  somebody else has written since, and an Agent row, a one-off message they sent a session
- *  that it answered. */
+ *  somebody else has written since, and an Agent row, a direct message they sent a session
+ *  that it answered. A `/` or `!` command taken as a turn is not an Agent row. */
 export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 
 /** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
@@ -716,6 +717,12 @@ export const SEARCH_OPERATORS = [
   SEARCH_OPERATOR_EXCLUDE,
 ] as const;
 
+/** The line a client shows beside the hits of a broadened answer (`query.broadened`): it names the
+ *  conditions the search dropped, not what each hit holds. The dashboard, `dispatch search` and
+ *  the `dispatch_search` tool's description word it once, here. */
+export const SEARCH_BROADENED_NOTICE =
+  "No item met the phrase, -word or OR as written, so those conditions were dropped.";
+
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because `openapi.go` declares it on every operation of every build
  *  and `actingPerson` reads it on every route, so a request carrying it is one an older build
@@ -772,6 +779,15 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
  * and nothing was recorded. No sign-in or other scope makes the request possible for that token.
  */
 export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
+
+/**
+ * The code of a `403` when a delegated session token requests an operation, body or project
+ * outside its delegation policy. Dispatch permits session reads, text-only answer-loop writes
+ * in the token's project and authorized projectless delivery replies. The listener permits
+ * only a direct send from the subject session. Refused requests run no handler effect and
+ * claim or replay no idempotency key.
+ */
+export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
 
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's

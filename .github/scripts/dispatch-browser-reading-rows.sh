@@ -21,7 +21,7 @@
 #
 # It reads $RUNNER_TEMP/selected-blobs. Each alone leg has a blob report and a row count named for
 # the leg. Each shard leg has a manifest, rows/shard-<k>.targets, naming the group targets it ran,
-# one identity (<lane>-shard-<n>) a line, and each group has a blob report, a row count and its
+# one identity (full-shard-<n>) a line, and each group has a blob report, a row count and its
 # two row lists, named for its identity. It also reads $RUNNER_TEMP/report.json, the merged
 # report. It writes $RUNNER_TEMP/jobs.json for reading three, and adds its table and figures to
 # $GITHUB_STEP_SUMMARY.
@@ -159,7 +159,7 @@ fi
 # rows would be in the merged report and in no count. Where either step did not succeed, a
 # manifest is read as far as it reads, for what the table can say of the legs.
 shard_leg='^shard-[1-9][0-9]*$'
-identity_pattern='^(full|pull-request)-shard-[1-9][0-9]*$'
+identity_pattern='^full-shard-[1-9][0-9]*$'
 manifest_fault() {
   [ "$input" = read ] || return 0
   echo "::error::$1"
@@ -178,7 +178,7 @@ while IFS= read -r leg; do
   named=0
   while IFS= read -r identity || [ -n "$identity" ]; do
     if [[ ! $identity =~ $identity_pattern ]]; then
-      manifest_fault "$manifest names '$identity', which is no group's identity (<lane>-shard-<n>)"
+      manifest_fault "$manifest names '$identity', which is no group's identity (full-shard-<n>)"
     elif [ -n "${named_by[$identity]:-}" ]; then
       manifest_fault "$identity is named by both ${named_by[$identity]} and $manifest, so which leg ran it is unknown"
     else
@@ -368,16 +368,14 @@ fi
 # ran - it is missing from the groups' count and from the merged report alike - nor a file two
 # groups ran, which both count twice. One call takes every group:
 # packages/dispatch/e2e/tools/leg-rows.ts clusters the groups whose selections share a row, checks
-# each cluster alone, says why and prints one line per fault, naming the rows and groups. A
-# group's two lists may be empty only where its count is 0, a pull-request group with no @pr row;
+# each cluster alone, says why and prints one line per fault, naming the rows and groups. Each
+# group's two lists must exist and hold a row, since its runner fails a group that selects none;
 # the alone legs write no list. It runs before the counts so both readings print, and the step
 # fails on either: each way out below carries its status.
 lists=0
 for group in "${groups[@]}"; do
   for list in selection ran; do
-    if [ ! -f "$counts/$group.$list.jsonl" ] ||
-      { [ ! -s "$counts/$group.$list.jsonl" ] &&
-        [ "$(cat "$counts/$group.txt" 2>/dev/null || true)" != 0 ]; }; then
+    if [ ! -s "$counts/$group.$list.jsonl" ]; then
       echo "::error::$group wrote no nonempty $list row list, so what it ran cannot be read"
       lists=1
     fi

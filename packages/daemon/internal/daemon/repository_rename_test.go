@@ -248,11 +248,11 @@ type mintingTokens struct {
 	minted []string
 }
 
-func (t *mintingTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t *mintingTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	t.mu.Lock()
 	t.minted = append(t.minted, strings.ToLower(owner))
 	t.mu.Unlock()
-	return t.servedOwnerTokens.Token(ctx, role, owner, []string{"legion"})
+	return t.servedOwnerTokens.Token(ctx, role, owner)
 }
 
 // owners is every owner a token was minted for, lowercased, sorted and once each.

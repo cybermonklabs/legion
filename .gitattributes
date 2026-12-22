@@ -34,6 +34,7 @@ bazel/tools/served-modules/** quality-class=config
 *.json         quality-class=json
 *.jsonc        quality-class=json
 *.jsonl        quality-class=json
+*.webmanifest  quality-class=json
 *.css          quality-class=css
 *.html         quality-class=html
 *.sh           quality-class=shell

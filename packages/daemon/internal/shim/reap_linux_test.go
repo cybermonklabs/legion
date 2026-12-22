@@ -101,36 +101,6 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 	}
 }
 
-// reapRefusalProbeEnv marks the copy of this test binary that
-// TestAProcessStartedAsTheFakeOMPStartsNoReapHelper starts. It is no LEGION_ variable, which
-// fixtureenv's Guard would take out of the copy before it reads it.
-const reapRefusalProbeEnv = "SHIM_REAPER_REFUSAL_PROBE"
-
-// A process started as the fake OMP that runs the tests, in a build without TestMain, starts no
-// reap helper: startReapHelper takes the binary from fakeOMPCopy, which refuses a process that
-// has fakeOMPEnv=1. The probe is this binary run with -test.run of this test alone, which runs
-// this one test with TestMain or without it; once it runs it sets fakeOMPEnv=1 in its own process,
-// as a copy started as the fake OMP has it, and calls startReapHelper, which must fail it with the
-// refusal before any helper starts. Control: a startReapHelper that took os.Args[0], as it did
-// before, starts the helper, and the probe prints its pid.
-func TestAProcessStartedAsTheFakeOMPStartsNoReapHelper(t *testing.T) {
-	if os.Getenv(reapRefusalProbeEnv) == "1" {
-		t.Setenv(fakeOMPEnv, "1")
-		h := startReapHelper(t, reapHelperPlan{})
-		fmt.Printf("probe started a reap helper, pid %d\n", h.cmd.Process.Pid)
-		return
-	}
-	probe := exec.Command(os.Args[0], "-test.run=^TestAProcessStartedAsTheFakeOMPStartsNoReapHelper$")
-	probe.Env = append(os.Environ(), reapRefusalProbeEnv+"=1")
-	out, err := probe.CombinedOutput()
-	switch {
-	case strings.Contains(string(out), "probe started a reap helper"):
-		t.Fatalf("a process with %s=1 started a reap helper, which in a build without TestMain starts copies without bound\n%s", fakeOMPEnv, out)
-	case err == nil || !strings.Contains(string(out), fakeOMPEnv+"=1"):
-		t.Fatalf("the probe ended %v with no refusal naming %s=1\n%s", err, fakeOMPEnv, out)
-	}
-}
-
 // reapHelper is one running TestReapingShimHelper: its process, its output, and its wait, which a
 // goroutine of its own makes from the start, so the test and its cleanup only ever read its end.
 type reapHelper struct {

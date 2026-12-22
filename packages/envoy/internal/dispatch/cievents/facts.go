@@ -10,7 +10,8 @@ import (
 // laneFacts is what one message tells each row it writes, whatever its kind (plan D3, D7): its
 // stream position, publish time and claim; whether it is a GitHub delivery (or its marker, or its
 // replay); and, for a repair or backfill answer, its read: the read point (the stream's position
-// when the read began), the read time, GitHub's HTTP status and the phase.
+// when the read began), the read time, GitHub's HTTP status, the phase, and whether the answer holds
+// the object (200 with a whole body).
 type laneFacts struct {
 	epoch, seq  int64
 	publishedAt time.Time
@@ -21,6 +22,7 @@ type laneFacts struct {
 	readAt     time.Time
 	readStatus int32
 	readPhase  string
+	holds      bool
 }
 
 // laneFactsOf is msg's facts: a delivery's, or a repair answer's with its read.
@@ -29,6 +31,7 @@ func laneFactsOf(msg Message) laneFacts {
 	if r := msg.Repair; r != nil {
 		facts.read = &cievidence.ReadPoint{Boundary: r.Boundary, BoundaryEpoch: r.BoundaryEpoch, ReadAt: r.ReadAt.UTC()}
 		facts.readAt, facts.readStatus, facts.readPhase = r.ReadAt.UTC(), int32(r.Status), clean(r.Phase)
+		facts.holds = r.Status == 200 && !r.TooLarge && len(r.Body) > 0
 	} else {
 		facts.delivery = true
 	}
@@ -44,8 +47,12 @@ type rowFacts struct {
 	ReadAt                          *time.Time
 	ReadStatus                      *int32
 	ReadPhase                       *string
-	StreamSeq, StreamEpoch          int64
-	Delivery                        string
+	// OKReadAt is the read time of the newest answer GitHub gave 200, which a completion's proof
+	// time takes (ci_repair_needs); a later failed read leaves it. Only suites and workflow-run
+	// attempts store it, the two kinds whose proof the needs read.
+	OKReadAt               *time.Time
+	StreamSeq, StreamEpoch int64
+	Delivery               string
 }
 
 // newRowFacts are the facts of a row the message inserts: first stored and last message at its
@@ -55,7 +62,8 @@ func (m laneFacts) newRowFacts() rowFacts {
 }
 
 // note writes the message onto f: its publish time as the last message's, a delivery's as the first
-// and last delivery's, and a read answer's read facts where it is the newer read by read time. It
+// and last delivery's, a read answer's read facts where it is the newer read by read time, and a 200
+// answer that holds the object as OKReadAt where it is the newest such read. It
 // answers how the message moves the object's gone mark: cleared by a delivery or a 200 answer, set
 // by a 404 or 410 to the object's own read (a 404 while minting the token is a failed read), and
 // left otherwise (keep).
@@ -66,6 +74,9 @@ func (m laneFacts) note(f *rowFacts) (gone, keep bool) {
 		f.FirstDeliveryAt = earliestOf(f.FirstDeliveryAt, m.publishedAt)
 		f.LastDeliveryAt = latestOf(f.LastDeliveryAt, m.publishedAt)
 		gone, keep = false, false
+	}
+	if m.read != nil && m.holds {
+		f.OKReadAt = latestOf(f.OKReadAt, m.readAt)
 	}
 	if m.read != nil && (f.ReadAt == nil || !m.readAt.Before(*f.ReadAt)) {
 		readAt, status := m.readAt, m.readStatus

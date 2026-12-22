@@ -81,7 +81,8 @@ beforeAll(async () => {
 /**
  * The header's cases of `features/issue/IssuePage.test.tsx` at the new page's checkpoint, each
  * mounting the header's slot alone (`slots/header.tsx`), as the new page's root mounts it: from
- * the issue's own read, with the address parsed.
+ * the issue's own read, with the address parsed. The exceptions are the label grid's rows and the
+ * moved box's drives (`expectWideMovedBox`), which mount the label line alone (`labelLine`).
  */
 
 const issue = {
@@ -4013,9 +4014,9 @@ async function frameInTime(): Promise<void> {
 
 type LabelGridDrive = "stub" | "depth";
 
-/** The properties line's box, which `labelsLaidOut` lays out, drawn once for every state of the
- *  grid: a state draws the labels in it and takes them out as it ends, so each state mounts the
- *  labels afresh in a line already on the page. */
+/** What a state draws its labels in: `draw` mounts them afresh and returns their box, and `clear`
+ *  takes them out as the state ends. The grid's line (`labelLine`) is the properties line's box,
+ *  which `labelsLaidOut` lays out, drawn once for every state of the grid. */
 interface LabelLine {
   readonly draw: (labels: readonly string[]) => HTMLElement;
   readonly clear: () => void;
@@ -4038,9 +4039,32 @@ function labelLine(): LabelLine {
   };
 }
 
+/** The whole header's slot as the line: each state renders the header with its labels, over the
+ *  reads `stubHeader` answers for them, and takes the header out as it ends. */
+function headerLabelLine(): LabelLine {
+  const view = render(<div />);
+  let restoreReads: (() => void) | undefined;
+  return {
+    draw: (labels) => {
+      const nextIssue = { ...issue, labels: [...labels] };
+      restoreReads = stubHeader(nextIssue);
+      const client = headerClient();
+      client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+      client.setQueryData(["issue", "CORE-1"], nextIssue);
+      view.rerender(headerTree("/issues/CORE-1", client));
+      return view.getByTestId("issue-header-labels");
+    },
+    clear: () => {
+      view.rerender(<div />);
+      restoreReads?.();
+    },
+    unmount: () => view.unmount(),
+  };
+}
+
 /**
- * One state of the grid: the labels drawn with `labels` at `before` px of room, read, then the
- * room changed to `after` and the frames after it read. A state mounts the labels
+ * One state: the labels drawn in `host` with `labels` at `before` px of room, read, then the room
+ * changed to `after` and the frames after it read. A state of the grid mounts the labels
  * (`HeaderLabels`) in the line's box (`labelLine`), and none of the header around them:
  * `labelsLaidOut` lays out the line, the labels' box, the count and the chips and nothing else, so
  * nothing else the header draws moves what a state reads. Each state needs a mount of its own,
@@ -4500,6 +4524,60 @@ for (const drive of ["stub", "depth"] as const) {
     });
   }
 }
+
+// The grid draws the label line alone, and every other row of the file gives the header no label,
+// three, nineteen or twenty: a header that dropped or changed a single label on its way to the line
+// would pass them all.
+test("the header draws its one label whole, and narrowed to 30 px hides it for a second reading that moves the box to the next row", async () => {
+  const host = headerLabelLine();
+  const drawnWhole = (boxRow: number): LabelGridLine => ({
+    boxInvisible: false,
+    boxRow,
+    count: null,
+    countInvisible: false,
+    hidden: [],
+    place: "none",
+    shown: ["api"],
+  });
+  try {
+    expect(
+      await driveLabelGrid(host, "depth", ["api"], 150, 150, true),
+      "the header draws its one label whole at 150 px, after one reading"
+    ).toEqual({
+      read: drawnWhole(0),
+      changed: drawnWhole(0),
+      between: drawnWhole(0),
+      settled: drawnWhole(0),
+      breaksRule: false,
+      afterReading: 1,
+      settledAt: 1,
+      final: 1,
+    });
+    expect(
+      await driveLabelGrid(host, "depth", ["api"], 150, 30, true),
+      "narrowed to 30 px, the header hides its one label for a second reading, which moves the box to the next row"
+    ).toEqual({
+      read: drawnWhole(0),
+      changed: {
+        boxInvisible: true,
+        boxRow: 0,
+        count: "+1 label",
+        countInvisible: true,
+        hidden: ["api"],
+        place: "below",
+        shown: ["api"],
+      },
+      between: drawnWhole(1),
+      settled: drawnWhole(1),
+      breaksRule: true,
+      afterReading: 1,
+      settledAt: 2,
+      final: 2,
+    });
+  } finally {
+    host.unmount();
+  }
+});
 
 // Each full reading has one measure and reads each chip once. A notification in that frame can
 // check the count's place in its own measure without taking another full reading.

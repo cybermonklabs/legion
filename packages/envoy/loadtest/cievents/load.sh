@@ -138,10 +138,12 @@ EOF
   "$NATSD" -c "$DATA/nats-$i.conf" > "$OUT/nats-$i.log" 2>&1 &
   PIDS+=("$!")
 done
+# The full /healthz answers 200 only once JetStream is current with a meta leader; js-enabled-only
+# answers before that, and the buckets' create then times out.
 for i in 0 1 2; do
   ready=0
   for _ in $(seq 1 120); do
-    if curl -fsS "http://127.0.0.1:$((18222 + i))/healthz?js-enabled-only=true" > /dev/null 2>&1; then ready=1; break; fi
+    if curl -fsS "http://127.0.0.1:$((18222 + i))/healthz" > /dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
   [ "$ready" = 1 ] || unknown "nats-server $i did not become ready; see $OUT/nats-$i.log"
@@ -156,9 +158,9 @@ done
 [ "$created" = 1 ] || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
 
 # The listener creates ENVOY_NOTIFICATIONS itself. The listener-build contract (README.md): a build
-# that holds P3 and the interest-retention keeper, started with ENVOY_NOTIFICATIONS_RETENTION=interest,
-# switches the stream to interest retention once its keeper exists; a build without the keeper, or
-# one that reads no such setting, leaves it on limits, and the run stops here. The listener's API
+# that holds P3 and the interest-retention keeper, started with ENVOY_NOTIFICATIONS_RETENTION=interest
+# (unset, it keeps limits retention), switches the stream to interest retention once its keeper
+# exists; a build without the keeper leaves it on limits, and the run stops here. The listener's API
 # key is drawn for the run, and Dispatch presents it.
 LISTENER_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 AGENT_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
@@ -187,11 +189,9 @@ stream_holds() {
   generation=$(jq -r '.config.metadata["dispatch.stream-generation"] // empty' "$file")
   for keeper in "keep-to-max-age-g$generation" keep-to-max-age; do
     if nats consumer info ENVOY_NOTIFICATIONS "$keeper" --json > "$file.keeper" 2> /dev/null; then
-      # No filter of the keeper may reach notifications.github.<owner>.<repo>.ci.<event>.<token>.
-      jq -e '[.config.filter_subjects[]?, .config.filter_subject] | map(select(. != null and . != "")) as $f | ($f | length) > 0 and
-        ($f | map(split(".")) | any(. == [">"] or (.[0] == "notifications" and (.[1] == ">" or (.[1] == "github" or .[1] == "*") and
-          ((length <= 4 and .[-1] == ">") or (length > 4 and (.[4] == "ci" or .[4] == "*" or .[4] == ">")))))) | not)' \
-        "$file.keeper" > /dev/null
+      # No filter of the keeper may reach notifications.github.<owner>.<repo>.ci.<event>.<token>: the
+      # replay tool weighs each against the observer's CI pattern with bus.SubjectsOverlap.
+      "$DATA/bin/replay" keeper -consumer "$file.keeper" > "$file.keeper-check" 2>&1
       return
     fi
   done
@@ -275,7 +275,7 @@ with open(sys.argv[1]) as src, open(sys.argv[2], 'w') as dst:
 PY
     if [ -s "$DATA/live.tsv" ]; then
       live=$(psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 << SQL
-BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
 CREATE TEMP TABLE live_sends (delivery text, kind text, sent_at timestamptz) ON COMMIT DROP;
 \copy live_sends FROM '$DATA/live.tsv'
 SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NOT done),
@@ -559,128 +559,8 @@ verify_once "$OUT/sent.jsonl" "$OUT/verify.log" || failed "verify of every deliv
 stream_holds "$OUT/stream-end.json" || unknown "the stream's retention, copies, limit or keeper changed during the run; see $OUT/stream-end.json*"
 
 # The report: each phase's apply and park rates and batch p99, the lag curve, the 10x catch-up and
-# the rebind (README.md, "The report"). Histograms and counters are cumulative: a phase's figures
-# are its last sample less its first. A missing sample or metric is UNKNOWN, never a zero.
-python3 - "$OUT/samples.jsonl" "$OUT/phases.tsv" "$OUT/offline-backlog.json" "$STREAM_MAX_BYTES" "$OUT/report.json" << 'PY'
-import datetime, json, math, re, sys
-
-def stamp(s):
-    return datetime.datetime.fromisoformat(re.sub(r'(\.\d{6})\d*', r'\1', s).replace('Z', '+00:00')).timestamp()
-
-def unknown(why):
-    print('UNKNOWN: ' + why)
-    sys.exit(2)
-
-samples = [json.loads(x) for x in open(sys.argv[1])]
-if not samples:
-    unknown('no sample')
-for s in samples:
-    s['epoch'] = stamp(s['time'])
-samples.sort(key=lambda s: s['epoch'])
-marks = {}
-for line in open(sys.argv[2]):
-    name, event, t = line.rstrip('\n').split('\t')
-    marks[(name, event)] = stamp(t)
-backlog = json.load(open(sys.argv[3]))
-limit = int(sys.argv[4])
-
-def metric(s, name, label=None):
-    values = []
-    for line in s['metrics'].splitlines():
-        if line.startswith('#'):
-            continue
-        cols = line.split()
-        if len(cols) >= 2 and cols[0].split('{', 1)[0] == name and (label is None or label in cols[0]):
-            values.append(float(cols[1]))
-    return sum(values) if values else None
-
-def declared(s, name):
-    return ('# TYPE ' + name + ' ') in s['metrics']
-
-def counter(s, name):
-    v = metric(s, name)
-    if v is None and declared(s, name):
-        return 0.0
-    return v
-
-def buckets(s):
-    out = {}
-    for line in s['metrics'].splitlines():
-        if line.startswith('envoy_dispatch_ci_intake_apply_seconds_bucket{'):
-            cols = line.split()
-            bound = float(re.search(r'le="([^"]+)"', cols[0]).group(1))
-            out[bound] = out.get(bound, 0) + float(cols[1])
-    return out
-
-def p99(a, b):
-    left, right = buckets(a), buckets(b)
-    if not right or math.inf not in right:
-        return None
-    counts = {k: right[k] - left.get(k, 0) for k in right}
-    if any(v < 0 for v in counts.values()) or counts[math.inf] <= 0:
-        return None
-    rank, prev_bound, prev_count = 0.99 * counts[math.inf], 0.0, 0.0
-    for bound in sorted(counts):
-        if counts[bound] >= rank:
-            if math.isinf(bound):
-                return {'above_seconds': prev_bound}
-            return {'seconds': prev_bound + (bound - prev_bound) * (rank - prev_count) / (counts[bound] - prev_count)}
-        prev_bound, prev_count = bound, counts[bound]
-    return None
-
-report = {'phases': {}, 'lag_curve': [], 'verdicts': {}}
-for name, start_mark in (('1x', ('1x', 'start')), ('10x', ('10x', 'start')), ('1x-after', ('1x-after', 'start')), ('live', ('live-sampled', 'start'))):
-    start, end = marks[start_mark], marks[(name, 'end')]
-    ss = [s for s in samples if start <= s['epoch'] <= end and s['phase'] == name]
-    if len(ss) < 2 or ss[0]['epoch'] - start > 30 or end - ss[-1]['epoch'] > 30 or any(b['epoch'] - a['epoch'] > 30 for a, b in zip(ss, ss[1:])):
-        unknown('the samples of phase %s leave a gap above 30 s' % name)
-    a, b = ss[0], ss[-1]
-    elapsed = b['epoch'] - a['epoch']
-    figures = {'seconds': elapsed}
-    for key, name_ in (('applied', 'envoy_dispatch_ci_intake_applied_total'), ('parked', 'envoy_dispatch_ci_intake_parked_total')):
-        before, after = counter(a, name_), counter(b, name_)
-        if before is None or after is None or after < before:
-            unknown('%s is missing or went back in phase %s' % (name_, name))
-        figures[key + '_per_second'] = (after - before) / elapsed
-    figures['batch_p99'] = p99(a, b)
-    if figures['batch_p99'] is None:
-        unknown('the apply histogram is missing or empty in phase %s' % name)
-    report['phases'][name] = figures
-for s in samples:
-    lag, age = metric(s, 'envoy_dispatch_ci_intake_lag_messages'), metric(s, 'envoy_dispatch_ci_intake_oldest_pending_seconds')
-    if lag is None or age is None:
-        unknown('a sample at %s holds no lag metric' % s['time'])
-    report['lag_curve'].append({'time': s['time'], 'phase': s['phase'], 'lag_messages': lag, 'oldest_pending_seconds': age,
-        'num_pending': s['consumer'].get('num_pending'), 'num_ack_pending': s['consumer'].get('num_ack_pending'),
-        'stream_bytes': s['stream'].get('bytes'), 'live': s['live']})
-report['stream_bytes_max'] = max(s['stream']['bytes'] for s in samples)
-report['stream_fill_max'] = report['stream_bytes_max'] / limit
-
-peak = marks[('10x', 'end')]
-after_peak = [s for s in samples if peak <= s['epoch'] <= peak + 600]
-caught = [s for s in after_peak if metric(s, 'envoy_dispatch_ci_intake_lag_messages') == 0]
-report['peak_catchup_seconds'] = caught[0]['epoch'] - peak if caught else None
-report['verdicts']['lag_zero_within_10m_of_10x'] = 'PASS' if caught else 'FAIL'
-
-bind = marks[('rebind', 'start')]
-live = [s for s in samples if s['phase'] == 'live' and s['epoch'] >= bind]
-done = [s for s in live if s['consumer']['ack_floor']['stream_seq'] >= backlog['last_sequence']]
-drain = done[0]['epoch'] - bind if done else None
-until = done[0]['epoch'] if done else marks[('live', 'end')]
-measured = [s for s in live if s['epoch'] <= until]
-if any(s['live'] is None for s in measured[1:]):
-    unknown('a live sample of the rebind holds no live snapshot')
-ages = [s['live']['oldest_seconds'] for s in measured if s['live'] is not None]
-if not ages:
-    unknown('no live snapshot during the rebind')
-report['rebind'] = {'backlog_messages': backlog['messages'], 'backlog_by_kind': backlog['by_kind'], 'backlog_last_sequence': backlog['last_sequence'],
-    'drain_seconds': drain, 'sampled_max_live_lag_seconds': max(ages)}
-report['verdicts']['rebind_drained_within_1h'] = 'PASS' if drain is not None and drain <= 3600 else 'FAIL'
-report['verdicts']['rebind_live_lag_under_10m'] = 'PASS' if max(ages) < 600 else 'FAIL'
-with open(sys.argv[5], 'w') as f:
-    json.dump(report, f, indent=2)
-    f.write('\n')
-print(json.dumps({k: v for k, v in report.items() if k != 'lag_curve'}, indent=2))
-sys.exit(0 if all(v == 'PASS' for v in report['verdicts'].values()) else 1)
-PY
+# the rebind (README.md, "The report"), reduced by ci-webhook-replay report (report.go): it exits 2
+# on a missing sample or metric (UNKNOWN, never a zero) and 1 on a failed verdict.
+"$DATA/bin/replay" report -samples "$OUT/samples.jsonl" -phases "$OUT/phases.tsv" -backlog "$OUT/offline-backlog.json" \
+  -stream-max-bytes "$STREAM_MAX_BYTES" -out "$OUT/report.json"
 printf 'PASS: every delivery verified, the signature control, the 10x catch-up and the rebind; evidence: %s\n' "$OUT"

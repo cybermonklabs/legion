@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +70,58 @@ func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
 	})
 	if len(r.logged("dispatch ci intake: the hold is lost; it stops delivering")) == 0 {
 		t.Error("the holder never logged that it lost the hold")
+	}
+}
+
+// The bound gauge reads 1 only in the process that holds the hold and has bound dispatch-ci: a
+// process that takes the hold but whose create of the missing durable the server refuses reads 0
+// at each refused create and after it, and so does a second process that never takes the hold;
+// once the create goes through, the holder reads 1 and the other process still 0. Mutant: the
+// gauge set at the hold, before the bind (the holder reads 1 at the refused create; fails).
+func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
+	holder, other := metrics.New(), metrics.New()
+	bound := func(registry *metrics.Registry) string {
+		for _, line := range strings.Split(string(registry.Text("envoy_dispatch_ci_intake_bound")), "\n") {
+			if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "envoy_dispatch_ci_intake_bound" {
+				return fields[1]
+			}
+		}
+		return "none"
+	}
+	var refused atomic.Bool
+	refused.Store(true)
+	var tries atomic.Int32
+	var atCreate sync.Map // try number -> the holder's gauge as the create was refused
+	refuse := func() error {
+		if refused.Load() {
+			atCreate.Store(tries.Add(1), bound(holder))
+			return errors.New("the test refuses the create: the server answered 503")
+		}
+		return nil
+	}
+	r.tuning.beforeCreate.Store(&refuse)
+	r.startWith(r.registry, holder)
+	testwait.Until(t, "three refused creates", func() (int32, bool) { n := tries.Load(); return n, n >= 3 })
+	atCreate.Range(func(try, got any) bool {
+		if got != "0" {
+			t.Errorf("at refused create %d the holder reads envoy_dispatch_ci_intake_bound %s, want 0", try, got)
+		}
+		return true
+	})
+	if got := bound(holder); got != "0" {
+		t.Fatalf("the process whose create the server refuses reads envoy_dispatch_ci_intake_bound %s, want 0", got)
+	}
+	r.startWith(r.registry, other)
+	refused.Store(false)
+	r.awaitBound()
+	testwait.Until(t, "the holder to read bound", func() (string, bool) {
+		got := bound(holder) + "/" + bound(other)
+		return got, got == "1/0" || got == "0/1"
+	})
+	if got := bound(holder) + "/" + bound(other); got != "1/0" && got != "0/1" {
+		t.Fatalf("the two processes read bound %s, want one 1 and one 0", got)
 	}
 }
 

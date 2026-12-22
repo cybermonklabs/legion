@@ -28,10 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
-// lateTolerance is how long after it came due a scheduled send may still go out. A later one is
-// missed, as is one that finds every concurrency slot taken, so a replay that cannot hold its
-// rates fails instead of sending a lighter load than its rates file names.
+// lateTolerance is how long after it came due a send may go out and still count as on time; a
+// later one is counted late (the report's late and max_late_ms). Every send goes out, however
+// late: a stall of the replay process holds up the sends that come due during it, and dropping
+// them would send a lighter load than the rates file names.
 const lateTolerance = 100 * time.Millisecond
+
+// maxLateness is the most a send may go out after it came due before the replay fails as unable
+// to hold its rates. A stall of a loaded node is a fraction of a second; a replay that cannot keep
+// up falls further behind with each second.
+const maxLateness = time.Second
 
 // requestTimeout bounds one request and its answer.
 const requestTimeout = 30 * time.Second
@@ -110,6 +116,8 @@ type classCount struct {
 	answered2xx, otherStatus  int
 	failed                    int
 	maxMS                     float64
+	late                      int           // sends that went out more than lateTolerance after they came due
+	maxLate                   time.Duration // the most a send went out after it came due
 }
 
 // replay sends one phase of a rates file to a listener's GitHub webhook and writes each request's
@@ -583,8 +591,9 @@ type replayer struct {
 	counts  map[string]*classCount
 }
 
-// schedule sends s's scheduled deliveries from start, the n-th (from 0) due at (n+1)/rate seconds.
-// A send that comes due more than lateTolerance late, or finds every slot taken, is missed.
+// schedule sends s's scheduled deliveries from start, the n-th (from 0) due at (n+1)/rate seconds,
+// each as soon as it comes due or, after a stall, at once. A send that finds every slot taken, or
+// whose body cannot be varied, is missed.
 func (r *replayer) schedule(ctx context.Context, start time.Time, s stream) {
 	count := r.counts[s.name]
 	for n := range count.scheduled {
@@ -597,10 +606,11 @@ func (r *replayer) schedule(ctx context.Context, start time.Time, s stream) {
 		case <-timer.C:
 		}
 		d, err := r.heads.vary(s.pick(n))
-		if err != nil || time.Since(due) > lateTolerance {
+		if err != nil {
 			r.miss(count, err)
 			continue
 		}
+		r.lateBy(count, time.Since(due))
 		select {
 		case r.slots <- struct{}{}:
 		default:
@@ -612,6 +622,16 @@ func (r *replayer) schedule(ctx context.Context, start time.Time, s stream) {
 			r.keep(count, r.post(ctx, s.name, d, due))
 		})
 	}
+}
+
+// lateBy counts a send of count that goes out late after it came due.
+func (r *replayer) lateBy(count *classCount, late time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if late > lateTolerance {
+		count.late++
+	}
+	count.maxLate = max(count.maxLate, late)
 }
 
 // miss counts one send of count that never went out.
@@ -702,17 +722,22 @@ func (r *replayer) keep(count *classCount, line sentLine) {
 }
 
 // report prints each stream's schedule and answers to w, and answers an error naming what fell
-// short: a missed send, an answer that was not 2xx, a request with no answer, or a failed write.
+// short: a missed send, a send more than maxLateness late, an answer that was not 2xx, a request
+// with no answer, or a failed write.
 func (r *replayer) report(w io.Writer, streams []stream) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	fmt.Fprintln(w, "class\trate\tscheduled\tissued\tmissed\t2xx\tother_status\tno_answer\tmax_ms")
+	fmt.Fprintln(w, "class\trate\tscheduled\tissued\tmissed\tlate\tmax_late_ms\t2xx\tother_status\tno_answer\tmax_ms")
 	var problems []error
 	for _, s := range streams {
 		c := r.counts[s.name]
-		fmt.Fprintf(w, "%s\t%g\t%d\t%d\t%d\t%d\t%d\t%d\t%.1f\n", c.name, c.rate, c.scheduled, c.issued, c.missed, c.answered2xx, c.otherStatus, c.failed, c.maxMS)
+		fmt.Fprintf(w, "%s\t%g\t%d\t%d\t%d\t%d\t%.1f\t%d\t%d\t%d\t%.1f\n", c.name, c.rate, c.scheduled, c.issued, c.missed, c.late,
+			float64(c.maxLate)/float64(time.Millisecond), c.answered2xx, c.otherStatus, c.failed, c.maxMS)
 		if c.missed > 0 || c.issued != c.scheduled {
 			problems = append(problems, fmt.Errorf("class %s sent %d of %d scheduled deliveries (%d missed)", c.name, c.issued, c.scheduled, c.missed))
+		}
+		if c.maxLate > maxLateness {
+			problems = append(problems, fmt.Errorf("class %s sent a delivery %s after it came due: the replay could not hold its rates", c.name, c.maxLate.Round(time.Millisecond)))
 		}
 		if c.otherStatus > 0 || c.failed > 0 {
 			problems = append(problems, fmt.Errorf("class %s: %d answers were not 2xx and %d requests had no answer", c.name, c.otherStatus, c.failed))

@@ -168,7 +168,10 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	enr := &enroll.Service{Store: st, Lease: time.Hour}
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 
 	local := memory.New(o.secrets...)
@@ -189,6 +192,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	if o.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, o.profiles)
 	}
+	loader = policytest.Bind(loader, st)
 	reloads := clocktest.New(time.Now())
 	current, err := policy.NewCurrentOn(ctx, loader, reloadInterval, reloads)
 	if err != nil {
@@ -198,6 +202,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: current, Secrets: local,
 		PendingTTL: 12 * time.Hour,
+		Clock:      reloads,
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay,
 		Groups:          reader,
 		AirlockProxyURL: e2eProxyURL,
@@ -218,10 +223,13 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	issuer := oidctest.New(t)
 	issuerKey := issuer.PublishKey(t, "signing-key")
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
-	mach := &machine.Service{
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: current,
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 
 	api.Register(mux, api.Deps{

@@ -139,7 +139,8 @@ func readOne(o lanerepair.Object, kind string, read func(owner, repo string) ([]
 // latest_check_runs_count), stopping after a page shorter than 100 and at suiteRunsMaxPages. A
 // page GitHub answers with another status than 200, or past the client's limit, ends the listing:
 // the runs listed before it, then that page's Answer under the suite (lanerepair.AnswerOf), so the
-// read is recorded as the suite's failed read.
+// read is recorded as the suite's failed read. A listing that lists no run answers the suite's read,
+// 200 with no body, so the read is recorded and the need waits.
 func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
 	owner, repo, err := o.OwnerRepo()
 	if err != nil {
@@ -180,6 +181,11 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, 
 		if len(listing.Runs) < suiteRunsPageSize {
 			break
 		}
+	}
+	if len(answers) == 0 {
+		answers = append(answers, lanerepair.Answer{
+			Kind: contracts.GithubCheckSuite, ID: o.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
+		})
 	}
 	return answers, nil
 }

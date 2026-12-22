@@ -234,10 +234,10 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 					txIndex, part, messageIndex, len(state.events), message.FirstSeq, message.Seq, count, previousSeq+1, previousSeq+int64(count))
 			}
 			if message.Project != "LEGION" || message.Run != stateTestRun || message.StateID != stateID ||
-				state.key != record.OutboxKey(want.ids[offset]) || message.At != published[firstMessage].message.At {
+				state.key != r.key(t, want.ids[offset]) || message.At != published[firstMessage].message.At {
 				t.Fatalf("transaction %d part %d: project=%q run=%q stateId=%q key=%q at=%q, want LEGION / %s / %s / %s / %s",
 					txIndex, part, message.Project, message.Run, message.StateID, state.key, message.At,
-					stateTestRun, stateID, record.OutboxKey(want.ids[offset]), published[firstMessage].message.At)
+					stateTestRun, stateID, r.key(t, want.ids[offset]), published[firstMessage].message.At)
 			}
 			requireMoreAndBound(t, wire[messageIndex].payload, part == parts-1, fmt.Sprintf("transaction %d part %d", txIndex, part))
 			for i, event := range state.events {

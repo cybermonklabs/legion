@@ -153,12 +153,8 @@ that the App is installed.
 
 Legion uses three GitHub Apps, each installed on the owner of every repository Legion works: an
 implement App, a review App and an Envoy App. With App keys, the daemon mints each agent's token
-on one owner's installation, narrowed to its role's set and to the repositories of the task it
-serves: a role's names its claim's repositories of that owner, which are the issue's repository and
-those of its pull requests, and for an architect those of every live issue of its tree. GitHub
-refuses the token a write to any other repository and a read of another private one, and the
-installation itself holds only the repositories the account chose when it installed the App. The
-role token sets are:
+on an owner's installation at its role's permission set. The token reaches every repository the
+account selected when it installed the App. The role token sets are:
 
 | App for role | Write | Read |
 | --- | --- | --- |
@@ -219,6 +215,21 @@ commit statuses of each open head from GitHub where the Envoy App's token holds 
 permission, and the settlement names each one with its state.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
+The daemon's GitHub consumer also hears the messages of cipher's GitHub Event Streams subscriber,
+on `notifications.github.<owner>.<repo>.stream.<number>.<type>` under each repository it hears:
+GitHub's `merge_conflict`, `head_changed`, `state_changed`, `review_submitted` and
+`check_suite_status_changed`, with the envelope source `github` and GitHub's CloudEvent as the
+payload, and cipher's own `read` of the pull request and `unwatched` notice, with the source
+`envoy`. The subject names the pull request: the repository is the heard one whose subject prefix
+is the subject's, and the number is the token after `stream`. A `merge_conflict`, a `read` and an
+`unwatched` each decode to a fact and the four other types to none, and nothing acts on them yet:
+this release takes them without giving them up, so it can run before cipher publishes any. The
+daemon gives up, as `undecodable`
+([A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)), a
+stream message of a type cipher does not publish or of another source than its type's, one whose
+subject prefix two heard repositories share, and a `read` or `unwatched` whose payload breaks its
+contract: a `read` names `head_sha` and an RFC 3339 `read_at`, and an `unwatched` its `reason`.
+
 The read as the workflow runtime starts and the read after a handoff can bring the record up
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
 arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep asks GitHub for it again
@@ -254,9 +265,17 @@ webhook or a separate read:
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads apply a close without merging as its webhook would.
-  A merge into a non-default branch that the daemon records as the head of another Legion
-  issue's pull request in the same project and repository closes nothing and tells the
-  architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
+  A merge into another Legion issue's branch closes nothing and tells the architect above a
+  child, or the root's own architect, `pr-merged-into-base`. Such a branch is a non-default
+  branch that the daemon records as the head of another Legion issue's pull request in the same
+  project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
+  task's branch of it, or the join branch of either), whether or not that issue has a pull
+  request yet, and whether or not this daemon's project holds that issue. A change merged into
+  another issue's join branch, directly or through another base, does not reach its task's branch
+  on its own: nothing Legion records merges the join into that branch again unless the task's join
+  row runs again (a retry, a repair or a later join). Legion opens no production check, records no
+  wait and closes no other task's pull request for this path, including when such a run carries
+  the change on. The notice names the pull request that merged into the join branch. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
@@ -268,9 +287,13 @@ webhook or a separate read:
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges closes each other task's open pull
-  request, with the comment `Merged in #<n>.`. A close of such a pull request after that merge
-  tells the architect nothing and reads no branch, since the work it holds merged.
+  The merge of the pull request of the task that merges, into a branch that is not another
+  issue's, closes each other task's open pull request, with the comment `Merged in #<n>.`. Its
+  merge into another issue's branch closes them, with the same comment, once a later merge carries
+  it to a branch that is not another issue's (the base's merge into the default branch), whether
+  the issue is done by then or not; a path through another issue's join branch closes none. A
+  close of such a pull request after that merge, or after the merge that carried it on, tells the
+  architect nothing and reads no branch, since the work it holds merged.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
@@ -304,7 +327,38 @@ For a next change after a retained merge, with no own pull request and only an e
 the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
 
-The start's read of each open pull request the record holds logs what it recovered. A record owes
+The start's read of each open pull request the record holds logs what it recovered. When the
+record moves an issue to the repository Dispatch now resolves it to, the issue's open pull
+requests in the repository it left stay in the record, and so do those of a record that came to
+carry another repository after they were written. Unless the issue links one of them, no GitHub
+event about it applies to the issue: only its close or its merge is written, to its row alone,
+with no notice and no phase change, and a reopen undoes such a close the same way. The workflow
+engine's readings of a task's pull request, the workflow core, and the API's completion, owed read
+and review do not count such a pull request as the issue's. While such an
+issue is in the workflow, its launches name each of these pull requests as open, and the start
+reads each one once for its close or merge alone; it follows no head and reads no merge state,
+and a close or merge it finds ends its reads. For an issue out of the workflow the start reads
+none of them, and each start writes one INFO line,
+`the start reads no open pull request its issue left on another repository, since the issue is out of the workflow`,
+with their count in `pullRequests`. Nor does it read a pull request whose issue's record names no
+GitHub repository yet, since nothing applies to it until the record names one; it counts those in
+the INFO line
+`the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them`.
+A record the boot names is read at that start; one the refresher's backfill names later is read
+at the next start.
+When a correction brings the issue back to a repository it worked on before, under either name of
+a configured rename, or the issue links one of these pull requests, each whose close or merge was
+written to the row alone stands open again, and the daemon reads it at once, so the close or
+merge applies through the full path; a return or a link reads each one that stayed open too, so a
+head pushed while the issue was away is followed. That holds however many repositories the issue
+worked on between, and whatever generations a re-admission or a next change cleared meanwhile: a
+clear keeps a row whose close or merge was written alone. The full path judges the end as it
+judges any end from an earlier run: one GitHub made before the issue's current run began records
+nothing, and the row goes, with its clock kept. A close or merge applied in full before the issue
+moved is not applied again. GitHub's reopen of a close applied in full is not written while the
+issue is away;
+a return reads only open pull requests, so the start's read of the issue's task branches finds
+the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing. A record owes
 the start a read where it holds no merge answer the merge-state readers stop at (`unknown`,
 `mergeable` null, an incomplete `blocked`, none read, or one read before its base moved), or where
 a check result of its head would owe a read of GitHub's merge state: its review round waits on
@@ -337,13 +391,25 @@ a start whose `read` falls short of `listed` read only part of the record and pr
 stretch of starts shows that the start read recovers nothing only where both `recovered` and
 `failed` stay 0.
 
+The start reads nothing before the daemon's GitHub consumer has applied every event the stream
+held when the daemon started: a daemon that was down leaves the events GitHub sent meanwhile on
+the stream, and a read before they apply would log what they bring as recovered. It reads the
+stream's last sequence once, then the consumer once a second, and starts its reads once the
+consumer has acknowledged every message on its subjects up to that sequence: its acknowledged
+position reaches the sequence, nothing on its subjects waits, or the first message waiting is past
+the sequence. A message at or before the sequence that is delivered and still being applied keeps
+it waiting. After 30 minutes it reads anyway and logs the warning
+`start read: the GitHub backlog was not caught up; reading anyway`, with the sequence (`through`),
+the messages still waiting (`pending`) and any error of the read. Each `recovered_by_boot_read`
+line and the `boot_read_summary` line carry `backlog_caught_up`, `true` where the start read after
+the backlog. A recovery with `true` is no event still waiting at the start: an event GitHub never
+delivered or that its redelivery gave up on, an event the daemon itself gave up on at its failure
+limit or could not decode, which it acknowledges, or an event that arrived while the start's read
+of that pull request ran. One with `false` may be an event that was still waiting.
+
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
-lists for each App the daemon holds a key for (`GET /app/installations`) on an owner one of the
-project's repositories is on. An installation on any other owner gets an INFO line instead
-(`github rate reading: the project names no repository of the installation's owner, so this daemon
-does not read it`): the reading's token names one of the project's repositories on the owner, so
-this daemon mints none there, and a daemon of a project with repositories there reads it. Two
-roles of one App read it once, using whichever role holds a key. A pass runs
+lists for each App the daemon holds a key for (`GET /app/installations`). Two roles of one App
+read it once, using whichever role holds a key. A pass runs
 as the workflow runtime starts, and each next one ten minutes after the last, or earlier, 45
 seconds before the earliest counter reset the reading knows of that no pass has read in its last
 minute. A reset already in its last minute when a pass ends, because the pass began outside it,
@@ -764,6 +830,15 @@ What each part is for:
   accepted and read for nothing: the loader warns once per project that sets it, `legion start`
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
+- **`projects.<KEY>.review_on_github`** (optional) is the review the project's reviewer submits on
+  GitHub: `approve`, the default, or `comment`. With `approve`, the reviewer's own `APPROVE` or
+  `REQUEST_CHANGES` decides its review round, and the merger asks the reviewer to approve a base
+  merge where a repository rule requires a fresh approval. With `comment`, the reviewer submits a
+  `COMMENT` review, which decides nothing, and sends its verdict, `approve` or `changes`, when it
+  completes; the merger asks it for no approval, and no review of the review App decides a round.
+  A review from an account with write access to the repository decides as it does under
+  `approve`. This release refuses `comment`, naming the key, because its reviewer cannot yet send
+  its verdict when it completes, so no review would decide a round.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
 
@@ -1238,6 +1313,17 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+- **`consumer_names`** (optional) is how the daemon names its four durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer
+  `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
+  and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
+  `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
+  empty string or any other value is refused. Set `fresh` once the operator's
+  consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its next NATS
+  reconnect, once the cutover has marked its project's store done, and one on `fresh` refuses to
+  open its consumers until then. On `fresh`, each consumer's calls go on a NATS connection of its
+  own, `<logical>/<id>`, which presents the daemon's own credential. The boot logs the mode before
+  any NATS connect, and `legion state` reports it as `settings.consumer_names`.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
@@ -1258,9 +1344,8 @@ What each part is for:
 - **`runtime.kubernetes.setup`** (optional) is a command, as an argv, that every role, in its own
   namespaces, runs before each start of its Oh My Pi. It runs in the role's working directory with
   the role's environment, and its `git` answers `https://github.com` from the role's gh bundle:
-  the role's own App token on each owner of a repository of its claim that App is installed on,
-  with the role's own permissions, each naming the claim's repositories of that owner, and the
-  controller's read-only. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
+  the role's own App token on each owner that App is installed on, at the role's permissions,
+  and the controller's read-only token. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
   its output is in the role's log. It may install an Oh My Pi plugin marketplace from GitHub. Such
   an install renames a directory in the role's home overlay, which stopped the pod's gVisor
   sandbox until legion-v19.18.1 mounted that overlay with `userxattr` (gVisor could not write its
@@ -1358,22 +1443,24 @@ What each part is for:
   out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
   priority gives no wake a preference.
 
-  When the controller or operator suspends or stops a waiting launch, its machine keeps the queue
-  and join sequence. It keeps the original join time and turn. A resume, retry or fresh session
+  When the controller or operator suspends or stops a waiting launch, the claim keeps the queue,
+  the original join's boot ID, sequence and time, and its turn counter. A resume, retry or fresh session
   returns its next launch before later joins of that queue. A kept first-queue place survives
   clearing a charged death. A current first-queue reason, including sign-off, promotes a kept
   second-queue place.
   A let-out that wins the race with the suspension or stop spends the place.
 
-  The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
-  launches in owed-work order instead. The operator's direct retry of a launch that still waits
-  runs immediately, without a paced turn.
+  The claim stores the place until its next let-out, an unpaced launch run or a ready agent, so it
+  survives a daemon restart: after one it returns ahead of places that later boots joined in its
+  queue, and other launches are restored in the order of their owed work. The operator's direct
+  retry of a launch that still waits runs immediately, without a paced turn.
 
   A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
   Count from its join, a later message or sign-off mark, or the return of its kept place. The bound holds
   while it stays there until its let-out. `k` counts first-queue let-outs ahead of it in that
   interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
-  and `turnsWaited` count from the original join.
+  names the original join. `turnsWaited` counts from that join within one daemon boot, or from the
+  kept place's return after a restart.
 
   The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
   sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
@@ -1394,7 +1481,7 @@ What each part is for:
   For a returned kept place, these four fields describe the wait at its return, not its original join.
 
   A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
-  `joinedAt` and `turnsWaited` still describe the original join.
+  `joinedAt` still names the original join; after a daemon restart, `turnsWaited` counts from the return.
 
   A waiting launch an operator runs before its turn names a negative `laterThanDue`.
   A `catch-up` that waited names the same wait fields, its work starting when the outbox publishes it.
@@ -1854,8 +1941,8 @@ rolling back the image. If you must roll back, do it in this order:
    The boot is done when the answer's `claims` array shows the controller as `retired`.
    If the boot is refused, stop and follow the refusal's entry in
    [Troubleshooting](/legion/legion/troubleshooting/).
-2. Stop that daemon: the earlier release must not run beside it for the same project, and while it
-   runs it still holds the claim in memory, so any write of that claim would put the row back.
+2. Stop that daemon before modifying the row: the earlier release must not run beside it for the
+   same project, and a running daemon may reload and write the claim.
 3. `<project>` is your `project` lowercased with every character outside `a-z0-9` dropped
    (`project: LEGION` gives `legion-legion-controller`). Run
    `select token, state from claims where token = 'legion-<project>-controller';`, which must
@@ -2528,7 +2615,11 @@ Closing the terminal leaves the project without one, and the daemon logs
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
 A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
 of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
-`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
+`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
+`outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
+microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
+number the old store used, and the created_at gives each of its alerts a line of its own on the
+same day.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,

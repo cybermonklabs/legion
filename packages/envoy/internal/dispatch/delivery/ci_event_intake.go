@@ -240,6 +240,11 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
 		want.OptStartSeq = max(position.fetchedSeq+1, stream.FirstSeq)
 	}
+	if hook := c.tuning.beforeCreate.Load(); hook != nil {
+		if err := (*hook)(); err != nil {
+			return err
+		}
+	}
 	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
 		if !errors.Is(err, bus.ErrDurableExists) {
 			return err
@@ -712,6 +717,52 @@ func (c *CIIntake) consumerInfo(ctx context.Context) (bus.CIConsumerState, error
 	return c.nats.CIConsumerInfo(bounded, c.durable)
 }
 
+// ciStreamReads are the hub reads a watch makes: *bus.Client's.
+type ciStreamReads interface {
+	NotificationStreamInfo(ctx context.Context) (bus.NotificationStreamState, error)
+	CIConsumerInfo(ctx context.Context, durable string) (bus.CIConsumerState, error)
+	FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (time.Time, bool, error)
+}
+
+// readCIStream reads the stream, durable's state and, unless nothing is pending or unsettled
+// (quiet reports the intake's own messages settled), the publish time of the oldest message above
+// the durable's acknowledgement floor; then the stream's clock again (ruleNow), which the time rule
+// measures the stored oldest message by. A message that expires after the first read and before
+// the oldest read is gone from both reads, so only a clock read after them shows it MaxAge old.
+// Everything else takes the first clock read (now): a quiet check's stamp must not pass a copy
+// published after the durable read.
+func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet func() bool) (ciStreamReading, bus.CIConsumerState, error) {
+	stream, err := hub.NotificationStreamInfo(ctx)
+	if err != nil {
+		return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("read the stream: %w", err)
+	}
+	consumer, err := hub.CIConsumerInfo(ctx, durable)
+	if err != nil {
+		return ciStreamReading{}, consumer, fmt.Errorf("read the durable: %w", err)
+	}
+	if !consumer.Exists {
+		return ciStreamReading{}, consumer, errCIDurableGone
+	}
+	isQuiet := consumer.NumPending == 0 && consumer.NumAckPending == 0 && quiet()
+	var oldest time.Time
+	var found bool
+	if !isQuiet {
+		oldest, found, err = hub.FirstStoredAfter(ctx, consumer.AckFloorStreamSeq, contracts.DispatchCIFilterSubjects())
+		if err != nil {
+			return ciStreamReading{}, consumer, fmt.Errorf("read oldest pending message: %w", err)
+		}
+	}
+	after, err := hub.NotificationStreamInfo(ctx)
+	if err != nil {
+		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
+	}
+	return ciStreamReading{
+		firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
+		epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
+		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, quiet: isQuiet, oldest: oldest, oldestFound: found,
+	}, consumer, nil
+}
+
 // watch reads the stream and durable with the stored position locked and records gaps before
 // advancing the oldest-uncommitted time.
 func (c *CIIntake) watch(ctx context.Context) error {
@@ -725,32 +776,9 @@ func (c *CIIntake) watch(ctx context.Context) error {
 	read := func(ctx context.Context) (ciStreamReading, error) {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 		defer cancel()
-		stream, err := c.nats.NotificationStreamInfo(bounded)
-		if err != nil {
-			return ciStreamReading{}, fmt.Errorf("read the stream: %w", err)
-		}
-		consumer, err = c.nats.CIConsumerInfo(bounded, c.durable)
-		if err != nil {
-			return ciStreamReading{}, fmt.Errorf("read the durable: %w", err)
-		}
-		if !consumer.Exists {
-			return ciStreamReading{}, errCIDurableGone
-		}
-		quiet := consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet()
-		var oldest time.Time
-		var found bool
-		if !quiet {
-			oldest, found, err = c.nats.FirstStoredAfter(bounded, consumer.AckFloorStreamSeq, contracts.DispatchCIFilterSubjects())
-			if err != nil {
-				return ciStreamReading{}, fmt.Errorf("read oldest pending message: %w", err)
-			}
-		}
-		checked = ciStreamReading{
-			firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
-			epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
-			now: stream.Now, maxAge: stream.MaxAge, fetchWait: c.tuning.fetchWait, quiet: quiet, oldest: oldest, oldestFound: found,
-		}
-		return checked, nil
+		var err error
+		checked, consumer, err = readCIStream(bounded, c.nats, c.durable, c.open.quiet)
+		return checked, err
 	}
 	finding, recorded, err := watchCIPosition(ctx, c.pool, c.durable, read, time.Now())
 	if errors.Is(err, errCIDurableGone) {

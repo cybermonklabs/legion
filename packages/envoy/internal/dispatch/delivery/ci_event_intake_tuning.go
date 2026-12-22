@@ -54,6 +54,9 @@ type ciIntakeTuning struct {
 	// beforePublish, when set, runs before each replay message's publish; an error it answers is
 	// the publish's, as a stream that does not acknowledge it. Nil outside tests.
 	beforePublish atomic.Pointer[func() error]
+	// beforeCreate, when set, runs before the bind's create of a missing durable; an error it
+	// answers is the create's, as a server that refuses it. Nil outside tests.
+	beforeCreate atomic.Pointer[func() error]
 }
 
 // newCIIntakeTuning is production's tuning, logging to the default logger as it is now.

@@ -237,9 +237,11 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		// A service container that did not start: GitHub's own step, which no workflow names.
 		{"Initialize containers", true},
 		{"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
-		{"Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", true},
+		{"Read the Go version go.work names", true},
 		{"Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", true},
 		{"Read what this leg's part needs", true},
+		{"Read whether this leg runs a test that reads the build graph", true},
+		{"Write the build graph for this leg's tests that read it", true},
 		{"Read the service's settings back", true},
 		{"Check the service allows the tests' Dispatch processes", true},
 		{"Install the prepush strace recorder", true},

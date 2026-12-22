@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,11 +34,11 @@ const backfillPerPage = 100
 
 // backfillLane is the backfill's way onto the CI lane: boundary reads the notification stream's
 // last sequence and epoch, publish publishes one read on subject and answers the stream sequence of
-// its last message, and durable names the CI intake's durable, whose applied position the run waits
-// for.
+// its last message and the message id of each answer it stored (contracts.RepairMessageID), and
+// durable names the CI intake's durable, whose applied position the run waits for.
 type backfillLane struct {
 	boundary func(ctx context.Context) (seq uint64, epoch int64, err error)
-	publish  func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, error)
+	publish  func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
 	durable  string
 }
 
@@ -76,6 +77,9 @@ type ciBackfillRun struct {
 
 	started       time.Time
 	installations map[string]*backfillInstallation
+	listed        int
+	covered       int
+	stillHeld     int
 	wholeBefore   int
 	published     int
 	unreached     int
@@ -85,12 +89,13 @@ type ciBackfillRun struct {
 	failed        bool
 }
 
-// backfillRead is what the run read of one head: how many objects GitHub answered for it, and
-// whether its read failed.
+// backfillRead is what the run read of one head: how many objects GitHub answered for it, whether
+// its read failed, and whether it published the head's lane_start_cover answer.
 type backfillRead struct {
 	head     backfillHead
 	answered int
 	failed   bool
+	covered  bool
 }
 
 // run lists the heads, computes each installation's allowance, reads each head as the run reaches
@@ -99,8 +104,13 @@ type backfillRead struct {
 // refused or stopped or a head's read failed, else 0.
 func (r *ciBackfillRun) run(ctx context.Context) int {
 	ctx = githubrate.WithCaller(ctx, ciBackfillCaller)
+	if err := laneAdmits(ctx, r.pool); err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
+		return 2
+	}
 	r.started = r.pace.clock.Now().UTC()
-	heads, err := listBackfillHeads(ctx, r.pool, r.statusesOnly, r.started)
+	heads, listed, err := listBackfillHeads(ctx, r.pool, r.statusesOnly, r.started)
+	r.listed = listed
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
 		return 1
@@ -181,6 +191,12 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			noCI++
 		}
 	}
+	held, err := stillHeld(ctx, r.pool)
+	if err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: count the open heads still held: %v\n", err)
+		return 1
+	}
+	r.stillHeld = held
 	r.writeLastLine(len(reads), notWhole, running, noCI)
 	for _, inst := range r.installations {
 		if inst.refused || inst.stopped() != nil {
@@ -251,8 +267,24 @@ func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation, h
 // seen, and publishes each object it read as its own cold-start answer, each status context's
 // newest status alone. Every answer carries the stream's last sequence and epoch when the read of
 // h began, and the run's start as its read time.
+//
+// A head of the lane's start set that no backfill read has covered (cievents.GapLaneStart, INFRA-7179
+// spec v23) is read whole: with the full backfill, its status list to the list's end (no next page)
+// within backfillStatusPages, whatever contexts the record holds. Where every list was read to its
+// end and every answer was stored, the run then publishes the head's lane_start_cover answer, last,
+// naming each answer's message id, so the intake clears the head's mark once each is applied. A
+// cut, a failed page or a failed publish publishes no cover, and the head stays not whole;
+// --statuses-only publishes none.
 func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead) backfillRead {
 	read := backfillRead{head: h}
+	activation, err := laneStartOwed(ctx, r.pool, h)
+	if err != nil {
+		read.failed, r.failed = true, true
+		fmt.Fprintf(r.err, "ci-backfill: %s %s: read the lane's mark: %v\n", h.repo, h.sha, err)
+		return read
+	}
+	cold := activation > 0 && !r.statusesOnly
+	var components []string
 	fail := func(what string, err error) backfillRead {
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)
 		read.failed, r.failed = true, true
@@ -275,7 +307,8 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	publish := func(object lanerepair.Object, body json.RawMessage) error {
 		answer := lanerepair.Answer{Kind: object.Kind, ID: object.ID, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}
 		answered := lanerepair.Read{Object: object, Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started, Answers: []lanerepair.Answer{answer}}
-		last, err := r.lane.publish(ctx, subject, answered, lanerepair.Fields{Reason: contracts.RepairColdStart})
+		last, ids, err := r.lane.publish(ctx, subject, answered, lanerepair.Fields{Reason: contracts.RepairColdStart})
+		components = append(components, ids...)
 		if err != nil {
 			return err
 		}
@@ -308,6 +341,10 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	want, err := heldContexts(ctx, r.pool, h)
 	if err != nil {
 		return fail("read the contexts the record holds", err)
+	}
+	if cold {
+		// No context to stop at: the list is read to its end, or to backfillStatusPages.
+		want = nil
 	}
 	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
 	// The list is newest first: the first status of a context is its newest, the one status of it
@@ -352,7 +389,116 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if listErr != nil {
 		return fail("read the status list", listErr)
 	}
+	if cold && end {
+		if err := r.publishCover(ctx, subject, h, seq, epoch, activation, components); err != nil {
+			return fail("publish the lane_start_cover answer", err)
+		}
+		read.covered = true
+		r.covered++
+	}
 	return read
+}
+
+// ciBackfillWait is how long after the latest activation's time a run may start, by the database's
+// clock, strictly (INFRA-7179 spec v26): so its listing includes the heads pushed within the
+// activation's 5-minute margin.
+const ciBackfillWait = 10 * time.Minute
+
+// laneAdmits refuses a run, full or --statuses-only, before the CI lane's first activation, while
+// its latest control is a suspension, and until the database's clock is more than ciBackfillWait
+// past the latest activation's time.
+func laneAdmits(ctx context.Context, pool *store.Pool) error {
+	var op string
+	var activated *time.Time
+	var now time.Time
+	err := pool.QueryRow(ctx, `select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
+		(select recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1), clock_timestamp()`).
+		Scan(&op, &activated, &now)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the CI lane's state: %w", err)
+	case activated == nil:
+		return errors.New("no activation of the CI lane is recorded: record one with `envoy-dispatch ci-lane activate` first")
+	case op == contracts.LaneSuspend:
+		return errors.New("the CI lane is suspended: record its activation with `envoy-dispatch ci-lane activate` first")
+	case !now.After(activated.Add(ciBackfillWait)):
+		return fmt.Errorf("the CI lane was activated at %s by the database's clock, which reads %s; a run starts more than %s after the activation, after %s",
+			activated.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), ciBackfillWait, activated.Add(ciBackfillWait).UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// stillHeld counts the open pull requests' current heads that the lane's activation rule still
+// holds (cievents.GapHeadBeforeActivation or GapBeforeActivation), whether the run listed them or
+// not: each reads unread with the rule named until a later run reads it or a newer fact clears it.
+func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
+	rows, err := pool.Query(ctx, `select distinct lower(repo), head_sha from pull_request_heads where state = 'open'`)
+	if err != nil {
+		return 0, err
+	}
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backfillHead, error) {
+		var h backfillHead
+		return h, row.Scan(&h.repo, &h.sha)
+	})
+	if err != nil {
+		return 0, err
+	}
+	held := 0
+	for _, h := range heads {
+		head, err := cievents.Read(ctx, pool, h.repo, h.sha)
+		if err != nil {
+			return 0, err
+		}
+		if slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+			return gap.Reason == cievents.GapHeadBeforeActivation || gap.Reason == cievents.GapBeforeActivation
+		}) {
+			held++
+		}
+	}
+	return held, nil
+}
+
+// laneStartOwed answers the generation of the latest activation where an activation marked h and no
+// backfill read has covered it (cievents.GapLaneStart), and 0 otherwise: before any activation,
+// while the lane is suspended, or where h holds no uncovered mark. It reads the generation before
+// the head, so the activation is applied before the read's boundary is taken.
+func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64, error) {
+	var activation int64
+	if err := pool.QueryRow(ctx, `select coalesce(max(generation), 0) from ci_lane_controls where op = 'activate'`).Scan(&activation); err != nil {
+		return 0, err
+	}
+	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
+	if err != nil {
+		return 0, err
+	}
+	if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+		return gap.Reason == cievents.GapBeforeActivation || gap.Reason == cievents.GapHeadBeforeActivation
+	}) {
+		return 0, nil
+	}
+	return activation, nil
+}
+
+// publishCover publishes h's lane_start_cover answer (contracts.LaneStartCover) after every other
+// answer of its read: of activation, complete, naming components, the message ids of those answers,
+// with the read's boundary (seq, epoch) and the run's start as its read time.
+func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch, activation int64, components []string) error {
+	body, err := json.Marshal(contracts.LaneStartCover{Activation: activation, Complete: true, Components: slices.Clip(components)})
+	if err != nil {
+		return err
+	}
+	cover := lanerepair.Read{
+		Object:   lanerepair.Object{Kind: contracts.GithubLaneStartCoverKind, Repo: h.repo, HeadSHA: h.sha, Name: h.sha},
+		Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started,
+		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}},
+	}
+	last, _, err := r.lane.publish(ctx, subject, cover, lanerepair.Fields{Reason: contracts.RepairColdStart})
+	if err != nil {
+		return err
+	}
+	r.published++
+	r.lastSeq, r.lastEpoch = max(r.lastSeq, last), epoch
+	return nil
 }
 
 // listedObject is one object of a list's page: its id and its body as GitHub answered it, byte for
@@ -430,10 +576,11 @@ func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
 	if at, sent := r.wire.lastCall(); sent {
 		last = at.UTC().Format(time.RFC3339)
 	}
-	fmt.Fprintf(r.out, "ci-backfill: started %s, last call %s, %d heads read, %d heads whole before read, %d objects published, %d GitHub calls, "+
+	fmt.Fprintf(r.out, "ci-backfill: started %s, last call %s, %d heads listed, %d heads read, %d heads whole before read, "+
+		"%d heads covered after the activation, %d open heads still held, %d objects published, %d GitHub calls, "+
 		"%d heads still not whole, %d heads whose only gaps are suites running now, %d heads GitHub holds no CI for, "+
 		"%d status contexts the list did not reach, %d heads whose status list stopped at %d pages; window %s",
-		r.started.Format(time.RFC3339), last, read, r.wholeBefore, r.published, r.calls(),
+		r.started.Format(time.RFC3339), last, r.listed, read, r.wholeBefore, r.covered, r.stillHeld, r.published, r.calls(),
 		notWhole, running, noCI, r.unreached, r.capped, backfillStatusPages, r.pace.window)
 	for _, owner := range r.owners() {
 		inst := r.installations[owner]

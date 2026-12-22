@@ -139,21 +139,19 @@ type runRow struct {
 	ID, RepositoryID int64
 	Repo, HeadSHA    string
 	runState
+	rowFacts
 	Unresolved                      bool
 	UnresolvedAt                    *time.Time
 	BodyOmitted, Gone               bool
-	FirstStoredAt                   time.Time
-	FirstDeliveryAt, LastDeliveryAt *time.Time
-	LastMessageAt                   time.Time
-	ReadAt                          *time.Time
-	ReadStatus                      *int32
-	ReadPhase                       *string
 	ReadBoundary, ReadBoundaryEpoch *int64
 	ReadBoundaryAt                  *time.Time
-	StreamSeq, StreamEpoch          int64
-	Delivery                        string
 	Stub                            bool
 	ListedAttempt                   *int16
+	// SuiteCreatedAt is GitHub's created_at of the run's check suite, as the run's own delivery
+	// carries it (check_run.check_suite.created_at): the source time the lane's activation rule
+	// reads for the run (INFRA-7179 spec v26), never the run's started_at, which the App that
+	// creates the run may set. A message that does not carry it keeps the held one.
+	SuiteCreatedAt *time.Time
 }
 
 // runColumns are ci_check_runs's columns in runRow's order (values).
@@ -161,7 +159,7 @@ const runColumns = `check_run_id, repository_id, repo, head_sha, name, app_id, a
 	conclusion, started_at, completed_at, html_url, output_title, output_summary,
 	unresolved, unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
 	last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at,
-	stream_seq, stream_epoch, delivery, stub, listed_attempt`
+	stream_seq, stream_epoch, delivery, stub, listed_attempt, check_suite_created_at`
 
 // runSelect reads runColumns into runRow's order (scanTargets), a stub's null state as empty.
 const runSelect = `check_run_id, coalesce(repository_id, 0), repo, head_sha, coalesce(name, ''), coalesce(app_id, 0),
@@ -169,14 +167,14 @@ const runSelect = `check_run_id, coalesce(repository_id, 0), repo, head_sha, coa
 	coalesce(html_url, ''), output_title, output_summary, unresolved, unresolved_at,
 	body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at, read_status,
 	read_phase, read_boundary, read_boundary_epoch, read_boundary_at, stream_seq, stream_epoch, delivery, stub,
-	listed_attempt`
+	listed_attempt, check_suite_created_at`
 
 // upsertRun writes a row whole. Its last argument says whether the apply read the row it computed
 // from, for update: only then does a held row take the write, so a row another transaction inserted
 // after the read is never overwritten by a state computed without it.
 const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
+		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35)
 	on conflict (check_run_id) do update set repository_id = excluded.repository_id, repo = excluded.repo,
 		head_sha = excluded.head_sha, name = excluded.name, app_id = excluded.app_id, app_slug = excluded.app_slug,
 		check_suite_id = excluded.check_suite_id, status = excluded.status, conclusion = excluded.conclusion,
@@ -189,15 +187,17 @@ const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 		read_phase = excluded.read_phase, read_boundary = excluded.read_boundary,
 		read_boundary_epoch = excluded.read_boundary_epoch, read_boundary_at = excluded.read_boundary_at,
 		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery,
-		stub = excluded.stub, listed_attempt = excluded.listed_attempt
-	where $35::boolean`
+		stub = excluded.stub, listed_attempt = excluded.listed_attempt,
+		check_suite_created_at = excluded.check_suite_created_at
+	where $36::boolean`
 
 func (r *runRow) scanTargets() []any {
 	return []any{&r.ID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.Name, &r.AppID, &r.AppSlug, &r.CheckSuiteID,
 		&r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle, &r.OutputSummary,
 		&r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt, &r.FirstDeliveryAt,
 		&r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase, &r.ReadBoundary,
-		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.ListedAttempt}
+		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.ListedAttempt,
+		&r.SuiteCreatedAt}
 }
 
 // values are the row's columns in runColumns' order; a stub's state columns are null.
@@ -206,7 +206,8 @@ func (r *runRow) values() []any {
 		r.Status, r.Conclusion, r.StartedAt, r.CompletedAt, r.HTMLURL, r.OutputTitle, r.OutputSummary,
 		r.Unresolved, r.UnresolvedAt, r.BodyOmitted, r.Gone, r.FirstStoredAt, r.FirstDeliveryAt,
 		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.ReadBoundary,
-		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery, r.Stub, r.ListedAttempt}
+		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery, r.Stub, r.ListedAttempt,
+		r.SuiteCreatedAt}
 	if r.Stub {
 		// repository_id, name, app_id, app_slug, check_suite_id, status and html_url.
 		for _, i := range []int{1, 4, 5, 6, 7, 8, 12} {
@@ -254,6 +255,7 @@ type served struct {
 	appID, suiteID                                         int64
 	startedAt, completedAt                                 int64
 	unresolved, bodyOmitted, gone                          bool
+	listed                                                 int16 // the listed attempt, 0 for none (Head.Placed)
 }
 
 func (r *runRow) served() served {
@@ -261,40 +263,38 @@ func (r *runRow) served() served {
 		name: r.Name, appSlug: r.AppSlug, status: r.Status, conclusion: r.Conclusion, url: r.HTMLURL,
 		title: r.OutputTitle, summary: r.OutputSummary,
 		appID: r.AppID, suiteID: r.CheckSuiteID, startedAt: instant(r.StartedAt), completedAt: instant(r.CompletedAt),
-		unresolved: r.Unresolved, bodyOmitted: r.BodyOmitted, gone: r.Gone,
+		unresolved: r.Unresolved, bodyOmitted: r.BodyOmitted, gone: r.Gone, listed: listedOf(r.ListedAttempt),
 	}
 }
 
-// incoming is one check_run message as the handler applies it.
+// listedOf is a listed attempt as a value, 0 for none.
+func listedOf(listed *int16) int16 {
+	if listed == nil {
+		return 0
+	}
+	return *listed
+}
+
+// incoming is one check_run message as the handler applies it: its lane facts and the run it
+// names.
 type incoming struct {
+	laneFacts
 	id     int64
 	repo   string // owner/repo, as the message spells it
 	repoID int64  // 0 where the message names none (a marker, a repair answer)
 	sha    string
 
-	marker   bool   // a marker of a delivery whose body the lane left out
-	delivery bool   // a GitHub delivery (or its marker, or its replay)
-	fields   object // the run's members, nil where the message carries no state of it
-
-	read       *cievidence.ReadPoint // a repair answer's read, nil for a delivery
-	readAt     time.Time
-	readStatus int32
-	readPhase  string
-	listed     int16 // the attempt a suite's runs listing placed the run in, 0 for any other message
-
-	epoch       int64
-	seq         int64
-	publishedAt time.Time
-	claim       string
+	marker bool   // a marker of a delivery whose body the lane left out
+	fields object // the run's members, nil where the message carries no state of it
+	listed int16  // the attempt a suite's runs listing placed the run in, 0 for any other message
 }
 
 // incomingOf reads msg: a repair answer of one run, a marker, or a GitHub delivery.
 func incomingOf(msg Message) (incoming, error) {
-	in := incoming{epoch: msg.StreamEpoch, seq: int64(msg.StreamSeq), publishedAt: msg.PublishedAt.UTC(), claim: clean(msg.ID)}
+	in := incoming{laneFacts: laneFactsOf(msg)}
 	if r := msg.Repair; r != nil {
 		return in.ofRepair(r)
 	}
-	in.delivery = true
 	var top object
 	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
 		return incoming{}, fmt.Errorf("decode the payload: %w", err)
@@ -334,8 +334,6 @@ func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
 		return incoming{}, fmt.Errorf("the answer names %s %d, no check run", r.Kind, r.ObjectID)
 	}
 	in.id, in.repo, in.sha = r.ObjectID, clean(r.Repo), clean(r.HeadSHA)
-	in.read = &cievidence.ReadPoint{Boundary: r.Boundary, BoundaryEpoch: r.BoundaryEpoch, ReadAt: r.ReadAt.UTC()}
-	in.readAt, in.readStatus, in.readPhase = r.ReadAt.UTC(), int32(r.Status), clean(r.Phase)
 	if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 		return in, nil
 	}
@@ -388,11 +386,10 @@ func (in incoming) withRun(checkRun object, want int64) (incoming, error) {
 func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 	next := held
 	if !found {
-		next = runRow{ID: in.id, RepositoryID: in.repoID, Repo: in.repo, HeadSHA: in.sha, FirstStoredAt: in.publishedAt,
-			LastMessageAt: in.publishedAt}
+		next = runRow{ID: in.id, RepositoryID: in.repoID, Repo: in.repo, HeadSHA: in.sha, rowFacts: in.newRowFacts()}
 		if in.fields == nil && !in.marker {
 			next.Stub = true
-			in.observe(&next, true)
+			in.observe(&next.rowFacts, true)
 		}
 	}
 	if in.fields != nil || in.marker {
@@ -404,33 +401,20 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 	if next.HeadSHA == "" {
 		next.HeadSHA = in.sha
 	}
-	next.LastMessageAt = latest(next.LastMessageAt, in.publishedAt)
 	if in.listed > 0 && (next.ListedAttempt == nil || *next.ListedAttempt < in.listed) {
 		next.ListedAttempt = new(in.listed)
 	}
-	if in.delivery {
-		next.FirstDeliveryAt = earliestOf(next.FirstDeliveryAt, in.publishedAt)
-		next.LastDeliveryAt = latestOf(next.LastDeliveryAt, in.publishedAt)
-		next.Gone = false
+	if gone, keep := in.note(&next.rowFacts); !keep {
+		next.Gone = gone
 	}
-	if in.read != nil && (next.ReadAt == nil || !in.readAt.Before(*next.ReadAt)) {
-		next.ReadAt, next.ReadStatus, next.ReadPhase = &in.readAt, &in.readStatus, nullText(in.readPhase)
-		switch {
-		case in.readStatus == 200:
-			next.Gone = false
-		case (in.readStatus == 404 || in.readStatus == 410) && in.readPhase != contracts.RepairPhaseToken:
-			next.Gone = true
-		}
-	}
-	if in.read != nil && in.fields != nil && next.BodyOmitted &&
-		positionAtOrBefore(held.StreamEpoch, held.StreamSeq, in.read.BoundaryEpoch, int64(in.read.Boundary)) {
+	if in.fields != nil && next.BodyOmitted && in.readsAfterMarker(held.rowFacts) {
 		next.BodyOmitted = false
 	}
 
 	switch {
 	case in.marker:
 		next.BodyOmitted = true
-		in.observe(&next, !found)
+		in.observe(&next.rowFacts, !found)
 	case in.fields != nil:
 		state := merge(held.runState, in.fields)
 		if !found || held.Status == "" {
@@ -438,7 +422,7 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 			in.takeState(&next, state)
 			break
 		}
-		incomingRun := (&runRow{ID: in.id, runState: state, StreamSeq: in.seq, StreamEpoch: in.epoch}).checkRun()
+		incomingRun := (&runRow{ID: in.id, runState: state, rowFacts: rowFacts{StreamSeq: in.seq, StreamEpoch: in.epoch}}).checkRun()
 		incomingRun.Read = in.read
 		order := cievidence.CompareRun(held.checkRun(), incomingRun)
 		if order == cievidence.Newer && in.read != nil && held.ReadBoundary != nil && !held.Unresolved &&
@@ -458,15 +442,18 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 			} else {
 				// A delivery of the same observation takes its position, not its state: a read
 				// settles the run only once it began after the state was last observed.
-				in.observe(&next, false)
+				in.observe(&next.rowFacts, false)
 			}
 		case cievidence.Unresolved:
 			next.Unresolved, next.UnresolvedAt = true, &in.publishedAt
 			if in.read == nil {
 				// A read settles the run only once it began after every differing completion.
-				in.observe(&next, false)
+				in.observe(&next.rowFacts, false)
 			}
 		}
+	}
+	if created := suiteCreatedAt(in.fields); created != nil {
+		next.SuiteCreatedAt = created
 	}
 	changed := !found || next.served() != held.served()
 	return &next, changed
@@ -482,25 +469,7 @@ func (in incoming) takeState(next *runRow, state runState) {
 		in.setPoint(next)
 	}
 	// While the run is body_omitted, its position stays at or after the marker's.
-	in.observe(next, !next.BodyOmitted)
-}
-
-// observed is the stream position at which the message observed the run: a delivery's own, or a
-// read answer's boundary, the stream's position when the read began (D19).
-func (in incoming) observed() (epoch, seq int64) {
-	if in.read != nil {
-		return in.read.BoundaryEpoch, int64(in.read.Boundary)
-	}
-	return in.epoch, in.seq
-}
-
-// observe moves next's stream position, and its claim with it, to where the message observed the
-// run: always where back is true, else only where that is later than the position held.
-func (in incoming) observe(next *runRow, back bool) {
-	epoch, seq := in.observed()
-	if back || positionAfter(epoch, seq, next.StreamEpoch, next.StreamSeq) {
-		next.StreamEpoch, next.StreamSeq, next.Delivery = epoch, seq, in.claim
-	}
+	in.observe(&next.rowFacts, !next.BodyOmitted)
 }
 
 // readBeganBefore reports whether the read answer's read began before held's state was last
@@ -556,6 +525,17 @@ func merge(held runState, fields object) runState {
 	cut := cievidence.CutOutput(s.OutputTitle, s.OutputSummary)
 	s.OutputTitle, s.OutputSummary = cut.Title, cut.Summary
 	return s
+}
+
+// suiteCreatedAt is the created_at of a run's check_suite member, nil where fields carries none.
+func suiteCreatedAt(fields object) *time.Time {
+	suite, present, _ := fields.object("check_suite")
+	if !present || suite == nil {
+		return nil
+	}
+	var created *time.Time
+	_ = suite.time("created_at", &created)
+	return created
 }
 
 // object is a JSON object's members, undecoded.

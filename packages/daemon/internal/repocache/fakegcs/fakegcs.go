@@ -19,8 +19,7 @@
 // with no go.sum of this module to read.
 //
 // What it answers is what Cloud Storage and IAM answer, in the fields and the JSON types a client
-// reads, as the fixtures in testdata hold them (testdata/README.md says where each came from). What
-// it checks, as they do:
+// reads. What it checks, as they do:
 //
 //   - An object is visible to a list, a metadata read and a download only once its upload
 //     completed: its bytes go to a temporary file, which is renamed into place once the last byte

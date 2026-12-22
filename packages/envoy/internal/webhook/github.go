@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -66,6 +67,18 @@ type CIRecorder interface {
 	RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error)
 	NoteDroppedRun(context.Context, contracts.CIObservation) error
 	NoteJobAttempt(context.Context, contracts.JobAttempt) error
+}
+
+// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
+// (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
+// read that a push owed again.
+type MergeStateObserver interface {
+	Observe(ctx context.Context, event string, body map[string]any) error
+}
+
+// WithMergeState tells observer of each delivery the route published; a nil observer is none.
+func WithMergeState(observer MergeStateObserver) GitHubOption {
+	return func(o *githubOptions) { o.mergeState = observer }
 }
 
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
@@ -431,6 +444,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if len(items) > 1 && githubEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
 		}
+		if options.mergeState != nil {
+			if err := options.mergeState.Observe(answer, event, payload); err != nil {
+				failures.deliveryFailed(w, delivery, "github merge state record", err)
+				return
+			}
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}
@@ -563,7 +582,7 @@ func githubDeliveryContext(event string, body map[string]any) (head, parent stri
 		head = get("sha")
 	case "push":
 		head = get("after")
-		if head == "0000000000000000000000000000000000000000" {
+		if commitid.Zero(head) {
 			head = ""
 		}
 	}

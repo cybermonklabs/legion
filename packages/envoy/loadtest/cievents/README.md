@@ -41,9 +41,14 @@ Give it in one of two ways:
   `--input listener=<object>#<generation>@<sha256>` and named as `/work/in/listener`. `envoy-infra`
   is then built from this checkout.
 
-The script does not create the stream. After the listener starts, it waits up to 5 minutes for
-`ENVOY_NOTIFICATIONS` to be on interest retention, with three copies, the run's byte limit and a
-keeper whose filters reach no CI copy. A build without the keeper leaves the stream on limits
+The script does not create the stream. It starts the listener with
+`ENVOY_NOTIFICATIONS_RETENTION=interest`: the listener keeps limits retention unless that setting
+asks for interest (`internal/bus/settings.go`). After the listener starts, the script waits up to 5
+minutes for `ENVOY_NOTIFICATIONS` to be on interest retention, with three copies and the run's byte
+limit (`stream-start.json`), and for a keeper whose filters reach no CI copy:
+`ci-webhook-replay keeper` weighs each of the keeper's filters against the CI copies' pattern with
+`bus.SubjectsOverlap` (`stream-start.json.keeper`, its verdict in `stream-start.json.keeper-check`),
+and exits 2 where it cannot judge the keeper. A build without the keeper leaves the stream on limits
 retention, and the run stops with UNKNOWN. The listener's `go version -m` output is in
 `listener-build.txt`. The script reads the stream again at the end, with the same check.
 
@@ -104,14 +109,19 @@ holds:
   `envoy_dispatch_ci_intake_apply_seconds`);
 - the lag curve: each sample's `envoy_dispatch_ci_intake_lag_messages`, oldest pending age,
   `dispatch-ci` counts, stream bytes and live snapshot, and the largest stream fill;
-- `peak_catchup_seconds`, from the end of the 10x phase to the first sample whose lag reads 0;
+- `peak_catchup_seconds`, from the end of the 10x phase to the first sample whose lag reads 0
+  while the intake holds `dispatch-ci` (`envoy_dispatch_ci_intake_bound` 1) and `dispatch-ci`
+  reads nothing pending and nothing awaiting an acknowledgement: an intake that loses its hold
+  writes a lag of 0 with work still pending, so that sample does not count;
 - `rebind`: the offline hour's CI messages by kind, the time from Dispatch's restart until
   `dispatch-ci`'s acknowledgement floor passes the last of them, and the largest sampled live age
   until then.
 
-The run passes when the lag reads 0 within 10 minutes of the 10x phase, the rebind's backlog is
+The run passes when such a sample comes within 10 minutes of the 10x phase, the rebind's backlog is
 drained within an hour, and the sampled live age stays under 10 minutes until then. A missing
-sample, metric or snapshot gives UNKNOWN, never a zero.
+sample, metric or snapshot gives UNKNOWN, never a zero. `ci-webhook-replay report`
+(`loadtest/cmd/ci-webhook-replay/report.go`) reduces the samples into the report and its verdicts;
+its tests judge sample files without the rig, so a verdict can fail in `go test`.
 
 ## The KV-write run
 

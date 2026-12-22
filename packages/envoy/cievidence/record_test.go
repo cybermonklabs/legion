@@ -49,12 +49,14 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 // revision. A field results_ci.go adds to ciRun fails the test until the contract names where it
 // is kept.
 func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
+	// app is the run's App: its slug here, and its id, AppID, among the added fields. The selection
+	// of a check's runs (cichecks) reads the start, so StartedAt is among them too.
 	ciRunFields := map[string]string{
-		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion", "startedAt": "StartedAt",
+		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion",
 		"completedAt": "CompletedAt", "htmlURL": "URL", "title": "Output.Title", "summary": "Output.Summary",
-		"appSlug": "AppSlug",
+		"app": "AppSlug",
 	}
-	addedFields := []string{"AppID", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
+	addedFields := []string{"AppID", "StartedAt", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
 
 	file := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/api/results_ci.go"))
 	spec := typeSpec(file, "ciRun")

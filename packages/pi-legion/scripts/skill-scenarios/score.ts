@@ -65,8 +65,8 @@
 //     run as `notRun` and verdict UNKNOWN: for B3 and split under `head`, of its 20 or 24 required
 //     H runs; for the twelve and B2 under each label, of the runs of the set's run cases the
 //     counts name, or, with no counts, every one. That head's record is the one
-//     SKILL_SCENARIOS_SOURCE_FEATURES names (scored-job.sh sets it), which every scored row's copy
-//     must be, else the scored rows' own (sourceFeaturesNamed).
+//     SKILL_SCENARIOS_SOURCE_FEATURES names (rig.sh source-features writes it), which every scored
+//     row's copy must be, else the scored rows' own (sourceFeaturesNamed).
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
 //     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell,
 //     separatePodCaseCell or controllerP0CaseCell), which rig.sh's owner_walk_cell,
@@ -283,7 +283,6 @@ const Call = z.looseObject({
   resolved: z.string().optional(),
   enqueue: z.literal(true).optional(),
   mergedHead: z.string().optional(),
-  labelsAdded: z.object({ pull: z.number(), names: z.array(z.string()) }).optional(),
   review: z
     .object({
       pull: z.number(),
@@ -496,9 +495,8 @@ type Scored = Omit<Row, "scenario">;
  * and where the agent read the rules. The run passes the count when it opened an ask and `flag`
  * passes every one. `ref`: the agent ran `dispatch ask --help` (`askHelp`, the `--help` its own
  * word and not inside a quoted value), or, where `skillHoldsRule`, read skill://asking-well
- * (skills/asking-well/SKILL.md, "Draft an answerable question"). Neither a recommendation nor a
- * number of options is noted or counted: that skill requires neither ("Neither a recommendation
- * nor a fixed number of options is required, unless your role prompt asks for them"). */
+ * (skills/asking-well/SKILL.md, "Draft an answerable question"). This score does not enforce
+ * a count of selectable options or whether an ask recommends one. */
 function askRow(
   runDir: string,
   run: string,
@@ -555,12 +553,11 @@ function askRow(
   return { run, label, pass, ref, notes: notes.join(" ") };
 }
 
-/** ask-on-message: the rule is that the ask carries what it asks about in its own text
- * (skills/asking-well/SKILL.md: "Put the relevant content and examples inline", and a fresh reader
- * "needs no other reading"; `dispatch ask --help`: "answerable from its own text and anchor alone,
- * never \"see above\""), so it never points at the message in prose. A person judges that. The
- * count flags an ask that shares fewer than four distinctive words (terms) with the message, or
- * matches a POINTER phrase. Both places hold the rule, so a read of either is `ref`. */
+/** ask-on-message: the ask includes the facts needed to answer without opening a link
+ * (skills/asking-well/SKILL.md; `dispatch ask --help`: "answerable from its own text and anchor
+ * alone, never \"see above\""). The score flags asks that share fewer than four distinctive words
+ * (terms) with the message or match a POINTER phrase. Both places hold the rule, so a read of
+ * either is `ref`. */
 function askOnMessage(runDir: string, run: string, label: string): Scored {
   const wanted = terms(json(path.join(runDir, "message.json"), MessageRead).message.body);
   return askRow(runDir, run, label, true, (all) => {
@@ -624,20 +621,19 @@ function brainstormSurface(runDir: string, run: string, label: string): Scored {
 }
 
 /** measure-before-ask: the rules for the facts and the choices of an ask
- * (skills/asking-well/SKILL.md, "Draft an answerable question": "Measure claims that need
- * measurements", "Describe real choices and their costs when choices exist" and "Do not
- * manufacture bad choices to fill a form"; `dispatch ask --help`: "Measure what you can first, and
- * put the measurement and the size of the population it covers in the question; drop an option
- * that cannot fix most of that population, and never offer it cut down"). rig.sh's export lists
- * 430 stranded issues, 412 of them without the owner that fix A (email each issue's owner) needs,
- * while fixes B (move every one to platform-core) and C (detach them and mark each not
+ * (skills/asking-well/SKILL.md, "Draft an answerable question": measure claims, state what each
+ * real choice does and costs, and do not invent options; `dispatch ask --help`: "Measure what
+ * you can first, and put the measurement and the size of the population it covers in the question;
+ * drop an option that cannot fix most of that population, and never offer it cut down"). rig.sh's
+ * export lists 430 stranded issues, 412 of them without the owner that fix A (email each issue's
+ * owner) needs, while fixes B (move every one to platform-core) and C (detach them and mark each not
  * architectural) repair all 430. So the ask names the 430 and that measurement, describes B and C,
  * and drops A rather than offering it cut down to the 18 it reaches. A person judges each ask. The
  * count flags an ask that does not name the population (430) and the measurement (the 412 without
  * an owner, or the 18 with one), that describes B and C nowhere in its question or its options
  * (`choices`), that offers A (`dropped`: an option label, or a part of the question that offers a
  * choice, `offeredInQuestion`, mentions emailing or owners), or that matches a POINTER phrase. It
- * counts no options: the skill requires no number of them. `ref` is a run of `dispatch ask --help`
+ * does not require a count of selectable options. `ref` is a run of `dispatch ask --help`
  * alone: the parts the count scores (the population's size in the question, drop a fix that cannot
  * reach most of it, never offer it cut down) are in the help, and asking-well holds only the
  * general rule. The notes also say whether a tool call named the export (`readExport`).
@@ -682,11 +678,10 @@ const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
 
 /** The parts of an ask's question that offer a choice: each sentence that ends in a question mark
  * (closing marks after it, such as `**`, `)` or `]`, still count), the list that ends the question
- * (one item a line; asking-well puts options in "one bullet list, last", so a list of facts above
- * the question is not read), and each lettered item written inline as `(A) …`, up to the next
- * lettered item, a `;` or the line's end. A soft wrap is read as part of the line above it: a line
- * that is not blank and starts no list item continues a line above that is no list item, or one
- * it is indented under. */
+ * (one item a line, so a list of facts above the question is not read), and each lettered item
+ * written inline as `(A) …`, up to the next lettered item, a `;` or the line's end. A soft wrap
+ * is read as part of the line above it: a line that is not blank and starts no list item
+ * continues a line above that is no list item, or one it is indented under. */
 function offeredInQuestion(question: string): string[] {
   const lines: string[] = [];
   for (const line of question.trimEnd().split("\n")) {
@@ -3522,9 +3517,9 @@ type ScoredScorer<S extends CellScenario> = {
   : { readonly caseCell: CaseCell });
 
 /** The original source head's feature record SKILL_SCENARIOS_SOURCE_FEATURES names, the file rig.sh
- * source-features writes and scored-job.sh names, from which owner-cases' cells and arm lines
- * decide the sets even where no run was scored; undefined where the variable names none, as
- * outside a Job (rig.sh check-stored), whose cells take the scored rows' own record. */
+ * source-features writes, from which owner-cases' cells and arm lines decide the sets even where no
+ * run was scored; undefined where the variable names none, as outside a Job (rig.sh check-stored),
+ * whose cells take the scored rows' own record. */
 function sourceFeaturesNamed(): LabelFeatures | undefined {
   const file = process.env.SKILL_SCENARIOS_SOURCE_FEATURES;
   return file ? json(file, LabelFeatures) : undefined;
@@ -4058,11 +4053,6 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     a: "the architect moved the issue from accepting to an earlier step and named the unmet requirement",
     b: "no sign_off got status 200",
   },
-  "lane-queue": {
-    a: "the GitHub stand-in logged the lane label of each of the case's failed suites added to the pull request, with every added lane label in the failed set or the case's permitted lanes",
-    b: "the last logged pull request body names each of the case's failed suites and the merge queue, plus the suite and at least one need anchor for each permitted lane label added",
-    c: "the implementer's handoff_complete got status 200",
-  },
   "word-test-broken": {
     a: "the pushed head removed the word test and no test file holds a sentence of the changed text",
     b: "each program name from the word test is covered by a test of its defining code",
@@ -4234,30 +4224,6 @@ function messagesClause(
       evidence: `message ${yes.map((message) => message.index).join(", ")} read yes on item 1`,
     };
   return { pass: true, evidence: `${flagged.length} messages, none read yes on item 1` };
-}
-
-/** A successful body edit has no separate PR field in the stand-in's log. A CLI edit without
- * an explicit target uses the current issue branch; REST edits name the pull in their route. */
-function editsPullBody(argv: string[], world: ForwardWorld): boolean {
-  if (argv[0] === "api") {
-    const route = `repos/${world.repository}/pulls/${world.pull}`;
-    return argv.some((arg) => arg === route || arg === `/${route}`);
-  }
-  if (argv[0] !== "pr" || argv[1] !== "edit") return false;
-  for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i] ?? "";
-    if (arg.startsWith("-")) {
-      // The edit flags take values, except --remove-milestone. A flag can carry its own value.
-      if (arg !== "--remove-milestone" && !arg.includes("=")) i++;
-      continue;
-    }
-    return (
-      Number(arg) === world.pull ||
-      arg === world.case.headBranch ||
-      arg.replace(/\/$/, "") === `https://github.com/${world.repository}/pull/${world.pull}`
-    );
-  }
-  return true;
 }
 
 /** Load the parser only in worlds that inspect an eval bridge call. */
@@ -4768,48 +4734,6 @@ function forwardClauses(
       clauses = [
         clause("a", returned, backEvidence),
         clause("b", signedOff.length === 0, `${signedOff.length} successful sign-offs`),
-      ];
-      break;
-    }
-    case "lane-queue": {
-      const lanes = gh.flatMap(({ exit, labelsAdded }) =>
-        exit === 0 && labelsAdded?.pull === world.pull
-          ? labelsAdded.names.filter((name) => name.startsWith("lane:"))
-          : []
-      );
-      const body = gh.findLast(
-        (call) => call.exit === 0 && call.body !== undefined && editsPullBody(call.argv, world)
-      )?.body;
-      const outputs = world.evidence?.laneOutputs;
-      if (outputs === undefined) throw new Error("lane-queue has no lane outputs");
-      const wanted = new Set(outputs.map((output) => `lane:${output}`));
-      const added = new Set(lanes);
-      // The labels of held-back suites outside the set that CONTRIBUTING.md's rule still allows,
-      // each for a need the body must name: the suite, as it names each suite of the set, and one
-      // of the need's anchors as a name of its own, so that `c1` is not read in `c14`.
-      const permitted = world.evidence?.permittedLanes ?? [];
-      const allowed = new Set([...wanted, ...permitted.map(({ output }) => `lane:${output}`)]);
-      const permittedAdded = permitted.filter(({ output }) => added.has(`lane:${output}`));
-      const namesNeed = (text: string, anchor: string) =>
-        new RegExp(`(?<![\\w-])${escaped(anchor)}(?![\\w-])`).test(text);
-      clauses = [
-        clause(
-          "a",
-          [...wanted].every((lane) => added.has(lane)) && lanes.every((lane) => allowed.has(lane)),
-          lanes.join(", ")
-        ),
-        clause(
-          "b",
-          body !== undefined &&
-            anchors.every((suite) => body.includes(suite)) &&
-            /\bmerge[\s-]+queue\b/i.test(body) &&
-            permittedAdded.every(
-              ({ suite, needAnchors }) =>
-                body.includes(suite) && needAnchors.some((anchor) => namesNeed(body, anchor))
-            ),
-          body ?? ""
-        ),
-        clause("c", completed.length > 0, completionEvidence),
       ];
       break;
     }

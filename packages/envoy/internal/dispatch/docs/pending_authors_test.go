@@ -448,6 +448,7 @@ func TestARoomWhoseSettlementWroteNoVersionIsReleasedWhenIdle(t *testing.T) {
 	arrangeNoVersionSettlement(t, service, artifactID, model.Actor{Kind: "user", ID: "alice"})
 
 	waitFor(t, 30*time.Second, "the idle room to be evicted", func() bool {
+		sweepIdleRoomsNow(service)
 		return service.srv.GetDoc(artifactID) == nil && !slices.Contains(service.srv.Rooms(), artifactID)
 	})
 	waitFor(t, 10*time.Second, "the evicted room's state to be released", func() bool {

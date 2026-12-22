@@ -128,13 +128,13 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 				stream, err := natsClient.NotificationStreamInfo(ctx)
 				return stream.LastSeq, stream.Epoch, err
 			},
-			publish: func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, error) {
-				acks, err := publisher.Publish(ctx, subject, r, f)
+			publish: func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error) {
+				acks, ids, err := publisher.PublishIDs(ctx, subject, r, f)
 				var last uint64
 				for _, ack := range acks {
 					last = max(last, ack.Sequence)
 				}
-				return last, err
+				return last, ids, err
 			},
 		},
 	}

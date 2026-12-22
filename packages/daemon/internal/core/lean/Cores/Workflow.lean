@@ -2,6 +2,7 @@ import Cores.Workflow.Types
 import Cores.Workflow.Codec
 import Cores.Workflow.Words
 import Cores.Workflow.Step
+import Cores.Workflow.StepVerifying
 import Cores.Workflow.Link
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.Proofs
@@ -66,6 +67,7 @@ import Cores.Workflow.Witnesses.NoFailedInputs
 import Cores.Workflow.Faults.EmptyFailedStays
 import Cores.Workflow.RevokeRules
 import Cores.Workflow.Witnesses.RevokeInputs
+import Cores.Workflow.Witnesses.ReviewHold
 import Cores.Workflow.Faults.RevokeLoop
 import Cores.Workflow.Faults.RevokeOnMain
 import Cores.Workflow.MergedRejectionRules
@@ -93,6 +95,8 @@ import Cores.Workflow.Faults.MergedHeadProves
 import Cores.Workflow.LackingRules
 import Cores.Workflow.Faults.LackingWaits
 import Cores.Workflow.Faults.GateWaits
+import Cores.Workflow.Faults.HeldWithoutWait
+import Cores.Workflow.SettleHolds
 import Cores.Workflow.Faults.OnMainHolds
 import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
@@ -154,6 +158,7 @@ import Cores.Workflow.StartAgentReport
 import Cores.Workflow.StartAgentWhole
 import Cores.Workflow.Faults.AttestWaitKeepsOwed
 import Cores.Workflow.Faults.RevokeWaitKeepsOwed
+import Cores.Workflow.Faults.RevokeWhileVerifying
 import Cores.Workflow.Faults.StartAlwaysWaits
 import Cores.Workflow.Faults.StartWhileBusy
 import Cores.Workflow.StartRunFrame
@@ -182,6 +187,12 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
+import Cores.Workflow.SettleFixpoint
+import Cores.Workflow.Witnesses.SettleAgain
+import Cores.Workflow.Faults.FinishOwed
+import Cores.Workflow.Faults.StaleJoinUnrejoined
+import Cores.Workflow.Faults.AttestationReleasable
+import Cores.Workflow.LackingOnce
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

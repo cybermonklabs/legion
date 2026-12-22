@@ -94,27 +94,30 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 	return gaps
 }
 
+// TestTheBaselineHoldsEachRefusedPairAtTheHeadOfTheRealCheckout reads the checkout's module
+// (realEnvoy), so dispatch-modules_real_test runs it, the one target that holds the module's files;
+// TestTheBaselineHoldsEachRefusedPairAtTheHead holds the same rules over fixture trees.
+func TestTheBaselineHoldsEachRefusedPairAtTheHeadOfTheRealCheckout(t *testing.T) {
+	t.Parallel()
+	gaps := baselineGaps(t, realEnvoy(t))
+	for _, line := range gaps.unused {
+		t.Logf("%s: no refused pair needs the line %s", baselineFile, line)
+	}
+	for _, missing := range gaps.missing {
+		t.Error(missing)
+	}
+	if len(gaps.missing) > 0 {
+		var kinds []string
+		for kind, count := range gaps.kinds {
+			kinds = append(kinds, fmt.Sprintf("%d of %s", count, kind))
+		}
+		slices.Sort(kinds)
+		t.Errorf("%d refused pairs have no line of %s: %s", len(gaps.missing), baselineFile, strings.Join(kinds, ", "))
+	}
+}
+
 func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
 	t.Parallel()
-
-	t.Run("the real checkout", func(t *testing.T) {
-		t.Parallel()
-		gaps := baselineGaps(t, realEnvoy(t))
-		for _, line := range gaps.unused {
-			t.Logf("%s: no refused pair needs the line %s", baselineFile, line)
-		}
-		for _, missing := range gaps.missing {
-			t.Error(missing)
-		}
-		if len(gaps.missing) > 0 {
-			var kinds []string
-			for kind, count := range gaps.kinds {
-				kinds = append(kinds, fmt.Sprintf("%d of %s", count, kind))
-			}
-			slices.Sort(kinds)
-			t.Errorf("%d refused pairs have no line of %s: %s", len(gaps.missing), baselineFile, strings.Join(kinds, ", "))
-		}
-	})
 
 	files := func(baseline string) map[string]string {
 		return moduleRepo(map[string]*moduleSpec{
