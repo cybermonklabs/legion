@@ -2122,19 +2122,19 @@ var (
 	searchMeaningWalkOfTheCheck   = searchMeaningWalk{windows: searchWindowCandidates}
 )
 
-// searchWalkCall bounds one kind of call a walk makes of its HNSW index: blocks, the most index
-// blocks such a call read, and growth, how many times as many blocks the same calls read on an
+// searchWalkCall bounds one kind of call a walk makes of its HNSW index: wall, how long the
+// longest such call took cold, and growth, how many times as many blocks the same calls read on an
 // index built the same way from a sample 2.4 times as large, the ruled scale of production's
 // indexes to the recipe fixture's.
 type searchWalkCall struct {
-	blocks int
+	wall   time.Duration
 	growth float64
 }
 
-// bound is how long the call takes at most at production's size: its blocks, grown, each a random
-// read at searchWalkBlockRead.
+// bound is how long the call takes at most at production's size: its wall, grown, and
+// searchWalkCallMargin of that again.
 func (c searchWalkCall) bound() time.Duration {
-	return time.Duration(float64(c.blocks) * c.growth * float64(searchWalkBlockRead))
+	return time.Duration(float64(c.wall) * c.growth * (1 + searchWalkCallMargin))
 }
 
 // searchWalkCalls bounds a walk's first call of its index and each call that resumes the walk
@@ -2143,36 +2143,68 @@ type searchWalkCalls struct {
 	first, resumed searchWalkCall
 }
 
+// searchWalkReaders bounds a walk's calls under each of the settings a walk runs under: the
+// related-item check's, searchMeaningScan alone, which a search at a cut keeps too, and a search of
+// the present's, searchMeaningWalkScan after them.
+type searchWalkReaders struct {
+	check, present searchWalkCalls
+}
+
+// of is the bounds of a walk's calls under the settings walk runs under: a bounded walk is the
+// present's (searchMeaningWalk), every other one the check's.
+func (r searchWalkReaders) of(walk searchMeaningWalk) searchWalkCalls {
+	if walk.bounded {
+		return r.present
+	}
+	return r.check
+}
+
 // searchMeaningWalkCalls bounds each call a walk makes of its HNSW index, by the walk's candidates'
-// name (searchMeaningCandidates). pgvector makes each call as one call that checks for no cancel,
-// so a statement timeout or a cancel landing inside one waits for it to end; a walk starts no call
-// once the time left to its transaction's deadline (searchWalkDeadline) is less than the call's
-// bound and searchWalkGateMargin (searchWalkLeft).
+// name (searchMeaningCandidates) and the settings it walks under. pgvector makes each call as one
+// call that checks for no cancel, so a statement timeout or a cancel landing inside one waits for
+// it to end; a walk starts no call once the time left to its transaction's deadline
+// (searchWalkDeadline) is less than the call's bound and searchWalkGateMargin (searchWalkLeft).
 //
-// The blocks are the most index blocks one call read, cold, on the recipe's fixture (issue walks
-// on embeddings_cosine_issue, ask walks on embeddings_cosine_ask_part, message walks on
-// embeddings_cosine_message_block), with each of its nine inputs' query vectors read to the end
-// of the index, under the related-item check's settings (hnsw.ef_search 400, relaxed_order) and a
-// search of the present's (100, and hnsw.max_scan_tuples 1,000), whose calls read no more on any
-// index. The growth is the largest such call's blocks on an index of a 2.4-times sample of the
-// window kinds' vectors over the largest on an index of a sample of the kind's own size, built
-// with the same operator class and defaults and read with the same nine vectors under the check's
-// settings, and at least 1: first calls read no more on the larger issue and ask indexes, and the
-// search of the present's grown calls stay below these.
-var searchMeaningWalkCalls = func() map[string]searchWalkCalls {
-	issue := searchWalkCalls{first: searchWalkCall{blocks: 1171, growth: 1}, resumed: searchWalkCall{blocks: 2144, growth: 1.461}}
-	ask := searchWalkCalls{first: searchWalkCall{blocks: 1691, growth: 1}, resumed: searchWalkCall{blocks: 1663, growth: 1.481}}
-	return map[string]searchWalkCalls{
+// Each wall is the longest call over the recipe's fixture's nine inputs, in milliseconds, each
+// input read cold (PostgreSQL stopped, the database's files dropped from the page cache, started
+// again with empty shared buffers): its query vector read from embeddings_cosine_issue (issue
+// walks), embeddings_cosine_ask_part (ask walks) or embeddings_cosine_message_block (message walks),
+// nearest first, one row a fetch, to 25,000 rows or the index's end, under the reader's settings, a
+// fetch during which the index's block reads grew timed as one call. The node read a block in
+// 0.837 ms, no faster than production's 0.687 ms, so no wall is corrected for it. The growth is the
+// largest such call's blocks on an index of a 2.4-times sample of the window kinds' vectors over
+// the largest on an index of a sample of the kind's own size, built with the same operator class
+// and defaults and read with the same nine vectors under the same reader's settings, and at least
+// 1: under the check's settings the first calls of the larger issue and ask indexes read fewer
+// blocks, and under a search of the present's the message walk made one call of the larger index,
+// so its resumed call has no growth measured.
+var searchMeaningWalkCalls = func() map[string]searchWalkReaders {
+	call := func(wallMS int, growth float64) searchWalkCall {
+		return searchWalkCall{wall: time.Duration(wallMS) * time.Millisecond, growth: growth}
+	}
+	issue := searchWalkReaders{
+		check:   searchWalkCalls{first: call(1114, 1), resumed: call(1513, 1.461)},
+		present: searchWalkCalls{first: call(346, 1.951), resumed: call(561, 1.446)},
+	}
+	ask := searchWalkReaders{
+		check:   searchWalkCalls{first: call(1380, 1), resumed: call(1177, 1.481)},
+		present: searchWalkCalls{first: call(249, 1.817), resumed: call(643, 1.056)},
+	}
+	return map[string]searchWalkReaders{
 		"meaning_issue":          issue,
 		"meaning_issue_filtered": issue,
 		"meaning_ask":            ask,
 		"other_project":          ask,
-		"meaning_message":        {first: searchWalkCall{blocks: 1259, growth: 2.193}, resumed: searchWalkCall{blocks: 2183, growth: 1.400}},
+		"meaning_message": {
+			check:   searchWalkCalls{first: call(980, 2.193), resumed: call(1904, 1.400)},
+			present: searchWalkCalls{first: call(964, 1.882), resumed: call(352, 1)},
+		},
 	}
 }()
 
-// searchWalkBlockRead is what one block of a call costs at most: production's random read.
-const searchWalkBlockRead = 687 * time.Microsecond
+// searchWalkCallMargin is how much longer than its grown wall a call may take within its bound: a
+// cold call slower than the longest the measurement saw.
+const searchWalkCallMargin = 0.15
 
 // searchTransactionEnd is how long after its start a meaning transaction that names no end of its
 // own ends (searchWalkDeadline), the 5 s within which the server ends each of its transactions, and
@@ -2236,7 +2268,7 @@ const searchMeaningExactScope = 1000
 // tested. The exact sort and the counts call no HNSW index and take no gate.
 func searchMeaningCandidates(name, selection, count, distance, depth string, walk searchMeaningWalk) string {
 	walked, full := name+"_walk", name+"_walk_full"
-	calls := searchMeaningWalkCalls[name]
+	calls := searchMeaningWalkCalls[name].of(walk)
 	opener := walked + `_gate as materialized (
   select deadline, public.meaning_walk_within('` + name + `', deadline, ` + strconv.FormatInt(searchWalkLeft(calls.first).Milliseconds(), 10) + `) as open
     from (select ` + searchWalkDeadline + ` as deadline) transaction_end

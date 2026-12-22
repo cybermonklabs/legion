@@ -518,12 +518,13 @@ func TestTheRelatedMeaningSearchWalksBeforeItReadsItsKeywordsInOneSnapshot(t *te
 	}
 }
 
-// relatedIssueWalk is the check's scoped meaning walks with the issue walk alone (relatedWalks), so
-// no other walk's gate (searchMeaningWalkCalls) ends the statement before the issue walk's.
-func relatedIssueWalk() relatedWalks {
+// relatedIssueWalk is the check's scoped meaning walks with the issue walk alone (relatedWalks),
+// walking as walk says, so no other walk's gate (searchMeaningWalkCalls) ends the statement before
+// the issue walk's.
+func relatedIssueWalk(walk searchMeaningWalk) relatedWalks {
 	arms := searchMeaningUnindexedKinds | 1<<searchAskKind | 1<<searchMessageKind
 	return relatedNumbered(relatedQOpener(relatedMeaningSeen) +
-		searchMeaningArms(relatedMeaningSeen, meaningOneProject, searchSince, arms, searchMeaningWalkOfTheCheck) + `issue_rows as (
+		searchMeaningArms(relatedMeaningSeen, meaningOneProject, searchSince, arms, walk) + `issue_rows as (
   select 1 from meaning_issue
 )
 select count(*) from issue_rows`)
@@ -695,8 +696,8 @@ func TestARelatedMeaningWalkPastItsFirstCallGateCallsNoIndexAndAnswersByKeywords
 	t.Parallel()
 	fixture := newRelatedGateFixture(t)
 	ctx := context.Background()
-	first := walkGate(searchStatementBound, searchMeaningWalkCalls["meaning_issue"].first)
-	walks := relatedIssueWalk()
+	first := walkGate(searchStatementBound, searchMeaningWalkCalls["meaning_issue"].check.first)
+	walks := relatedIssueWalk(searchMeaningWalkOfTheCheck)
 
 	tx := beginRelatedWalkRead(t, ctx, fixture.database)
 	var plan string
@@ -732,11 +733,11 @@ func TestARelatedMeaningWalkWhoseTransactionSetsNoBoundIsGatedAtTheServersFiveSe
 	fixture := newRelatedGateFixture(t)
 	ctx := context.Background()
 	const unbounded = `set local transaction_timeout = 0`
-	first := walkGate(searchTransactionEnd, searchMeaningWalkCalls["meaning_issue"].first)
+	first := walkGate(searchTransactionEnd, searchMeaningWalkCalls["meaning_issue"].check.first)
 
 	tx := beginRelatedWalkRead(t, ctx, fixture.database, unbounded, unrecordedDeadline)
 	awaitTransactionAge(t, ctx, tx, first)
-	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(), fixture.plain)
+	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(searchMeaningWalkOfTheCheck), fixture.plain)
 	if returned != 0 {
 		t.Fatalf("the issue walk of a transaction with no transaction_timeout handed up %d rows past its first call's gate at %d ms; want none", returned, first)
 	}
@@ -748,7 +749,7 @@ func TestARelatedMeaningWalkWhoseTransactionSetsNoBoundIsGatedAtTheServersFiveSe
 	healthy := searchMeaningScan
 	searchMeaningScan = append(slices.Clip(healthy), unbounded)
 	testcleanup.Add(t, func() { searchMeaningScan = healthy })
-	recorded := walkGate(searchStatementBound, searchMeaningWalkCalls["meaning_issue"].first)
+	recorded := walkGate(searchStatementBound, searchMeaningWalkCalls["meaning_issue"].check.first)
 	fixture.requireKeywordsOnlyPastTheGate(t, fixture.checkPastAWalkGate(t, recorded), recorded)
 }
 
@@ -759,11 +760,11 @@ func TestARelatedMeaningWalkWhoseTransactionRecordsNoDeadlineIsGatedAtItsTransac
 	t.Parallel()
 	fixture := newRelatedGateFixture(t)
 	ctx := context.Background()
-	first := walkGate(meaningTransactionTimeout, searchMeaningWalkCalls["meaning_issue"].first)
+	first := walkGate(meaningTransactionTimeout, searchMeaningWalkCalls["meaning_issue"].check.first)
 
 	tx := beginRelatedWalkRead(t, ctx, fixture.database, unrecordedDeadline)
 	awaitTransactionAge(t, ctx, tx, first)
-	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(), fixture.plain)
+	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(searchMeaningWalkOfTheCheck), fixture.plain)
 	if returned != 0 {
 		t.Fatalf("the issue walk of a transaction that records no deadline handed up %d rows past its first call's gate at %d ms; want none", returned, first)
 	}
@@ -772,16 +773,29 @@ func TestARelatedMeaningWalkWhoseTransactionRecordsNoDeadlineIsGatedAtItsTransac
 
 // A walk whose transaction passes the gate of the call that would resume it
 // (searchMeaningWalkCalls) after its first call ends its statement on a row that call handed up, so
-// the index makes no second call, and the check answers by keywords alone, marked as a meaning
-// search that did not answer. The test's transaction reads the index ten rows a call
-// (hnsw.ef_search), past thirty issues of another project nearer the query than the one the walk
-// keeps, and waits on Postgres's clock past the issue walk's resume gate, which comes before its
-// first call's: a resumed call reads more of the graph than a first call. Both gates are measured
-// from the deadline the transactions record. Then a check runs its walks once their transaction is
+// the index makes no second call (requireIssueWalkEndsAtItsResumeGate), and the check answers by
+// keywords alone, marked as a meaning search that did not answer, once its walks' transaction is
 // past the resume gate and short of the first call's.
 func TestARelatedMeaningWalkPastItsResumeGateMakesNoFurtherCallAndAnswersByKeywords(t *testing.T) {
 	t.Parallel()
 	fixture := newRelatedGateFixture(t)
+	resumed := requireIssueWalkEndsAtItsResumeGate(t, fixture, searchMeaningWalkOfTheCheck)
+	fixture.requireKeywordsOnlyPastTheGate(t, fixture.checkPastAWalkGate(t, resumed), resumed)
+}
+
+// requireIssueWalkEndsAtItsResumeGate fails the test unless the issue walk of fixture's project,
+// walking as walk says (relatedIssueWalk), in a transaction that records its deadline as a meaning
+// transaction does (beginRelatedWalkRead, with settings after it) and is past the walk's resume
+// gate and short of its first call's, hands up some of its first call's rows and no more and ends
+// its statement at the resume gate; it answers that gate, in milliseconds into the transaction.
+// The transaction reads the index ten rows a call (hnsw.ef_search), past thirty issues of another
+// project nearer the query than the one the walk keeps. The resume gate comes before the first
+// call's: a resumed call reads more of the graph than a first call. The walk runs once first, with
+// both gates open, so its run past the resume gate plans on catalogs its session has already read
+// and reaches the index before the first call's gate, which a search of the present's issue walk
+// sets soon after its resume gate (searchMeaningWalkCalls).
+func requireIssueWalkEndsAtItsResumeGate(t *testing.T, fixture relatedGateFixture, walk searchMeaningWalk, settings ...string) int64 {
+	t.Helper()
 	ctx := context.Background()
 	const nearer, perCall = 30, 10
 	for i := range nearer {
@@ -791,14 +805,18 @@ func TestARelatedMeaningWalkPastItsResumeGateMakesNoFurtherCallAndAnswersByKeywo
 			t.Fatalf("store a nearer issue of another project: %v", err)
 		}
 	}
-	calls := searchMeaningWalkCalls["meaning_issue"]
+	calls := searchMeaningWalkCalls["meaning_issue"].of(walk)
 	first, resumed := walkGate(searchStatementBound, calls.first), walkGate(searchStatementBound, calls.resumed)
 	if resumed >= first {
 		t.Fatalf("the issue walk's resume gate (%d ms) is not before its first call's (%d ms), so no transaction is between them", resumed, first)
 	}
-	tx := beginRelatedWalkRead(t, ctx, fixture.database, fmt.Sprintf("set local hnsw.ef_search = %d", perCall))
+	tx := beginRelatedWalkRead(t, ctx, fixture.database, append(slices.Clip(settings), fmt.Sprintf("set local hnsw.ef_search = %d", perCall))...)
+	walks := relatedIssueWalk(walk)
+	if _, err := runRelatedIssueWalk(t, ctx, tx, walks, fixture.plain); err != nil {
+		t.Fatalf("the issue walk with both its gates open: %v", err)
+	}
 	awaitTransactionAge(t, ctx, tx, resumed)
-	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(), fixture.plain)
+	returned, walked := runRelatedIssueWalk(t, ctx, tx, walks, fixture.plain)
 	if returned > perCall {
 		t.Fatalf("the issue walk's index handed up %d rows past its resume gate; want at most its first call's %d", returned, perCall)
 	}
@@ -809,8 +827,7 @@ func TestARelatedMeaningWalkPastItsResumeGateMakesNoFurtherCallAndAnswersByKeywo
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("end the walk's transaction: %v", err)
 	}
-
-	fixture.requireKeywordsOnlyPastTheGate(t, fixture.checkPastAWalkGate(t, resumed), resumed)
+	return resumed
 }
 
 // itemCoordination is the coordination sum of the item kind/id on the lexemes of run, summed in

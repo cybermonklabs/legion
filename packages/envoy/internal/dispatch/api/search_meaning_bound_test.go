@@ -538,26 +538,26 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	}
 }
 
-// A meaning walk whose transaction has passed its first call's gate, or the gate of the call that
-// would resume it once its first call has handed up a row (searchMeaningWalkCalls), ends the
-// meaning statement as its bound does, and the search answers its keyword hits, marked. The search
+// A meaning walk whose transaction has passed its first call's gate (searchMeaningWalkCalls) ends
+// the meaning statement as its bound does, and the search answers its keyword hits, marked. Past
+// the gate of the call that would resume it, and short of its first call's, the walk makes no call
+// after its first (requireIssueWalkEndsAtItsResumeGate). A search's issue walk sets that gate soon
+// before its first call's, sooner than a search held on embeddings reaches its walk once the hold
+// ends, so the walk is read on its own, in a transaction of the search's settings. Each
 // transaction records its deadline (searchDeadlineSetting), so each gate is measured from it
 // (searchWalkDeadline).
 func TestASearchWhoseMeaningWalkPassedAGateReturnsMarkedKeywordHits(t *testing.T) {
 	// Not parallel: it swaps the process-wide logger (captureLog, logtest.SetDefault).
-	calls := searchMeaningWalkCalls["meaning_issue"]
-	first, resumed := walkGate(searchStatementBound, calls.first), walkGate(searchStatementBound, calls.resumed)
-	if first >= searchStatementBound.Milliseconds() || resumed >= first {
-		t.Fatalf("the issue walk's gates (resume %d ms, first call %d ms) are not in order before the meaning statement's bound (%s)", resumed, first, searchStatementBound)
+	first := walkGate(searchStatementBound, searchMeaningWalkCalls["meaning_issue"].present.first)
+	if first >= searchStatementBound.Milliseconds() {
+		t.Fatalf("the issue walk's first call's gate (%d ms) is not before the meaning statement's bound (%s)", first, searchStatementBound)
 	}
-	for _, gate := range []struct {
-		name string
-		at   int64
-	}{{"first call", first}, {"resume", resumed}} {
-		t.Run(gate.name, func(t *testing.T) {
-			requireMarkedSearchPastAWalkGate(t, gate.name, gate.at)
-		})
-	}
+	t.Run("first call", func(t *testing.T) {
+		requireMarkedSearchPastAWalkGate(t, "first call", first)
+	})
+	t.Run("resume", func(t *testing.T) {
+		requireIssueWalkEndsAtItsResumeGate(t, newRelatedGateFixture(t), searchMeaningWalkOfThePresent, searchMeaningWalkScan...)
+	})
 }
 
 // A meaning walk is gated at the deadline its transaction records (dispatch.search_deadline,
@@ -571,13 +571,14 @@ func TestAMeaningWalkWhoseTransactionRecordsItsDeadlineIsGatedAtIt(t *testing.T)
 	// package variable searchMeaningScan.
 	const end = searchStatementBound - time.Second
 	record := searchDeadlineSetting(end)
-	first := walkGate(end, searchMeaningWalkCalls["meaning_issue"].first)
+	calls := searchMeaningWalkCalls["meaning_issue"]
+	first, searchFirst := walkGate(end, calls.check.first), walkGate(end, calls.present.first)
 	fixture := newRelatedGateFixture(t)
 	ctx := context.Background()
 
 	tx := beginRelatedWalkRead(t, ctx, fixture.database, record)
 	awaitTransactionAge(t, ctx, tx, first)
-	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(), fixture.plain)
+	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(searchMeaningWalkOfTheCheck), fixture.plain)
 	if returned != 0 {
 		t.Fatalf("the issue walk of a transaction whose deadline is %s past its start handed up %d rows past its first call's gate at %d ms; want none",
 			end, returned, first)
@@ -590,7 +591,105 @@ func TestAMeaningWalkWhoseTransactionRecordsItsDeadlineIsGatedAtIt(t *testing.T)
 	healthy := searchMeaningScan
 	searchMeaningScan = append(slices.Clip(healthy), record)
 	testcleanup.Add(t, func() { searchMeaningScan = healthy })
-	requireMarkedSearchPastAWalkGate(t, "first call", first)
+	requireMarkedSearchPastAWalkGate(t, "first call", searchFirst)
+}
+
+// A walk's call that its gate lets start at the latest moment ends before the deadline its
+// transaction records, though it takes as long as the longest such call measured cold, grown to
+// production's size, and the gate lets no call start later. For each reader, a transaction opened
+// on the reader's settings records its deadline as the reader's meaning transaction does
+// (searchScanSettings), waits on Postgres's clock past every gate the reader's walks name, and calls
+// each gate as its walk calls it (searchMeaningCandidates): each refuses its call and names the
+// moment it refuses from, and that moment plus the call's measured wall times its growth to 2.4
+// times the recipe fixture's index (searchMeaningWalkCalls says how each was measured) is before
+// the deadline. The figures are the measurement's, so a bound sized short of a call's grown wall
+// lets that call start where it would run past the deadline.
+func TestAWalkCallStartedAtItsGateEndsBeforeTheDeadlineItsTransactionRecords(t *testing.T) {
+	t.Parallel()
+	_, database, _ := newTestServer(t, testServerOptions{})
+	type measured struct {
+		walk, call     string
+		wallMS, growth float64
+	}
+	for _, reader := range []struct {
+		name     string
+		walk     searchMeaningWalk
+		settings []string
+		calls    []measured
+	}{
+		{"the related-item check", searchMeaningWalkOfTheCheck, nil, []measured{
+			{"meaning_issue", "first", 1114, 1}, {"meaning_issue", "resumed", 1513, 1.461},
+			{"meaning_ask", "first", 1380, 1}, {"meaning_ask", "resumed", 1177, 1.481},
+			{"meaning_message", "first", 980, 2.193}, {"meaning_message", "resumed", 1904, 1.400},
+		}},
+		{"a search of the present", searchMeaningWalkOfThePresent, searchMeaningWalkScan, []measured{
+			{"meaning_issue", "first", 346, 1.951}, {"meaning_issue", "resumed", 561, 1.446},
+			{"meaning_ask", "first", 249, 1.817}, {"meaning_ask", "resumed", 643, 1.056},
+			{"meaning_message", "first", 964, 1.882}, {"meaning_message", "resumed", 352, 1},
+		}},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			left := func(call measured) int64 {
+				calls := searchMeaningWalkCalls[call.walk].of(reader.walk)
+				if call.call == "resumed" {
+					return searchWalkLeft(calls.resumed).Milliseconds()
+				}
+				return searchWalkLeft(calls.first).Milliseconds()
+			}
+			tx := beginRelatedWalkRead(t, ctx, database, reader.settings...)
+			var deadline int64
+			if err := tx.QueryRow(ctx, `select round(extract(epoch from `+searchWalkDeadline+` - transaction_timestamp()) * 1000)::bigint`).Scan(&deadline); err != nil {
+				t.Fatalf("read the deadline the walks' transaction records: %v", err)
+			}
+			if deadline != searchStatementBound.Milliseconds() {
+				t.Fatalf("the walks' transaction records its deadline %d ms past its start; want the statements' bound, %s", deadline, searchStatementBound)
+			}
+			var latest int64
+			for _, call := range reader.calls {
+				latest = max(latest, deadline-left(call))
+			}
+			awaitTransactionAge(t, ctx, tx, latest)
+			for _, call := range reader.calls {
+				what := call.walk + "'s " + call.call + " call"
+				gate := walkGateRefusal(t, ctx, tx, what, call.walk, left(call))
+				grown := call.wallMS * call.growth
+				end := float64(gate) + grown
+				t.Logf("%s may start until %d ms into its transaction; measured %.0f ms cold, x %.3f = %.0f ms at 2.4x, it ends at %.0f ms, the deadline at %d ms",
+					what, gate, call.wallMS, call.growth, grown, end, deadline)
+				if end >= float64(deadline) {
+					t.Errorf("%s, started at %d ms, the latest its gate lets it start, ends at %.0f ms (%.0f ms measured cold x %.3f growth), not before its transaction's deadline at %d ms",
+						what, gate, end, call.wallMS, call.growth, deadline)
+				}
+			}
+		})
+	}
+}
+
+// walkGateRefusal calls the gate of a walk's call on tx as the walk calls it
+// (searchMeaningCandidates), left the milliseconds the call needs, in a savepoint rolled back after
+// it, and answers how many milliseconds into its transaction the gate refuses from. It fails the
+// test unless the gate refuses the call, as a statement timeout ends one.
+func walkGateRefusal(t *testing.T, ctx context.Context, tx pgx.Tx, what, walk string, left int64) int64 {
+	t.Helper()
+	if _, err := tx.Exec(ctx, `savepoint walk_gate`); err != nil {
+		t.Fatalf("open the gate's savepoint: %v", err)
+	}
+	var open bool
+	err := tx.QueryRow(ctx, `select public.meaning_walk_within($1, `+searchWalkDeadline+`, $2)`, walk, left).Scan(&open)
+	if _, rollback := tx.Exec(ctx, `rollback to savepoint walk_gate`); rollback != nil {
+		t.Fatalf("roll back the gate's savepoint: %v", rollback)
+	}
+	_, named, found := strings.Cut(fmt.Sprint(err), "reached its gate ")
+	if !searchStatementEnded(err) || !found {
+		t.Fatalf("%s's gate answered %v (open %t) past the moment it names; want the call refused (SQLSTATE 57014)", what, err, open)
+	}
+	var gate int64
+	if _, scanned := fmt.Sscanf(named, "%d ms", &gate); scanned != nil {
+		t.Fatalf("%s's gate named no moment it refuses from: %v", what, err)
+	}
+	return gate
 }
 
 // requireMarkedSearchPastAWalkGate fails the test unless a search whose meaning statement waits on a
