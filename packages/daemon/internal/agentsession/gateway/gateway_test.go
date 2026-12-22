@@ -12,13 +12,17 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -852,4 +856,658 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 	if first.Reason != "claim retired" || second.Reason != acp.AgentMethodSessionClose || !strings.HasPrefix(first.DeliveryID, "acp:") || !strings.HasPrefix(second.DeliveryID, "acp:") {
 		t.Fatalf("the close requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
 	}
+}
+
+func TestForkMethod(t *testing.T) {
+	r := newRigWith(t, Options{Agent: "default", Executor: "local", Version: "test", StdioActor: event.Person(testOwner)},
+		sessionlog.Config{Operators: []string{"fork-operator@example.com"}}, nil)
+	c := r.dialStdio()
+	init := c.initializePlain()
+	sid := c.newSession()
+	openForkSource(r, sid, 2)
+	r.reply(sid, 1, 1, "copied tail")
+	r.write(sid, forkDocs(t, 5-3)...)
+	fork := func(id uuid.UUID, cursor, delivery string, workspace bool) (acp.UnstableForkSessionResponse, error) {
+		return c.conn.UnstableForkSession(r.ctx, forkRequest(t, id, cursor, delivery, workspace))
+	}
+	got, err := fork(sid, "after:5", "one", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if init.AgentCapabilities.SessionCapabilities.Fork == nil {
+		t.Fatal("initialize did not advertise fork")
+	}
+	fid := uuid.MustParse(string(got.SessionId))
+	evs, err := r.log.Range(r.ctx, fid, 1, 20)
+	if err != nil || len(evs) != 1 || evs[0].Seq != 6 || evs[0].Kind != event.KindCheckpoint {
+		t.Fatalf("fork opening: %+v, %v", evs, err)
+	}
+	cp, err := event.Decode[event.Checkpoint](evs[0].Body)
+	if err != nil || cp.Method != event.MethodFork || cp.CoversToSeq != 5 {
+		t.Fatalf("fork checkpoint: %+v, %v", cp, err)
+	}
+	var point int64
+	if err := got.Meta.Get("dev.theorem.legion/seq", &point); err != nil || point != 5 {
+		t.Fatalf("response point: %d, %v", point, err)
+	}
+	if _, err := c.conn.LoadSession(r.ctx, acp.LoadSessionRequest{SessionId: got.SessionId, Cwd: "/work", McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	c.waitUntil("the copied tail", func() bool { return slices.Contains(c.texts(fid, "agent"), "copied tail") })
+	if !slices.Contains(c.texts(fid, "user"), "copied opening") {
+		t.Fatal("the fork load omitted its window opening")
+	}
+	retry, err := fork(sid, "after:5", "one", true)
+	if err != nil || retry.SessionId != got.SessionId {
+		t.Fatalf("repeat: %+v, %v", retry, err)
+	}
+	before, err := fork(sid, "before:5", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := fork(sid, "before:5", "", true)
+	if err != nil || again.SessionId == before.SessionId {
+		t.Fatalf("unkeyed repeat: %+v, %v", again, err)
+	}
+	if err := before.Meta.Get("dev.theorem.legion/seq", &point); err != nil || point != 4 {
+		t.Fatalf("before:5 kept %d, %v", point, err)
+	}
+	_, err = fork(sid, "after:5", "", false)
+	requireForkRefusal(t, err, -32602, "invalid_params", "dev.theorem.legion/workspace")
+	_, err = fork(c.newSession(), "", "", true)
+	requireForkRefusal(t, err, -32602, "no_window", "")
+	_, err = fork(uuid.New(), "", "", true)
+	requireForkRefusal(t, err, -32002, "session_not_found", "")
+	t.Run("child_source_authorized_actor", func(t *testing.T) {
+		op := event.Person("fork-operator@example.com")
+		child, err := r.log.Create(r.ctx, event.Person(testOwner), sessionlog.SessionSpec{Agent: "default", Parent: &sid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		openForkSource(r, child, 3)
+		operator := r.dial(r.listen([]access.Caller{{Actor: op, Token: []byte("operator")}}))
+		operator.initializePlain()
+		if err := operator.authenticate("operator"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := operator.conn.UnstableForkSession(r.ctx, forkRequest(t, child, "after:3", "child", true))
+		if err == nil {
+			t.Fatalf("a child session was forked: %+v", got)
+		}
+		requireForkRefusal(t, err, -32602, "invalid_params", "a child session cannot be forked")
+		assertNoFork(t, r, child)
+	})
+}
+
+func requireForkRefusal(t *testing.T, err error, code int, name, detail string) {
+	t.Helper()
+	got, data := errorData(t, err)
+	if got != code || data.Code != name || !strings.Contains(data.Detail, detail) {
+		t.Fatalf("refusal: %v (%+v), want %d %s with detail %q", err, data, code, name, detail)
+	}
+}
+
+func forkRequest(t *testing.T, sid uuid.UUID, cursor, delivery string, workspace bool) acp.UnstableForkSessionRequest {
+	t.Helper()
+	req := acp.UnstableForkSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: "/work", McpServers: []acp.McpServer{}}
+	if workspace {
+		setForkMeta(t, &req.Meta, "dev.theorem.legion/workspace", "shared")
+	}
+	if cursor != "" {
+		setForkMeta(t, &req.Meta, "dev.theorem.legion/cursorId", cursor)
+	}
+	if delivery != "" {
+		setForkMeta(t, &req.Meta, "dev.theorem.legion/deliveryId", delivery)
+	}
+	return req
+}
+
+func setForkMeta(t *testing.T, meta *acp.Meta, key string, value any) {
+	t.Helper()
+	if err := meta.Set(key, value); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func forkDocs(t *testing.T, n int) []event.Event {
+	t.Helper()
+	evs := make([]event.Event, n)
+	for i := range evs {
+		evs[i] = mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "fixture"})
+	}
+	return evs
+}
+
+func openForkSource(r *rig, sid uuid.UUID, through int64) {
+	r.t.Helper()
+	r.write(sid, mustEvent(r.t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodOpen, WindowHead: &event.WindowHead{}, WindowItems: []event.Item{forkText(event.RoleUser, "copied opening")},
+	}))
+	if through > 1 {
+		r.write(sid, forkDocs(r.t, int(through-1))...)
+	}
+}
+
+func forkText(role event.Role, text string) event.Item {
+	typ := "input_text"
+	if role == event.RoleAssistant {
+		typ = "output_text"
+	}
+	return event.Item{Type: event.ItemMessage, Role: role, Content: event.Parts{{Type: typ, Text: text}}}
+}
+
+func airClient(c *client) acp.InitializeResponse {
+	c.t.Helper()
+	req := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
+	setForkMeta(c.t, &req.ClientCapabilities.Meta, legionacp.KeyExtensions, map[string]int{"version": 1})
+	setForkMeta(c.t, &req.ClientCapabilities.Meta, "jetbrains", map[string]any{
+		"air": map[string]any{"version": 2, "capabilities": []string{"sessionRewind"}},
+	})
+	return c.initializeWith(req)
+}
+
+func rewindRequest(sid uuid.UUID, cursor string, head int64) map[string]any {
+	p := map[string]any{"sessionId": sid.String(), "cursorId": cursor}
+	if head != 0 {
+		p["_meta"] = map[string]any{"dev.theorem.legion/headSeq": head}
+	}
+	return p
+}
+
+func rewindCheckpoint(r *rig, sid uuid.UUID, request, to, covers int64, cleared ...int64) int64 {
+	r.t.Helper()
+	return r.write(sid, mustEvent(r.t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodRewind, CoversToSeq: covers, WindowHead: &event.WindowHead{},
+		Rewind: &event.RewindRef{RequestSeq: request, ToSeq: to, ClearedInputs: cleared},
+	}))[0]
+}
+
+func TestRewindMethod(t *testing.T) {
+	r := newRig(t)
+	c, plain := r.dialStdio(), r.dialTCP()
+	init, plainInit := airClient(c), plain.initializePlain()
+	var air struct {
+		Air struct {
+			Version      int
+			Capabilities []string
+		}
+	}
+	if err := init.Meta.Get("jetbrains", &air); err != nil || air.Air.Version != 1 || !slices.Equal(air.Air.Capabilities, []string{"sessionRewind"}) {
+		t.Fatalf("AIR negotiation: %+v, %v", air, err)
+	}
+	if _, ok := plainInit.Meta["jetbrains"]; ok {
+		t.Fatal("unnegotiated initialize returned jetbrains")
+	}
+	sid := c.newSession()
+	openForkSource(r, sid, 8)
+	p := c.prompt(sid, "pending", "clear-me")
+	if seq := r.waitInput(sid, "clear-me"); seq != 9 {
+		t.Fatalf("prompt at %d, want 9", seq)
+	}
+	if _, err := plain.conn.LoadSession(r.ctx, acp.LoadSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: "/work", McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	call := func(c *client, cursor string, head int64) (json.RawMessage, error) {
+		return c.conn.CallExtension(r.ctx, "_session/rewind", rewindRequest(sid, cursor, head))
+	}
+	_, err := call(plain, "after:7", 9)
+	requireForkRefusal(t, err, -32601, "method_not_found", "")
+	_, err = call(c, "x", 9)
+	requireForkRefusal(t, err, -32602, "invalid_params", "")
+	_, err = call(c, "after:7", 0)
+	requireForkRefusal(t, err, -32602, "invalid_params", "dev.theorem.legion/headSeq")
+	raw, err := call(c, "after:7", 8)
+	code, detail := errorData(t, err)
+	var wire struct {
+		HeadSeq int64 `json:"headSeq"`
+	}
+	var rpc *acp.RequestError
+	if code != -32602 || detail.Code != "head_moved" || !errors.As(err, &rpc) || json.Unmarshal(rpc.Data, &wire) != nil || wire.HeadSeq != 9 {
+		t.Fatalf("stale head: %s, %v (%+v)", raw, err, wire)
+	}
+	type response struct {
+		result json.RawMessage
+		err    error
+	}
+	done := make(chan response, 1)
+	go func() { raw, err := call(c, "after:7", 9); done <- response{raw, err} }()
+	req := r.waitEvent(sid, event.KindRewindRequested, nil)
+	body, err := event.Decode[event.RewindRequested](req.Body)
+	if err != nil || body.ToSeq != 7 || body.HeadSeq != 9 {
+		t.Fatalf("stored rewind: %+v, %v", body, err)
+	}
+	lock := connectForkFixture(t, r)
+	namespace, key := sessionlog.RewindAnswerKey(sid, req.Seq)
+	if _, err := lock.Exec(r.ctx, "select pg_advisory_lock($1::integer,$2::integer)", namespace, key); err != nil {
+		t.Fatal(err)
+	}
+	cp := rewindCheckpoint(r, sid, req.Seq, 7, req.Seq, 9)
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("cleared prompt did not answer")
+	}
+	var at int64
+	if p.err != nil || p.resp.StopReason != acp.StopReasonCancelled || p.resp.Meta.Get("dev.theorem.legion/rewoundAt", &at) != nil || at != cp {
+		t.Fatalf("cleared prompt: %+v, %v, rewoundAt %d", p.resp, p.err, at)
+	}
+	c.waitUntil("the rewind notification", func() bool { return c.rewoundAt(sid) == cp })
+	plain.waitUntil("a rewind text update", func() bool {
+		return slices.ContainsFunc(plain.texts(sid, "agent"), func(s string) bool { return strings.Contains(strings.ToLower(s), "rewound") })
+	})
+	waitLimit := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case got := <-done:
+			t.Fatalf("rewind answered under the lock: %+v", got)
+		default:
+		}
+		var waiting bool
+		err := lock.QueryRow(r.ctx, `select exists (select 1 from pg_locks where locktype = 'advisory'
+			and classid = $1::oid and objid = $2::oid and objsubid = 2 and not granted)`,
+			uint32(namespace), uint32(key)).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(waitLimit) {
+			t.Fatal("gateway did not reach the rewind answer lock")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := lock.Exec(r.ctx, "select pg_advisory_unlock($1::integer,$2::integer)", namespace, key); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		requireRewound(t, got.result, got.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("rewind did not answer after unlock")
+	}
+	retry := r.dialStdio()
+	airClient(retry)
+	raw, err = call(retry, "after:7", 9)
+	requireRewound(t, raw, err)
+	head, err := r.log.Head(r.ctx, sid)
+	if err != nil || head.HeadSeq != cp {
+		t.Fatalf("retry advanced the head: %+v, %v", head, err)
+	}
+}
+
+func requireRewound(t *testing.T, raw json.RawMessage, err error) {
+	t.Helper()
+	var body struct {
+		Rewound bool `json:"rewound"`
+	}
+	if err != nil || json.Unmarshal(raw, &body) != nil || !body.Rewound {
+		t.Fatalf("rewind result: %s, %v", raw, err)
+	}
+}
+
+func TestPromptWhileRewinding(t *testing.T) {
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initializePlain()
+	sid := c.newSession()
+	openForkSource(r, sid, 3)
+	seq, _, err := r.log.AppendInput(r.ctx, sid, event.Person(testOwner), mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{HeadSeq: 3, ToSeq: 2}), sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.prompt(sid, "after rewind", "after-rewind")
+	submitDone := make(chan error, 1)
+	go func() {
+		_, err := c.conn.CallExtension(r.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+			SessionID: sid.String(), DeliveryID: "submitted", Prompt: []acp.ContentBlock{acp.TextBlock("submit after rewind")},
+		})
+		submitDone <- err
+	}()
+	select {
+	case <-p.done:
+		t.Fatalf("pending rewind refused prompt: %v", p.err)
+	case err := <-submitDone:
+		t.Fatalf("pending rewind answered submit: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cp := rewindCheckpoint(r, sid, seq, 2, seq)
+	pseq := r.waitInput(sid, "after-rewind")
+	sseq := r.waitInput(sid, "submitted")
+	if pseq <= cp || sseq <= cp {
+		t.Fatalf("prompt/submit at %d/%d before checkpoint %d", pseq, sseq, cp)
+	}
+	evs, err := r.log.Range(r.ctx, sid, cp+1, max(pseq, sseq))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		var body struct {
+			Prompt *bool `json:"prompt"`
+		}
+		if err := json.Unmarshal(ev.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		if (ev.Seq == pseq && (body.Prompt == nil || !*body.Prompt)) || (ev.Seq == sseq && body.Prompt != nil) {
+			t.Fatalf("prompt flag at %d: %s", ev.Seq, ev.Body)
+		}
+	}
+	r.startTurn(sid, 1, min(pseq, sseq), max(pseq, sseq))
+	r.endTurn(sid, 1, event.CodeDone, pseq, sseq)
+	p.wait(t)
+	if err := <-submitDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBTWMethod(t *testing.T) {
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initializePlain()
+	sid := c.newSession()
+	openForkSource(r, sid, 3)
+	call := func(delivery string, deadline int) (json.RawMessage, error) {
+		return c.conn.CallExtension(r.ctx, "_dev.theorem.legion/btw", map[string]any{
+			"sessionId": sid.String(), "question": "what is the answer?", "deliveryId": delivery, "deadlineMs": deadline,
+		})
+	}
+	for _, name := range []string{"done", "unsupported", "timeout", "no_delivery_id"} {
+		t.Run(name, func(t *testing.T) {
+			delivery, deadline := name, 0
+			if name == "no_delivery_id" {
+				delivery = ""
+			}
+			if name == "timeout" {
+				deadline = 200
+			}
+			done := make(chan btwTestResult, 1)
+			go func() { raw, err := call(delivery, deadline); done <- btwTestResult{raw, err} }()
+			fid := awaitBTW(t, r, sid, delivery, done)
+			h, err := r.log.Head(r.ctx, fid)
+			if err != nil || !h.Spec.OneTurn || h.Spec.Fork == nil || h.Spec.Fork.Seq != 3 || h.Spec.Fork.Keep == nil || len(h.Spec.Fork.Keep) != 0 {
+				t.Fatalf("BTW fork: %+v, %v", h.Spec, err)
+			}
+			if delivery == "" {
+				delivery = "btw:" + fid.String()
+			}
+			seq := r.waitInput(fid, delivery)
+			evs, err := r.log.Range(r.ctx, fid, 1, seq)
+			if err != nil || len(evs) != 2 || evs[0].Kind != event.KindCheckpoint || seq != 5 || !strings.Contains(string(evs[1].Body), "what is the answer?") {
+				t.Fatalf("BTW opening: %+v, %v", evs, err)
+			}
+			switch name {
+			case "timeout":
+				requireForkRefusal(t, (<-done).err, -32602, "btw_timeout", "")
+				r.waitEvent(fid, event.KindCloseRequested, nil)
+			case "unsupported":
+				r.startTurn(fid, 1, seq)
+				r.write(fid, mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+					Turn: 1, Step: 1, Fault: &event.Fault{Detail: "model example (openai-chat) has neither mid-conversation tool changes nor allowed tools, so it cannot limit its tools to [read write] without changing the tools array"},
+				}))
+				r.endTurn(fid, 1, event.CodeProviderError, seq)
+				r.write(fid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeProviderError}))
+				requireForkRefusal(t, (<-done).err, -32602, "tools_unsupported", "model example")
+			default:
+				r.startTurn(fid, 1, seq)
+				r.endTurn(fid, 1, event.CodeDone, seq)
+				end := r.write(fid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone, FinalMessage: []event.Item{forkText(event.RoleAssistant, "42")}}))[0]
+				got := <-done
+				assertAnswer := func(raw json.RawMessage, err error) {
+					t.Helper()
+					var result struct {
+						SessionID, Answer, Code string
+						Seq                     int64
+						Usage                   legionacp.Usage
+					}
+					if err != nil || json.Unmarshal(raw, &result) != nil || result.SessionID != fid.String() || result.Seq != end || result.Answer != "42" || result.Code != "done" || result.Usage.Input != 10 {
+						t.Fatalf("BTW response: %s, %v", raw, err)
+					}
+				}
+				assertAnswer(got.raw, got.err)
+				if name == "done" {
+					assertAnswer(call(delivery, 0))
+				}
+			}
+		})
+	}
+	head, err := r.log.Head(r.ctx, sid)
+	if err != nil || head.HeadSeq != 3 {
+		t.Fatalf("BTW changed the source: head %d, %v", head.HeadSeq, err)
+	}
+}
+
+type btwTestResult struct {
+	raw json.RawMessage
+	err error
+}
+
+func awaitBTW(t *testing.T, r *rig, source uuid.UUID, delivery string, done <-chan btwTestResult) uuid.UUID {
+	t.Helper()
+	c := connectForkFixture(t, r)
+	deadline := time.Now().Add(5 * time.Second)
+	var err error
+	for time.Now().Before(deadline) {
+		var sid uuid.UUID
+		var key *string
+		if delivery != "" {
+			k := "btw:" + source.String() + ":" + delivery
+			key = &k
+		}
+		err = c.QueryRow(r.ctx, `select id from sessions where one_turn and fork_session = $1 and create_key is not distinct from $2`, source, key).Scan(&sid)
+		if err == nil {
+			return sid
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if len(done) != 0 && delivery != "timeout" {
+			got := <-done
+			t.Fatalf("BTW answered before creating its fork: %s, %v", got.raw, got.err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("BTW fork for %q did not commit: %v", delivery, err)
+	return uuid.Nil
+}
+
+func TestHistoryThroughForkACP(t *testing.T) {
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initializePlain()
+	sid := c.newSession()
+	openForkSource(r, sid, 8)
+	// The source as an actor can fork itself but cannot read the source owner's log.
+	relay := r.dial(r.listen([]access.Caller{{Actor: event.Service("test-relay"), Token: []byte("relay")}}))
+	relay.initializePlain()
+	if err := relay.authenticate("relay"); err != nil {
+		t.Fatal(err)
+	}
+	actor := event.SessionActor(sid)
+	req := forkRequest(t, sid, "after:8", "", true)
+	setForkMeta(t, &req.Meta, legionacp.KeyActingFor, actor.String())
+	history := legionacp.HistoryParams{SessionID: sid.String(), From: 1, To: 12, Meta: req.Meta}
+	_, err := relay.conn.CallExtension(r.ctx, legionacp.MethodHistory, history)
+	requireRefusal(t, err, -32600, "forbidden", sid.String())
+	resp, err := relay.conn.UnstableForkSession(r.ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid := uuid.MustParse(string(resp.SessionId))
+	r.write(fid, forkDocs(t, 2)...)
+	seq, _, err := r.log.AppendInput(r.ctx, fid, actor, mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{HeadSeq: 11, ToSeq: 6}), sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewindCheckpoint(r, fid, seq, 6, seq)
+	history.SessionID = fid.String()
+	raw, err := relay.conn.CallExtension(r.ctx, legionacp.MethodHistory, history)
+	var got struct {
+		Events []struct {
+			Seq       int64
+			Session   string
+			Abandoned bool
+		} `json:"events"`
+	}
+	if err != nil || json.Unmarshal(raw, &got) != nil || len(got.Events) != 12 {
+		t.Fatalf("fork history: %s, %v", raw, err)
+	}
+	for i, ev := range got.Events {
+		wantSession := ""
+		if i < 8 {
+			wantSession = sid.String()
+		}
+		if ev.Seq != int64(i+1) || ev.Session != wantSession || ev.Abandoned != slices.Contains([]int64{7, 8, 10, 11, 12}, ev.Seq) {
+			t.Fatalf("history event %d: %+v", i+1, ev)
+		}
+	}
+}
+
+func TestPointInsideRewindGapRefused(t *testing.T) {
+	r := newRig(t)
+	c := r.dialStdio()
+	airClient(c)
+	sid := c.newSession()
+	openForkSource(r, sid, 84)
+	req, _, err := r.log.AppendInput(r.ctx, sid, event.Person(testOwner), mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{HeadSeq: 84, ToSeq: 80}), sessionlog.AppendOpts{})
+	if err != nil || req != 85 {
+		t.Fatalf("fixture rewind: %d, %v", req, err)
+	}
+	r.write(sid, forkDocs(t, 2)...)
+	r.endTurn(sid, 1, event.CodeCancelled)
+	seq, _, err := r.log.AppendInput(r.ctx, sid, event.Person(testOwner), mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "gap"}), sessionlog.AppendOpts{})
+	if err != nil || seq != 89 || rewindCheckpoint(r, sid, req, 80, 88) != 90 {
+		t.Fatalf("fixture gap: %d, %v", seq, err)
+	}
+	t.Run("fork", func(t *testing.T) {
+		_, err := c.conn.UnstableForkSession(r.ctx, forkRequest(t, sid, "after:89", "gap", true))
+		requireForkRefusal(t, err, -32602, "invalid_params", "fork point")
+		assertNoFork(t, r, sid)
+	})
+	t.Run("rewind", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(r.ctx, time.Second)
+		defer cancel()
+		_, err := c.conn.CallExtension(ctx, "_session/rewind", rewindRequest(sid, "after:89", 90))
+		h, headErr := r.log.Head(r.ctx, sid)
+		if headErr != nil || h.HeadSeq != 90 {
+			t.Fatalf("refused rewind advanced head to %d (%v); reply %v", h.HeadSeq, headErr, err)
+		}
+		requireForkRefusal(t, err, -32602, "invalid_params", "rewind point")
+	})
+}
+
+func connectForkFixture(t *testing.T, r *rig) *pgx.Conn {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := pgx.ConnectConfig(r.ctx, cfg.ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.Close(context.Background()) })
+	return pg
+}
+
+func assertNoFork(t *testing.T, r *rig, source uuid.UUID) {
+	t.Helper()
+	var count int
+	err := connectForkFixture(t, r).QueryRow(r.ctx, `select count(*) from sessions where fork_session = $1`, source).Scan(&count)
+	if err != nil || count != 0 {
+		t.Fatalf("refused source has %d forks, %v", count, err)
+	}
+}
+
+func TestForkLoadNeverReadsParent(t *testing.T) {
+	var deny *denyParentReads
+	r := newRigWith(t, Options{Agent: "default", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, func(_ *rig, log Log) Log {
+		deny = &denyParentReads{Log: log}
+		return deny
+	})
+	c := r.dialStdio()
+	c.initializePlain()
+	sid, err := r.log.Create(r.ctx, event.Person(testOwner), sessionlog.SessionSpec{Agent: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openForkSource(r, sid, 3)
+	req := forkRequest(t, sid, "", "no-parent-read", true)
+	resp, err := c.conn.UnstableForkSession(r.ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid := uuid.MustParse(string(resp.SessionId))
+	deny.source.Store(&sid)
+	load := func(c *client) {
+		t.Helper()
+		if _, err := c.conn.LoadSession(r.ctx, acp.LoadSessionRequest{SessionId: resp.SessionId, Cwd: "/work", McpServers: []acp.McpServer{}}); err != nil {
+			t.Fatal(err)
+		}
+		c.waitUntil("the fork checkpoint opening", func() bool { return slices.Contains(c.texts(fid, "user"), "copied opening") })
+	}
+	load(c)
+	p := c.prompt(fid, "continue", "first-fork-input")
+	seq := r.waitInput(fid, "first-fork-input")
+	r.startTurn(fid, 1, seq)
+	r.reply(fid, 1, 1, "own reply")
+	r.endTurn(fid, 1, event.CodeDone, seq)
+	p.wait(t)
+	reopened := r.dialTCP()
+	reopened.initialize()
+	load(reopened)
+	reopened.waitUntil("the fork's own reply", func() bool { return slices.Contains(reopened.texts(fid, "agent"), "own reply") })
+	if deny.read.Load() {
+		t.Fatal(errParentRead)
+	}
+}
+
+var errParentRead = errors.New("a load of the fork read the parent's events")
+
+type denyParentReads struct {
+	Log
+	source atomic.Pointer[uuid.UUID]
+	read   atomic.Bool
+}
+
+func (l *denyParentReads) denied(sid uuid.UUID) bool {
+	if source := l.source.Load(); source != nil && sid == *source {
+		l.read.Store(true)
+		return true
+	}
+	return false
+}
+
+func (l *denyParentReads) Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error) {
+	if l.denied(sid) {
+		return sessionlog.Snapshot{}, errParentRead
+	}
+	return l.Log.Load(ctx, sid)
+}
+
+func (l *denyParentReads) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
+	if l.denied(sid) {
+		return nil, errParentRead
+	}
+	return l.Log.Range(ctx, sid, from, to)
+}
+
+func (l *denyParentReads) Line(ctx context.Context, sid uuid.UUID, at int64) ([]sessionlog.SeqRange, error) {
+	if l.denied(sid) {
+		return nil, errParentRead
+	}
+	return l.Log.Line(ctx, sid, at)
+}
+
+func (l *denyParentReads) Checkpoint(ctx context.Context, sid uuid.UUID, at int64) (*event.Event, error) {
+	if l.denied(sid) {
+		return nil, errParentRead
+	}
+	return l.Log.Checkpoint(ctx, sid, at)
+}
+
+func (l *denyParentReads) Checkpoints(ctx context.Context, sid uuid.UUID) ([]sessionlog.CheckpointRef, error) {
+	if l.denied(sid) {
+		return nil, errParentRead
+	}
+	return l.Log.Checkpoints(ctx, sid)
 }

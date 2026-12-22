@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "append.go",
         "fork.go",
+        "history.go",
         "line.go",
         "log.go",
         "pg.go",

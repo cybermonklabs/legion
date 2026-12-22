@@ -55,9 +55,15 @@ func (p copyPoint) result(id string) event.Item {
 	return modelcall.ResultItem(id, event.StatusMayHaveRun, event.TextResult(text, true))
 }
 
+type windowLog interface {
+	Head(context.Context, uuid.UUID) (sessionlog.Head, error)
+	Checkpoint(context.Context, uuid.UUID, int64) (*event.Event, error)
+	Range(context.Context, uuid.UUID, int64, int64) ([]event.Event, error)
+}
+
 // WindowAt reads the checkpoint and the bounded tail of the session that owns at. The log's
 // fork and rewind writes separately reject points in a rewind gap under the source row lock.
-func WindowAt(ctx context.Context, log sessionlog.Log, sid uuid.UUID, at int64, o AtOptions) (At, error) {
+func WindowAt(ctx context.Context, log windowLog, sid uuid.UUID, at int64, o AtOptions) (At, error) {
 	point := copyPoint{sid: sid, seq: at, AtOptions: o}
 	for {
 		head, err := log.Head(ctx, sid)

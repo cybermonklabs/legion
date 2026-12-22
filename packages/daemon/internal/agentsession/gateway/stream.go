@@ -244,6 +244,11 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 	case event.KindSessionEnded:
 		s.endSession(ev.Seq)
 		return
+	case event.KindCheckpoint:
+		if r := rewindRef(ev); r != nil {
+			s.rewound(ctx, ev.Seq, r)
+			return
+		}
 	default:
 		if u, ok := callUpdate(ev); ok {
 			s.notify(ctx, u, updateMeta{seq: ev.Seq})
@@ -252,6 +257,29 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 	s.mu.Lock()
 	s.next = ev.Seq + 1
 	s.mu.Unlock()
+}
+
+func (s *stream) rewound(ctx context.Context, seq int64, r *event.RewindRef) {
+	s.mu.Lock()
+	var done []*waiter
+	for _, input := range r.ClearedInputs {
+		done = append(done, s.waiters[input]...)
+		delete(s.waiters, input)
+	}
+	s.next = seq + 1
+	s.mu.Unlock()
+	for _, w := range done {
+		w.resolve(turnEnd{seq: seq, rewound: true})
+	}
+	if s.c.optedIn() {
+		n := legionacp.Rewound{SessionID: s.sid.String(), ToSeq: r.ToSeq, Seq: seq}
+		if err := s.c.client().NotifyExtension(ctx, legionacp.MethodRewound, n); err != nil && ctx.Err() == nil {
+			s.c.g.opts.Logger.Warn("gateway: notify a rewind", "session", s.sid, "error", err)
+		}
+		return
+	}
+	text := fmt.Sprintf("This session was rewound to event %d. What came after it is no longer part of the conversation; it stays readable with %s.", r.ToSeq, legionacp.MethodHistory)
+	s.notify(ctx, acp.UpdateAgentMessageText(text), updateMeta{seq: seq})
 }
 
 // endTurn tells a client that opted in that the turn ended, then answers each prompt waiting for
@@ -313,9 +341,10 @@ func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta upda
 // turnEnd is what answers a prompt: a turn_ended event, its seq and body, or the session_ended
 // event that came first.
 type turnEnd struct {
-	seq   int64
-	body  event.TurnEnded
-	ended bool
+	seq     int64
+	body    event.TurnEnded
+	ended   bool
+	rewound bool
 }
 
 // waiter is a prompt waiting for the end of the turn that takes its input.

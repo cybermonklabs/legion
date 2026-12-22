@@ -29,6 +29,9 @@ func invalidParams(format string, a ...any) error {
 	return acp.NewInvalidParams(legionacp.ErrorData{Code: legionacp.ErrInvalidParams, Detail: fmt.Sprintf(format, a...)})
 }
 
+func parameterError(sid uuid.UUID, code, detail string) error {
+	return acp.NewInvalidParams(legionacp.ErrorData{Code: code, SessionID: sid.String(), Detail: detail})
+}
 func authRequired(detail string) error {
 	return acp.NewAuthRequired(legionacp.ErrorData{Code: legionacp.ErrAuthRequired, Detail: detail})
 }
@@ -71,6 +74,8 @@ func logError(sid uuid.UUID, err error) error {
 		return actorRefusal(sid.String(), legionacp.ErrDeliveryTaken, err.Error())
 	case errors.Is(err, sessionlog.ErrIdle):
 		return err
+	case errors.Is(err, sessionlog.ErrForkPoint), errors.Is(err, sessionlog.ErrRewindPoint), errors.Is(err, sessionlog.ErrNotRewindable):
+		return invalidParams("%v", err)
 	}
 	return internal(err)
 }

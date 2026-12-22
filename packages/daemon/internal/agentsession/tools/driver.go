@@ -153,10 +153,15 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 			}
 			return event.TextResult(text, false), nil
 		}
-		to := a.FromSeq + min(a.ToSeq-a.FromSeq, historyEvents-1)
+		to := a.FromSeq + min(a.ToSeq-a.FromSeq, historyEvents)
 		events, err := s.Range(ctx, a.FromSeq, to)
 		if err != nil {
 			return event.CallToolResult{}, err
+		}
+		var next int64
+		if len(events) > historyEvents {
+			next = events[historyEvents].Seq
+			events = events[:historyEvents]
 		}
 		var abandoned []int64
 		if len(events) != 0 {
@@ -165,20 +170,22 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 				return event.CallToolResult{}, err
 			}
 		}
-		return event.TextResult(renderHistory(events, abandoned, a.ToSeq), false), nil
+		return event.TextResult(renderHistory(events, abandoned, next), false), nil
 	}
 	return refuse(fmt.Errorf("no driver tool %q", name))
 }
 
 const abandonedNote = "Events marked [abandoned] are on a branch this session was rewound away from.\n"
 
-// renderHistory is events as text the model reads, cut where it would pass historyBytes, with a
-// line that says where to read on.
-func renderHistory(events []event.Event, abandoned []int64, wanted int64) string {
+// renderHistory bounds the entire response, including the explanation and any continuation.
+func renderHistory(events []event.Event, abandoned []int64, next int64) string {
+	if len(events) == 0 {
+		return "The log holds no event in that range.\n"
+	}
+	const cursorMax = len("[read on from seq 9223372036854775807]\n")
 	var b strings.Builder
-	last := int64(0)
 	explained := false
-	for _, ev := range events {
+	for i, ev := range events {
 		for len(abandoned) != 0 && abandoned[0] < ev.Seq {
 			abandoned = abandoned[1:]
 		}
@@ -189,8 +196,13 @@ func renderHistory(events []event.Event, abandoned []int64, wanted int64) string
 				header = abandonedNote + "\n"
 			}
 		}
-		entry := fmt.Sprintf("seq %d %s by %s at %s%s\n%s\n\n", ev.Seq, ev.Kind, ev.Author, ev.At.UTC().Format("2006-01-02T15:04:05Z"), mark, clip(describe(ev)))
-		if b.Len()+len(header)+len(entry) > historyBytes && b.Len() > 0 {
+		entry := fmt.Sprintf("seq %d %s by %s at %s%s\n%s\n\n", ev.Seq, ev.Kind, ev.Author, ev.At.UTC().Format("2006-01-02T15:04:05Z"), mark, event.ValidText(clip(describe(ev))))
+		room := historyBytes
+		if i+1 < len(events) || next != 0 {
+			room -= cursorMax
+		}
+		if b.Len()+len(header)+len(entry) > room {
+			next = ev.Seq
 			break
 		}
 		if header != "" {
@@ -198,13 +210,9 @@ func renderHistory(events []event.Event, abandoned []int64, wanted int64) string
 			explained = true
 		}
 		b.WriteString(entry)
-		last = ev.Seq
 	}
-	switch {
-	case len(events) == 0:
-		b.WriteString("The log holds no event in that range.\n")
-	case last < wanted:
-		fmt.Fprintf(&b, "[read on from seq %d]\n", last+1)
+	if next != 0 {
+		fmt.Fprintf(&b, "[read on from seq %d]\n", next)
 	}
 	return b.String()
 }

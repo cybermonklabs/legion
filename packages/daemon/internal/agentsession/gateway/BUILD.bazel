@@ -4,11 +4,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "gateway",
     srcs = [
+        "btw.go",
         "conn.go",
         "convert.go",
         "errors.go",
+        "fork.go",
         "gateway.go",
         "legion.go",
+        "rewind.go",
         "stream.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/gateway",
@@ -16,7 +19,9 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/envoy/agentloop",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
@@ -42,6 +47,8 @@ go_test(
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 

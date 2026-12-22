@@ -7,12 +7,14 @@
 // Every name is under Namespace, the reverse-DNS name of a domain Legion's maintainers control, as
 // ACP asks of a name outside the protocol
 // (https://agentclientprotocol.com/protocol/v1/extensibility): a _meta key is Namespace/<name>
-// and a method _Namespace/<name>. MethodSteering is the one exception: it is the steering
-// convention other ACP agents and clients already share.
+// and a method _Namespace/<name>. MethodSteering and MethodRewind follow existing ACP conventions.
 package legionacp
 
 import (
 	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -62,6 +64,12 @@ const (
 	KeyStep = Namespace + "/step"
 	// KeyCheckpoint marks the updates that show a checkpoint's window items.
 	KeyCheckpoint = Namespace + "/checkpoint"
+	// KeyCursor and KeyTools select the fork point and retained tools for session/fork.
+	KeyCursor = Namespace + "/cursorId"
+	// KeyHeadSeq is the head the client observed before asking for a rewind.
+	KeyHeadSeq = Namespace + "/headSeq"
+	// KeyRewoundAt is the rewind checkpoint's seq in the answer to a cleared prompt.
+	KeyRewoundAt = Namespace + "/rewoundAt"
 )
 
 // ReplayFromCheckpoint is KeyReplay's value: session/load replays the newest checkpoint's window
@@ -77,11 +85,47 @@ const (
 	MethodClose     = "_" + Namespace + "/close"
 	MethodWorkspace = "_" + Namespace + "/workspace"
 	MethodTurnEnded = "_" + Namespace + "/turn_ended"
+	MethodBTW       = "_" + Namespace + "/btw"
+	MethodRewound   = "_" + Namespace + "/rewound"
 )
 
 // MethodSteering is the steering convention of Claude Code's ACP adapter, Nori and Martty: a
 // message into the running turn. The harness commits it as a MethodSubmit of a wake input.
 const MethodSteering = "_session/steering"
+
+// MethodRewind is JetBrains AIR's ACP v1 rewind extension.
+const MethodRewind = "_session/rewind"
+
+const (
+	AirMetaKey          = "jetbrains"
+	AirCapabilityRewind = "sessionRewind"
+)
+
+// JetBrainsCapabilities is the value of initialize's AirMetaKey.
+type JetBrainsCapabilities struct {
+	AIR AirCapabilities `json:"air"`
+}
+
+type AirCapabilities struct {
+	Version      int      `json:"version"`
+	Capabilities []string `json:"capabilities"`
+}
+
+func RewindCapability() JetBrainsCapabilities {
+	return JetBrainsCapabilities{AIR: AirCapabilities{Version: 1, Capabilities: []string{AirCapabilityRewind}}}
+}
+
+// ParseCursor reads an AIR cursor: after:<seq> keeps that event, while before:<seq> keeps its
+// predecessor on the line.
+func ParseCursor(s string) (seq int64, before bool, err error) {
+	kind, id, _ := strings.Cut(s, ":")
+	if (kind == "before" || kind == "after") && strings.IndexFunc(id, func(r rune) bool { return r < '0' || r > '9' }) == -1 {
+		if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 {
+			return n, kind == "before", nil
+		}
+	}
+	return 0, false, fmt.Errorf("cursor %q must be before:<seq> or after:<seq> with a positive event sequence", s)
+}
 
 // AuthMethodToken is the authentication method a network listener of the gateway offers: the
 // client sends its configured token in KeyToken of an authenticate request, before any other
@@ -118,8 +162,8 @@ func Extensions() ExtensionSet {
 		NewSession:    []string{KeyAgent, KeyAgentDefinition, KeyWorkspace, KeyTools, KeyDeliveryID},
 		LoadSession:   []string{KeyAfterSeq},
 		Update:        []string{KeySeq, KeyDelta, KeyTurn, KeyStep, KeyDeliveryID, KeySource, KeyCheckpoint},
-		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodClose, MethodWorkspace, MethodSteering},
-		Notifications: []string{MethodTurnEnded},
+		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodClose, MethodWorkspace, MethodSteering, MethodBTW, MethodRewind},
+		Notifications: []string{MethodTurnEnded, MethodRewound},
 	}
 }
 
@@ -131,6 +175,7 @@ type ErrorData struct {
 	SessionID string `json:"sessionId,omitempty"`
 	State     string `json:"state,omitempty"`
 	Detail    string `json:"detail,omitempty"`
+	HeadSeq   int64  `json:"headSeq,omitempty"`
 }
 
 // The codes of ErrorData.
@@ -152,7 +197,11 @@ const (
 	// ErrMethodNotFound answers an ACP method the harness does not serve.
 	ErrMethodNotFound = "method_not_found"
 	// ErrInternal answers a failure of the harness itself, such as its database.
-	ErrInternal = "internal"
+	ErrInternal         = "internal"
+	ErrHeadMoved        = "head_moved"
+	ErrNoWindow         = "no_window"
+	ErrToolsUnsupported = "tools_unsupported"
+	ErrBTWTimeout       = "btw_timeout"
 )
 
 // stopReasons maps each turn code of the harness to the ACP stop reason session/prompt answers
@@ -317,15 +366,52 @@ type HistoryResult struct {
 // HistoryEvent is one event as MethodHistory shows it: the envelope and the body, without the raw
 // bytes, which can be a provider's whole output.
 type HistoryEvent struct {
-	Seq     int64           `json:"seq"`
-	Kind    string          `json:"kind"`
-	At      time.Time       `json:"at"`
-	Author  string          `json:"author"`
-	Actor   string          `json:"actor,omitempty"`
-	Via     string          `json:"via,omitempty"`
-	Epoch   int64           `json:"epoch"`
-	Body    json.RawMessage `json:"body"`
-	RawSize int             `json:"rawSize,omitempty"`
+	Seq       int64           `json:"seq"`
+	Kind      string          `json:"kind"`
+	At        time.Time       `json:"at"`
+	Author    string          `json:"author"`
+	Actor     string          `json:"actor,omitempty"`
+	Via       string          `json:"via,omitempty"`
+	Epoch     int64           `json:"epoch"`
+	Body      json.RawMessage `json:"body"`
+	RawSize   int             `json:"rawSize,omitempty"`
+	Abandoned bool            `json:"abandoned,omitempty"`
+	Session   string          `json:"session,omitempty"`
+}
+
+type RewindParams struct {
+	SessionID string         `json:"sessionId"`
+	CursorID  string         `json:"cursorId"`
+	Meta      map[string]any `json:"_meta,omitempty"`
+}
+
+type RewindResult struct {
+	Rewound bool           `json:"rewound"`
+	Reason  string         `json:"reason,omitempty"`
+	Meta    map[string]any `json:"_meta,omitempty"`
+}
+
+type BTWParams struct {
+	SessionID  string   `json:"sessionId"`
+	Question   string   `json:"question"`
+	Cursor     string   `json:"cursorId,omitempty"`
+	Tools      []string `json:"tools,omitempty"`
+	DeliveryID string   `json:"deliveryId,omitempty"`
+	DeadlineMS int64    `json:"deadlineMs,omitempty"`
+}
+
+type BTWResult struct {
+	SessionID string `json:"sessionId"`
+	Seq       int64  `json:"seq"`
+	Answer    string `json:"answer"`
+	Code      string `json:"code"`
+	Usage     Usage  `json:"usage"`
+}
+
+type Rewound struct {
+	SessionID string `json:"sessionId"`
+	ToSeq     int64  `json:"toSeq"`
+	Seq       int64  `json:"seq"`
 }
 
 // SteeringParams is MethodSteering's request. Its _meta may hold steering.idleBehavior

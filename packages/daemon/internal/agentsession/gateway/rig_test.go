@@ -31,6 +31,7 @@ type rig struct {
 	log  *sessionlog.PG
 	g    *Gateway
 	logs logBuffer
+	dsn  string
 
 	mu     sync.Mutex
 	epochs map[uuid.UUID]int64
@@ -66,7 +67,8 @@ func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
-	log, err := sessionlog.Open(ctx, testdb.Database(t, "legion_gateway"), cfg)
+	dsn := testdb.Database(t, "legion_gateway")
+	log, err := sessionlog.Open(ctx, dsn, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +77,7 @@ func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *
 		t.Fatal(err)
 	}
 	r := &rig{t: t, ctx: ctx, log: log, epochs: map[uuid.UUID]int64{}}
+	r.dsn = dsn
 	var gatewayLog Log = log
 	if wrap != nil {
 		gatewayLog = wrap(r, log)
@@ -278,6 +281,7 @@ type client struct {
 	mu      sync.Mutex
 	updates []acp.SessionNotification
 	ends    []legionacp.TurnEnded
+	rewinds map[string]int64
 	changed chan struct{}
 }
 
@@ -449,6 +453,23 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 }
 
 func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
+	if method == "_dev.theorem.legion/rewound" {
+		var n struct {
+			SessionID string `json:"sessionId"`
+			Seq       int64  `json:"seq"`
+		}
+		if err := json.Unmarshal(params, &n); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		if c.rewinds == nil {
+			c.rewinds = make(map[string]int64)
+		}
+		c.rewinds[n.SessionID] = n.Seq
+		c.mu.Unlock()
+		c.signal()
+		return nil, nil
+	}
 	if method != legionacp.MethodTurnEnded {
 		return nil, acp.NewMethodNotFound(method)
 	}
@@ -461,6 +482,12 @@ func (c *client) HandleExtensionMethod(_ context.Context, method string, params 
 	c.mu.Unlock()
 	c.signal()
 	return nil, nil
+}
+
+func (c *client) rewoundAt(sid uuid.UUID) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rewinds[sid.String()]
 }
 
 func (c *client) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {

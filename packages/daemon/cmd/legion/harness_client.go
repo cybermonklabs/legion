@@ -347,6 +347,9 @@ func (f clientFlags) drive(ctx context.Context, conn *acp.Connection, token stri
 		if err := init.ClientCapabilities.Meta.Set(legionacp.KeyExtensions, map[string]int{"version": legionacp.Version}); err != nil {
 			return fail("initialize: %v", err)
 		}
+		if err := init.ClientCapabilities.Meta.Set(legionacp.AirMetaKey, legionacp.RewindCapability()); err != nil {
+			return fail("initialize: %v", err)
+		}
 	}
 	if _, err := acp.SendRequest[json.RawMessage](conn, ctx, acp.AgentMethodInitialize, init); err != nil {
 		return fail("initialize: %v", err)
