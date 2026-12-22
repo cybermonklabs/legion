@@ -1,4 +1,4 @@
--- 20261222062635_ci_check_runs.up.sql
+-- 20261222141718_ci_check_runs.up.sql
 --
 -- Dispatch's CI record of check runs, and the CI-lane intake's own state. Only the CI-lane intake
 -- writes these tables
