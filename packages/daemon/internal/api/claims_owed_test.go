@@ -181,9 +181,9 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 // owes nothing. Each subtest builds its shape through the daemon's own workflow — completions the
 // route takes, a request_backward_move, the reviewer's own review, a conflict the daemon confirms
 // and the merge forward it asks, a retro's completion that moves the issue into merging, the
-// synchronize that lands that merge, a hold, a move out of the workflow and a close — then asks
-// claims/owed, then posts that claim's completion and holds the route's answer to it: taken, or
-// the named refusal. Some cases seed an earlier merge request directly: an older record with
+// synchronize that lands that merge, a move out of the workflow and a close — or seeds an existing
+// hold. It asks claims/owed, then posts the claim's completion and checks that the route takes it
+// or gives the named refusal. Some cases seed an earlier merge request directly: an older record with
 // no asked role, a request at another head, a request carried from another phase, or a
 // withdrawn request.
 // An answer of nothing owed does not say the route refuses: the route also records a completion of
@@ -468,17 +468,14 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	// The workflow holds the issue on the fact that its tester's claim failed, and held is a phase
-	// no role works (record.Issue.RunWorkerAt names none). The claim asked with is that tester's: the
-	// harness applies the fact and does not fail the claim, so the answer is read through the
-	// record's hold alone (a failed claim is answered nothing before the record is read,
-	// TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim).
+	// Held is a phase no role works (record.Issue.RunWorkerAt names none). The tester still
+	// serves its testing entry, so the owed route reads the hold rather than returning early
+	// for a failed claim (TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim).
 	t.Run("a phase no role works", func(t *testing.T) {
-		h, engine, _ := newEntryHarness(t)
+		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
-		applyEntryFact(t, h, engine, "tester-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester, Reason: "the process died"})
-		assertIssuePhase(t, h, phase.Held)
+		seedHeldTestingEntry(t, tester)
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	})

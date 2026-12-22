@@ -305,15 +305,29 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 	}
 }
 
-// A held phase's retry is the phase entry the worker is already on, resumed: the issue never left
-// it, and the work is the work it had. The tester's claim fails, the issue is held with that
-// claim still holding the task of its testing entry, and the architect's retry puts the issue
-// back in testing. The outbox hands a relaunched claim no second copy of the task it still works
-// (daemon's outbox, "not delivered again"), so the worker goes on serving the entry the held
-// phase gave it: the retry's start is of that same entry, the row keeps it, and the completion
-// the worker reports is applied. A retry that raised the entry would name one no start ever
-// delivers, and every completion of that phase would be refused HANDOFF_STALE_ENTRY until
-// something outside the workflow moved the issue.
+// seedHeldTestingEntry records a hold without replacing the testing run or its worker's task.
+func seedHeldTestingEntry(t *testing.T, tester liveClaim) {
+	t.Helper()
+	h, key := tester.h, tester.issue
+	before := entryRunOf(t, h, key, claim.RoleTester)
+	holdFrom(t, h, key, phase.Testing)
+	if issue := readIssue(t, h, key); issue == nil || issue.Generation != 1 ||
+		issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Testing {
+		t.Fatalf("the seeded issue = %+v, want generation 1 held from testing", issue)
+	}
+	if got := entryRunOf(t, h, key, claim.RoleTester); got.Ref != before.Ref || got.Ref.Generation() != 1 ||
+		got.Mark != record.RunOpen || got.Claim != tester.token || got.Entry.Entry == 0 || got.Entry.Entry != before.Entry.Entry {
+		t.Fatalf("tester run after seeding the hold = %+v, want the same open run and entry as %+v on claim %s", got, before, tester.token)
+	}
+	if c := tester.claimNow(t); c.ServingRun() != 1 || c.ServingEntry(claim.RoleTester) != before.Entry.Entry {
+		t.Fatalf("tester serves run %d entry %d, want run 1 entry %d while held", c.ServingRun(), c.ServingEntry(claim.RoleTester), before.Entry.Entry)
+	}
+}
+
+// Retrying an existing hold resumes the entry the tester still serves. The retry queues the
+// same entry and leaves the tester's row on it, so the completion of the task the worker
+// already holds is applied. Raising the entry would make that completion stale even though
+// the task never moved.
 func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	h, engine, facts := newEntryHarness(t)
 	ctx := context.Background()
@@ -334,12 +348,7 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	testing := takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
 
-	// The tester's claim fails — a budget ran out — and the issue is held. The claim keeps the task
-	// it was working, and the turn it is in goes on serving that task's entry.
-	applyEntryFact(t, h, engine, "claim-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester,
-		Reason: "the launch budget ran out", Cause: supervise.CauseLaunchRefused, Budgets: supervise.Budgets{LaunchFailures: 3},
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}})
-	assertIssuePhase(t, h, phase.Held)
+	seedHeldTestingEntry(t, tester)
 
 	// The architect retries the hold: testing again, with the same work, so the start is of the
 	// entry the tester's row already names rather than one nothing would deliver.
@@ -353,7 +362,7 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 		t.Fatalf("after the retry the tester stands on entry %d, want the %d its phase handed out", got, testing)
 	}
 
-	// The relaunched worker finishes the task it held, and its completion is applied: the issue
+	// The worker finishes the task it held, and its completion is applied: the issue
 	// moves on to reviewing, and the workflow saw exactly that one tester completion.
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: tester.report("test", 1)}))

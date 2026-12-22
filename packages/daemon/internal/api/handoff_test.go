@@ -1584,7 +1584,7 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	// A worker's task carries its issue's run, and a claim serving no run is refused before the
 	// workflow sees the completion, so the tree is at a run of its own (treeGeneration).
-	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
+	planner := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RolePlanner)
 	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", Report: planner.report("plan", 1)}
 	refused(t, h.complete(request), http.StatusConflict, "TREE_LINGERING")
 
@@ -2548,18 +2548,20 @@ func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
 			if tc.at == phase.Reviewing {
 				seedPullRequest(t, h, key, headSHA)
 			}
+			tree := key
 			if tc.child {
-				seedIssueAt(t, h, "LEGION-207", phase.Implementing)
-				if _, err := h.store.Pool().Exec(t.Context(), "update issues set tree = 'LEGION-207', parent = 'LEGION-207' where key = $1", key); err != nil {
+				tree = "LEGION-207"
+				seedIssueAt(t, h, tree, phase.Implementing)
+				if _, err := h.store.Pool().Exec(t.Context(), "update issues set tree = $2, parent = $2 where key = $1", key, tree); err != nil {
 					t.Fatal(err)
 				}
-				architect := newLiveClaim(t, h, key, claim.RoleArchitect)
+				architect := newLiveClaimIn(t, h, tree, key, claim.RoleArchitect)
 				if _, err := h.store.Pool().Exec(t.Context(), "update claims set state = 'failed' where token = $1", string(architect.token)); err != nil {
 					t.Fatal(err)
 				}
 				seedApproval(t, h, key, headSHA)
 			}
-			worker := newLiveClaim(t, h, key, tc.role)
+			worker := newLiveClaimIn(t, h, tree, key, tc.role)
 			req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "completed", Report: worker.report(tc.word, 1)}
 			if tc.refused {
 				req.Ready = new(true)
