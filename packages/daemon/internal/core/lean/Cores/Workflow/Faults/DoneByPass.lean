@@ -21,23 +21,23 @@ open Workflow Workflow.DoneOnly Workflow.Witnesses.DoneInputs Workflow.Witnesses
 
 /-- The copy's answer to `a`'s pass after the revoke, with `a` marked done. -/
 def marked : State × List Effect :=
-  let o := step doneOut.1 (NewReport 400 aPass)
+  let o := step passedAgainIn (NewReport 400 aPass)
   ({ o.1 with tasks := o.1.tasks.set 0 { o.1.tasks.getD 0 default with state := TaskDone } }, o.2)
 
 /-- `Workflow.step`, but at `a`'s pass after the revoke, `a` marked done by the pass. -/
 def marksDone (s : State) (e : Event) : State × List Effect :=
-  if s = doneOut.1 ∧ e = NewReport 400 aPass then marked else step s e
+  if s = passedAgainIn ∧ e = NewReport 400 aPass then marked else step s e
 
-theorem plant_at : marksDone doneOut.1 (NewReport 400 aPass) = marked := by
+theorem plant_at : marksDone passedAgainIn (NewReport 400 aPass) = marked := by
   simp only [marksDone, and_self, ↓reduceIte]
 
 /-- The control: the plant marks `a` done where the copy leaves it passed; `a` does not merge and is running in the
 input; `t` reads `a` at its step 1, where the evidence holds no pass for `a`. -/
 theorem marks_differs :
-    marksDone doneOut.1 (NewReport 400 aPass) = marked ∧ marked ≠ step doneOut.1 (NewReport 400 aPass) ∧
-    ((step doneOut.1 (NewReport 400 aPass)).1.tasks.getD 0 default).state = TaskPassed ∧
+    marksDone passedAgainIn (NewReport 400 aPass) = marked ∧ marked ≠ step passedAgainIn (NewReport 400 aPass) ∧
+    ((step passedAgainIn (NewReport 400 aPass)).1.tasks.getD 0 default).state = TaskPassed ∧
     (marked.1.tasks.getD 0 default).id = "a" ∧ (marked.1.tasks.getD 0 default).state = TaskDone ∧
-    merges (marked.1.tasks.getD 0 default) = false ∧ (doneOut.1.tasks.getD 0 default).state = TaskRunning ∧
+    merges (marked.1.tasks.getD 0 default) = false ∧ (passedAgainIn.tasks.getD 0 default).state = TaskRunning ∧
     (marked.1.tasks.getD 2 default).id = "t" ∧ 0 < (marked.1.tasks.getD 2 default).line.length ∧
     isStepPlace (marked.1.tasks.getD 2 default) (Int64.ofNat (0 + 1)) = true ∧
     "a" ∈ attestedInputs marked.1 (marked.1.tasks.getD 2 default) (Int64.ofNat (0 + 1)) ∧
@@ -47,9 +47,9 @@ theorem marks_differs :
   decide +kernel
 
 theorem facts :
-    (doneOut.1.tasks.map (·.id)).Nodup ∧ doneOut.1.attests = true ∧
+    (passedAgainIn.tasks.map (·.id)).Nodup ∧ passedAgainIn.attests = true ∧
     marked.1.tasks.getD 0 default ∈ marked.1.tasks ∧ marked.1.tasks.getD 2 default ∈ marked.1.tasks ∧
-    ∀ U ∈ doneOut.1.tasks, U.id = "a" → U.state ≠ TaskDone := by
+    ∀ U ∈ passedAgainIn.tasks, U.id = "a" → U.state ≠ TaskDone := by
   decide +kernel
 
 /-- `done_only_through_attestation` refuses the plant: `a` is done in the output, not in the input, does not merge,
@@ -58,7 +58,7 @@ theorem refutes : ¬ DoneOnlyThroughAttestation marksDone := by
   intro h
   obtain ⟨-, -, -, hid, hd, hm, -, htid, hk, hp, hin, hno⟩ := marks_differs
   obtain ⟨hN, ha, hm0, hm2, hU⟩ := facts
-  have hA := h doneOut.1 (NewReport 400 aPass) hN ha (marked.1.tasks.getD 0 default) (by rw [plant_at]; exact hm0)
+  have hA := h passedAgainIn (NewReport 400 aPass) hN ha (marked.1.tasks.getD 0 default) (by rw [plant_at]; exact hm0)
     hd hm (by rw [hid]; exact hU)
   rw [plant_at, hid] at hA
   obtain ⟨e, he, h1, h2, h3, h4, -⟩ := hA (marked.1.tasks.getD 2 default) hm2 0 hk hp hin

@@ -570,7 +570,7 @@ theorem Lw.returnLacking {st : Stepping} (h : Lw W st) : Lw W (returnLacking st)
     · split
       · exact Lw.rejoinAttester hy
       · split
-        · unfold readForward
+        · simp only [readForward]
           split
           · exact hy
           · exact lw_emit hy

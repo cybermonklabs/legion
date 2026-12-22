@@ -40,11 +40,13 @@ def outlives (s : State) (e : Event) : State × List Effect :=
 /-- `a` back at its implementation step with passed head `a1`, which a person merged to main outside its own pull
 request. -/
 def flagged : State :=
-  { doneOut.1 with
-    tasks := doneOut.1.tasks.map fun t => if t.id == "a" then { t with passedHeadOnMain := true } else t }
+  { passedAgainIn with
+    tasks := passedAgainIn.tasks.map fun t => if t.id == "a" then { t with passedHeadOnMain := true } else t }
 
 /-- `a`'s implementer passes again at `a1`. -/
 def aPassSame : Report := { aPass with key := "a-pass-same", commit := "a1", body := "{\"head\":\"a1\"}" }
+
+def flaggedAtSameHead : State := loadReportHead flagged aPassSame.task aPassSame.commit
 
 theorem flagged_contract : Rows.Contract flagged := by
   unfold Rows.Contract Rows.ImplementsAtSteps
@@ -65,10 +67,11 @@ theorem controls :
     ((step flagged (NewReport 400 aPass)).1.tasks.getD 0 default).state = TaskPassed ∧
     ((step flagged (NewReport 400 aPass)).1.tasks.getD 0 default).passedHead = "a2" ∧
     ((step flagged (NewReport 400 aPass)).1.tasks.getD 0 default).passedHeadOnMain = false ∧
-    ((step flagged (NewReport 400 aPassSame)).1.tasks.getD 0 default).state = TaskPassed ∧
-    ((step flagged (NewReport 400 aPassSame)).1.tasks.getD 0 default).passedHead = "a1" ∧
-    ((step flagged (NewReport 400 aPassSame)).1.tasks.getD 0 default).passedHeadOnMain = true ∧
-    (outlives flagged (NewReport 400 aPassSame)).1.tasks = (step flagged (NewReport 400 aPassSame)).1.tasks := by
+    ((step flaggedAtSameHead (NewReport 400 aPassSame)).1.tasks.getD 0 default).state = TaskPassed ∧
+    ((step flaggedAtSameHead (NewReport 400 aPassSame)).1.tasks.getD 0 default).passedHead = "a1" ∧
+    ((step flaggedAtSameHead (NewReport 400 aPassSame)).1.tasks.getD 0 default).passedHeadOnMain = true ∧
+    (outlives flaggedAtSameHead (NewReport 400 aPassSame)).1.tasks =
+      (step flaggedAtSameHead (NewReport 400 aPassSame)).1.tasks := by
   decide +kernel
 
 /-- The fact outliving its head breaks the rule. -/
