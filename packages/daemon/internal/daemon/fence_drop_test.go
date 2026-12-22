@@ -224,6 +224,7 @@ func (s *factPutsTheFenceAgain) Handover(ctx context.Context, tx pgx.Tx, issue s
 	}()
 	pid := testwait.Receive(s.t, "the fact's backend pid", backend)
 	var readErr error
+	probe := testwait.Context(s.t)
 	testwait.Eventually(s.t, "the fact to commit or to wait for the lock every fact applies under", func() bool {
 		select {
 		case done := <-s.put:
@@ -232,7 +233,7 @@ func (s *factPutsTheFenceAgain) Handover(ctx context.Context, tx pgx.Tx, issue s
 		default:
 		}
 		var waiting bool
-		if err := s.pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks
+		if err := s.pool.QueryRow(probe, `select exists (select 1 from pg_locks
 			where pid = $1 and locktype = 'advisory' and not granted)`, pid).Scan(&waiting); err != nil {
 			readErr = fmt.Errorf("read whether the fact waits for the lock: %w", err)
 			return true

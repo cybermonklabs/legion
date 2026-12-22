@@ -609,8 +609,8 @@ func (l *issueLock) Unlock() { l.shared.holder.Store(nil); l.shared.mu.Unlock() 
 // before its own checkout, so no checkout could ever start beside this one. A provision that
 // returns while a checkout is held is no overlap either, and ends the hold. Any other hold ends
 // when the other checkout starts, however long a loaded machine takes over the other provision's
-// commands; holdFor (testwait.Remaining, read when the runner is built) bounds each hold from the
-// moment it begins, and so ends only a jj that never returns.
+// commands; giveUpAt (testwait.Remaining, read when the runner is built, before the test's wait
+// for the provisions begins) bounds only a jj that never returns.
 type overlapRunner struct {
 	*recordingRunner
 	lock *sharedStoreLock
@@ -618,7 +618,7 @@ type overlapRunner struct {
 	issueOf map[string]string
 	// returned gets the issue of each provision that returns, whatever it answered.
 	returned                     chan string
-	holdFor                      time.Duration
+	giveUpAt                     time.Time
 	checkouts, store, worstStore atomic.Int32
 	overlapped                   chan struct{}
 	once                         sync.Once
@@ -642,7 +642,7 @@ func (r *overlapRunner) Run(ctx context.Context, command Command) (Result, error
 	if r.checkouts.Add(1) == 2 {
 		r.once.Do(func() { close(r.overlapped) })
 	}
-	giveUp := time.NewTimer(r.holdFor)
+	giveUp := time.NewTimer(time.Until(r.giveUpAt))
 	defer giveUp.Stop()
 	select {
 	case <-r.overlapped:
@@ -653,7 +653,7 @@ func (r *overlapRunner) Run(ctx context.Context, command Command) (Result, error
 			return Result{}, fmt.Errorf("%s's provision returned while %s's checkout waited for another to start beside it", other, issue)
 		}
 	case <-giveUp.C:
-		return Result{}, fmt.Errorf("the checkouts never overlapped: no other issue's checkout started beside %s's within its hold of %s", issue, r.holdFor)
+		return Result{}, fmt.Errorf("the checkouts never overlapped: no other issue's checkout started beside %s's before its hold ended at %s", issue, r.giveUpAt.Format(time.RFC3339Nano))
 	}
 	return r.recordingRunner.Run(ctx, command)
 }
@@ -675,7 +675,7 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 	issues := []string{"WIDGETS-42", "WIDGETS-43"}
 	run := &overlapRunner{
 		recordingRunner: base, lock: lock, issueOf: map[string]string{}, returned: make(chan string, len(issues)),
-		holdFor: testwait.Remaining(t), overlapped: make(chan struct{}),
+		giveUpAt: time.Now().Add(testwait.Remaining(t)), overlapped: make(chan struct{}),
 	}
 	for _, issue := range issues {
 		working, err := Location(req.StateDir, req.Repo, issue)
@@ -709,7 +709,9 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 			results[issue] = working
 		}(issue)
 	}
-	testwait.Returns(t, "the two concurrent Provisions to return", wg.Wait)
+	// 15 s past the end of the hold at giveUpAt, so a hold that saw no overlap fails the row with
+	// its own error first.
+	testwait.Returns(t, "the two concurrent Provisions to return", wg.Wait, testwait.Span(testwait.DefaultSpan+15*time.Second))
 	for _, issue := range issues {
 		if err := failures[issue]; err != nil {
 			t.Errorf("Provision %s: %v", issue, err)

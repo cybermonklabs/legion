@@ -34,26 +34,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rankFixtureSpan is the span of a command of rankRun that builds a fixture or fetches history (a
-// go build, a Dispatch build, a git fetch): a cold build or an unshallow fetch on a loaded machine
-// takes minutes. Every other command, `legion state` against a rank daemon among them, ends at the
-// default span.
+// rankFixtureSpan is the span of a command of rankRunLong, one that builds a fixture or fetches
+// history (a go build, a Dispatch build, a git fetch): a cold build or an unshallow fetch on a
+// loaded machine takes minutes. Every other command, `legion state` against a rank daemon among
+// them, runs under rankRun and ends at the default span.
 const rankFixtureSpan = testwait.Span(30 * time.Minute)
 
 // rankRun runs argv in dir and answers its trimmed output, failing t where it fails or has not
-// ended by the end of its span (testwait.Context).
+// ended by the end of the default span (testwait.Context).
 func rankRun(t *testing.T, dir string, argv ...string) string {
 	t.Helper()
-	var spans []testwait.Span
-	for i, arg := range argv {
-		builds := i > 0 && argv[i-1] == "go" && arg == "build"
-		fetches := i > 0 && argv[i-1] == "git" && arg == "fetch"
-		if builds || fetches || strings.HasSuffix(arg, "build-dispatch-build.sh") {
-			spans = []testwait.Span{rankFixtureSpan}
-			break
-		}
-	}
+	return rankRunWithin(t, nil, dir, argv)
+}
+
+// rankRunLong is rankRun at rankFixtureSpan.
+func rankRunLong(t *testing.T, dir string, argv ...string) string {
+	t.Helper()
+	return rankRunWithin(t, []testwait.Span{rankFixtureSpan}, dir, argv)
+}
+
+// rankRunWithin is rankRun under testwait.Context of spans, which begins as argv starts. A child
+// argv leaves holding the output, such as a build that a script the span killed had started, has
+// a second after argv exits or the span ends; then its pipe is closed and t fails.
+func rankRunWithin(t *testing.T, spans []testwait.Span, dir string, argv []string) string {
+	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t, spans...), argv[0], argv[1:]...)
+	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -92,7 +98,7 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 			} else {
 				fetch = append(fetch, "origin")
 			}
-			rankRun(t, p.root, append(fetch, "refs/heads/main:"+main)...)
+			rankRunLong(t, p.root, append(fetch, "refs/heads/main:"+main)...)
 		}
 		rev = rankRun(t, p.root, "git", "merge-base", "HEAD", main)
 		const reader = "packages/envoy/internal/dispatch/deliveryrank"
@@ -118,8 +124,8 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
 	p.base.legion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.base.legion, "./cmd/legion")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
+	rankRunLong(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.base.legion, "./cmd/legion")
+	rankRunLong(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
 	p.base.standin, p.base.seedRepo, p.base.seedSHA = rankStandinAndSeed(t, p.root, work)
 	p.base.contract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
 	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
@@ -131,7 +137,7 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, seedSHA string) {
 	t.Helper()
 	standin = filepath.Join(work, "omp-standin")
-	rankRun(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	rankRunLong(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
 	seedRepo = filepath.Join(work, "seed")
 	git := fixturegit.Isolated(t, work).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(work, fixturegit.InitWorkTree(seedRepo, "main")...)
