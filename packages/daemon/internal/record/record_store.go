@@ -1674,8 +1674,7 @@ type Store interface {
 	OperatorFaultsSince(ctx context.Context, tx pgx.Tx, project string, since time.Time) ([]OperatorFault, error)
 	PendingOperatorNotices(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// GiveUpGoneKeptReview gives up, in the recording's transaction, a kept review GitHub reports
-	// gone, whole, as given up gone, counted as every give-up is (intake_failures.go); the daemon's
-	// records wake the controller notice's lane once it commits.
+	// gone, and counts it in the minute's fault (intake_failures.go).
 	GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error)
 	// FinishOutbox ends the run of row id that leaseToken holds: it deletes the row, or frees it to
 	// run again at once where an enqueue queued it again during the run (Postgres's finishLease). A

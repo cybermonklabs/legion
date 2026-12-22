@@ -970,7 +970,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	// same is a successful read of the same work for the same role and recipient.
 	var same bool
 	if !unread && !noReader {
-		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and role = $6 and claim = $7
+		err := tx.QueryRow(ctx, `select work_told and head = $3 and commits = $4 and changed = $5 and role = $6 and claim = $7
 			from idle_release_declines where project = $1 and issue = $2 for update`,
 			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role), string(named)).Scan(&same)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1023,21 +1023,21 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}
 	default:
+		const sameWork = `idle_release_declines.head = excluded.head and idle_release_declines.commits = excluded.commits
+			and idle_release_declines.changed = excluded.changed`
 		if _, err := tx.Exec(ctx, `insert into idle_release_declines
-			(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid, claim)
-			values ($1, $2, $3, $3, $4, $5, $6, $7, $8, `+startedRow+`, $9, $10)
+			(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid, claim, work_told)
+			values ($1, $2, $3, $3, $4, $5, $6, $7, $8, `+startedRow+`, $9, $10, $13)
 			on conflict (project, issue) do update set
 				declined_at = case when $11 and idle_release_declines.role = $12 then idle_release_declines.declined_at else excluded.declined_at end,
 				checked_at = `+latestDeclineCheck+`, reason = excluded.reason, `+receipt+`,
 				role = case when $11 then idle_release_declines.role else excluded.role end,
-				claim = case when $11 and idle_release_declines.head is not distinct from excluded.head
-					and idle_release_declines.commits is not distinct from excluded.commits
-					and idle_release_declines.changed is not distinct from excluded.changed
-					then idle_release_declines.claim else excluded.claim end,
+				claim = case when $11 and `+sameWork+` then idle_release_declines.claim else excluded.claim end,
+				work_told = excluded.work_told or ($11 and idle_release_declines.work_told and `+sameWork+`),
 				head = excluded.head, commits = excluded.commits, changed = excluded.changed,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.Head, decline.Commits, decline.Changed, decline.PodUID, string(named),
-			decline.Kept && decline.Message == nil, string(claim.RoleController)); err != nil {
+			decline.Kept && decline.Message == nil, string(claim.RoleController), tells); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}
 	}

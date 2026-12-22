@@ -79,6 +79,7 @@ func (s *Postgres) CountIntakeGiveUpFault(ctx context.Context, tx pgx.Tx, projec
 // Intake give-ups wrote minute faults and a separate, delayed controller batch.
 // Neither the first writer's time nor a capped fault's count identifies
 // the failures it covered. Keep the legacy evidence unless every ID matches.
+// A kept review can be given up again under the same ID and old notice link.
 func IntakeGiveUpNoticeAlreadyCounted(ctx context.Context, tx pgx.Tx, project string, row int64, count int) (bool, error) {
 	if count <= 0 {
 		return false, nil
@@ -86,7 +87,7 @@ func IntakeGiveUpNoticeAlreadyCounted(ctx context.Context, tx pgx.Tx, project st
 	var covered bool
 	err := tx.QueryRow(ctx, `with linked as materialized (
 		select id, date_trunc('minute', given_up_at, 'UTC') as start_at
-		from intake_failures where project = $1 and notice_id = $2 and given_up_at is not null
+		from intake_failures where project = $1 and notice_id = $2 and given_up_at is not null and give_up_reason <> $4
 	), minutes as (
 		select start_at, jsonb_agg(jsonb_build_object('id', id)) as members from linked group by start_at
 	)
@@ -95,7 +96,7 @@ func IntakeGiveUpNoticeAlreadyCounted(ctx context.Context, tx pgx.Tx, project st
 		left join operator_faults f on f.project = $1
 			and f.dedupe = 'intake-gave-up:' || $1 || ':' || extract(epoch from m.start_at)::bigint
 		where not coalesce((f.evidence->'giveUps') @> m.members, false)
-	)`, project, row, count).Scan(&covered)
+	)`, project, row, count, string(GiveUpGone)).Scan(&covered)
 	if err != nil {
 		return false, fmt.Errorf("check the intake give-ups of notice %d: %w", row, err)
 	}

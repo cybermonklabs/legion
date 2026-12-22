@@ -203,6 +203,39 @@ func TestALegacyIntakeBatchNeedsEvidenceForEveryFailure(t *testing.T) {
 	})
 }
 
+func TestALegacyIntakeBatchKeepsTheEarlierGiveUpOfAReopenedReview(t *testing.T) {
+	st, records := migratedStore(t), NewStore()
+	at := time.Unix(600, 0).UTC()
+	ctx := t.Context()
+	inTx(t, st, func(tx pgx.Tx) {
+		const batch = 72
+		msg := IntakeMessage{Project: "LEGION", Consumer: "dispatch", Subject: "issue.LEGION-1",
+			StreamSeq: 1, StoredAt: at, StreamCreated: at}
+		var originalID int64
+		must(t, tx.QueryRow(ctx, `insert into intake_failures
+			(project, consumer, subject, stream_seq, stored_at, payload, first_failed_at, updated_at,
+			 deliveries, given_up_at, give_up_reason, notice_id, closed_at, closed_how, closed_by)
+			values ($1, $2, $3, $4, $5, ''::bytea, $5, $5, 1, $5, 'bound', $6, $5, 'applied', 'operator')
+			returning id`, msg.Project, msg.Consumer, []byte(msg.Subject), msg.StreamSeq, at, batch).Scan(&originalID))
+		must(t, KeepPullRequestFact(ctx, tx, KeptPullRequestFact{
+			Project: msg.Project, Repo: "acme/example", Number: 1, Kind: "review", Source: "dispatch",
+			EventID: "review-1", Fact: []byte("{}"), KeptAt: at, StreamCreated: at, StreamSeq: msg.StreamSeq,
+		}, msg))
+		var keptID int64
+		must(t, tx.QueryRow(ctx, `select id from kept_pull_request_facts where project = $1`, msg.Project).Scan(&keptID))
+		reopened, ok, err := records.GiveUpGoneKeptReview(ctx, tx, keptID, "the review no longer exists", at.Add(time.Minute))
+		must(t, err)
+		if !ok || reopened.ID != originalID || reopened.GiveUpReason != GiveUpGone || !reopened.GivenUpAt.Equal(at.Add(time.Minute)) {
+			t.Fatalf("the review did not reopen the original record: %+v", reopened)
+		}
+		covered, err := IntakeGiveUpNoticeAlreadyCounted(ctx, tx, msg.Project, batch, 1)
+		must(t, err)
+		if covered {
+			t.Fatal("the later fault counts the reopened review, not the original give-up in the old controller batch")
+		}
+	})
+}
+
 func TestAGiveUpWithNoControllerIsAFault(t *testing.T) {
 	testGiveUpOperatorFault(t, false)
 }

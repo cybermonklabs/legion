@@ -503,15 +503,22 @@ func TestAPauseHeldDiskRecordsNewEvidenceWithoutRepeatingItsArchitectNotice(t *t
 
 func TestASilentKeptReadDoesNotTellAWorkerAboutNewWork(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
+		t.Run(string(role), func(t *testing.T) { testSilentKeptRead(t, role) })
+	}
+}
+
+func testSilentKeptRead(t *testing.T, role claim.Role) {
+	t.Helper()
+	rig := newPodUpdateRig(t, readyWorker(role))
 	at := rig.clock.Now()
-	token := rig.tokens[claim.RoleImplementer]
+	token := rig.tokens[role]
 	tellWorker := func(at time.Time, head string) {
 		t.Helper()
 		found := roundUnpushed
 		found.Head, found.Commits = head, []string{head}
 		decline := silentKeptDecline(podUpdatePod, at, found, nil)
-		decline.Kept, decline.Role, decline.Claim = false, claim.RoleImplementer, token
+		decline.Kept, decline.Role, decline.Claim = false, role, token
 		row, err := record.NewOutboxRow(podUpdateIssue, record.RoleMessage{
 			Role: string(token), Body: "Push work at " + head,
 		}, at)
