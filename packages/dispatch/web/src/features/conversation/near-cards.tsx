@@ -16,7 +16,7 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
  * thousand cards in a few seconds, and without the hold every reference of every card would read
  * its target as it is drawn, though the reader has scrolled to none of them.
  *
- * One `IntersectionObserver` watches each top-level card of the list (`li[data-turn]`) as it is
+ * One `IntersectionObserver` watches each top-level card of the list as it is
  * drawn, which the list's own change of children says (a `MutationObserver` of the list, as
  * `use-follow-latest.ts` watches its newest card), with a margin of two screens above and below
  * the screen (`NEAR_MARGIN`). A card that comes inside it is near for good: it is watched no more,
@@ -36,7 +36,7 @@ const NEAR_MARGIN = "200% 0px";
 export interface NearCards {
   /** Whether any card can be held: the browser reports intersections. */
   readonly watches: boolean;
-  /** Whether the card whose `data-turn` is `id` has come near the screen, or was kept near. */
+  /** Whether card `id` has come near the screen, or was kept near. */
   near(id: string): boolean;
   /** Counts the card `id` near for good, as one of the list's first cards. */
   keep(id: string): void;
@@ -48,7 +48,7 @@ export interface NearCards {
 interface NearCardsStore extends NearCards {
   /** Watches the cards of `list`, those drawn now and each drawn later, until the function it
    *  answers is called. */
-  watch(list: HTMLElement): () => void;
+  watch(list: HTMLElement, idAttribute: string): () => void;
 }
 
 function nearCardsStore(): NearCardsStore {
@@ -65,14 +65,14 @@ function nearCardsStore(): NearCardsStore {
     near: (id) => near.has(id),
     keep: comeNear,
     subscribe: listeners.subscribe,
-    watch: (list) => {
+    watch: (list, idAttribute) => {
       if (!watches) return () => {};
       const screen = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
             if (!entry.isIntersecting) continue;
             screen.unobserve(entry.target);
-            const id = entry.target.getAttribute("data-turn");
+            const id = entry.target.getAttribute(idAttribute);
             if (id !== null) comeNear(id);
           }
         },
@@ -80,7 +80,7 @@ function nearCardsStore(): NearCardsStore {
       );
       const observe = (card: Node) => {
         if (!(card instanceof Element)) return;
-        const id = card.getAttribute("data-turn");
+        const id = card.getAttribute(idAttribute);
         if (id !== null && !near.has(id)) screen.observe(card);
       };
       for (const card of list.children) observe(card);
@@ -104,9 +104,12 @@ function nearCardsStore(): NearCardsStore {
 /** The near cards of `list`, the Conversation's list of turns, watched for as long as it is
  *  mounted; one store for the tab's life, so a card that came near stays near while the list is
  *  drawn again. */
-export function useNearCards(list: HTMLElement | null): NearCards {
+export function useNearCards(list: HTMLElement | null, idAttribute = "data-turn"): NearCards {
   const [cards] = useState(nearCardsStore);
-  useEffect(() => (list === null ? undefined : cards.watch(list)), [cards, list]);
+  useEffect(
+    () => (list === null ? undefined : cards.watch(list, idAttribute)),
+    [cards, idAttribute, list]
+  );
   return cards;
 }
 
@@ -120,15 +123,15 @@ export function useNearCards(list: HTMLElement | null): NearCards {
 export function HeldUntilNear({
   cards,
   children,
-  first,
+  first = false,
   id,
 }: {
   cards: NearCards;
   /** The card, as the list drew it. */
   children: ReactNode;
-  /** Whether the card is one of the list's first (`FIRST_CARDS`), which never holds. */
-  first: boolean;
-  /** The card's `data-turn`. */
+  /** Whether the card should read even before it comes near (the Conversation's first cards). */
+  first?: boolean;
+  /** The id the list's card names. */
   id: string;
 }): ReactNode {
   const subscribe = useCallback(

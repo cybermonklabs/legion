@@ -61,6 +61,7 @@ import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { HeldUntilNear, useNearCards } from "../conversation/near-cards";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
@@ -193,6 +194,8 @@ function ThreadEarlierReplies({
   turnView: (turn: ThreadTurn) => ReactNode;
 }): ReactNode {
   const [drawn, setDrawn] = useState<number | null>(null);
+  const [list, setList] = useState<HTMLDivElement | null>(null);
+  const cards = useNearCards(list, "data-inbox-reply");
   const total = folded.length;
   useEffect(() => {
     if (drawn === null || drawn >= total) return;
@@ -208,8 +211,12 @@ function ThreadEarlierReplies({
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
       replies={(id) => (
-        <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id}>
-          {folded.slice(0, drawn ?? 0).map(turnView)}
+        <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id} ref={setList}>
+          {folded.slice(0, drawn ?? 0).map((turn) => (
+            <HeldUntilNear cards={cards} id={turn.id} key={turn.id}>
+              {turnView(turn)}
+            </HeldUntilNear>
+          ))}
         </div>
       )}
     />
@@ -277,7 +284,11 @@ function ThreadTurns({
   // Every message is drawn and an unread one is never folded away, so it is always on the page.
   const newestId = (replies.at(-1) ?? root)?.id;
   const turnView = (turn: ThreadTurn): ReactNode => (
-    <div key={turn.id} ref={turn.id === firstUnreadId ? firstUnread : undefined}>
+    <div
+      data-inbox-reply={turn.id}
+      key={turn.id}
+      ref={turn.id === firstUnreadId ? firstUnread : undefined}
+    >
       <div ref={turn.id === newestId ? markNewest : undefined}>
         <ThreadTurnView
           first={turn.id === firstUnreadId}

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { holdFrames, nextFrame } from "../../__tests__/frames";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
@@ -443,6 +444,8 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
 });
 
 test("resolving an earlier reply's reference does not remeasure its unchanged table cells", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
   const map = Promise.withResolvers<ReferenceQuestions>();
   const questions = spyOn(api, "getReferenceQuestions").mockReturnValue(map.promise);
   restores.push(questions);
@@ -471,7 +474,10 @@ test("resolving an earlier reply's reference does not remeasure its unchanged ta
   renderCard(commentRow());
   const body = await screen.findByTestId("inbox-thread-comment");
   await user.click(await within(body).findByRole("button", { name: "Show 1 earlier reply" }));
-  expect(await within(body).findByRole("table")).toBeTruthy();
+  const table = await within(body).findByRole("table");
+  const card = viewport.observed().find((element) => element.contains(table));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  await act(async () => viewport.show(card));
   await waitFor(() => expect(rect.mock.calls.length).toBeGreaterThan(0));
   expect(questions).toHaveBeenCalledWith("comment", "older-reply");
   rect.mockClear();
@@ -490,6 +496,44 @@ test("resolving an earlier reply's reference does not remeasure its unchanged ta
     await nextFrame();
   });
   expect(rect.mock.calls).toHaveLength(0);
+});
+
+test("an expanded earlier reply waits until it comes into view to read its references", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const questions = spyOn(api, "getReferenceQuestions").mockResolvedValue({ questions: [] });
+  restores.push(questions);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "Root"),
+    comment("earlier", "Earlier says #rollout.", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("middle-reply", "Already read", {
+      created_at: "2026-10-12T00:20:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-2", "Newest says #rollout.", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const user = userEvent.setup();
+  renderCard(commentRow());
+  await waitFor(() => expect(questions.mock.calls).toEqual([["comment", "comment-2"]]));
+  await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const body = await screen.findByText("Earlier says #rollout.");
+  expect(questions.mock.calls).toEqual([["comment", "comment-2"]]);
+  const card = viewport.observed().find((element) => element.contains(body));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  await act(async () => viewport.show(card));
+  await waitFor(() =>
+    expect(questions.mock.calls).toEqual([
+      ["comment", "comment-2"],
+      ["comment", "earlier"],
+    ])
+  );
 });
 
 /** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and
