@@ -3742,6 +3742,9 @@ deletes the prefix's objects through Cloud Storage's JSON API, with the same acc
 its ServiceAccount `<n>-backup` gives it. A run's log names each object it writes and deletes; a
 failed run leaves the CronJob's Job failed, which `kubectl -n <namespace> get jobs` shows.
 
+Setting `backup` on a running store restarts its servers once: the server reads the endpoint file
+only at its start, and its pods move to the ServiceAccount `<n>`.
+
 A backup holds what the server it reads held when ClickHouse fixed each table, during the
 statement. Above one replica it reads the server the headless Service's name answers with, which
 holds every part within moments of the others.
