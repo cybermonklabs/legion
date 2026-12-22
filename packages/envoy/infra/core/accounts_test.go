@@ -660,9 +660,13 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 // asserts at a layout step; each plants one fault in a base that renders at both steps and
 // requires the refusal's Input. Validate's refusals of the callout's fields and of
 // privateProjects, and the held render's refusal of a user whose kind it does not know, come
-// before the step is read, so a step refuses what the single-account render refuses. An edge
-// machine id that holds a wildcard, that the edge listener refuses for its escape character, or
-// that is named twice is named by its index, for a repeat its second mention's. unknown-step: a
+// before the step is read, so a step refuses what the single-account render refuses.
+// clickhouse-nkey, clickhouse-publish, clickhouse-subscribe: Validate's refusals of a user the
+// clickHouse input marks (core.User.ClickHouse), added as users[9] with no nkey, or with publish or
+// subscribe beside clickHouse, name that field of users[9]; a keyed clickHouse user is refused at
+// each step on its own, and the refusal of its field comes first. An edge machine id that holds a
+// wildcard, that the edge listener refuses for its escape character, or that is named twice is
+// named by its index, for a repeat its second mention's. unknown-step: a
 // step natslayout does not declare names accountLayout. declaration/containment: a declaration
 // input the layout refuses fails the containment cut's render naming accountLayout, on the
 // declaration's own refusal and not the verifier's, which refuses the same import there.
@@ -692,6 +696,14 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 	callout := func(change func(c *core.AuthCallout)) func(a *core.Authorization) {
 		return func(a *core.Authorization) { change(a.Callout) }
 	}
+	reader := clickHouseInputUser(t, "example-clickhouse")
+	clickHouse := func(change func(u *core.User)) func(a *core.Authorization) {
+		return func(a *core.Authorization) {
+			u := reader
+			change(&u)
+			a.Users = append(slices.Clone(a.Users), u)
+		}
+	}
 	for _, row := range []struct {
 		name  string
 		base  func(*testing.T, natslayout.Step) core.Authorization
@@ -710,6 +722,9 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 		{"private-service-user-wide", private, func(a *core.Authorization) { a.Users[0].Publish = &core.Rules{Allow: []string{">"}} }, "privateProjects"},
 		{"private-client-user", private, func(a *core.Authorization) { a.Users = append(a.Users, hubShaped().Users[1]) }, "privateProjects"},
 		{"held-unknown-kind", stepRenderInput, func(a *core.Authorization) { a.Held = true }, "heldRender"},
+		{"clickhouse-nkey", stepRenderInput, clickHouse(func(u *core.User) { u.NKey = "" }), "users[9].nkey"},
+		{"clickhouse-publish", stepRenderInput, clickHouse(func(u *core.User) { u.Publish = &core.Rules{Allow: []string{">"}} }), "users[9].publish"},
+		{"clickhouse-subscribe", stepRenderInput, clickHouse(func(u *core.User) { u.Subscribe = &core.Rules{Allow: []string{"_INBOX.>"}} }), "users[9].subscribe"},
 		{"edge-wildcard", stepRenderInput, func(a *core.Authorization) { a.EdgeMachines = []string{"*", stepEdgeMachine} }, "accountLayoutEdgeMachines[0]"},
 		{"edge-listener-refused", stepRenderInput, func(a *core.Authorization) {
 			a.EdgeMachines = []string{stepEdgeMachine, "host%2Eexample"}
