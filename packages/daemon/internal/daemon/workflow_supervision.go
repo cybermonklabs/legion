@@ -113,14 +113,14 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 // state, so it is worth landing even while the daemon is going down, and nothing of the stop can
 // make it untrue.
 //
-// No deadline ends it either: the fact waits its turn on the fact serializer (intake.ApplyFact's
-// one advisory lock) for as long as the facts queued ahead of it take, and is applied once the
-// serializer is free. That lock is a queue behind every fact, and intake gives a message at least
+// No deadline ends it either: the fact waits its turn on the project barrier (intake.ApplyFact's
+// exclusive scope) for as long as the facts queued ahead of it take, and is applied once the
+// barrier is free. That barrier is a queue behind every fact, and intake gives a message at least
 // ten minutes for the same wait (intake.HandlerLimitFor), so a wait of tens of seconds is load and
 // not a fault; and an error here ends the workflow (w.failed) and with it the daemon, so a bound
 // would turn a slow queue into a restart. The wait still ends
 // when the real work ahead of it ends. By default the pool's connections carry the idle bound
-// (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its transaction
+// (internal/store's idleBound, 30 s), so a holder of the barrier that sits in its transaction
 // with no statement running loses its connection, and the lock with it. A DSN can override or
 // disable that default (store.Open).
 // The boot's bound stays the boot's own:
