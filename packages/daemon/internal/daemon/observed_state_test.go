@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -65,8 +66,8 @@ func newObservedRig(t *testing.T) *observedRig {
 	t.Cleanup(r.claims.Close)
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
 	// No design-gate step and no admission cap, as internal/projection's
-	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: the fourteen
-	// words of the ladder read the same over these records with nothing promoted.
+	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: every word of
+	// the ladder reads the same over these records with nothing promoted.
 	r.src = &source{store: r.claims, records: r.records, project: cfg.Project, projectToken: "legion", runtime: cfg.Runtime.Name,
 		startedAt: observedAt.Add(-time.Hour), now: func() time.Time { return observedAt }, settings: api.SettingsOf(cfg),
 		experiments: cfg.ExperimentsDeclared(), stateRun: stateTestRun,
@@ -101,7 +102,8 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 
 // seedObserved records the rig's store. Its first part is internal/projection's
 // TestEveryIssueInTheWorkflowHasAPlace over the real store. A ready child whose parent awaits
-// merge is in the waiting line (LEGION-173). The held list includes a member of a closed tree (LEGION-101) and of a parked tree
+// merge is in the waiting line (LEGION-173). The held list includes a member of a closed tree
+// (LEGION-101) and of a parked tree
 // (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
 // live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
 // under a shut design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an
@@ -109,8 +111,10 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // an issue none of the others is true of (LEGION-174), a parent whose own children are still open
 // (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
 // awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
-// merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
+// (LEGION-195 over LEGION-196, children_before_retro), a root whose task was stopped in its
+// merge (LEGION-197, task_stopped) and a member of a tree whose root's request for new work waits
+// for its merge read (LEGION-199 under LEGION-198, root_merge_read; verifying's close_waits is
+// LEGION-307's, below). Its second part is a running tree, LEGION-300, whose members
 // stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
 // a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
@@ -148,6 +152,11 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	// checker`, written waiting for its first act, which the seed moves to step 2 with the run the
 	// move into that step opens, so the issue's record reads the checker as its step's role.
 	atStep := observedIssue("LEGION-308", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
+	// A root a person closed and then asked new work of: at done with the status todo, under the
+	// linger its close armed, its request waiting for the read of its earlier merge (the merge_read
+	// row the seed queues below, which the record reads as Issue.MergeReadWaits).
+	readingRoot := observedIssue("LEGION-198", "LEGION-198", "", "todo", phase.Done)
+	readingRoot.LingerUntil = &releasedAt
 	issues := []record.Issue{
 		observedIssue("LEGION-100", "LEGION-100", "", "done", phase.Done),
 		observedIssue("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted),
@@ -185,6 +194,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedIssue("LEGION-307", "LEGION-300", "LEGION-300", "testing", phase.Verifying),
 		held,
 		atStep,
+		readingRoot,
+		observedIssue("LEGION-199", "LEGION-198", "LEGION-198", "todo", phase.Admitted),
 	}
 	approved := 1
 	openGate := func(root string) record.DesignGate {
@@ -233,6 +244,10 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		// worker's entry is kept (recordtest.SeedEntry).
 		if _, err := recordtest.SeedEntry(ctx, tx, records, "LEGION-300", claim.RoleImplementer, record.RunEntry{Entry: 4}, opened); err != nil {
 			return err
+		}
+		if queued, err := records.QueueMergeRead(ctx, tx, record.MergeRead{Issue: readingRoot.Key, Generation: readingRoot.Generation,
+			Requester: record.RequesterPerson, Request: "more work"}, observedAt); err != nil || !queued {
+			return fmt.Errorf("queue the merge read of %s: queued %t, %w", readingRoot.Key, queued, err)
 		}
 		for _, slot := range []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: observedAt},

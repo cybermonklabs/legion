@@ -1645,6 +1645,7 @@ test("a move back may go to step and name the place it returns to", () => {
 
 test("the held words include the older daemon's accepted_ancestor reason", () => {
   expect(LEGION_HELD_REASONS).toEqual([
+    "root_merge_read",
     "tree_closed",
     "tree_parked",
     "label_off",

@@ -1280,6 +1280,8 @@ type stepRecordRead struct {
 	// the record names none.
 	StartCommit *string `json:"start_commit"`
 	EndCommit   *string `json:"end_commit"`
+	Repo        *string `json:"repo"`
+	PullRequest *int    `json:"pull_request"`
 }
 
 // stepAnswerRead is one model of a record's answers and the calls it answered.

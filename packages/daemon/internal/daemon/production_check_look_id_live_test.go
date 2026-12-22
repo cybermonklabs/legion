@@ -170,7 +170,7 @@ const (
 
 // lookIDWait bounds every wait of a step for the daemon to do what it is driven to: a step that
 // never sees it fails there, and the next step still runs, rather than every later step of the run
-// waiting out the test binary's deadline (testwait.Eventually).
+// waiting out the test binary's deadline.
 const lookIDWait = 2 * time.Minute
 
 // lookIDOutboxSweep is how often the fixtures' daemons sweep their outbox lanes
