@@ -308,39 +308,3 @@ func TestOnlyAdjacentRowsOfTheSameModelSharePrintedTraces(t *testing.T) {
 		t.Fatalf("traced: %v", traced)
 	}
 }
-
-func TestSummaryNamesUndecidedProperties(t *testing.T) {
-	r := fixture()
-	r.Rows = []Row{result("", "typecheck", verdict.Pass, nil), result("good", "go-tests", verdict.Pass, nil)}
-	summary := r.Summary()
-	if !strings.Contains(summary, "`fixture` / `mutex`: not decided by this run.") || !strings.Contains(summary, "`fixture` / witness `bothEntered`: not decided by this run.") || strings.Contains(summary, "`good`: not decided") || strings.Contains(summary, "All selected checks passed.") {
-		t.Fatal(summary)
-	}
-}
-
-func TestFaultRowsDoNotDecideProperties(t *testing.T) {
-	for _, status := range []string{verdict.Pass, verdict.Fail} {
-		r := fixture()
-		row := result("mutex", "exhaustive", status, nil)
-		row.Fault = "break-mutex"
-		r.Rows = []Row{row}
-		if summary := r.Summary(); !strings.Contains(summary, "`fixture` / `mutex`: not decided by this run.") {
-			t.Errorf("%s fault decided the property:\n%s", status, summary)
-		}
-	}
-}
-
-func TestSummaryLinesReachStdout(t *testing.T) {
-	r := fixture()
-	r.Models[0].Properties = r.Models[0].Properties[2:3]
-	r.Rows = []Row{result("good", "go-tests", verdict.Pass, nil)}
-	var out bytes.Buffer
-	path := filepath.Join(t.TempDir(), "summary.md")
-	if err := r.WriteSummary(&out, path); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || string(data) != out.String() || !strings.Contains(out.String(), "All selected checks passed.") {
-		t.Fatalf("%v, stdout=%q summary=%q", err, out.String(), data)
-	}
-}

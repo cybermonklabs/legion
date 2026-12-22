@@ -48,15 +48,13 @@ func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 // closeWaitFrom is closeWait over stored, the issue's stored wait as the caller has it, whose
 // entry (Entered, EnteredGeneration) is the issue's newest: the moment of a merge that enters
 // verifying now, at which no read made before counts, and its generation. The told mark is
-// stored's too (UnlistedTold). The tree is read as the store holds it, with issue in place of the
-// issue's own row: a merge that enters verifying reads the issues beneath it with the issue already
-// there, so a child the daemon held at admitted under it in merging counts as beneath it once it is
-// no longer accepted (record.Accepted). The pull requests of the issue's set that hold its close are
-// setHolds' own, so a link added while the issue waits in verifying holds its close there as it held
-// the move into verifying (dispatch://INFRA-5910 D4); a move into verifying reads none, since
-// closeMerged makes it only where none holds. The production term reads every check of the
-// generation and leaves out replaced assessments in the judge. The unmerged heads come from
-// the newest read that counts; a stale read cannot start a change.
+// stored's too (UnlistedTold). The caller's issue can hold a more recent merge than the stored
+// row. The pull requests of the issue's set that hold its close are setHolds' own, so a link added
+// while the issue waits in verifying holds its close there as it held the move into verifying
+// (dispatch://INFRA-5910 D4); a move into verifying reads none, since closeMerged makes it only
+// where none holds. The production term reads every check of the generation and leaves out
+// replaced assessments in the judge. The unmerged heads come from the newest read that counts; a
+// stale read cannot start a change.
 func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, stored record.StoredWait) (closeView, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
