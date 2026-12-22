@@ -632,21 +632,92 @@ func (w *openStepWalk) closeOwnTurn(c *stepClaimant) {
 	c.waitState(supervise.StateIdle)
 }
 
-// settle passes over every prompt an agent of the issue holds, and returns once for liveSettle no
-// prompt came and no claim of the issue but one the test holds was working: an agent in a turn
-// makes a quiet check meaningless. A prompt that tells a step of a task must tell that agent's own
-// open step again; the daemon sends a quiet worker its task again past the silence bound.
+// settle is the walk's barrier before a point reads what the daemon did. It passes over every
+// prompt an agent of the issue holds, and returns once, with no prompt passed over and no claim of
+// the issue but one the test holds in a turn since, the work that could send a prompt has run:
+// a whole pod pass and a whole orphan sweep that both began after the last prompt (passesRun; the
+// sweep is where the daemon tells the workflow of a worker nothing will prompt, which sends a
+// quiet worker its task again past the silence bound, tellSilentPhaseWorkers), and then the
+// outbox holds no row of the issue and no claim of the issue holds a pending delivery, so nothing
+// the daemon queued is still on its way to an agent (deliveriesOwed). A prompt or a turn met
+// meanwhile starts the barrier again from the passes, and so does a prompt waiting for the walk
+// at its end (promptWaiting). An agent in a turn makes a quiet check meaningless. A prompt that
+// tells a step of a task must tell that agent's own open step (passOverOne). Nothing here is
+// timed: a barrier that does not complete within stepRecordsWait proves nothing settled, and
+// fails as unknown, naming what it still waited for.
 func (w *openStepWalk) settle(name string) {
 	w.t.Helper()
-	quietFrom := time.Now()
+	until, done := w.passesRun()
+	waiting := until
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		if w.passOverPrompts(name) || w.working() {
-			quietFrom = time.Now()
+			until, done = w.passesRun()
+			waiting = until + ", with no prompt and no turn of an agent the test does not hold between"
+			return false
 		}
-		return time.Since(quietFrom) >= liveSettle
+		if !done() {
+			waiting = until
+			return false
+		}
+		if owed := w.deliveriesOwed(); len(owed) > 0 {
+			waiting = "an empty outbox and no pending delivery of " + w.key + "; it still holds " + strings.Join(owed, "; ")
+			return false
+		}
+		return !w.promptWaiting()
 	}) {
-		w.t.Fatalf("%s: the agents of %s did not settle within %s: %v", name, w.key, stepRecordsWait, w.recordTexts())
+		w.t.Fatalf("UNKNOWN %s: the agents of %s did not settle within %s: it waited for %s; the daemon records %v",
+			name, w.key, stepRecordsWait, waiting, w.recordTexts())
 	}
+}
+
+// deliveriesOwed is each row of the issue the daemon's outbox holds and each pending delivery a
+// claim of the issue holds, as a line of what it is: what the daemon has queued and not yet
+// finished, which may still send an agent a prompt.
+func (w *openStepWalk) deliveriesOwed() []string {
+	w.t.Helper()
+	rows, err := w.st.Pool().Query(w.t.Context(), `select id, kind, coalesce(payload->>'op', ''), attempts, next_at, last_error
+		from outbox where issue = $1 order by id`, w.key)
+	if err != nil {
+		w.t.Fatalf("read the outbox rows of %s: %v", w.key, err)
+	}
+	var owed []string
+	for rows.Next() {
+		var (
+			id                int64
+			kind, op, lastErr string
+			attempts          int
+			nextAt            time.Time
+		)
+		if err := rows.Scan(&id, &kind, &op, &attempts, &nextAt, &lastErr); err != nil {
+			rows.Close()
+			w.t.Fatalf("read the outbox rows of %s: %v", w.key, err)
+		}
+		owed = append(owed, fmt.Sprintf("outbox row %d %s %s (attempts %d, next %s, last error %q)", id, kind, op, attempts, nextAt.Format(time.RFC3339), lastErr))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		w.t.Fatalf("read the outbox rows of %s: %v", w.key, err)
+	}
+	for _, c := range w.records() {
+		if p := c.Pending; p != nil {
+			owed = append(owed, fmt.Sprintf("pending delivery %s of %s (delivered %t, confirmed %t)", p.ID, c.Token, p.DeliveredAt != nil, p.ConfirmedAt != nil))
+		}
+	}
+	return owed
+}
+
+// promptWaiting says whether a prompt waits for the walk: one it held back (queue), or one an
+// agent of the issue has received and the walk has not passed over.
+func (w *openStepWalk) promptWaiting() bool {
+	if len(w.queue) > 0 {
+		return true
+	}
+	for _, c := range w.claims {
+		if len(c.prompts) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // passOverPrompts passes over each prompt waiting for the walk, and says whether there was one.
