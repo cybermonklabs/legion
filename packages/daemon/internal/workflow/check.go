@@ -1210,8 +1210,8 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 				next = "The check closes as not run."
 			}
 			notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
-				Reason: fmt.Sprintf("Legion cannot start %s for the production check of %s#%d on %s because %s. %s",
-					check.Role, check.Repo, check.Number, check.Issue, fact.Cause, next)}
+				Reason: fmt.Sprintf("Production check of %s#%d on %s: %s %s",
+					check.Repo, check.Number, check.Issue, fact.Cause, next)}
 			if err := e.enqueue(ctx, tx, check.Issue, notice); err != nil {
 				return intake.Result{}, err
 			}

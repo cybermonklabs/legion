@@ -1322,7 +1322,7 @@ after release. No controller resume is needed, including for a done issue or a l
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
-Legion holds the check until its bound if a closed tree cannot start the role or if the role needs an operator to replace its pod.
+Legion holds the check until its bound if a closed tree cannot start the role or if the role's pod needs operator action before it can be replaced.
 It tells the controller once for that check.
 A time less than 60 seconds ahead becomes 60 seconds ahead.
 A time at or after the check's own bound starts no look of its own, because the look at that bound already stands.
