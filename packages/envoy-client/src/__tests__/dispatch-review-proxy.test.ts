@@ -27,7 +27,7 @@ import {
 } from "../dispatch-http";
 
 const PLACEHOLDER = `agent-secrets-placeholder-approve-${"B".repeat(32)}`;
-const PROXY_PASSWORD = `airlock-${"p7".repeat(16)}`;
+const PROXY_PASSWORD = fixtureSecret("airlock");
 const AUTHORITY = "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n";
 const ROUTE: ApproveRoute = {
   placeholder: PLACEHOLDER,

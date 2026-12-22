@@ -581,7 +581,7 @@ test("a process that turns the person trade off writes Dispatch as the machine w
   ]);
 });
 
-const PROXY_PASSWORD = `airlock-${"R7".repeat(16)}`;
+const PROXY_PASSWORD = fixtureSecret("airlock");
 
 /** A broker that answers or refuses proxy placeholder trades, and answers every other trade
  *  with an access token and the given scope. It keeps each trade and its proof's thumbprint. */
