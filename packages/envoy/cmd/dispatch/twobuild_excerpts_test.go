@@ -1737,6 +1737,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	_, currentCommit := twoBuildCurrentSource(t)
+	sameSource := builds.build.commit == currentCommit
 
 	// Make the rollback twin at the start of the test: migrated and served by the previous binary
 	// alone, which also decides directly from the binary itself whether it holds
@@ -1868,6 +1870,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// v5: upload of a version over 2,000 blocks by this build; read before and after drains.
 	v5MD := "# Roll\n\n" + keepText + "\n\n" + editV5 + "\n\n" + secondV5 + "\n\nUncited large marker five.\n\n" + largeListTail(excerptItemsOverBlockBound)
 	releaseShared := holdExcerptWorkerLeases(t, "shared database", builds.database, prev, curr)
+	releaseTwin := holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
 	uploadExcerptDoc(t, curr, holderKey, "roll.md", v5MD)
 	uploadExcerptDoc(t, twin.process, holderKey, "roll.md", v5MD)
 	if idx := readDocumentBlockIndexVersion(t, "shared database", builds.database, rollDoc.ID); idx != nil {
@@ -1891,6 +1894,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		t.Fatalf("v5 large upload before drains tSecond = %#v, want artifact edge with document name roll.md", beforeSecond.Edges)
 	}
 	releaseShared()
+	twin.releaseForIndex(t, releaseTwin, sameSource)
 	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareBothBuildsOnShared(t, "v5 large upload after drains", builds.database, prev, curr,
@@ -1930,6 +1934,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		t.Fatalf("read stored v7 markdown on twin database: %v", err)
 	}
 	releaseShared = holdExcerptWorkerLeases(t, "shared database", builds.database, prev, curr)
+	releaseTwin = holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
 	uploadExcerptDoc(t, curr, holderKey, "roll.md", v7MDShared)
 	uploadExcerptDoc(t, twin.process, holderKey, "roll.md", v7MDTwin)
 	if idx := readDocumentBlockIndexVersion(t, "shared database", builds.database, rollDoc.ID); idx != nil {
@@ -1944,6 +1949,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, nil)
 	releaseShared()
+	twin.releaseForIndex(t, releaseTwin, sameSource)
 	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareBothBuildsOnShared(t, "v8 unrendered upload after drains", builds.database, prev, curr,
