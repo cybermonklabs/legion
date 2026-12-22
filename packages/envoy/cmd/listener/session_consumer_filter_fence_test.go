@@ -796,6 +796,32 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 	rig.awaitPending(t, sessionID, 1)
 }
 
+// A fence before the relay restart's pull (fenceBeforePull) whose every read after a write answers
+// no row runs out of passes on an end the restart pulls under none of, and logs no line of a newer
+// row: the bucket holds none. A copy of the interest bucket that goes on answering no row while
+// its leader holds the row is that loop, each corrective pass reading the row from the leaders and
+// writing it and each read after it reading the copy; the write below stands for those passes, on
+// a bucket that holds no row for the session.
+func TestAFenceBeforeAPullWhoseReadsKeepAnsweringNoRowEndsWithoutAPull(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_fence_absent_passes"
+	passes := 0
+	err := rig.deps.consumers.fenceFilterWrite(testwait.Context(t), rig.harness.registry, sessionID, filterAfterRestart, fenceBeforePull, func() (uint64, filterWriteOutcome) {
+		passes++
+		return 1, filterWriteLanded
+	})
+	if !errors.Is(err, errFilterRowAbsent) {
+		t.Fatalf("the fence whose every read answered no row ended on %v, want %v, on which the restart pulls nothing", err, errFilterRowAbsent)
+	}
+	if passes != filterFenceAttempts {
+		t.Errorf("the fence made %d passes, want all %d before it ended", passes, filterFenceAttempts)
+	}
+	if lines := linesIn(rig.harness.logs.String(), fenceExhaustionLine, map[string]any{"session_id": sessionID}); len(lines) != 0 {
+		t.Errorf("the fence logged a filter left on an older interest row for %s, whose bucket holds none:\n%s", sessionID, rig.harness.logs.String())
+	}
+}
+
 // A write that landed whose read of the bucket after it fails names the session, the revision
 // that write was built from and the read's failure: the fence cannot say whether the filter it
 // left is an older row's, and that line is all an operator reading the pause in the session's

@@ -25,7 +25,7 @@ import (
 // (fenceFilterWrite): what that pass left on the session's consumer, which is what decides
 // whether the fence reads the bucket again and whether the filter the loop ends on is a window
 // worth a line. Beside it a pass answers the KV revision of the interest row it built its write
-// from, which a filterWriteLanded carries and the other three have no use for. The zero value is
+// from, which a filterWriteLanded carries and the other four have no use for. The zero value is
 // filterWriteLanded, the answer that keeps the fence judging rather than ending it.
 type filterWriteOutcome int
 
@@ -62,8 +62,13 @@ const (
 	// an answer of its own: nothing of this pass reached the consumer. The fence ends on it, and
 	// what stands is what the pass before it left - nothing at all on the first pass, and on a
 	// later one a filter the bucket has already answered a newer row than, which is the window
-	// fenceFilterWrite names.
+	// fenceFilterWrite names, or, before the relay restart's pull, no row at all (fenceBeforePull).
 	filterWriteNotMade
+	// filterWriteHeld is a pass that found the session's interest row missing while the session is
+	// not gone and held (holdForMissingRow, which logged and counted the hold and marked the
+	// session for a full registration): it sent nothing, and what the pass before it left stands.
+	// The fence ends on it with no line of its own, since the hold's line names the session.
+	filterWriteHeld
 )
 
 // filterFenceAttempts bounds the writes one fenced filter write makes: the first, and four more
@@ -182,19 +187,15 @@ const filterFenceAttempts = 5
 // those end on a filter the session's next heartbeat sets, which is the same act whatever the
 // write followed.
 //
-// absentMoved says a read after a write that answers no row at all moved under that write, so the
-// next pass judges the row as a rebuild judges a missing one (storedFilterStep,
-// holdForMissingRow). Only the relay restart's settle sets it (sessionRelays.settleFilter): the
-// restart pulls once the fence ends, and a newer row the bucket took and then lost by a delete or
-// purge is answered at revision 0, as a row never stored is, though it may have named a topic the
-// restart's filter does not. Every other writer starts no pull, and a newest of 0 ends its loop
-// (rowMovedUnder).
-func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *store.Registry, sessionID, after string, absentMoved bool, write func() (uint64, filterWriteOutcome)) error {
+// mode says how the loop reads the bucket's answer of no row after a write, and where its
+// corrective passes read the row (fenceMode).
+func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *store.Registry, sessionID, after string, mode fenceMode, write func() (uint64, filterWriteOutcome)) error {
 	// stands is the revision of the row whose filter is on the consumer, and landed says a pass
 	// put one there, which stands alone cannot: a write built for a session the bucket holds no
-	// row for is fenced on revision 0. newest is what the bucket answered after that write.
+	// row for is fenced on revision 0. newest is what the bucket answered after that write, and
+	// absent says that answer was no row at all.
 	var stands, newest uint64
-	landed := false
+	landed, absent := false, false
 	for range filterFenceAttempts {
 		wrote, outcome := write()
 		if outcome == filterWriteSettled {
@@ -212,11 +213,17 @@ func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *sto
 			}
 			return errFilterSessionGone
 		}
-		if outcome == filterWriteNotMade {
+		if outcome == filterWriteNotMade || outcome == filterWriteHeld {
 			if !landed {
 				// Nothing of this loop's landed, so no older row's filter stands, and the
 				// filter the consumer had before the loop is still on it.
 				return errFilterNotWritten
+			}
+			if outcome == filterWriteHeld {
+				return errFilterHeld
+			}
+			if absent {
+				return errFilterRowAbsent
 			}
 			// A corrective pass that wrote nothing leaves the pass before it standing, and the
 			// bucket answered a newer row than that one: that is the line below's case too.
@@ -229,31 +236,70 @@ func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *sto
 				slog.String("session_id", sessionID), slog.Uint64("wrote_revision", stands), slog.String("error", err.Error()))
 			return fmt.Errorf("%w: %w", errFilterUnjudged, err)
 		}
-		if !rowMovedUnder(newest, stands) && !(absentMoved && errors.Is(err, errInterestRowAbsent)) {
+		if !mode.moved(newest, stands, err) {
 			return nil
 		}
+		absent = errors.Is(err, errInterestRowAbsent)
+	}
+	if absent {
+		return errFilterRowAbsent
 	}
 	logger.Warn("session consumer filter left on an older interest row than the bucket holds; the session's next heartbeat sets it",
 		slog.String("session_id", sessionID), slog.Uint64("wrote_revision", stands), slog.Uint64("newest_revision", newest))
 	return errFilterOlderRow
 }
 
+// fenceMode is how a fenced filter write reads the bucket's answer of no row at all after a write,
+// and where its corrective passes read the row.
+type fenceMode int
+
+const (
+	// fenceNoPull is every writer that starts no pull: the refollow, the settle of a registration
+	// this listener did not answer, the repair and the takeover's narrowing. An answer of no row
+	// ends the loop (rowMovedUnder), leaving the filter the write set, which names what the session
+	// followed when the write read its row; a relay already pulling goes on pulling under it
+	// whatever this loop does. Its passes read the row by a direct get (readRebuildRow).
+	fenceNoPull fenceMode = iota
+	// fenceBeforePull is the relay restart's settle (sessionRelays.settleFilter), the one writer a
+	// pull follows. A delete or purge is answered at revision 0, as a row never stored is
+	// (store.Registry.RefreshAt), so a newer row the bucket took under the restart's write and then
+	// lost leaves no higher revision behind, though it may have named a topic the restart's filter
+	// does not, whose messages the pull would move the consumer past. So an answer of no row moved
+	// under the write, each corrective pass reads the row from the leaders (holdForMissingRow), so a
+	// copy one write behind cannot answer the lost row, and the loop ends on errFilterHeld where a
+	// pass holds over it, or on errFilterRowAbsent where its last answer was no row and no pass judged
+	// it; the restart pulls after neither.
+	fenceBeforePull
+)
+
+// moved reports whether the bucket's answer after a write built from the row at revision wrote -
+// newest, beside readErr, the read's errInterestRowMissing or nil - is a row stored under that
+// write, so the loop passes again.
+func (mode fenceMode) moved(newest, wrote uint64, readErr error) bool {
+	return rowMovedUnder(newest, wrote) || mode == fenceBeforePull && errors.Is(readErr, errInterestRowAbsent)
+}
+
 // The ends of a fenced filter write that leave the consumer on a filter the bucket's newest row
 // does not ask for, or one nobody judged, each as fenceFilterWrite answers it beside the line it
 // or the pass logs: a caller that must say what that costs it (the takeover's narrowing of the
-// former holder, roleSetHandler) names it, and the rest have nothing to add.
+// former holder, roleSetHandler) names it, and the rest have nothing to add. errFilterHeld and
+// errFilterRowAbsent leave the filter of a row the bucket no longer answers, which the relay
+// restart pulls under neither of (fenceBeforePull): a pass held over it and marked the session
+// (holdForMissingRow), or the loop ended with no pass judging it.
 var (
 	errFilterSessionGone = errors.New("the bucket holds no record of the session, so the filter a write of this loop left stands on a consumer no session reads")
 	errFilterNotWritten  = errors.New("no write of the newest interest row's filter landed, so the consumer keeps the filter it had")
 	errFilterUnjudged    = errors.New("the filter was written and the interest row could not be read again to judge it")
 	errFilterOlderRow    = errors.New("the filter left on the consumer is an older interest row's than the bucket holds")
+	errFilterHeld        = errors.New("a corrective pass held over the session's missing interest row, so the consumer keeps the filter the pass before it left")
+	errFilterRowAbsent   = errors.New("the bucket answered no interest row after the filter was written, and no later pass judged that row")
 )
 
 // fenceFilterWrite is the fence (the package's fenceFilterWrite) with this listener's own acts at
 // an end that leaves the filter unconfirmed (filterUnconfirmed). A late mark also invalidates a
 // full registration whose lock has already been released.
-func (m *sessionDelivery) fenceFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string, absentMoved bool, write func() (uint64, filterWriteOutcome)) error {
-	err := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, absentMoved, write)
+func (m *sessionDelivery) fenceFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string, mode fenceMode, write func() (uint64, filterWriteOutcome)) error {
+	err := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, mode, write)
 	if filterLeftUnconfirmed(err) {
 		m.filterUnconfirmed(sessionID)
 	}
@@ -293,9 +339,7 @@ func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
 // (holdForMissingRow), or that same lagging copy answering for a key it has not got yet. A writer
 // that starts no pull leaves the filter its write set, naming what the session followed when the
 // write read its row, and the delete of a session's record takes its consumer with it anyway
-// (deleteConsumer). The relay restart pulls once its settle ends, and a delete or purge of a newer
-// row the bucket took is answered at 0 too, so its settle reads a 0 as a move and judges the row
-// again (fenceFilterWrite's absentMoved).
+// (deleteConsumer). The relay restart's settle reads a 0 as a move (fenceMode.moved).
 //
 // Of the two answers below wrote, only the 0 is one a test of this build can produce, and
 // TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer produces it by deleting
@@ -417,10 +461,10 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 	locked := bus.WithLockHeld(ctx)
 	for {
 		var last, lost error
-		end := m.fenceFilterWrite(locked, registry, sessionID, after, false, func() (uint64, filterWriteOutcome) {
+		end := m.fenceFilterWrite(locked, registry, sessionID, after, fenceNoPull, func() (uint64, filterWriteOutcome) {
 			var revision uint64
 			var outcome filterWriteOutcome
-			revision, outcome, last = m.storedFilterStep(locked, registry, sessions, sessionID, after)
+			revision, outcome, last = m.storedFilterStep(locked, registry, sessions, sessionID, after, fenceNoPull)
 			lost = cmp.Or(lost, lostConnection(last))
 			return revision, outcome
 		})
@@ -448,11 +492,6 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 // session-consumer connection, which only a test builds: it writes no filter.
 var errNoSessionConsumers = errors.New("this listener holds no session-consumer connection, so it writes no consumer filter")
 
-// errFilterPassHeld is storedFilterStep's answer for a pass held over a row it found missing
-// (holdForMissingRow, which logs it): a relay restart whose settle meets it starts no pull
-// (sessionRelays.settleFilter).
-var errFilterPassHeld = errors.New("the session's interest row is missing while the session is not gone, so the filter write is held")
-
 // storedFilterStep is one pass of a fenced write of the filter the bucket's newest interest row
 // asks for: it reads that row from registry, sets the consumer's filter to the subjects its
 // topics build, and answers the fence driving it with what its call left on the consumer and the
@@ -460,27 +499,36 @@ var errFilterPassHeld = errors.New("the session's interest row is missing while 
 // one the stream does not hold is left to the session's next registration, so the server's
 // answer for a consumer that is gone (bus.ErrSessionConsumerNotFound) is logged by nothing here
 // and ends the fence, there being no consumer for a filter of any row to stand on
-// (filterWriteSettled). after names what the write follows, for the log.
+// (filterWriteSettled). after names what the write follows, for the log. mode says where the pass
+// reads the row: by a direct get (readRebuildRow), or from the leaders (holdForMissingRow) for the
+// relay restart's settle (fenceBeforePull).
 //
 // A row it found missing holds the pass (readRebuildRow, holdForMissingRow, which logs it) where
-// the session is not gone: it sends nothing, ends the fence (filterWriteNotMade) and answers
-// errFilterPassHeld, so the filter the consumer has stands. Where the session is gone it sends
-// nothing either and ends the fence with nothing left to judge (filterWriteSettled). A row it
-// could not read, or whose topics it could not judge (storedRowFilter), is a pass that planned
-// nothing, and a call the server refused one that sent nothing: each leaves what the pass before
-// it left and ends the fence (filterWriteNotMade). A call whose answer did not come back may have
-// set this row's filter, so it is the fence's to judge like one that answered (filterWriteLanded,
-// consumerCallAnswered). The read's, the judgement's or the call's failure, which it logs, is its
-// third answer, as errFilterPassHeld is for a held pass, and nil for a pass that met none
-// (storedFilterWrite). A request that sent nothing because its connection was down
+// the session is not gone: it sends nothing and ends the fence (filterWriteHeld), so the filter the
+// consumer has stands. Where the session is gone it sends nothing either and ends the fence with
+// nothing left to judge (filterWriteSettled). A row it could not read, or whose topics it could
+// not judge (storedRowFilter), is a pass that planned nothing, and a call the server refused one
+// that sent nothing: each leaves what the pass before it left and ends the fence
+// (filterWriteNotMade). A call whose answer did not come back may have set this row's filter, so
+// it is the fence's to judge like one that answered (filterWriteLanded, consumerCallAnswered). The
+// read's, the judgement's or the call's failure, which it logs, is its third answer, nil for a pass
+// that met none (storedFilterWrite). A request that sent nothing because its connection was down
 // (bus.RequestUnsent) is no failure it logs: the pass made nothing, and its caller makes the fence
 // again once the connection is back (storedFilterWrite's relockAfterReconnect, and the relay's
 // restart after settleFilter).
 //
 // It takes no lock and bounds nothing: the caller holds the session's lock over every pass of
 // the fence and bounds ctx (storedFilterWrite, and sessionRelays.settleFilter under a restart).
-func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) (uint64, filterWriteOutcome, error) {
-	topics, revision, read, err := m.readRebuildRow(ctx, registry, sessions, sessionID, after, false)
+func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string, mode fenceMode) (uint64, filterWriteOutcome, error) {
+	var topics []string
+	var revision uint64
+	var read rebuildRead
+	var err error
+	if mode == fenceBeforePull {
+		topics, revision, read, err = m.holdForMissingRow(ctx, registry, sessions, sessionID, after)
+	} else {
+		topics, revision, read, err = m.readRebuildRow(ctx, registry, sessions, sessionID, after, false)
+	}
 	switch {
 	case bus.RequestUnsent(err):
 		return 0, filterWriteNotMade, err
@@ -491,7 +539,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 	case read == rebuildSessionGone:
 		return 0, filterWriteSettled, nil
 	case read == rebuildHeld:
-		return 0, filterWriteNotMade, errFilterPassHeld
+		return 0, filterWriteHeld, nil
 	}
 	if m.afterStoredRowRead != nil {
 		m.afterStoredRowRead()

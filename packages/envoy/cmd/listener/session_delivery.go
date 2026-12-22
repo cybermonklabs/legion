@@ -666,7 +666,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			m.rewrites.ask(sessionID)
 		}
 	}
-	result.err = fenceFilterWrite(ctx, m.logger, d.registry, sessionID, after, false, func() (uint64, filterWriteOutcome) {
+	result.err = fenceFilterWrite(ctx, m.logger, d.registry, sessionID, after, fenceNoPull, func() (uint64, filterWriteOutcome) {
 		if m.beforeRepairPlan != nil {
 			m.beforeRepairPlan()
 		}

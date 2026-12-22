@@ -2090,14 +2090,14 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	// A restart the server answered with a refusal left no filter of this row on the consumer; a
 	// restart whose answer did not come back may have created it on that filter, so it is settled
 	// against the bucket's newest row like one that answered (consumerCallAnswered).
+	var holds bool
 	var settleLost error
-	held := false
 	if err == nil || !consumerCallAnswered(err) {
-		held, settleLost = m.settleFilter(locked, sessionID, revision)
+		holds, settleLost = m.settleFilter(locked, sessionID, revision)
 	}
 	// The mark is recorded before the unlock, as after the keep above, for a restart that goes on
 	// to pull.
-	if err == nil && settleLost == nil && !held {
+	if err == nil && settleLost == nil && !holds {
 		run.restartedAt.Store(at)
 	}
 	unlock()
@@ -2109,14 +2109,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil && settleLost != nil {
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
 	}
-	// The filter this restart wrote is the row's it read, and the settle found the row missing or
-	// undecodable after that read: a newer row the bucket took and lost may have named a topic that
-	// filter does not, and a pull would move the consumer past that topic's messages. The consumer
-	// stays at the floor the restart put it at, and the relay retries as after a held read
-	// (storedFilterFailed): the session is held now, so the retry reads the row from the leaders and
-	// pulls once the interest bucket's leader holds a row for it again.
-	if err == nil && held {
-		return bus.SessionConsumerStart{}, nil, relayRetry
+	// The settle found the row missing after this restart read it, so the filter the restart
+	// wrote may be an older row's than one the bucket lost (fenceBeforePull). The consumer stays at
+	// the floor the restart put it at, and the relay retries as after a held read.
+	if err == nil && holds {
+		return m.storedFilterFailed(run, rebuildHeld, nil)
 	}
 	if err == nil {
 		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
@@ -2267,11 +2264,10 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 
 // settleFilter holds a restart's filter write to the interest row it was built from: wrote is the
 // KV revision of that row, and while the bucket answers a higher one, or no row at all, the
-// consumer's filter is set again from the newest row (fenceFilterWrite, with absentMoved), since
+// consumer's filter is set again from the newest row (fenceFilterWrite, fenceBeforePull), since
 // the restart's write may be an older row's filter over the one a registration on another listener
-// set, and a delete or purge of that newer row is answered at revision 0. The correction is a
-// filter update and no second restart: the consumer the restart left keeps the position it has,
-// which is where the restart put it.
+// set. The correction is a filter update and no second restart: the consumer the restart left keeps
+// the position it has, which is where the restart put it.
 //
 // The caller holds the session's lock, as it does for the restart's own call, so the corrections
 // are ordered with every other consumer call this listener makes for the session, and each one
@@ -2280,30 +2276,28 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 // itself leaves it. A restart whose answer did not come back is settled here too, since it may
 // have created the consumer on the filter it carried (restart, consumerCallAnswered).
 //
-// It answers whether a corrective pass held over a row it found missing (errFilterPassHeld), on
-// which the restart starts no pull. Its error is the first of a request of the fence whose
-// connection was lost (bus.ErrRequestLostWithConnection), a correction's or the fence's own read of
-// the bucket after a write, and nil for every other end: on that error the restart returns
-// relayReconnected, and the relay restarts once the connection is back, holding no turn and no lock
-// while it waits, which settles the filter again.
-func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64) (bool, error) {
+// holds says the restart must start no pull: the settle found the row missing, and a pass held
+// over it (errFilterHeld) or none judged it (errFilterRowAbsent). lost is the first error of a
+// request of the fence whose connection was lost (bus.ErrRequestLostWithConnection), a
+// correction's or the fence's own read of the bucket after a write, and nil for every other end: on
+// it the restart returns relayReconnected, and the relay restarts once the connection is back,
+// holding no turn and no lock while it waits, which settles the filter again.
+func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64) (holds bool, lost error) {
 	// The restart's own write is this fence's first pass: it is made, or may have been made,
 	// before the fence runs, so that pass answers it as the write it is (filterWriteLanded) and
 	// sends nothing, and the passes after it correct it from the bucket's newest row.
-	restart, held := true, false
-	var lost error
-	end := m.delivery.fenceFilterWrite(ctx, m.registry, sessionID, filterAfterRestart, true, func() (uint64, filterWriteOutcome) {
+	restart := true
+	end := m.delivery.fenceFilterWrite(ctx, m.registry, sessionID, filterAfterRestart, fenceBeforePull, func() (uint64, filterWriteOutcome) {
 		if restart {
 			restart = false
 			return wrote, filterWriteLanded
 		}
 		// Each failure is logged where it is met; a relay restart has no client to answer.
-		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, m.sessions, sessionID, filterAfterRestart)
-		held = held || errors.Is(err, errFilterPassHeld)
+		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, m.sessions, sessionID, filterAfterRestart, fenceBeforePull)
 		lost = cmp.Or(lost, lostConnection(err))
 		return revision, outcome
 	})
-	return held, cmp.Or(lost, lostConnection(end))
+	return errors.Is(end, errFilterHeld) || errors.Is(end, errFilterRowAbsent), cmp.Or(lost, lostConnection(end))
 }
 
 // restartFailed is the outcome of a restart (sessionRelays.restart) whose call or pull failed

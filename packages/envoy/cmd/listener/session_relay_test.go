@@ -1048,6 +1048,78 @@ func TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls(t *testing.T) {
 	}
 }
 
+// A restart whose settle reads the session's interest row as gone after the restart's write, and
+// whose corrective pass then cannot read that row from the leaders, starts no pull and logs no line
+// of a newer row: nothing judged the row, so the filter the restart wrote may be an older row's
+// than one the bucket lost (fenceBeforePull), and the relay retries as after a held read. Pulling,
+// the restart moved the consumer past every message of a topic only the lost row named. The
+// boundary is the settle's sight of the row gone: a settle whose own read fails, having seen
+// nothing, still pulls (TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls).
+//
+// The listener's main connection goes through a proxy. At the restart's consumer read
+// (SetInfoFault), which comes after its read of the session's stored topics, the row deletes the
+// session's row and has the proxy withhold the leader reads of it, which the corrective pass alone
+// makes: the settle's own read after the write is a direct get, and answers no row. Once that
+// leader read is held, the row moves the relay's clock to the end of the restart's call budget,
+// which ends the read.
+func TestARestartWhoseSettleCannotJudgeTheRowItFoundGoneStartsNoPull(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	hub := testnats.StartProxy(t, url)
+	rig := newRelayRigUnownedOn(t, relayRigClient(t, hub.URL()), url, relayPauseFirst, relayPauseMax)
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock = fake
+	sessionID := "ses_restart_settle_unjudged_" + id.New()
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.team.settleunjudged.all"))
+
+	leaderReads := "$JS.API.STREAM.MSG.GET.KV_" + bus.InterestBucket
+	withheld := make(chan *testnats.Withheld, 1)
+	var once sync.Once
+	rig.deps.consumers.consumers.SetInfoFault(func(string) error {
+		once.Do(func() {
+			if err := interestBucket(t, rig.sessionConsumerRig).Delete(sessionID); err != nil {
+				t.Errorf("delete %s's interest row under the restart: %v", sessionID, err)
+			}
+			withheld <- hub.Withhold(leaderReads, sessionID)
+		})
+		return nil
+	})
+	t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
+
+	type restarted struct {
+		pull    *bus.SessionPull
+		outcome relayOutcome
+	}
+	done := make(chan restarted, 1)
+	run := &relayRun{sessionID: sessionID, resume: make(chan uint64, 1)}
+	ctx := testwait.Context(t)
+	go func() {
+		_, pull, outcome := rig.relays.restart(ctx, run)
+		done <- restarted{pull: pull, outcome: outcome}
+	}()
+	corrective := testwait.Receive(t, "the restart's consumer read of "+sessionID, withheld)
+	defer corrective.Release()
+	testwait.Receive(t, "the proxy to withhold the corrective pass's leader read of the interest row of "+sessionID, corrective.Held())
+	// The budget was armed on the relay's clock when the restart took the session's lock, before
+	// its first read, and nothing has moved that clock since.
+	fake.Advance(relayRestartCallBudget())
+	got := testwait.Receive(t, "the restart of "+sessionID+" to return", done)
+	logs := rig.harness.logs.String()
+	if got.pull != nil {
+		got.pull.Stop()
+		t.Fatalf("the restart whose settle found the row gone and could not read it again started a pull (outcome %d), want none:\n%s", got.outcome, logs)
+	}
+	if got.outcome != relayRetry {
+		t.Errorf("the restart whose settle found the row gone and could not read it again returned outcome %d, want relayRetry (%d)", got.outcome, relayRetry)
+	}
+	if lines := linesIn(logs, "session consumer filter left unchanged: the session's interests could not be read", map[string]any{"session_id": sessionID}); len(lines) != 1 {
+		t.Fatalf("the listener logged %d lines of a corrective read that failed for %s, want 1: the budget did not end the leader read, so the row tested nothing:\n%s", len(lines), sessionID, logs)
+	}
+	if lines := linesIn(logs, fenceExhaustionLine, map[string]any{"session_id": sessionID}); len(lines) != 0 {
+		t.Errorf("the listener logged a filter left on an older interest row for %s, whose bucket answered no row:\n%s", sessionID, logs)
+	}
+}
+
 // A paused run waits its whole pause backoff out when the wake sent before the pause began is for
 // a registration heard before the frame it paused on went out (relayRun.waitPause takes that wake
 // and drops it), so such a registration costs the session no step of its backoff, and only one

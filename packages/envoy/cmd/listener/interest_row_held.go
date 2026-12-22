@@ -129,8 +129,9 @@ func (m *sessionDelivery) readRebuildRow(ctx context.Context, registry *store.Re
 }
 
 // holdForMissingRow judges a rebuild of sessionID's consumer filter whose read of the interest row
-// found it missing (errInterestRowMissing), or a relay restart of a session this listener holds
-// (readRebuildRow); writer names the rebuild, for the line and the count.
+// found it missing (errInterestRowMissing), a relay restart of a session this listener holds
+// (readRebuildRow), or a corrective pass of a relay restart's settle (storedFilterStep,
+// fenceBeforePull); writer names the rebuild, for the line and the count.
 // A removal that empties a session's row stores the row with no topics, and only the reaper deletes
 // the row of a session that is gone, save a row this build cannot decode, which a removal of every
 // topic deletes. So a row missing while the session is not gone is a row the bucket lost - an

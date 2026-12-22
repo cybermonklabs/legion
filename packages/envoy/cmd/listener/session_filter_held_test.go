@@ -77,7 +77,7 @@ type heldRebuildCase struct {
 // of a registration this listener did not answer, the repair after a registration, and the
 // narrowing of a controller role's former holder.
 var heldRebuildCases = []heldRebuildCase{
-	{"relay restart through KeepListed", filterAfterRestart, true, false, func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
+	{name: "relay restart through KeepListed", writer: filterAfterRestart, restart: true, prepare: func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		t.Helper()
 		listedAt := rig.deps.consumers.mark()
 		listed := rig.relays.listConsumers()[sessionID]
@@ -85,11 +85,11 @@ var heldRebuildCases = []heldRebuildCase{
 			t.Fatalf("the relays' list holds no consumer of %s", sessionID)
 		}
 		return &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), listed: listed, listedAt: listedAt}
-	}, restartHeld},
-	{"relay restart through RestartAtFloor", filterAfterRestart, true, true, func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
+	}, rebuild: restartHeld},
+	{name: "relay restart through RestartAtFloor", writer: filterAfterRestart, restart: true, settles: true, prepare: func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		return &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
-	}, restartHeld},
-	{"relay restart through RestartAtFloorDroppingRequests", filterAfterRestart, true, true, func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
+	}, rebuild: restartHeld},
+	{name: "relay restart through RestartAtFloorDroppingRequests", writer: filterAfterRestart, restart: true, settles: true, prepare: func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		t.Helper()
 		// The run's pull that ended (relayRun.lost) is what sends its next restart through
 		// RestartAtFloorDroppingRequests.
@@ -99,14 +99,14 @@ var heldRebuildCases = []heldRebuildCase{
 		}
 		pull.Stop()
 		return &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), lost: pull}
-	}, restartHeld},
-	{"refollow after an unsubscribe", filterAfterUnsubscribe, false, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	}, rebuild: restartHeld},
+	{name: "refollow after an unsubscribe", writer: filterAfterUnsubscribe, rebuild: func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		lose()
 		rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["notifications.team.heldunfollowed.all"]}`)
 		return nil
 	}},
-	{"settle of an unanswered registration", filterAfterUnansweredRegistration, false, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	{name: "settle of an unanswered registration", writer: filterAfterUnansweredRegistration, rebuild: func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		// After each pass's consumer call another writer stores the session's key, so the pass's
 		// write is refused (store.ErrInterestPlanConflict): a value no row decodes from, which the
@@ -136,7 +136,7 @@ var heldRebuildCases = []heldRebuildCase{
 		}
 		return nil
 	}},
-	{"repair of the session's consumer", "repair after registration", false, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	{name: "repair of the session's consumer", writer: "repair after registration", rebuild: func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		lose()
 		if err := repairConsumer(t, rig, sessionID); err != nil {
@@ -144,7 +144,7 @@ var heldRebuildCases = []heldRebuildCase{
 		}
 		return nil
 	}},
-	{"narrowing of a controller role's former holder", filterAfterTakeover, false, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	{name: "narrowing of a controller role's former holder", writer: filterAfterTakeover, rebuild: func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		lose()
 		narrowFormerHolder(testwait.Context(t), rig.deps, rig.harness.config.logger, contracts.ControllerRoleToken("heldnarrow"), "ses_held_claimant", sessionID)
@@ -164,8 +164,7 @@ func restartHeld(t *testing.T, rig *relayRig, _ string, run *relayRun, lose func
 // (afterStoredRowRead) and before its settle reads the bucket again. With newer set, a newer row
 // naming one more topic (heldAdded) is stored first, and it is that row the bucket loses: the
 // restart's consumer call lands the filter of the row it read, which lacks that topic, and a pull
-// under it would skip that topic's messages. A delete or purge is answered at revision 0 either
-// way, so the settle cannot tell the two apart, and holds on both.
+// under it would skip that topic's messages. The settle holds either way (fenceBeforePull).
 func restartSettleHeld(newer bool) func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull {
 	return func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
