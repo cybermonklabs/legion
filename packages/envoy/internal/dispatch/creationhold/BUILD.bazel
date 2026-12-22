@@ -1,4 +1,10 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The test creationhold_merge_order_test runs, the one place the contract order stamp is linked;
+# creationhold_test skips it.
+MERGE_ORDER_TESTS = [
+    "TestTheContractConstantIsGateBlocksFromDispatchsNumber",
+]
 
 go_library(
     name = "creationhold",
@@ -22,11 +28,19 @@ go_library(
 go_test(
     name = "creationhold_test",
     srcs = [
+        "daemon_term_test.go",
         "hold_test.go",
         "log_test.go",
         "main_test.go",
     ],
+    # It skips creationhold_merge_order_test's test, which reads the stamp only that part links in.
+    args = [
+        "-test.skip",
+        anchored(MERGE_ORDER_TESTS),
+    ],  # keep
     data = [
+        # The daemon's period, which TestTheDeclarationPeriodIsTheDaemonsPeriod holds DeclarationPeriod to.
+        "//packages/daemon/internal/daemon:daemon_credentials.go",  # keep
         # The lines c-daemons-first's tools parse, which TestTheLogLineFixtureIsWhatTheWritersWrite
         # holds to the writers.
         "//packages/dispatch:e2e/acceptance/fixtures/creation-hold-lines.jsonl",  # keep
@@ -42,4 +56,24 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# The merge order's row: GateBlocksFromDispatch against the daemon's number of
+# gate-blocks-from-dispatch, linked with the contract entries' order, which a stamped build sets
+# (--stamp, bazel/go/contract-order-status.sh), as //packages/daemon/internal/api:api_merge_order_test
+# is. Unstamped, rules_go links no value and the row fails, naming the stamp it needs.
+# keep
+go_test_part(
+    name = "creationhold_merge_order_test",
+    of = "creationhold_test",
+    args = [
+        "-test.run",
+        anchored(MERGE_ORDER_TESTS),
+    ],
+    data = ["//packages/daemon/internal/api:contracts.go"],
+    deadline = 60,
+    services = [],
+    # Its test reads the stamp and one file and opens no database.
+    tags = ["x86_64"],
+    x_defs = {"github.com/sjawhar/envoy/internal/dispatch/creationhold.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )

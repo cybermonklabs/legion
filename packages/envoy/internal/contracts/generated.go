@@ -790,7 +790,7 @@ const DocumentCreationMessagePrefix = "dispatch.creation:"
 // import that registry, so this is the number main's order gives the entry. Generated from
 // GATE_BLOCKS_FROM_DISPATCH_CONTRACT in packages/contracts so the creation hold and the page that
 // names it hold the same number.
-const GateBlocksFromDispatchContract = 379
+const GateBlocksFromDispatchContract = 388
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider

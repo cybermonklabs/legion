@@ -708,3 +708,9 @@ go_srcs(
         "//packages/daemon/cmd/legion",
     ],
 )
+
+# keep
+exports_files(
+    ["daemon_credentials.go"],
+    visibility = ["//packages/envoy/internal/dispatch/creationhold:__pkg__"],
+)

@@ -565,7 +565,7 @@ export const DOCUMENT_CREATION_MESSAGE_PREFIX = "dispatch.creation:";
  *  Legion daemon whose declared contract is below it holds creation (`CreationHoldCause` `below`),
  *  and the page names it beside the daemon's own. Generated into Go as
  *  `contracts.GateBlocksFromDispatchContract`. */
-export const GATE_BLOCKS_FROM_DISPATCH_CONTRACT = 379;
+export const GATE_BLOCKS_FROM_DISPATCH_CONTRACT = 388;
 
 /** Why a named Legion daemon holds creation: `none` for no declaration on record or a request with
  *  no contract header, `below` for a declared contract below the one widened content needs, and

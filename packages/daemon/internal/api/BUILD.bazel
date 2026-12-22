@@ -676,3 +676,9 @@ go_binary(
         "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS) + ["20990101000000"]),
     },
 )
+
+# keep
+exports_files(
+    ["contracts.go"],
+    visibility = ["//packages/envoy/internal/dispatch/creationhold:__pkg__"],
+)
