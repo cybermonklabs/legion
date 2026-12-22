@@ -472,6 +472,13 @@ func (w *Watcher) Handle() (bus.KeyValue, uint64) {
 	return w.kv, w.epoch
 }
 
+// StreamHandle returns the handle and the creation time of the stream it was opened on.
+func (w *Watcher) StreamHandle() (bus.KeyValue, time.Time) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.kv, w.stream
+}
+
 // Epoch is the current read's Read.Epoch: it moves only when a watch installs onto a recreated
 // bucket.
 func (w *Watcher) Epoch() uint64 {

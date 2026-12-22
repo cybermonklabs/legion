@@ -5948,7 +5948,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           result.session_id === registeringFor
         ) {
           try {
-            takeProof(result.registrationProof, result.registrationProofRevision);
+            takeProof(
+              result.registrationProof,
+              result.registrationProofRevision,
+              result.registrationProofBucket
+            );
           } catch {
             clearRegistrationProof(registeringFor);
             logger.warn("envoy: could not update the session's registration proof file");

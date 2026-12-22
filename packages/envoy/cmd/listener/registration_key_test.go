@@ -32,6 +32,20 @@ func newRegistrationKeyRig(t *testing.T) *brokerRig {
 func registerWithKey(t *testing.T, rig *brokerRig, caller *ciphertokentest.Caller, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	rig.broker.Says(token, sessionAnswer(registrationKeySession, "ada@example.com", caller.JKT()))
+	return submitKeyRegistration(t, rig, caller, token)
+}
+
+func registerVerifiedPodWithKey(t *testing.T, rig *brokerRig, caller *ciphertokentest.Caller) *httptest.ResponseRecorder {
+	t.Helper()
+	const token = "sandbox-attested-takeover-token"
+	claims := sessionAnswer(registrationKeySession, "ada@example.com", caller.JKT())
+	claims.PersonPod, claims.SandboxUID = true, "019a0000-1234-7000-8000-000000000003"
+	rig.broker.Says(token, claims)
+	return submitKeyRegistration(t, rig, caller, token)
+}
+
+func submitKeyRegistration(t *testing.T, rig *brokerRig, caller *ciphertokentest.Caller, token string) *httptest.ResponseRecorder {
+	t.Helper()
 	req := brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token,
 		`{"session_id":"`+registrationKeySession+`","topics":["`+registrationKeyTopic+`"],"delivery":{"consumer":true,"epoch":"registration-key"}}`)
 	answer := httptest.NewRecorder()
@@ -100,7 +114,10 @@ func TestBrokerRegistrationReplacesKeyOnTakeover(t *testing.T) {
 		t.Fatal("takeover fixture must use a different proof key")
 	}
 	registerWithKey(t, rig, rig.caller, "source-box-token")
-	registerWithKey(t, rig, replacement, "takeover-token")
+	taken := registerVerifiedPodWithKey(t, rig, replacement)
+	if fields := registrationKeyFields(t, taken.Body.Bytes()); fields["registration_proof"] == nil {
+		t.Fatal("the Sandbox-attested pod did not receive a fresh registration proof")
+	}
 	if got, want := storedRegistrationKey(t, rig), replacement.JKT(); got != want {
 		t.Errorf("after takeover: key_thumbprint = %q, want the replacement key %q", got, want)
 	}
@@ -152,7 +169,7 @@ func TestDispatchRegistryReadsReplacementRegistrationKeyFromLeader(t *testing.T)
 	if replacement.JKT() == rig.caller.JKT() {
 		t.Fatal("takeover fixture must use a different proof key")
 	}
-	registerWithKey(t, rig, replacement, "takeover-token")
+	registerVerifiedPodWithKey(t, rig, replacement)
 	requireCachedSource()
 	requireRegistryKey(replacement.JKT())
 }
@@ -248,13 +265,17 @@ func TestBrokerRegistrationRotatesProofAndStoresOnlyItsHash(t *testing.T) {
 	checkStored(second, secondHash)
 }
 
-func TestBoxRegistrationProofRequiresKeyContinuity(t *testing.T) {
+func TestRegistrationProofRequiresKeyContinuity(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	other := ciphertokentest.NewCaller(t)
 	register := func(caller *ciphertokentest.Caller, token, proof string) string {
 		t.Helper()
 		claims := sessionAnswer(registrationKeySession, "ada@example.com", caller.JKT())
-		claims.Machine = token + "@project.iam.gserviceaccount.com"
+		if token == "unattested-person-pod" {
+			claims.PersonPod = true
+		} else {
+			claims.Machine = token + "@project.iam.gserviceaccount.com"
+		}
 		rig.broker.Says(token, claims)
 		data, err := json.Marshal(map[string]any{
 			"session_id": registrationKeySession, "topics": []string{registrationKeyTopic},
@@ -266,7 +287,7 @@ func TestBoxRegistrationProofRequiresKeyContinuity(t *testing.T) {
 		}
 		answer := httptest.NewRecorder()
 		rig.handler.ServeHTTP(answer, brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token, string(data)))
-		requireStatus(t, answer, http.StatusOK, "register the box session")
+		requireStatus(t, answer, http.StatusOK, "register with a replacement key")
 		var returned string
 		if raw := registrationKeyFields(t, answer.Body.Bytes())["registration_proof"]; raw != nil {
 			if err := json.Unmarshal(raw, &returned); err != nil {
@@ -284,35 +305,45 @@ func TestBoxRegistrationProofRequiresKeyContinuity(t *testing.T) {
 	if moved == "" || moved == fresh {
 		t.Fatal("a different box with the current proof did not get a fresh proof")
 	}
-	for _, presented := range []string{"", fresh} {
-		if got := register(rig.caller, "first-box", presented); got != "" {
-			t.Error("a different box without the current proof received a registration proof")
-		}
-		record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
-		if err != nil || !found || record.ProofHash != "" || record.KeyThumbprint != other.JKT() {
-			t.Fatal("an unproven registration must clear the leader's hash without replacing its key")
-		}
+	for _, row := range []struct {
+		name, token, proof string
+	}{
+		{"second box without proof", "first-box", ""},
+		{"second box with old proof", "first-box", fresh},
+		{"unattested person pod without proof", "unattested-person-pod", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := register(rig.caller, row.token, row.proof); got != "" {
+				t.Error("a different key without the current proof received a registration proof")
+			}
+			hash := sha256.Sum256([]byte(moved))
+			record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
+			if err != nil || !found || record.ProofHash != hex.EncodeToString(hash[:]) || record.KeyThumbprint != other.JKT() {
+				t.Fatal("an unproven registration changed the leader's key or proof hash")
+			}
+		})
 	}
 }
 
 func TestRegistryProofHashUsesLeaderAndIsVisibleOnlyToDispatch(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	const token = "registry-proof-token"
-	register := func() [sha256.Size]byte {
+	register := func(token, person string) [sha256.Size]byte {
 		t.Helper()
-		answer := registerWithKey(t, rig, rig.caller, token)
+		rig.broker.Says(token, sessionAnswer(registrationKeySession, person, rig.caller.JKT()))
+		answer := submitKeyRegistration(t, rig, rig.caller, token)
 		var proof string
 		if err := json.Unmarshal(registrationKeyFields(t, answer.Body.Bytes())["registration_proof"], &proof); err != nil {
 			t.Fatal("registration did not return its proof")
 		}
 		return sha256.Sum256([]byte(proof))
 	}
-	first := register()
+	first := register(token, "ada@example.com")
 	reader := openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
 	reader.StopWatch()
-	second := register()
+	second := register("new-owner-token", "bea@example.com")
 	cached, found := reader.Get(registrationKeySession)
-	if !found || first == second {
+	if !found || first == second || cached.Principal != "person:ada@example.com" {
 		t.Fatal("two-view test requires a cached original and a different leader hash")
 	}
 	data, err := json.Marshal(cached)
@@ -348,6 +379,13 @@ func TestRegistryProofHashUsesLeaderAndIsVisibleOnlyToDispatch(t *testing.T) {
 			fields := registrationKeyFields(t, answer.Body.Bytes())
 			if string(fields["proof_hash"]) != row.want || fields["registration_proof"] != nil {
 				t.Fatal("registry did not restrict the current hash to Dispatch or exposed the proof")
+			}
+			wantPrincipal := ""
+			if row.name == "Dispatch" {
+				wantPrincipal = `"person:bea@example.com"`
+			}
+			if got := string(fields["registration_principal"]); got != wantPrincipal {
+				t.Errorf("%s registration principal = %s, want %s", row.name, got, wantPrincipal)
 			}
 		})
 	}

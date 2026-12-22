@@ -241,14 +241,14 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 	})
 }
 
-func TestSessionMoveOpenAPIRequiresSandboxAndHasNoSessionParameter(t *testing.T) {
+func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 	t.Parallel()
 	tree, _ := readOpenAPITreeOf(t, apiV2)
 	root := tree.(map[string]any)
 	for name, fields := range map[string][]string{
-		"SessionMoveInput":        {"sandbox_uid"},
+		"SessionMoveConsumeInput": {"sandbox_uid", "session_id", "person"},
 		"SessionMoveReserveInput": {"sandbox_uid", "registration_proof"},
-		"SessionMoveAssignInput":  {"sandbox_uid", "session_id", "person"},
+		"SessionMoveAssignInput":  {"sandbox_uid", "session_id", "person", "generation"},
 	} {
 		schema := openAPIAt(root, "components", "schemas", name)
 		required := openAPIRequiredOf(t, name, schema)

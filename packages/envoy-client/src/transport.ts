@@ -465,6 +465,7 @@ export type SubscribeResult = Interest & {
   readonly delivery: DeliveryAnswer;
   readonly registrationProof?: string;
   readonly registrationProofRevision?: bigint;
+  readonly registrationProofBucket?: string;
 };
 
 /** Where a session's stream sequence was up to: what a new consumer may be seeded from. */
@@ -533,6 +534,12 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
     const revision = body.registration_proof_revision;
     if (typeof revision === "string" && /^(0|[1-9][0-9]{0,19})$/.test(revision)) {
       Object.defineProperty(result, "registrationProofRevision", { value: BigInt(revision) });
+    }
+  }
+  if (typeof body === "object" && body !== null && "registration_proof_bucket" in body) {
+    const bucket = body.registration_proof_bucket;
+    if (typeof bucket === "string" && /^[^\r\n]{1,128}$/.test(bucket)) {
+      Object.defineProperty(result, "registrationProofBucket", { value: bucket });
     }
   }
   return result;

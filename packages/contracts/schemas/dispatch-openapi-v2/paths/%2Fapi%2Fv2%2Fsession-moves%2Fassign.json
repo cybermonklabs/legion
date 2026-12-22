@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Record the next Sandbox for a session with a consumed move. Only a verified service-account token whose subject and issuer DISPATCH_SESSION_MOVE_CONSUMERS lists can record an assignment. Send the generation from the watch's record, not the report's send time. The person must match Dispatch's recorded owner. A retry with the same current Sandbox, session, person and generation returns the assignment unchanged. An older generation, a different or missing owner, or a Sandbox already reserved or assigned differently is 409 ALREADY_ACTIONED.",
+    "description": "Record the next Sandbox for a session. Only a verified service-account token whose subject and issuer DISPATCH_SESSION_MOVE_CONSUMERS lists can record an assignment. Send the generation from the watch's record, not the report's send time. The person must match the recorded owner, from the live Envoy registration if Dispatch has no move yet. A retry of the current assignment returns it unchanged. A different Sandbox requires a strictly later generation.",
     "operationId": "postApiV2SessionMovesAssign",
     "requestBody": {
       "content": {
@@ -65,6 +65,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
+      "ENVOY_UNAVAILABLE": 503,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -74,6 +75,7 @@
       "INVALID_UTF8": 400,
       "JSON_CONTENT_TYPE": 415,
       "LOGIN_CHANGED": 409,
+      "NOT_AUTHOR": 403,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -84,6 +86,7 @@
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
       "SESSION_MOVE_CONSUMER_REQUIRED": 403,
+      "SESSION_MOVE_NON_PERSON": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "TOKEN_REVOKED": 401,

@@ -2533,6 +2533,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 					if known, found, err := d.known.Read(ctx, sessionID); err == nil && found && known.PrincipalRecorded {
 						info.KeyThumbprint = known.KeyThumbprint
 						info.ProofHash = known.ProofHash
+						info.RegistrationPrincipal = known.Principal
 					}
 				}
 			}
@@ -4294,6 +4295,7 @@ func (d *listenerDeps) registerPass(
 // handover that finds nothing to do. Each runs in a goroutine under a context of its own, so this
 // answer waits for none of it.
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
+	errRegistrationContinuity := errors.New("changing the registration principal requires its current key or proof")
 	// registrationAnswer renews the role claims and assembles the response on both paths.
 	registrationAnswer := func(ctx context.Context, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, released []string, registered registeredSession) (listenerwire.SubscribeResponse, map[string]struct{}) {
 		item, plan, delivery := registered.row, registered.plan, registered.delivery
@@ -4583,20 +4585,30 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
-			func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
+			func(held session.Admission) error {
+				if key, _, allowed := held.RegistrationKey(keyThumbprint, body.RegistrationProof, false); key != "" && !allowed {
+					return errRegistrationContinuity
+				}
+				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
+				return nil
+			})
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+			if errors.Is(err, errRegistrationContinuity) {
+				writeJSONError(w, http.StatusForbidden, err.Error())
+				return
+			}
 			logger.Warn("listener refused a registration whose principal it could not record first",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
 			w.Header().Set("Retry-After", "1")
 			writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		recordedKey, issueProof := keyThumbprint, keyThumbprint != ""
-		if issueProof && caller.BoxMachine != "" && !caller.PersonPod {
-			recordedKey, issueProof = admission.BoxRegistrationKey(keyThumbprint, body.RegistrationProof)
-		}
+		// An unattested pod has no Sandbox UID; only the broker's attestation of
+		// this session on its assigned Sandbox can replace a key without its proof.
+		verifiedPod := broker && caller.PersonPod && caller.SandboxUID != ""
+		recordedKey, proofHash, issueProof := admission.RegistrationKey(keyThumbprint, body.RegistrationProof, verifiedPod)
 		body.RegistrationProof = ""
-		var proof, proofHash string
+		var proof string
 		if issueProof {
 			var nonce [32]byte
 			rand.Read(nonce[:])
@@ -4955,10 +4967,14 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	switch {
 	case err == nil:
-		if d.known != nil {
-			answer.RegistrationProof = proof
-			if record.KeyThumbprint != "" {
+		if d.known != nil && record.KeyThumbprint != "" {
+			bucketCtx, cancelBucket := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordLeaderRead)
+			bucket := d.known.RegistrationBucket(bucketCtx, admission)
+			cancelBucket()
+			if bucket != "" {
+				answer.RegistrationProof = proof
 				answer.RegistrationProofRevision = new(admission.Revision())
+				answer.RegistrationProofBucket = bucket
 			}
 		}
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):

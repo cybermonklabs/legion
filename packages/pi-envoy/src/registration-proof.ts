@@ -74,8 +74,8 @@ function replace(path: string, contents: string): void {
   }
 }
 
-// The move launcher reads only the raw proof file. The private sidecar keeps the last store
-// revision even after cleanup, so a reply from a request still in flight can be compared with it.
+// The move launcher reads only the raw proof file. The private sidecar keeps the bucket identity
+// and revision even after cleanup, so in-flight replies cannot undo a newer registration.
 export function registrationProofStore() {
   let held: { sessionID: string; path: string; proof: string } | undefined;
   let started = 0;
@@ -89,7 +89,9 @@ export function registrationProofStore() {
       });
       held = undefined;
     },
-    begin(sessionID: string): (proof: string | undefined, revision: bigint | undefined) => void {
+    begin(
+      sessionID: string
+    ): (proof: string | undefined, revision: bigint | undefined, bucket?: string) => void {
       const path = proofPath(sessionID);
       const watermark = `${path}.revision`;
       const request = ++started;
@@ -102,7 +104,7 @@ export function registrationProofStore() {
           throw error;
         };
       }
-      return (proof, revision) =>
+      return (proof, revision, bucket) =>
         withProofLock(path, () => {
           const saved = read(watermark);
           const current = read(path);
@@ -110,11 +112,22 @@ export function registrationProofStore() {
           const overlapped = latest?.sessionID === sessionID && request <= latest.through;
           const olderRequest = latest?.sessionID === sessionID && request < latest.request;
           if (revision !== undefined && saved !== undefined) {
-            // A request started against this very state can see a rebuilt bucket's lower revision.
-            // An overlapping reply cannot roll back anything that changed after it started.
-            if ((replaced || overlapped) && revision <= BigInt(saved)) return;
+            const separator = saved.indexOf("\n");
+            const savedBucket = separator < 0 ? undefined : saved.slice(0, separator);
+            const savedRevision = BigInt(saved.slice(separator + 1));
+            if (savedBucket !== undefined && bucket === undefined) return;
+            if (savedBucket !== bucket) {
+              // Revision numbers from different buckets are incomparable. Only a request
+              // begun against the still-current file can change buckets.
+              if (replaced || overlapped) return;
+            } else if (
+              (bucket !== undefined || replaced || overlapped) &&
+              revision <= savedRevision
+            )
+              return;
           } else if (replaced || olderRequest) return;
-          if (revision !== undefined) replace(watermark, String(revision));
+          if (revision !== undefined)
+            replace(watermark, bucket === undefined ? String(revision) : `${bucket}\n${revision}`);
           if (proof === undefined) {
             rmSync(path, { force: true });
             if (held?.sessionID === sessionID) held = undefined;

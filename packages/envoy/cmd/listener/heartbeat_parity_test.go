@@ -209,6 +209,8 @@ func parityRowEdgeDropped(t *testing.T) {
 	url := testnats.URL(t)
 	edge, met := newEdgeHeartbeatRig(t, url, true, io.Discard)
 	second, secondMet := newEdgeHeartbeatRig(t, url, false, io.Discard)
+	// The same session is registering through a second listener, not changing its key.
+	second.caller = edge.caller
 	wire := watchCauseWire(t, url)
 	s := newCauseSession(t, "parity_edge", privIssues)
 	edge.placeElsewhereFollowing(t, s.id, []string{}, slack)
@@ -224,10 +226,11 @@ func parityRowEdgeDropped(t *testing.T) {
 		if err := json.Unmarshal([]byte(answer.raw), &reply); err != nil {
 			t.Fatal("could not decode a registration answer")
 		}
-		if reply.RegistrationProof == "" || reply.RegistrationProofRevision == nil ||
+		if reply.RegistrationProof == "" || reply.RegistrationProofRevision == nil || reply.RegistrationProofBucket == "" ||
 			previous.RegistrationProof == reply.RegistrationProof ||
-			previous.RegistrationProofRevision != nil && *reply.RegistrationProofRevision <= *previous.RegistrationProofRevision {
-			t.Fatal("each successful registration must return a new proof with a later revision")
+			previous.RegistrationProofRevision != nil && (*reply.RegistrationProofRevision <= *previous.RegistrationProofRevision ||
+				reply.RegistrationProofBucket != previous.RegistrationProofBucket) {
+			t.Fatal("each registration on the same key must return a fresh proof and a later revision in the same bucket")
 		}
 		previous = reply
 		// Compare every other field, and keep the proofs out of mismatch output.

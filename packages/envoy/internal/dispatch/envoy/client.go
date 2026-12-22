@@ -258,6 +258,8 @@ type Session struct {
 	KeyThumbprint string `json:"-"`
 	// ProofHash is returned only by the listener to Dispatch and never in Dispatch's JSON.
 	ProofHash string `json:"-"`
+	// RegistrationPrincipal is the live registration's recorded principal, visible only to Dispatch.
+	RegistrationPrincipal string `json:"-"`
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
@@ -295,8 +297,9 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
 		// The listener answers it to Dispatch's own principal alone (listenerwire.SessionInfo).
-		KeyThumbprint: info.KeyThumbprint,
-		ProofHash:     info.ProofHash,
+		KeyThumbprint:         info.KeyThumbprint,
+		ProofHash:             info.ProofHash,
+		RegistrationPrincipal: info.RegistrationPrincipal,
 	}
 	session.normalize(sessionID)
 	return session

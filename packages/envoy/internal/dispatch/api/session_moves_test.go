@@ -48,7 +48,7 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
 		values ($1, 'alice', 'box@project.iam.gserviceaccount.com', $2::uuid, clock_timestamp() + interval '15 minutes')`,
 		session, sandbox)
-	body := map[string]string{"sandbox_uid": sandbox}
+	body := map[string]string{"sandbox_uid": sandbox, "session_id": session, "person": "alice"}
 	for _, refused := range []struct {
 		name, method, path, token string
 	}{
@@ -77,6 +77,48 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 	requireTaken(t, "the listed watch consumes the reservation", taken, http.StatusOK)
 	if got := decodeBody[sessionMoveConsumed](t, taken); got.SessionID != session {
 		t.Fatalf("consumed = %+v, want the session %s", got, session)
+	}
+}
+
+func TestConsumeSessionMoveChecksExpectedSessionAndOwnerBeforeConsuming(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	handler, db, _ := newTestServer(t, testServerOptions{
+		oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
+	})
+	const session = "ses_reserved_move"
+	token := issuer.mintAs(t, sessionMoveWatch)
+	for _, tc := range []struct{ name, uid, session, person string }{
+		{"wrong session", "019a0000-1234-7000-8000-0000000000c3", "ses_different_move", "alice"},
+		{"wrong owner", "019a0000-1234-7000-8000-0000000000c4", session, "alice@other.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seedExec(t, db, "a pending reservation", `insert into session_moves
+				(session_id, person, source_machine, sandbox_uid, expires_at)
+				values ($1, 'alice@example.com', 'box', $2::uuid, clock_timestamp() + interval '15 minutes')`,
+				session, tc.uid)
+			consume := func(expectedSession, expectedPerson string) *httptest.ResponseRecorder {
+				return agentRequest(t, handler, http.MethodPost, "/api/v2/session-moves/consume",
+					map[string]string{"sandbox_uid": tc.uid, "session_id": expectedSession, "person": expectedPerson}, token)
+			}
+			refusal := consume(tc.session, tc.person)
+			if refusal.Code != http.StatusForbidden {
+				t.Errorf("mismatched consume answered %d %s, want 403 NOT_AUTHOR", refusal.Code, refusal.Body.String())
+			} else {
+				requireRefused(t, refusal, http.StatusForbidden, "NOT_AUTHOR")
+			}
+			var consumed bool
+			if err := db.Pool.QueryRow(t.Context(), `select consumed_at is not null from session_moves where sandbox_uid = $1`,
+				tc.uid).Scan(&consumed); err != nil || consumed {
+				t.Errorf("refused request left consumed=%t (read error: %v), want an unconsumed reservation", consumed, err)
+			}
+			taken := consume(session, "ALICE")
+			requireTaken(t, "matching session and bare owner label consume the reservation", taken, http.StatusOK)
+			if got := decodeBody[sessionMoveConsumed](t, taken); got.SessionID != session || got.Person != "alice@example.com" {
+				t.Errorf("consumed = %+v, want the reservation's session id and full login", got)
+			}
+			requireTaken(t, "retry with full login", consume(session, "ALICE@EXAMPLE.COM"), http.StatusOK)
+		})
 	}
 }
 
@@ -136,6 +178,64 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 	}
 }
 
+func TestFirstSessionMoveAssignmentUsesLiveRegistrationOwner(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, state, principal, label, code string
+	}{
+		{"matching owner", "live", "person:Sami@Theorem.Dev", "SAMI", ""},
+		{"different owner", "live", "person:sami@theorem.dev", "bob", "NOT_AUTHOR"},
+		{"released registration", "gone", "person:sami@theorem.dev", "sami", "NOT_AUTHOR"},
+		{"non-person registration", "live", "service:system:serviceaccount:agent-sessions:agent-session", "sami", "SESSION_MOVE_NON_PERSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const destination = "019a0000-1234-7000-8000-000000000003"
+			const former = "019a0000-1234-7000-8000-000000000004"
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession {
+					http.NotFound(w, r)
+					return
+				}
+				WriteJSON(w, http.StatusOK, map[string]string{
+					"session_id": brokerTestSession, "state": tc.state, "registration_principal": tc.principal,
+				})
+			}))
+			t.Cleanup(listener.Close)
+			issuer := newServiceTokenIssuer(t)
+			rig := newBrokerTokenRigOn(t, testServerOptions{
+				envoyURL: listener.URL, oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
+			})
+			assign := agentRequest(t, rig.handler, http.MethodPost, "/api/v2/session-moves/assign",
+				map[string]string{"session_id": brokerTestSession, "sandbox_uid": destination,
+					"person": tc.label, "generation": "2026-12-21T14:25:00.123456789Z"}, issuer.mintAs(t, sessionMoveWatch))
+			if tc.code != "" {
+				requireRefused(t, assign, http.StatusForbidden, tc.code)
+				var count int
+				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from session_moves where session_id = $1`, brokerTestSession).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("refused assignment left %d rows: %v", count, err)
+				}
+				return
+			}
+			requireTaken(t, "install the first assignment", assign, http.StatusOK)
+			if got := decodeBody[sessionMoveConsumed](t, assign).Person; got != "sami@theorem.dev" {
+				t.Fatalf("assigned person = %q, want the registration's canonical login", got)
+			}
+			caller := newBrokerCaller(t)
+			for _, sandbox := range []string{destination, former} {
+				answer := personScopedTokenAnswer(caller.jkt)
+				answer.Person, answer.PersonPod, answer.SandboxUID = "sami@theorem.dev", true, sandbox
+				rig.broker.Says(sandbox, answer)
+				who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", sandbox, nil))
+				if sandbox == destination {
+					requireTaken(t, "destination pod keeps the session", who, http.StatusOK)
+				} else {
+					requireRefused(t, who, http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
+				}
+			}
+		})
+	}
+}
+
 func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -183,12 +283,9 @@ func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *te
 	if got := assign("system:serviceaccount:engineering:agent-session", sessionID, "sami", generation); got.Code != http.StatusUnauthorized {
 		t.Errorf("unlisted caller status=%d, want 401", got.Code)
 	}
-	if got := assign(sessionMoveWatch, "019a0000-1234-7000-8000-000000000002", "sami", generation); got.Code != http.StatusConflict {
-		t.Errorf("conflicting assignment status=%d, want 409", got.Code)
-	}
-	if got := assign(sessionMoveWatch, sessionID, "bob", generation); got.Code != http.StatusConflict {
-		t.Errorf("same Sandbox with a conflicting person: status=%d, want 409", got.Code)
-	}
+	requireRefused(t, assign(sessionMoveWatch, "019a0000-1234-7000-8000-000000000002", "sami", generation),
+		http.StatusForbidden, "NOT_AUTHOR")
+	requireRefused(t, assign(sessionMoveWatch, sessionID, "bob", generation), http.StatusForbidden, "NOT_AUTHOR")
 	if got := assign(sessionMoveWatch, sessionID, "sami", "2026-12-21T14:25:00.123456790Z"); got.Code != http.StatusConflict {
 		t.Errorf("same Sandbox with a different generation: status=%d, want 409", got.Code)
 	}
@@ -213,10 +310,11 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
 		values ($1, 'alice', 'box', $2::uuid, clock_timestamp() + interval '15 minutes')`, brokerTestSession, a)
 	watch := issuer.mintAs(t, sessionMoveWatch)
-	consume := func(uid string) *httptest.ResponseRecorder {
-		return agentRequest(t, rig.handler, http.MethodPost, "/api/v2/session-moves/consume", map[string]string{"sandbox_uid": uid}, watch)
+	consume := func(uid, person string) *httptest.ResponseRecorder {
+		return agentRequest(t, rig.handler, http.MethodPost, "/api/v2/session-moves/consume",
+			map[string]string{"sandbox_uid": uid, "session_id": brokerTestSession, "person": person}, watch)
 	}
-	requireTaken(t, "the watch consumes the box's move", consume(a), http.StatusOK)
+	requireTaken(t, "the watch consumes the box's move", consume(a, "alice"), http.StatusOK)
 	assign := func(uid, session, person, generation string) *httptest.ResponseRecorder {
 		return agentRequest(t, rig.handler, http.MethodPost, "/api/v2/session-moves/assign",
 			map[string]string{"sandbox_uid": uid, "session_id": session, "person": person, "generation": generation}, watch)
@@ -231,18 +329,22 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 	if got := assign(obsolete, brokerTestSession, "alice", current.Add(-time.Nanosecond).Format(time.RFC3339Nano)); got.Code != http.StatusConflict {
 		t.Errorf("obsolete report delivered last: status=%d, want 409", got.Code)
 	}
+	const sameGeneration = "019a0000-1234-7000-8000-000000000009"
+	t.Run("different Sandbox at exactly the current generation", func(t *testing.T) {
+		requireRefused(t, assign(sameGeneration, brokerTestSession, "alice", current.Format(time.RFC3339Nano)), http.StatusConflict, "ALREADY_ACTIONED")
+	})
 	wrongPerson := personScopedTokenAnswer(caller.jkt)
 	wrongPerson.PersonPod, wrongPerson.SandboxUID, wrongPerson.Person = true, b, "bob"
 	rig.broker.Says("wrong-person-on-current-sandbox", wrongPerson)
 	requireRefused(t, rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami",
 		"wrong-person-on-current-sandbox", nil)), http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
 	newer := current.Add(time.Nanosecond).Format(time.RFC3339Nano)
-	if got := assign(wrongOwner, brokerTestSession, "bob", newer); got.Code != http.StatusConflict {
-		t.Errorf("the listed watch tried assigning the session to bob: status=%d, want 409", got.Code)
-	}
-	if got := assign(noOwner, "ses_no_recorded_owner", "alice", newer); got.Code != http.StatusConflict {
-		t.Errorf("the watch tried assigning a session with no owner: status=%d, want 409", got.Code)
-	}
+	t.Run("assign mismatched person", func(t *testing.T) {
+		requireRefused(t, assign(wrongOwner, brokerTestSession, "bob", newer), http.StatusForbidden, "NOT_AUTHOR")
+	})
+	t.Run("assign no recorded owner", func(t *testing.T) {
+		requireRefused(t, assign(noOwner, "ses_no_recorded_owner", "alice", newer), http.StatusForbidden, "NOT_AUTHOR")
+	})
 	var wrongRows int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from session_moves where sandbox_uid in ($1::uuid, $2::uuid)`,
 		wrongOwner, noOwner).Scan(&wrongRows); err != nil || wrongRows != 0 {
@@ -251,10 +353,10 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 	seedExec(t, rig.database, "a mismatched reservation", `
 		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
 		values ($1, 'bob', 'box', $2::uuid, clock_timestamp() + interval '15 minutes')`, brokerTestSession, wrongReservation)
-	if got := consume(wrongReservation); got.Code != http.StatusConflict {
-		t.Errorf("a reservation mismatching the recorded owner: status=%d, want 409", got.Code)
-	}
-	if got := consume(a); got.Code != http.StatusConflict {
+	t.Run("consume mismatched person", func(t *testing.T) {
+		requireRefused(t, consume(wrongReservation, "bob"), http.StatusForbidden, "NOT_AUTHOR")
+	})
+	if got := consume(a, "alice"); got.Code != http.StatusConflict {
 		t.Errorf("replayed consume for the old Sandbox: status=%d, want 409", got.Code)
 	}
 	var oldGeneration time.Time
@@ -463,7 +565,8 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	secondBoxOfAlice := actor("a-second-box-of-alice", sourceID, "alice", "second-box@project.iam.gserviceaccount.com", false, "")
 	otherKeySameBox := actor("another-key-on-the-same-box", sourceID, "alice", boxMachine, false, "")
 	watch := func(uid string) *httptest.ResponseRecorder {
-		return agentRequest(t, rig.handler, http.MethodPost, consumePth, map[string]string{"sandbox_uid": uid}, issuer.mintAs(t, sessionMoveWatch))
+		return agentRequest(t, rig.handler, http.MethodPost, consumePth,
+			map[string]string{"sandbox_uid": uid, "session_id": sourceID, "person": "alice"}, issuer.mintAs(t, sessionMoveWatch))
 	}
 	reserveOn := func(uid string) map[string]string {
 		return map[string]string{"sandbox_uid": uid, "registration_proof": proof}
@@ -482,7 +585,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	}](t, approval).Ask.ID
 
 	requireRefused(t, box(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
-	// Neither route takes a session parameter: the box token proves its session, the watch's none.
+	// Neither route takes a session query parameter: reserve gets it from the token, and consume from the body.
 	requireRefused(t, box(http.MethodPost, reservePth+"?session="+sourceID, reserve), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
 	requireRefused(t, agentRequest(t, rig.handler, http.MethodPost, consumePth+"?session="+sourceID, reserve,
 		issuer.mintAs(t, sessionMoveWatch)), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")

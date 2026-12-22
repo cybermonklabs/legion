@@ -984,6 +984,8 @@ var (
 	// DISPATCH_SESSION_MOVE_CONSUMERS lists: the session watch, which alone records an id on a
 	// Sandbox. The rule is the api package's consumesSessionMoves (session_moves.go).
 	SessionMoveConsumerRequired = v2Only("SESSION_MOVE_CONSUMER_REQUIRED", http.StatusForbidden)
+	// SessionMoveNonPerson is a first assignment of a live registration that names a service, not a person.
+	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden)
 	// SessionMoveNotFound is a consume of a Sandbox uid no reservation holds unconsumed and
 	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
 	// reservation serves.

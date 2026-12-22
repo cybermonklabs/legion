@@ -1,5 +1,5 @@
 kind: Fixed
-body: Oh My Pi keeps the latest Envoy registration proof when replies reach two extension processes out of order. Both processes use the same per-session lock, and shutting down the older process leaves the replacement proof in place.
+body: Oh My Pi locks the proof file across extension processes so an older process cannot delete a replacement's proof during shutdown. It also tracks which Envoy bucket issued each proof, so a delayed reply from a replaced bucket cannot overwrite the current proof just because it has a larger revision number.
 time: 2026-12-22T03:39:14Z
 custom:
   Issue: INFRA-9402

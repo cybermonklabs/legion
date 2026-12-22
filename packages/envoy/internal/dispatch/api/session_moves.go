@@ -3,9 +3,9 @@ package api
 // session_moves.go is the proof that lets a moved session keep its own id. A box session that
 // moves into a pod reserves the move of its id onto the one Sandbox the move staged
 // (POST /api/v2/session-moves), with its own box sign-in token; the session watch consumes the
-// reservation once by that Sandbox's uid (POST /api/v2/session-moves/consume) and records the id
-// on the Sandbox, so the pod's agent starts under the same id. Nothing of the session moves:
-// its asks, claims, subscriptions and messages stay keyed by the id it keeps.
+// reservation (POST /api/v2/session-moves/consume) by Sandbox uid, expected session id, and owner.
+// The watch records the id on the Sandbox, so the pod starts under the same id and keeps its
+// asks, claims, subscriptions, and messages.
 
 import (
 	"context"
@@ -72,6 +72,12 @@ type sessionMoveReserveInput struct {
 	RegistrationProof string `json:"registration_proof" required:"true" description:"The proof returned to this session by its current Envoy registration. Send it in the request body only."`
 }
 
+type sessionMoveConsumeInput struct {
+	sessionMoveInput
+	SessionID string `json:"session_id" required:"true" description:"The session id the watch expects this reservation to name."`
+	Person    string `json:"person" required:"true" description:"The expected owner label or full login."`
+}
+
 type sessionMoveAssignInput struct {
 	sessionMoveInput
 	SessionID  string `json:"session_id" required:"true" description:"The session id the watch assigns to the Sandbox."`
@@ -94,7 +100,7 @@ var (
 	sessionMoveConsumerRefusal = apicode.Refusal{Condition: apicode.CallerConsumesNoSessionMoves, Code: apicode.SessionMoveConsumerRequired}
 	sessionMoveUnheldRefusal   = apicode.Refusal{Condition: apicode.SessionMoveUnheld, Code: apicode.SessionMoveNotFound}
 	sessionMoveAssignedRefusal = apicode.Refusal{Condition: apicode.SessionMoveSandboxHeld, Code: apicode.AlreadyActioned}
-	sessionMoveOwnerRefusal    = apicode.Refusal{Condition: apicode.SessionMoveOwnerConflict, Code: apicode.AlreadyActioned}
+	sessionMoveOwnerRefusal    = apicode.Refusal{Condition: apicode.SessionMoveOwnerConflict, Code: apicode.NotAuthor}
 	sessionMoveStaleRefusal    = apicode.Refusal{Condition: apicode.SessionMoveStale, Code: apicode.AlreadyActioned}
 )
 
@@ -185,6 +191,10 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockSessionMoves(ctx, tx, actor.ID); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("lock the session's move: %w", err))
+		return
+	}
 	if _, err := tx.Exec(ctx, `
         delete from session_moves
         where session_id = $1 and consumed_at is null and expires_at <= clock_timestamp()`, actor.ID); err != nil {
@@ -233,13 +243,14 @@ func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
 }
 
 // consumeSessionMove records a live reservation as the assignment, retaining its owner.
-// A retry reads the current assignment without changing it; a superseded one is refused.
+// The watch must name the reserved session and owner. A retry reads the current assignment
+// without changing it; a superseded one is refused.
 func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSessionMoveWatch(w, r) {
 		return
 	}
 	ctx := r.Context()
-	var input sessionMoveInput
+	var input sessionMoveConsumeInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -247,6 +258,12 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 	sandbox, err := uuid.Parse(input.SandboxUID)
 	if err != nil || sandbox == uuid.Nil || sandbox.String() != input.SandboxUID {
 		writeError(w, r, apicode.InvalidAsk, "a session move is consumed by the staged Sandbox's uid, a lowercase UUID")
+		return
+	}
+	input.SessionID = strings.TrimSpace(input.SessionID)
+	input.Person = model.CanonicalLogin(input.Person)
+	if input.SessionID == "" || input.Person == "" {
+		writeError(w, r, apicode.InvalidAsk, "consuming a session move requires session_id and person")
 		return
 	}
 	var consumed sessionMoveConsumed
@@ -265,6 +282,12 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
             where sandbox_uid = $1::uuid and session_id = $2 and (consumed_at is not null or expires_at > clock_timestamp())`,
 			sandbox, session).Scan(&consumed.Person, &wasConsumed); err != nil {
 			return err
+		}
+		if input.SessionID != session {
+			return errSessionMoveSessionMismatch
+		}
+		if !sessionMoveOwnerMatches(input.Person, model.CanonicalLogin(consumed.Person)) {
+			return errSessionMoveOwnerConflict
 		}
 		consumed.SessionID = session
 		current, err := currentSessionMove(ctx, tx, session)
@@ -287,7 +310,10 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
             returning session_id, person`, sandbox, session, consumed.Person).Scan(&consumed.SessionID, &consumed.Person)
 	})
 	switch {
-	case errors.Is(err, errSessionMoveOwnerConflict), errors.Is(err, errStaleSessionMoveGeneration):
+	case errors.Is(err, errSessionMoveOwnerConflict), errors.Is(err, errSessionMoveSessionMismatch):
+		writeError(w, r, apicode.NotAuthor, err.Error())
+		return
+	case errors.Is(err, errStaleSessionMoveGeneration):
 		writeError(w, r, apicode.AlreadyActioned, err.Error())
 		return
 	case errors.Is(err, pgx.ErrNoRows):
@@ -317,9 +343,48 @@ func (s *server) requireSessionMoveWatch(w http.ResponseWriter, r *http.Request)
 
 var (
 	sessionMoveGenerationPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|\+00:00)$`)
-	errStaleSessionMoveGeneration = errors.New("this session already has a newer assignment")
-	errSessionMoveOwnerConflict   = errors.New("the assignment must match the session owner already recorded by Dispatch")
+	errStaleSessionMoveGeneration = errors.New("the assignment generation must be later than the session's current generation")
+	errSessionMoveOwnerConflict   = errors.New("the move must match the session's recorded owner")
+	errSessionMoveSessionMismatch = errors.New("the expected session id does not match the reservation")
+	errSessionMoveNonPerson       = errors.New("the live registration names a service principal")
+	errSessionMoveRegistry        = errors.New("Dispatch cannot verify the session's Envoy registration")
 )
+
+// Both inputs are canonical logins. A Sandbox's label is only a consistency check,
+// not a source of ownership: it can name the full login or just its local part.
+func sessionMoveOwnerMatches(label, owner string) bool {
+	local, _, _ := strings.Cut(owner, "@")
+	return owner != "" && (label == owner || label == local)
+}
+
+// initialSessionMoveOwner runs under the session move lock. A pending reservation already
+// records an owner; only a session with no move rows needs its live registration read.
+func (s *server) initialSessionMoveOwner(ctx context.Context, tx pgx.Tx, sessionID string) (string, error) {
+	var person string
+	err := tx.QueryRow(ctx, `select person from session_moves where session_id = $1 and consumed_at is null`,
+		sessionID).Scan(&person)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return person, err
+	}
+	if s.deps.Envoy == nil {
+		return "", errSessionMoveOwnerConflict
+	}
+	registration, err := s.deps.Envoy.Session(ctx, sessionID)
+	if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
+		return "", errSessionMoveRegistry
+	}
+	if err != nil || registration.SessionID != sessionID || registration.State != dispatchenvoy.StateLive {
+		return "", errSessionMoveOwnerConflict
+	}
+	if strings.HasPrefix(registration.RegistrationPrincipal, "service:") {
+		return "", errSessionMoveNonPerson
+	}
+	person, ok := strings.CutPrefix(registration.RegistrationPrincipal, "person:")
+	if !ok {
+		return "", errSessionMoveOwnerConflict
+	}
+	return person, nil
+}
 
 func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSessionMoveWatch(w, r) {
@@ -358,18 +423,23 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		// The watch's Sandbox label is the local part of the login. Use it only
-		// to check consistency; the prior assignment supplies the full owner.
-		ownerLabel, _, _ := strings.Cut(current.person, "@")
-		if current.sandbox == "" || (input.Person != ownerLabel && input.Person != current.person) {
+		owner := model.CanonicalLogin(current.person)
+		if current.sandbox == "" {
+			owner, err = s.initialSessionMoveOwner(ctx, tx, input.SessionID)
+			if err != nil {
+				return err
+			}
+			owner = model.CanonicalLogin(owner)
+		}
+		if !sessionMoveOwnerMatches(input.Person, owner) {
 			return errSessionMoveOwnerConflict
 		}
-		assignment.Person = current.person
-		if generation.Before(current.generation) {
-			return errStaleSessionMoveGeneration
-		}
+		assignment.Person = owner
 		if current.sandbox == input.SandboxUID && generation.Equal(current.generation) {
 			return nil
+		}
+		if current.sandbox != "" && !generation.After(current.generation) {
+			return errStaleSessionMoveGeneration
 		}
 		return tx.QueryRow(ctx, `
             insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at, generation, generation_submicro)
@@ -379,7 +449,16 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 			Scan(&assignment.SessionID, &assignment.Person)
 	})
 	switch {
-	case errors.Is(err, errSessionMoveOwnerConflict), errors.Is(err, errStaleSessionMoveGeneration):
+	case errors.Is(err, errSessionMoveRegistry):
+		writeError(w, r, apicode.EnvoyUnavailable, err.Error())
+		return
+	case errors.Is(err, errSessionMoveNonPerson):
+		writeError(w, r, apicode.SessionMoveNonPerson, err.Error())
+		return
+	case errors.Is(err, errSessionMoveOwnerConflict):
+		writeError(w, r, apicode.NotAuthor, err.Error())
+		return
+	case errors.Is(err, errStaleSessionMoveGeneration):
 		writeError(w, r, apicode.AlreadyActioned, err.Error())
 		return
 	case errors.Is(err, pgx.ErrNoRows):

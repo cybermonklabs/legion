@@ -599,6 +599,8 @@ type SessionInfo struct {
 	KeyThumbprint string `json:"key_thumbprint,omitempty"`
 	// ProofHash is the SHA-256 of that registration's proof, visible only to Dispatch.
 	ProofHash string `json:"proof_hash,omitempty"`
+	// RegistrationPrincipal comes from the live registration at the bucket leader and is visible only to Dispatch.
+	RegistrationPrincipal string `json:"registration_principal,omitempty"`
 }
 
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
@@ -798,6 +800,8 @@ type SubscribeResponse struct {
 	RegistrationProof string `json:"registration_proof,omitempty"`
 	// RegistrationProofRevision orders overlapping registration replies from the same bucket.
 	RegistrationProofRevision *uint64 `json:"registration_proof_revision,string,omitempty"`
+	// RegistrationProofBucket identifies the bucket incarnation that owns the revision.
+	RegistrationProofBucket string `json:"registration_proof_bucket,omitempty"`
 }
 
 // DeliveryAnswer is the delivery field of a registration's answer. Every registration the

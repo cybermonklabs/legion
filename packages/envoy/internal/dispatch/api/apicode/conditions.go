@@ -854,9 +854,15 @@ var (
 	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
 	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
 	// SessionMoveOwnerConflict is a move that does not match a recorded owner.
-	SessionMoveOwnerConflict = Condition{"the move does not match the session's recorded owner"}
+	SessionMoveOwnerConflict = Condition{"the session has no verified owner or the move does not match its recorded owner"}
+	// SessionMoveSessionMismatch is a consume that expects a different session than the reservation names.
+	SessionMoveSessionMismatch = Condition{"the expected session id does not match the reservation"}
+	// SessionMoveRegistrationNonPerson is a live registration whose principal is a service.
+	SessionMoveRegistrationNonPerson = Condition{"the live registration names a service principal"}
+	// SessionMoveRegistrationUnavailable is a failed read of the live registration.
+	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not read the session's Envoy registration"}
 	// SessionMoveStale is a report or retry superseded by a more recent assignment.
-	SessionMoveStale = Condition{"the session already has a newer assignment"}
+	SessionMoveStale = Condition{"the assignment generation is not later than the session's current generation"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

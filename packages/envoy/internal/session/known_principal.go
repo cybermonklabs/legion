@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -192,7 +193,8 @@ type Admission struct {
 	// a delete marker, or 0 where the stream holds no message for the key. The registration's
 	// write is an update at exactly this revision, 0 included: nats.go's Update sends an expected
 	// last subject sequence of 0, which the stream holds only while it holds no message for the key.
-	revision uint64
+	revision      uint64
+	streamCreated time.Time
 	// holds says the record at revision names the admitted principal, recorded: with the leader
 	// still at revision, the confirmation a registration's skip of a record its copy holds
 	// unchanged needs (writeWithin).
@@ -221,23 +223,37 @@ func (a Admission) Holds(keyThumbprint string) bool {
 	return a.holds && a.keyThumbprint == keyThumbprint
 }
 
-// BoxRegistrationKey returns the key a box registration may record and whether to mint a
-// proof. On an unproven key change, retain the prior key but clear its hash; a second
-// registration under the unproven key cannot turn that key into an established one.
-func (a Admission) BoxRegistrationKey(presented, proof string) (string, bool) {
-	if a.notOpen {
-		return presented, false
+// RegistrationKey returns the credentials to record and whether to issue a fresh proof.
+// A broker-attested Sandbox may take over from the same principal. Otherwise a new key
+// must prove continuity or the existing key and proof hash stand.
+func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (key, retainedHash string, issueProof bool) {
+	if a.notOpen || presented == "" {
+		return a.keyThumbprint, a.proofHash, false
 	}
-	if a.keyThumbprint == "" || a.keyThumbprint == presented {
-		return presented, true
+	if a.keyThumbprint == "" || a.keyThumbprint == presented || (verifiedPod && a.holds) {
+		return presented, "", true
 	}
 	hash := sha256.Sum256([]byte(proof))
 	var encoded [sha256.Size * 2]byte
 	hex.Encode(encoded[:], hash[:])
 	if proof != "" && subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1 {
-		return presented, true
+		return presented, "", true
 	}
-	return a.keyThumbprint, false
+	return a.keyThumbprint, a.proofHash, false
+}
+
+// RegistrationBucket confirms the stream did not change between admission and the write.
+// A reply must not label its proof revision with a different bucket's sequence space.
+func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) string {
+	watcher := s.watch()
+	if watcher == nil || a.streamCreated.IsZero() {
+		return ""
+	}
+	state, err := watcher.KV().ReadStreamState(ctx)
+	if err != nil || !state.FromLeader || !state.Created.Equal(a.streamCreated) {
+		return ""
+	}
+	return state.Created.UTC().Format(time.RFC3339Nano)
 }
 
 // ClearTried reports whether the admission tried to clear another principal from the record and
@@ -302,11 +318,10 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 // record's write: the record another registration wrote since this one was admitted then stands
 // beside this one's entry, until its client registers again.
 //
-// A clear calls beforeClear, nil for nothing, before it sends its first bucket write, whether or
-// not that write lands, so what a caller counts there is the clear's attempt. sent counts each
-// clear's bucket write as it is sent, whether or not it lands (clearPrincipal); nil counts
-// nothing.
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func()) (Admission, error) {
+// A clear calls beforeClear with the admission, nil for nothing, before its first bucket write.
+// An error refuses the principal change without touching the record. sent counts each clear's
+// bucket write as it is sent (clearPrincipal); nil counts nothing.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -314,7 +329,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	if watcher == nil {
 		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 	}
-	kv, _ := watcher.Handle()
+	kv, streamCreated := watcher.StreamHandle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	if err != nil {
 		if knownBucketGone(ctx, kv) {
@@ -323,11 +338,15 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
 	held, recorded, keyThumbprint, proofHash := leaderPrincipal(stored)
+	admission := Admission{revision: stored.Revision, streamCreated: streamCreated, keyThumbprint: keyThumbprint, proofHash: proofHash}
 	if !recorded || held == principal {
-		return Admission{revision: stored.Revision, holds: recorded, keyThumbprint: keyThumbprint, proofHash: proofHash}, nil
+		admission.holds = recorded
+		return admission, nil
 	}
 	if beforeClear != nil {
-		beforeClear()
+		if err := beforeClear(admission); err != nil {
+			return Admission{}, err
+		}
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
 	if err != nil {
@@ -336,7 +355,8 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	return Admission{revision: revision, clearTried: true, keyThumbprint: keyThumbprint, proofHash: proofHash}, nil
+	admission.revision, admission.clearTried = revision, true
+	return admission, nil
 }
 
 // clearPrincipal writes sessionID's record, as the bucket's leader held it in stored, again with
