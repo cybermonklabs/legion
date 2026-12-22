@@ -3030,6 +3030,10 @@ type IssueEventPayload struct {
 	Forced       *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.
 	P0Role string `json:"p0_role,omitempty"`
+	// StatusRights marks a protected status move Dispatch authorized: a Legion child's, or a Legion root's move to backlog.
+	StatusRights bool `json:"status_rights,omitempty"`
+	// StatusRole marks a transition by the project's proven status controller, not its P0 holder.
+	StatusRole string `json:"status_role,omitempty"`
 	// WriteID is present only on the issue event of a marked status write (POST
 	// /api/v2/issues/{key}/status-writes): the UUID its caller sent, which names the one write
 	// that made the event. No other event of that write carries it, and no event of any other

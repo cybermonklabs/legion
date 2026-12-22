@@ -1669,11 +1669,15 @@ export const dispatchToolSpecs = [
       "open, and a create or a move of an open issue to a place below a closed issue of that " +
       "project; the refusal names each issue that holds the rule. A status change that reopens " +
       "an issue moves each closed issue above it in such a project to in_progress in the same " +
-      "write. include_children and unlink_children tell Dispatch what to do with the open " +
-      "issues under the issue. Each goes with status alone, with reason when the status is " +
-      "done, and with expected_sequence when it is not, and include_children does not go with " +
-      "unlink_children. With status done, include_children closes the open issues under the " +
-      "issue together with it. " +
+      "write. In a listed Legion tree, a child that has not started or been paused can be moved to todo " +
+      "by its managing architect on a proven session. Other agent status changes on those children and " +
+      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
+      "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
+      "include_children and unlink_children tell Dispatch what to do with the open issues under " +
+      "the issue. Each goes with status alone, with reason when the status is done, and with " +
+      "expected_sequence when it is not, and include_children does not go with unlink_children. " +
+      "With status done, include_children closes the open issues under the issue together with it " +
+      "if the caller may close each of them. " +
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
       "tool's fields it takes only a board move " +
       "(before, after), components, " +
