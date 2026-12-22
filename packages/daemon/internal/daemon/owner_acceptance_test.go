@@ -752,7 +752,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read the open step of LEGION-208: %v", err)
 	}
-	if result := apply("sign-off", intake.SignOff{Issue: "LEGION-208", By: owner, Generation: 1, Entry: entry}); result.Refusal != nil {
+	if result := apply("sign-off", intake.SignOff{Issue: "LEGION-208", By: owner, Session: "ses-owner", Generation: 1, Entry: entry}); result.Refusal != nil {
 		t.Fatalf("the sign-off of LEGION-208 = %+v, want it taken", result.Refusal)
 	}
 	if result := apply("move-back", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,

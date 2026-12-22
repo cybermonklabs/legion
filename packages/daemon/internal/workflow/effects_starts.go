@@ -438,7 +438,7 @@ func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue re
 	if err != nil || left == nil {
 		return err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue)
 	if err != nil || lingers {
 		return err
 	}

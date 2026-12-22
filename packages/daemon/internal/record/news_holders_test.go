@@ -32,10 +32,6 @@ func (s noPhaseRows) TreeIssues(context.Context, pgx.Tx, string) ([]Issue, error
 	return s.members, nil
 }
 
-func (noPhaseRows) IssueManagers(context.Context, pgx.Tx, []string) (map[string]Manager, error) {
-	return nil, nil
-}
-
 func (noPhaseRows) ManagedIssues(context.Context, pgx.Tx, string) ([]Issue, error) {
 	return nil, nil
 }

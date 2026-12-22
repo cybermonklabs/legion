@@ -237,6 +237,10 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		"LEGION-4": {Key: "LEGION-4", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &unrecorded},
 		"LEGION-5": {Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &elsewhere},
 	}
+	for key, issue := range tree {
+		issue.Managing = root
+		tree[key] = issue
+	}
 	for _, tc := range []struct {
 		name         string
 		issue        string
@@ -279,7 +283,7 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 			}
 			got, err := record.OwningArchitect("legion", tree, tree[tc.issue], record.NoticeStartsAtParent(kind, role), func(token claim.Token) bool {
 				return holdsRole(supervise.ClaimView{Claim: supervise.Claim{State: states[token]}})
-			}, nil)
+			})
 			if want := mustClaimToken(t, tc.owner, claim.RoleArchitect); err != nil || got != want {
 				t.Fatalf("owner = %s, %v; want %s", got, err, want)
 			}
@@ -1391,8 +1395,8 @@ func TestCoreObligationNoticeKeepsItsOriginalOwner(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
 	parent := root
-	issue := record.Issue{Key: child, Tree: root, Parent: &parent}
-	route := noticeRoute{project: "legion", issues: map[string]record.Issue{root: {Key: root, Tree: root}, child: issue}}
+	issue := record.Issue{Key: child, Tree: root, Managing: root, Parent: &parent}
+	route := noticeRoute{project: "legion", issues: map[string]record.Issue{root: {Key: root, Tree: root, Managing: root}, child: issue}}
 	original, err := claim.NewToken("legion", child, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
@@ -1418,21 +1422,23 @@ func TestCoreObligationNoticeKeepsItsOriginalOwner(t *testing.T) {
 func TestTakenOverNoticesGoToTheManagingArchitect(t *testing.T) {
 	t.Parallel()
 	const source, destination, parent, work = "LEGION-90", "LEGION-91", "LEGION-92", "LEGION-93"
-	issue := record.Issue{Key: work, Tree: source, Parent: record.ParentOf(parent), Project: "LEGION"}
+	issue := record.Issue{Key: work, Tree: source, Managing: source, Parent: record.ParentOf(parent), Project: "LEGION"}
+	taken := issue
+	taken.Managing, taken.ManagedAway = destination, true
 	tree := record.TreeByKey([]record.Issue{
-		issue, {Key: source, Tree: source}, {Key: destination, Tree: destination},
-		{Key: parent, Tree: destination, Parent: record.ParentOf(destination)},
+		taken, {Key: source, Tree: source, Managing: source}, {Key: destination, Tree: destination, Managing: destination},
+		{Key: parent, Tree: destination, Managing: destination, Parent: record.ParentOf(destination)},
 	})
 	old, newOwner := mustClaimToken(t, work, claim.RoleArchitect), mustClaimToken(t, parent, claim.RoleArchitect)
 	runs := func(claim.Token) bool { return true }
 	before := noticeRoute{project: "legion", issues: tree}
-	after := noticeRoute{project: "legion", issues: tree, managers: map[string]record.Manager{work: {Tree: destination}}}
+	after := noticeRoute{project: "legion", issues: tree}
 	for _, kind := range []record.NoticeKind{"phase-finished", record.OwnerStepNotice, record.CoreObligationOwnerNotice} {
 		notice := record.Notice{Kind: kind, Claim: old}
 		if got, err := before.noticeArchitect(issue, notice, runs); err != nil || got != old {
 			t.Errorf("%s control: got %s, %v, want %s", kind, got, err, old)
 		}
-		if got, err := after.noticeArchitect(issue, notice, runs); err != nil || got != newOwner {
+		if got, err := after.noticeArchitect(taken, notice, runs); err != nil || got != newOwner {
 			t.Errorf("%s after takeover: got %s, %v, want %s", kind, got, err, newOwner)
 		}
 	}
@@ -1440,18 +1446,18 @@ func TestTakenOverNoticesGoToTheManagingArchitect(t *testing.T) {
 	if got, err := before.noticeArchitect(issue, catchUp, runs); err != nil || got != old {
 		t.Errorf("catch-up control: got %q, %v, want %q", got, err, old)
 	}
-	if got, err := after.noticeArchitect(issue, catchUp, runs); got != "" || !errors.Is(err, errNoticeUnroutable) {
-		t.Errorf("catch-up after takeover: got %q, %v, want no recipient and %v", got, err, errNoticeUnroutable)
+	if got, err := after.noticeArchitect(taken, catchUp, runs); got != "" || !errors.Is(err, errFormerArchitectCatchUp) {
+		t.Errorf("catch-up after takeover: got %q, %v, want no recipient and %v", got, err, errFormerArchitectCatchUp)
 	}
 	taker := mustClaimToken(t, destination, claim.RoleArchitect)
-	if got, err := after.noticeArchitect(issue, record.Notice{Kind: "child-status", Claim: taker}, runs); err != nil || got != taker {
+	if got, err := after.noticeArchitect(taken, record.Notice{Kind: "child-status", Claim: taker}, runs); err != nil || got != taker {
 		t.Errorf("handover receipt: got %s, %v, want %s", got, err, taker)
 	}
 	worker := mustClaimToken(t, destination, claim.RoleReviewer)
-	if got, err := after.noticeArchitect(issue, record.Notice{Kind: "child-status", Claim: worker}, runs); got != "" || err == nil || err.Error() != "child-status notice has no owner claim in project legion" {
+	if got, err := after.noticeArchitect(taken, record.Notice{Kind: "child-status", Claim: worker}, runs); got != "" || err == nil || err.Error() != "child-status notice has no owner claim in project legion" {
 		t.Errorf("handover receipt with a non-architect recipient: got %q, %v", got, err)
 	}
-	if got, err := after.noticeArchitect(issue, record.Notice{Kind: record.TakeInRefusedNotice}, runs); got != "" || err == nil || err.Error() != "take-in refusal notice has no taking architect claim in project legion" {
+	if got, err := after.noticeArchitect(taken, record.Notice{Kind: record.TakeInRefusedNotice}, runs); got != "" || err == nil || err.Error() != "take-in refusal notice has no taking architect claim in project legion" {
 		t.Errorf("take-in refusal without a recipient: got %q, %v", got, err)
 	}
 }

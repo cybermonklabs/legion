@@ -72,6 +72,14 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 		{name: "a member of a lingering tree", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
 			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}},
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values (11,'supervise','LEGION-209','{"op":"start","tree":"LEGION-208","role":"implementer","generation":1}',0,now(),'')`, wantAct: true},
+		{name: "a member moved out by takeover", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+			Project: "LEGION", Title: "member", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}},
+			change: `insert into issue_managers(issue, tree, operation, parent) values
+				('LEGION-209','LEGION-210','bc17d269-fb74-4b35-8400-4c44c1477268','LEGION-210')`},
+		{name: "a moved member that itself closed", issue: childIssue, state: supervise.StateSuspended, seeds: []record.Issue{{Key: childIssue, Tree: rootIssue,
+			Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1}},
+			change: `insert into issue_managers(issue, tree, operation, parent) values
+				('LEGION-209','LEGION-210','bc17d269-fb74-4b35-8400-4c44c1477268','LEGION-210')`, wantAct: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)

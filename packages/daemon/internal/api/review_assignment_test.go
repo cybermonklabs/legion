@@ -303,6 +303,39 @@ func TestAnAssignmentRacingANextChangeIsRefused(t *testing.T) {
 	}
 }
 
+func TestAnAssignmentRacingAnArchitectSessionReplacementIsRefused(t *testing.T) {
+	h := newReviewAssignHarnessDuring(t, func(pool *store.Pool) {
+		recordWrite(t, pool, func(ctx context.Context, tx pgx.Tx, _ record.Store) error {
+			_, err := tx.Exec(ctx, "update claims set session = 'replacement-architect-session' where issue = 'LEGION-208' and role = 'architect'")
+			return err
+		})
+	})
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	response := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+	refused(t, response, http.StatusForbidden, "GRANT_REVOKED")
+	if got := reviewAssignmentOf(t, h, "LEGION-209"); got != nil {
+		t.Fatalf("the replaced session recorded an assignment: %+v", got)
+	}
+}
+
+func TestAnAssignmentRacingATakeoverIsRefusedAtTheSameGeneration(t *testing.T) {
+	h := newReviewAssignHarnessDuring(t, func(pool *store.Pool) {
+		recordWrite(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			return records.PutIssueManager(ctx, tx, "LEGION-209", record.Manager{
+				Tree: "LEGION-210", Operation: "bc17d269-fb74-4b35-8400-4c44c1477268",
+			})
+		})
+	})
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	response := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+	refused(t, response, http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	if got := reviewAssignmentOf(t, h, "LEGION-209"); got != nil {
+		t.Fatalf("the former manager recorded an assignment: %+v", got)
+	}
+}
+
 // A record that lands while the route reads GitHub refuses the assignment as one standing before
 // would, and nothing is recorded: LEGION-208 linking acme/widgets#42 (PULL_REQUEST_RECORDED), and
 // LEGION-209 opening its own pull request (OWN_PULL_REQUEST_OPEN). The control is

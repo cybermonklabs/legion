@@ -780,7 +780,8 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	}); err != nil {
 		t.Fatalf("read the open step of the child: %v", err)
 	}
-	result, err := intake.ApplyFact(r.ctx, r.pool, "api", "sign-off", intake.SignOff{Issue: upgradeChild, By: r.own, Generation: 1, Entry: entry}, engine)
+	result, err := intake.ApplyFact(r.ctx, r.pool, "api", "sign-off",
+		intake.SignOff{Issue: upgradeChild, By: r.own, Session: "ses-child", Generation: 1, Entry: entry}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("the sign-off of the child by its own architect = %+v, %v; want it taken", result.Refusal, err)
 	}

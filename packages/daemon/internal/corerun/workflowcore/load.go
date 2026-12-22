@@ -86,11 +86,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			return workflow.State{}, err
 		}
 	}
+	// A retro's handoff reads the grant's own issue, and the old manager's session ends before the retro starts.
 	own, err := record.OwnerClaim(*issue)
 	if err != nil {
 		return workflow.State{}, err
 	}
-	lingers, err := record.TreeLingers(ctx, c.store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, c.store, tx, *issue)
 	if err != nil {
 		return workflow.State{}, err
 	}

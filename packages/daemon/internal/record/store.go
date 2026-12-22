@@ -190,7 +190,8 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
-	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
+	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `'), ` +
+	`coalesce(manager_tree, issues.tree) as managing, coalesce(manager_parent <> '', false) as managed_away`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -202,24 +203,28 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
 
-var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
+const issueFrom builtSQL = ` from issues left join
+	(select issue as manager_issue, tree as manager_tree, parent as manager_parent from issue_managers) im
+	on im.manager_issue = issues.key`
 
-var issuesSQL builtSQL = "select " + issueColumns + " from issues order by key"
+var issueByKeySQL builtSQL = "select " + issueColumns + issueFrom + " where key = $1"
 
-var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
+var issuesSQL builtSQL = "select " + issueColumns + issueFrom + " order by key"
+
+var liveIssuesSQL builtSQL = "select " + issueColumns + issueFrom + `
 		where project = $1 and (phase <> 'done' or status = 'todo')
-		union all select ` + issueColumns + ` from issues
+		union all select ` + issueColumns + issueFrom + `
 		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
 		order by key`
 
-var publicationIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
+var publicationIssuesSQL builtSQL = `select ` + issueColumns + issueFrom + `
 	where project = $1 and (dispatch_status <> 'done' or key in
 		(select tree from issues where project = $1 and dispatch_status <> 'done'))
 	order by key`
 
-var issuesOfSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and key = any($2) order by key"
+var issuesOfSQL builtSQL = "select " + issueColumns + issueFrom + " where project = $1 and key = any($2) order by key"
 
-var issuesByKeySQL builtSQL = "select " + issueColumns + " from issues where key = any($1) order by key"
+var issuesByKeySQL builtSQL = "select " + issueColumns + issueFrom + " where key = any($1) order by key"
 
 var ancestorsOfSQL builtSQL = `with recursive chain as (
 			select key, parent from issues where project = $1 and key = any($2)
@@ -227,13 +232,13 @@ var ancestorsOfSQL builtSQL = `with recursive chain as (
 			select above.key, above.parent from issues above
 				join chain on above.key = chain.parent and above.project = $1
 		)
-		select ` + issueColumns + ` from issues where project = $1 and key in (select key from chain) order by key`
+		select ` + issueColumns + issueFrom + ` where project = $1 and key in (select key from chain) order by key`
 
-var queuedRootsUnderSQL builtSQL = "select " + issueColumns + ` from issues
+var queuedRootsUnderSQL builtSQL = "select " + issueColumns + issueFrom + `
 		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
 		order by key`
 
-var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
+var slottedIssuesSQL builtSQL = `select ` + issueColumns + issueFrom + `
 		join (select index, issue from slots) slot (slot_index, slot_issue) on slot.slot_issue = issues.key
 		where issues.project = $1 order by slot.slot_index, slot.slot_issue`
 
@@ -423,9 +428,9 @@ func (s *Postgres) EnqueueStateChange(ctx context.Context, tx pgx.Tx, change sta
 	return s.Enqueue(ctx, tx, row)
 }
 
-var unfilledIssuesSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and (repo = '' or default_branch = '') order by key"
+var unfilledIssuesSQL builtSQL = "select " + issueColumns + issueFrom + " where project = $1 and (repo = '' or default_branch = '') order by key"
 
-var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and repo <> '' and github_repo = '' order by key"
+var unnamedIssuesSQL builtSQL = "select " + issueColumns + issueFrom + " where project = $1 and repo <> '' and github_repo = '' order by key"
 
 // handedOffSQL reads each running task's latest stored run at its current place and generation,
 // whether open or ended, and the completion on that step's own row. A later attempt with no
@@ -441,7 +446,7 @@ var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where p
 // composed statement without an unnecessarily deep concatenation chain.
 var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys" +
-	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
+	" from (select " + string(issueColumns+issueFrom) + " where project = $1 and github_repo <> '') issue") +
 	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
 		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
 		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
@@ -502,7 +507,8 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits,
+		&issue.Managing, &issue.ManagedAway); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1548,7 +1554,7 @@ var (
 		select * from held order by next_at, id`
 )
 
-var treeIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+var treeIssuesSQL builtSQL = "select " + issueColumns + issueFrom + " where tree = $1 order by key"
 
 // ErrOutboxLeaseLost is FinishLeasedOutbox finding the row no longer held by the caller's lease:
 // another worker reclaimed it after this lease expired, or it is already gone.

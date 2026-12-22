@@ -219,7 +219,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
-		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting}) {
+		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Session: grant.ClaimSession(), Held: held, Adopting: adopting}) {
 		return
 	}
 	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
@@ -471,7 +471,7 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, ok := s.takeFact(w, r, requestFactID("tasks/stop"),
-		intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation})
+		intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Session: grant.ClaimSession(), Generation: recorded.Generation})
 	if !ok {
 		return
 	}

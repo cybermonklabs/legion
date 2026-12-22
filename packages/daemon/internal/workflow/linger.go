@@ -420,7 +420,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if len(merges) == 0 {
 		return nil
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -1118,7 +1118,7 @@ func InWorkflow(issue record.Issue) bool {
 // nothing.
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
 	until := e.lingerAt()
-	members, err := e.treeMembers(ctx, tx, root)
+	members, err := e.lifecycleMembers(ctx, tx, root)
 	if err != nil {
 		return err
 	}
@@ -1158,7 +1158,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				spared[member.Key] = spareClaim(spared[member.Key], worker)
 			}
 		}
-		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
+		if err := e.everyClaim(ctx, tx, member, "suspend", record.TreeLingerReason(root.Key), spared[member.Key]...); err != nil {
 			return err
 		}
 		if len(spared[member.Key]) > 0 {
@@ -1186,6 +1186,11 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	e.logOnCommit(ctx, "workflow: tree lingers", "tree", root.Key, "generation", root.Generation, "until", until)
 	return nil
+}
+
+func (e *Engine) lifecycleMembers(ctx context.Context, tx pgx.Tx, root record.Issue) ([]record.Issue, error) {
+	members, err := e.treeMembers(ctx, tx, root)
+	return slices.DeleteFunc(members, func(member record.Issue) bool { return member.ManagedAway }), err
 }
 
 // unfinishedHandOvers is every member the close of a root's linger hands to Legion as a root of
@@ -1358,7 +1363,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err != nil {
 		return intake.Result{}, err
 	}
-	members, err := e.treeMembers(ctx, tx, *issue)
+	members, err := e.lifecycleMembers(ctx, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1427,7 +1432,7 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 		if err != nil {
 			return nil, err
 		}
-		if issue != nil && ranAgain(*issue, check) {
+		if issue != nil && (issue.ManagedAway || ranAgain(*issue, check)) {
 			continue
 		}
 		waits = append(waits, check)

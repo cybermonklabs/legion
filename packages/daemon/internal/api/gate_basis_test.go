@@ -642,7 +642,7 @@ func TestBasisGateOpenings(t *testing.T) {
 // the call (api's gateRegister).
 func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 	return intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
-		Since: record.EventMark{Seq: seq}, By: by.token, Generation: treeGeneration,
+		Since: record.EventMark{Seq: seq}, By: by.token, Session: by.session, Generation: treeGeneration,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pSpec, Version: 3, Approval: record.EventMark{Seq: 21, At: basisApprovedAt},
 			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: by.session},
 		ViewOf: basisP}
@@ -661,7 +661,7 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 		t.Fatalf("register the criteria step on P's Verification document = %d: %s", recorder.Code, recorder.Body)
 	}
 	want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepCriteria, ArtifactID: rVerification, Version: 2, DispatchVersion: 2,
-		Since: record.EventMark{Seq: 300}, By: architect.token, Generation: treeGeneration,
+		Since: record.EventMark{Seq: 300}, By: architect.token, Session: architect.session, Generation: treeGeneration,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pVerification, Version: 2, Approval: record.EventMark{Seq: 22, At: basisApprovedAt},
 			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: architect.session}}
 	if got := facts.recorded(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
@@ -726,7 +726,7 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 			}
 			got := facts.recorded()[before:]
 			want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
-				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token, Generation: treeGeneration}
+				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token, Session: architect.session, Generation: treeGeneration}
 			if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("registration facts = %#v, want %#v", got, want)
 			}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -209,9 +208,6 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 	}
 	if s.refuseIfStaleClaimFailure(w, r, machine.Claim()) {
 		return credential.Grant{}, false
-	}
-	if session := grant.ClaimSession(); session != "" && claim.OwnsPlan(grant.Role) {
-		*r = *r.WithContext(intake.WithArchitectSession(r.Context(), grant.Claim, session))
 	}
 	noteRequester(r.Context(), grant.Claim)
 	return grant, true

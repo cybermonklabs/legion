@@ -210,7 +210,7 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	}
 	for _, run := range runs {
 		if run.Ref.Generation() == s.issue.Generation && run.Ref.Task() == s.walk.ID {
-			if _, _, err := e.store.EndRun(ctx, tx, run.Ref, pr.HeadSHA); err != nil {
+			if _, _, err := e.closeRun(ctx, tx, run.Ref, pr.HeadSHA); err != nil {
 				return err
 			}
 		}

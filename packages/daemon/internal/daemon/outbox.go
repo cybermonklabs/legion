@@ -3237,6 +3237,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"version", payload.Version, "approved", superseded.approved)
 		return nil
 	}
+	if errors.Is(err, errFormerArchitectCatchUp) {
+		r.log.Info("outbox catch-up finished without publishing: the issue has a new managing architect", "row", row.ID, "issue", row.Issue)
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the catch-up belonged to the issue's former architect")
+	}
 	if errors.Is(err, errNoticeUnroutable) {
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
@@ -4656,8 +4660,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
-	if payload.Session != "" {
+	switch payload.Op {
+	case "suspend_session", "forget_session":
 		return r.takeoverSession(ctx, row, payload, token)
+	}
+	if issue.ManagedAway && payload.Tree == issue.Tree && (payload.Op == "tree_close" ||
+		payload.Op == "suspend" && payload.Reason == record.TreeLingerReason(issue.Tree)) {
+		return nil
 	}
 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
 		return err
@@ -4840,6 +4849,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 	}
 	if payload.Tree != issue.Tree {
+		if payload.Op == "start" && claim.IsTreeArchitect(payload.Role, issue.Key, payload.Tree) && payload.Phase == "" && !afterCloseStart(payload) {
+			return r.owedRowDropped(ctx, issue.Key, payload)
+		}
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
 	switch payload.Op {
@@ -4940,18 +4952,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// child has finished. Re-admission brings back a member's own architect only where it
 			// holds a claim, so that start finished here is one nothing queues again, and the child
 			// would run to its close with no architect of its own.
-			first := !found && childArchitectFirstStart(issue, payload)
-			root, waitsFor, err := r.startRoot(ctx, issue, first)
-			if err != nil {
-				return err
-			}
-			if waitsFor != "" {
-				return routineWaiting{err: wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor)}
-			}
-			if root != nil && root.Lingers() {
-				r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
-					"tree", issue.Tree, "role", payload.Role)
-				return r.owedRowDropped(ctx, issue.Key, payload)
+			if !issue.ManagedAway {
+				first := !found && childArchitectFirstStart(issue, payload)
+				root, waitsFor, err := r.startRoot(ctx, issue, first)
+				if err != nil {
+					return err
+				}
+				if waitsFor != "" {
+					return routineWaiting{err: wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor)}
+				}
+				if root != nil && root.Lingers() {
+					r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
+						"tree", issue.Tree, "role", payload.Role)
+					return r.owedRowDropped(ctx, issue.Key, payload)
+				}
 			}
 		}
 		if payload.WaitID != "" {
@@ -5061,6 +5075,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		var held supervise.Claim
 		if found {
 			held = machine.Claim()
+		}
+		if (payload.Phase == phase.Retro || afterCloseStart(payload)) && held.Role == claim.RoleArchitect &&
+			held.Session != "" && issue.Managing != issue.Tree {
+			ending, err := store.ReadOnly(ctx, r.pool, "read takeover session fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				return record.TakeoverSessionEnding(ctx, tx, held.Issue, held.Session)
+			})
+			if err != nil {
+				return err
+			}
+			if ending {
+				return routineWaiting{err: wait.Errorf("architect retro of %s waits for its former manager's session to end", issue.Key)}
+			}
 		}
 		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, held)
 		if err != nil {
@@ -8754,7 +8780,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	if err != nil {
 		return err
 	}
-	if payload.Tree != "" && payload.Tree != issue.Tree {
+	if issue.ManagedAway || payload.Tree != "" && payload.Tree != issue.Tree {
 		r.log.Info("outbox workspace removal of a tree the issue left; finished without acting", "row", row.ID, "issue", issue.Key,
 			"tree", payload.Tree, "current", issue.Tree, "linger", payload.Linger)
 		return nil

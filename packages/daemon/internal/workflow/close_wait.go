@@ -866,7 +866,7 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 			"issue", issue.Key, "tree", issue.Tree, "merges", len(merges))
 		return nil
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -1527,7 +1527,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue closes on the checks of its goal", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation)
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -1640,7 +1640,7 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 		if err != nil {
 			return err
 		}
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+		lingers, err := record.IssueTreeLingers(ctx, e.store, tx, *issue)
 		if err != nil {
 			return err
 		}
@@ -1951,11 +1951,7 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 	if err != nil || issue == nil {
 		return err
 	}
-	managing, err := record.ReadManagingTree(ctx, e.store, tx, *issue)
-	if err != nil {
-		return err
-	}
-	writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, managing, fact.ActorSession)
+	writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Managing, fact.ActorSession)
 	if err != nil {
 		return err
 	}

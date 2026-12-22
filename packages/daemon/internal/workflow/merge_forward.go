@@ -74,7 +74,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	if _, owed := record.OwedMergeForward(*pr, issue, runs, at); owed {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 		return err
 	}
 	own := w.atImplementation(at)
@@ -230,7 +230,7 @@ func agentsOpenAsk(pr record.PullRequest) (record.MergeForward, bool) {
 
 // withdraw retains the ask for its completion fence after telling its stored task worker to stop.
 func (e *Engine) withdraw(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, asked record.MergeForward) error {
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, s.issue); err != nil || lingers {
 		return err
 	}
 	to, err := e.mergeForwardAskedWorkerOf(ctx, tx, s, asked.Asked())
@@ -527,7 +527,7 @@ func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope, p
 	if queued, err := store.QueuedMergeForwardAsk(ctx, tx, issue.Key, role, asked.Head); err != nil || queued {
 		return false, err
 	}
-	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, store, tx, issue); err != nil || lingers {
 		return false, err
 	}
 	ask, err := mergeForwardMessageOf(issue, s.standsAt(), pr, role, token, record.MergeForwardAsk)
@@ -819,7 +819,7 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if _, held := heldWorker(issue, runs, *pr, at); !held {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 		return err
 	}
 	asked := pr.MergeForward
@@ -993,7 +993,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	if asked == nil || asked.Landed != "" || asked.Head == pr.HeadSHA {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 		return err
 	}
 	at := s.standsAt()
@@ -1131,7 +1131,7 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	if err != nil || issue == nil {
 		return nil, nil, "", err
 	}
-	lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, store, tx, *issue)
 	if err != nil {
 		return nil, nil, "", err
 	}

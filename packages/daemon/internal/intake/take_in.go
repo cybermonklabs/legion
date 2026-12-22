@@ -17,12 +17,8 @@ type TakeIn struct {
 }
 
 type TakeoverAcknowledged struct {
-	Issue, Tree, Parent, Operation string
-	Revision                       uint64
-	Architect                      claim.Token
-	Session                        string
-	Chain                          []string
-	Descendants                    []string
+	TakeIn
+	Revision uint64
 }
 
 type TakeoverClaimEnded struct {

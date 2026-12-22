@@ -121,7 +121,7 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 			"a phase worker reports a defect of its own issue alone, and the controller reports none; %s is no issue of this grant, and nothing was recorded", req.Issue))
 		return
 	}
-	fact := intake.DefectReport{Issue: req.Issue, Role: grant.Role, By: grant.Claim, Text: req.Defect, Head: req.Head, Check: req.Check}
+	fact := intake.DefectReport{Issue: req.Issue, Role: grant.Role, By: grant.Claim, Session: grant.ClaimSession(), Text: req.Defect, Head: req.Head, Check: req.Check}
 	answer, ok := s.applyDefectFact(w, r, "defects/report", fact)
 	if !ok {
 		return
@@ -175,7 +175,7 @@ func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 		s.writeRefusal(w, r, intake.DefectNotFound(req.Issue, req.Defect))
 		return
 	}
-	answer, ok := s.applyDefectFact(w, r, "defects/withdraw", intake.DefectWithdrawal{Issue: req.Issue, Defect: id, Reason: req.Reason, By: grant.Claim})
+	answer, ok := s.applyDefectFact(w, r, "defects/withdraw", intake.DefectWithdrawal{Issue: req.Issue, Defect: id, Reason: req.Reason, By: grant.Claim, Session: grant.ClaimSession()})
 	if !ok {
 		return
 	}

@@ -86,7 +86,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil || lingers {
 		return err
 	}
 	// An attesting task has no implementation step of its own. Return only the inputs its

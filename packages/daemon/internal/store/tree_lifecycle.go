@@ -236,16 +236,21 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 			return nil
 		}
 		var generation int64
-		var lingering, retroOpen bool
+		var lingering, retroOpen, joining bool
 		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
 		// project here is the normalized runtime project, so the key alone names the root.
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
-			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
-			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
+			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null),
+			exists (select 1 from issues member join issue_managers manager on manager.issue = member.key
+				where member.tree = $1 and manager.parent <> '')
+			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen, &joining); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
 		if uint64(generation) != rootGeneration || !lingering || retroOpen {
 			return nil
+		}
+		if joining {
+			return wait.Errorf("cleanup of tree %s waits for taken-over work to leave its environment", tree)
 		}
 		lifecycle, err = treelifecycle.ReserveCleanup(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)
 		reserved = err == nil

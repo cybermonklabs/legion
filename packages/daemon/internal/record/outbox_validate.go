@@ -297,9 +297,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
 		}
-		if value.Op == "forget_session" && value.Session == "" || value.Session != "" &&
-			(value.Role != claim.RoleArchitect || value.Claim == "" || value.Op != "forget_session" && value.Op != "suspend") {
-			return fmt.Errorf("a takeover's suspend or forget_session requires a named architect claim and session")
+		switch value.Op {
+		case "suspend_session", "forget_session":
+			if value.Session == "" || value.Role != claim.RoleArchitect || value.Claim == "" {
+				return fmt.Errorf("supervise %s requires a named architect claim and session", value.Op)
+			}
+		default:
+			if value.Session != "" {
+				return fmt.Errorf("supervise %s cannot name a session", value.Op)
+			}
 		}
 		if value.Branch != "" {
 			key, slug, ok := claim.BranchTask(value.Branch)
@@ -855,7 +861,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop", "forget_session":
+	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop", "suspend_session", "forget_session":
 		return true
 	default:
 		return false

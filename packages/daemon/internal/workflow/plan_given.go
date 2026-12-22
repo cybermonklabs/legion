@@ -280,7 +280,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if given.released {
 			judged.Tree = fact.Adopting
 		}
-		lingers, err := record.TreeLingers(ctx, e.store, tx, judged.Tree)
+		lingers, err := record.IssueTreeLingers(ctx, e.store, tx, judged)
 		if err != nil || lingers {
 			return givenVersion{}, refusalUnless(err, refusedLingering(judged, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
 		}

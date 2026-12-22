@@ -493,22 +493,50 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 }
 
 // OwnsUnder says whether the architect of architectIssue owns target for a move of target into
-// or out of the workflow managed by tree. Both readers must judge the same managing tree.
+// or out of the workflow managed by tree. The root architect owns all issues it manages. A
+// sub-architect owns only the issues under its own issue through their recorded parents, never
+// its own issue: an architect above it moves that issue, as one released it. A chain that
+// leaves management of the tree, ends at a missing parent or loops back on itself ends at
+// the root, so only the root's architect can move that child.
 //
 // It is the one statement of that rule, and two readers ask it: the API's operations on a child
 // (api's childOfTree) and the engine's exception for the owning architect's status on a
 // child (workflow's sessionStatusWrite). Written twice, the API could refuse an architect a child
 // whose status the engine takes from that architect, or the other way round.
-func OwnsUnder(members []Issue, tree, architectIssue string, target Issue, managers map[string]Manager) bool {
-	if ManagingTree(target, managers) != tree {
+func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
+	if target.Managing != tree {
 		return false
 	}
 	if claim.IsTreeRoot(architectIssue, tree) {
-		return managesRoot(tree, managers)
+		for _, member := range members {
+			if member.Key == tree {
+				return isManagingArchitect(member, tree)
+			}
+		}
+		return true
 	}
-	return walkManagingParents(byKey(members), managers, target, tree, func(parent Issue) bool {
-		return parent.Key == architectIssue && isManagingArchitect(parent, tree, managers)
+	return walkManagingParents(byKey(members), target, tree, func(parent Issue) bool {
+		return parent.Key == architectIssue && isManagingArchitect(parent, tree)
 	})
+}
+
+func OwnedBeneath(architect Issue, members []Issue) map[string]bool {
+	tree := architect.Tree
+	if !isManagingArchitect(architect, tree) {
+		return nil
+	}
+	var parents map[string]Issue
+	if architect.Key != tree {
+		parents = byKey(members)
+	}
+	owned := map[string]bool{architect.Key: true}
+	for _, member := range members {
+		if member.Managing == tree && (architect.Key == tree ||
+			walkManagingParents(parents, member, tree, func(parent Issue) bool { return parent.Key == architect.Key })) {
+			owned[member.Key] = true
+		}
+	}
+	return owned
 }
 
 // chainOf is the records an admission pass walks its parent chains over (Ancestors): the pass's

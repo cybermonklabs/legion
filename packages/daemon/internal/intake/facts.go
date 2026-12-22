@@ -2176,6 +2176,7 @@ type BackwardMove struct {
 	To         phase.Phase
 	Reason     string
 	By         claim.Token
+	Session    string
 	Generation uint64
 	Entry      record.StepEntry
 	// ReturnTo is the step of the issue's running task the move names as the one it returns to:
@@ -2235,6 +2236,7 @@ type RetryOrEscalate struct {
 	Decision   RetryOrEscalateDecision
 	Reason     string
 	By         claim.Token
+	Session    string
 	Generation uint64
 	Claim      claim.Token
 	Task       string
@@ -2278,6 +2280,7 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 type SignOff struct {
 	Issue      string
 	By         claim.Token
+	Session    string
 	Generation uint64
 	Entry      record.StepEntry
 	Task       string
@@ -2362,6 +2365,7 @@ type GateRegistered struct {
 	// root's generation its route read, which the workflow judges again under the fact lock
 	// (ArchitectRequest). A registration the workflow makes itself carries neither.
 	By         claim.Token
+	Session    string
 	Generation uint64
 }
 
@@ -2422,6 +2426,7 @@ type PlanGiven struct {
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
+	Session    string
 	Held       HeldPlan
 	Adopting   string
 }
@@ -2487,6 +2492,7 @@ func (h HeldPlan) TaskOf(id string) (HeldBlock, bool) {
 type TaskStopped struct {
 	Issue, Task string
 	By          claim.Token
+	Session     string
 	Generation  uint64
 }
 
@@ -2574,6 +2580,7 @@ type EnteredRequest interface {
 type Request struct {
 	Issue      string
 	By         claim.Token
+	Session    string
 	Generation uint64
 	Owners     record.OwnerRule
 	Operation  string
@@ -2581,7 +2588,7 @@ type Request struct {
 }
 
 func (f PlanGiven) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
+	return Request{Issue: f.Issue, By: f.GivenBy, Session: f.Session, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
 		Adopting: f.Adopting}, true
 }
 
@@ -2590,7 +2597,7 @@ func (f PlanGiven) StaleGeneration(now uint64) *Refusal {
 }
 
 func (f TaskStopped) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "stop_task"}, true
+	return Request{Issue: f.Issue, By: f.By, Session: f.Session, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "stop_task"}, true
 }
 
 func (f TaskStopped) StaleGeneration(now uint64) *Refusal {
@@ -2598,7 +2605,7 @@ func (f TaskStopped) StaleGeneration(now uint64) *Refusal {
 }
 
 func (f SignOff) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "sign_off"}, true
+	return Request{Issue: f.Issue, By: f.By, Session: f.Session, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "sign_off"}, true
 }
 
 func (f SignOff) StaleGeneration(now uint64) *Refusal {
@@ -2614,7 +2621,7 @@ func (f SignOff) StaleEntry(now record.StepEntry) *Refusal {
 // Request is the architect's move from accepting alone (Requester claim.RoleArchitect): a phase
 // worker's move is judged by its role (workflow's backwardRefusal).
 func (f BackwardMove) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "request_backward_move"},
+	return Request{Issue: f.Issue, By: f.By, Session: f.Session, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "request_backward_move"},
 		f.Requester == claim.RoleArchitect
 }
 
@@ -2630,7 +2637,7 @@ func (f BackwardMove) StaleEntry(now record.StepEntry) *Refusal {
 
 // Request is the architect's retry_or_escalate; the operator's retry carries no claim (By "").
 func (f RetryOrEscalate) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "retry_or_escalate"}, f.By != ""
+	return Request{Issue: f.Issue, By: f.By, Session: f.Session, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "retry_or_escalate"}, f.By != ""
 }
 
 func (f RetryOrEscalate) StaleGeneration(now uint64) *Refusal {
@@ -2641,14 +2648,14 @@ func (f RetryOrEscalate) StaleGeneration(now uint64) *Refusal {
 // architect makes (record.ArchitectAbove); a fact that names no claim is none of an architect's
 // request.
 func (f CloseRoot) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
+	return Request{Issue: f.Issue, By: f.By, Session: f.Session, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
 }
 
 // Request is the root architect's register_gate (api's gateRegister), which only the root's own
 // architect makes (record.ArchitectAbove); a registration the workflow makes itself names no claim
 // and is no architect's request.
 func (f GateRegistered) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "register_gate"}, f.By != ""
+	return Request{Issue: f.Issue, By: f.By, Session: f.Session, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "register_gate"}, f.By != ""
 }
 
 func (f CloseRoot) StaleGeneration(now uint64) *Refusal {
@@ -2670,6 +2677,7 @@ type CloseRoot struct {
 	Issue      string
 	Reason     string
 	By         claim.Token
+	Session    string
 	Generation uint64
 	Held       *HeldRead
 }

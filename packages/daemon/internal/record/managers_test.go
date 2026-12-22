@@ -74,32 +74,30 @@ func TestOwnershipChangesWithoutMovingTheWorkflow(t *testing.T) {
 	}
 
 	type rights struct{ ofTree, above, under bool }
-	check := func(t *testing.T, tx pgx.Tx, key, tree, owner, acceptance string, want map[string]rights) {
+	check := func(t *testing.T, tx pgx.Tx, key, tree, owner, acceptance string, away bool, want map[string]rights) {
 		t.Helper()
 		issue, err := records.Issue(ctx, tx, key)
 		must(t, err)
 		if issue == nil || issue.Tree != source || issue.Generation != fixtures[key].Generation {
 			t.Fatalf("%s: environment or generation changed: %+v", key, issue)
 		}
-		managers, err := records.IssueManagers(ctx, tx, []string{key})
-		must(t, err)
-		if got := ManagingTree(*issue, managers); got != tree {
-			t.Fatalf("%s: managing tree = %s, want %s", key, got, tree)
+		if issue.Managing != tree || issue.ManagedAway != away {
+			t.Fatalf("%s: managing tree = %s, moved away = %t; want %s, %t", key, issue.Managing, issue.ManagedAway, tree, away)
 		}
-		members, authority, err := ReadManagement(ctx, records, tx, tree)
+		members, err := ReadManagement(ctx, records, tx, tree)
 		must(t, err)
 		for _, architect := range []string{source, above, branch, child, destination, parent, sibling} {
 			token := architectToken(t, architect)
 			ofTree, err := ArchitectOfTree(ctx, records, tx, token, *issue)
 			must(t, err)
-			in, err := ArchitectOfTreeIn(token, *issue, members, authority)
+			in, err := ArchitectOfTreeIn(token, *issue, members)
 			must(t, err)
 			if in != ofTree {
 				t.Errorf("%s on %s: ArchitectOfTreeIn = %t, ArchitectOfTree = %t", architect, key, in, ofTree)
 			}
 			above, err := ArchitectAbove(ctx, records, tx, token, *issue)
 			must(t, err)
-			got := rights{ofTree, above, OwnsUnder(members, tree, architect, *issue, authority)}
+			got := rights{ofTree, above, OwnsUnder(members, tree, architect, *issue)}
 			if got != want[architect] {
 				t.Errorf("%s on %s: (of tree, above, under) = %+v, want %+v", architect, key, got, want[architect])
 			}
@@ -119,10 +117,10 @@ func TestOwnershipChangesWithoutMovingTheWorkflow(t *testing.T) {
 
 	t.Run("before handover", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
-			check(t, tx, child, source, child, child, map[string]rights{
+			check(t, tx, child, source, child, child, false, map[string]rights{
 				source: {true, true, true}, above: {true, true, true}, branch: {true, true, true}, child: {true, true, false},
 			})
-			check(t, tx, leftBehind, source, branch, leftBehind, map[string]rights{
+			check(t, tx, leftBehind, source, branch, leftBehind, false, map[string]rights{
 				source: {true, true, true}, above: {true, true, true}, branch: {true, true, true}, child: {true, false, false},
 			})
 		})
@@ -133,14 +131,16 @@ func TestOwnershipChangesWithoutMovingTheWorkflow(t *testing.T) {
 			m := Manager{Tree: destination, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93"}
 			must(t, records.PutIssueManager(ctx, tx, branch, m))
 			must(t, records.PutIssueManager(ctx, tx, child, m))
+			_, err := tx.Exec(ctx, "update issue_managers set parent = $1 where operation = $2", parent, m.Operation)
+			must(t, err)
 			issue := fixtures[branch]
 			issue.Parent = ParentOf(parent)
 			must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: issue.Phase}))
 
 			destinationRights := map[string]rights{destination: {true, true, true}, parent: {true, true, true}, sibling: {true, false, false}}
-			check(t, tx, branch, destination, parent, parent, destinationRights)
-			check(t, tx, child, destination, parent, parent, destinationRights)
-			check(t, tx, leftBehind, source, source, leftBehind, map[string]rights{
+			check(t, tx, branch, destination, parent, parent, true, destinationRights)
+			check(t, tx, child, destination, parent, parent, true, destinationRights)
+			check(t, tx, leftBehind, source, source, leftBehind, false, map[string]rights{
 				source: {true, true, true}, above: {true, false, false},
 			})
 		})
@@ -148,9 +148,13 @@ func TestOwnershipChangesWithoutMovingTheWorkflow(t *testing.T) {
 
 	t.Run("after handover with the old parent kept", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.DeleteIssueManagers(ctx, tx, []string{branch, child}))
+			m := Manager{Tree: destination, Operation: "0ab523c1-ae4d-473c-9928-fa85279a360d"}
+			must(t, records.PutIssueManager(ctx, tx, branch, m))
+			must(t, records.PutIssueManager(ctx, tx, child, m))
 			issue := fixtures[branch]
 			must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: issue.Phase}))
-			check(t, tx, child, destination, destination, destination, map[string]rights{
+			check(t, tx, child, destination, destination, destination, false, map[string]rights{
 				destination: {true, true, true}, parent: {true, false, false}, sibling: {true, false, false},
 			})
 		})
@@ -158,21 +162,26 @@ func TestOwnershipChangesWithoutMovingTheWorkflow(t *testing.T) {
 
 	t.Run("a taken-over root's architect cannot manage the old tree", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
-			root := fixtures[source]
+			root, err := records.Issue(ctx, tx, source)
+			must(t, err)
 			old, next := architectToken(t, source), architectToken(t, destination)
-			if owns, err := ArchitectOfManagingRoot(ctx, records, tx, old, root); err != nil || !owns {
+			if owns, err := ArchitectOfManagingRoot(ctx, records, tx, old, *root); err != nil || !owns {
 				t.Fatalf("unmanaged root: its own architect = %t, %v; want true", owns, err)
 			}
 			must(t, records.PutIssueManager(ctx, tx, source, Manager{
 				Tree: destination, Operation: "0ab523c1-ae4d-473c-9928-fa85279a360d",
 			}))
-			if owns, err := ArchitectOfManagingRoot(ctx, records, tx, old, root); err != nil || owns {
+			root, err = records.Issue(ctx, tx, source)
+			must(t, err)
+			if owns, err := ArchitectOfManagingRoot(ctx, records, tx, old, *root); err != nil || owns {
 				t.Errorf("managed root: its old architect = %t, %v; want false", owns, err)
 			}
-			if owns, err := ArchitectOfManagingRoot(ctx, records, tx, next, root); err != nil || !owns {
+			if owns, err := ArchitectOfManagingRoot(ctx, records, tx, next, *root); err != nil || !owns {
 				t.Errorf("managed root: the managing root's architect = %t, %v; want true", owns, err)
 			}
-			if owns, err := ArchitectOfTree(ctx, records, tx, old, fixtures[leftBehind]); err != nil || owns {
+			left, err := records.Issue(ctx, tx, leftBehind)
+			must(t, err)
+			if owns, err := ArchitectOfTree(ctx, records, tx, old, *left); err != nil || owns {
 				t.Errorf("old architect on the work left behind = %t, %v; want false", owns, err)
 			}
 		})

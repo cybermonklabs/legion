@@ -87,6 +87,35 @@ func TestAChildInVerifyingDoesNotHoldItsParentsFirstPhase(t *testing.T) {
 	}
 }
 
+func TestOnlyAParentChangingTakeoverRemovesWorkFromItsOldTree(t *testing.T) {
+	root := Issue{Key: "LEGION-710", Tree: "LEGION-710", Managing: "LEGION-710"}
+	for _, tc := range []struct {
+		name string
+		away bool
+		want []string
+	}{
+		{"kept parent", false, []string{"LEGION-711"}},
+		{"moved parent", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			members := []Issue{root, {Key: "LEGION-711", Tree: root.Tree, Managing: "LEGION-730",
+				ManagedAway: tc.away, Phase: phase.Implementing, Status: "in_progress"}}
+			if got := WorkBeneath(root, members); !slices.Equal(got, tc.want) {
+				t.Errorf("work that holds sign-off: %v; want %v", got, tc.want)
+			}
+			if got := OpenBeneath(root, members); !slices.Equal(got, tc.want) {
+				t.Errorf("work that holds close: %v; want %v", got, tc.want)
+			}
+		})
+	}
+	parent := Issue{Key: "LEGION-712", Tree: root.Tree, Managing: "LEGION-730", ManagedAway: true}
+	child := Issue{Key: "LEGION-713", Tree: root.Tree, Managing: parent.Managing, ManagedAway: true,
+		Parent: &parent.Key, Phase: phase.Implementing, Status: "in_progress"}
+	if got := WorkBeneath(parent, []Issue{root, parent, child}); !slices.Equal(got, []string{child.Key}) {
+		t.Errorf("work that holds the moved parent's sign-off: %v; want %s", got, child.Key)
+	}
+}
+
 // A parent held before its retro for the issues beneath it (HoldForChildren) is released by the
 // workflow's acceptanceHeld, which waits for WorkBeneath (D10): a child whose close waits in
 // verifying has merged its work, so it holds the parent's acceptance no longer. The admission

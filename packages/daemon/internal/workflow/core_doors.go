@@ -157,6 +157,9 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 // rule of the tree's run holds it (record.TreeRunning), or the record holds no root. A root that
 // lingers is the linger's (record.TreeLingers), no wait of this.
 func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if issue.ManagedAway {
+		return false, nil
+	}
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil {
 		return root == nil, err

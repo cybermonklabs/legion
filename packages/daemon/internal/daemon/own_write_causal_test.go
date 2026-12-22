@@ -463,7 +463,7 @@ func (r *causalRig) assertCausalRequests(t *testing.T, calls [2]*causalRouteCall
 			continue
 		}
 		result, err := intake.ApplyFact(r.ctx, r.pool, "api", fmt.Sprintf("causal-withdraw-%d", request.ID), intake.DefectWithdrawal{
-			Issue: mnwChild, Defect: request.ID, By: r.owner, Reason: "pull request #43 already contains the requested work",
+			Issue: mnwChild, Defect: request.ID, By: r.owner, Session: r.architect.Session, Reason: "pull request #43 already contains the requested work",
 		}, r.handlers...)
 		if err != nil {
 			t.Fatal(err)

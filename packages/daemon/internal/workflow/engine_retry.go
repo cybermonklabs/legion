@@ -233,7 +233,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	case intake.EscalateDecision:
 		return intake.Result{}, e.escalateHold(ctx, tx, s, fact.Reason)
 	case intake.RetryDecision:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, *issue); err != nil || lingers {
 			return intake.Result{}, err
 		}
 		// The role the hold is from is the role of the step that works the held task there
@@ -373,7 +373,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, e.store, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
 	}

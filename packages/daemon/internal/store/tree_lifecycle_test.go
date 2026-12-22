@@ -149,6 +149,34 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 	}
 }
 
+func TestACloseWaitsToReserveCleanupUntilTakenOverWorkLeavesItsEnvironment(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	openLingeringTree(t, st)
+	putRunIssue(t, st, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "child",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1})
+	const destination = "LEGION-210"
+	if _, err := st.Pool().Exec(ctx, `insert into issue_managers(issue, tree, operation, parent)
+		values ($1, $2, 'bc17d269-fb74-4b35-8400-4c44c1477268', $2)`, childIssue, destination); err != nil {
+		t.Fatal(err)
+	}
+	if _, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); !errors.Is(err, wait.ErrWaiting) || reserved {
+		t.Fatalf("cleanup reserved %v, err %v; want it to wait without reserving", reserved, err)
+	}
+	worker := supervise.Claim{Token: "legion-legion-legion-209-tester", Project: "legion", Tree: rootIssue,
+		Issue: childIssue, Role: claim.RoleTester, State: supervise.StateQueued}
+	if bound, err := st.AdmitClaim(ctx, worker); err != nil || bound.TreeEpoch != 1 {
+		t.Fatalf("worker bound to epoch %d, err %v; want open epoch 1", bound.TreeEpoch, err)
+	}
+	if _, err := st.Pool().Exec(ctx, "update issues set tree = $2 where key = $1", childIssue, destination); err != nil {
+		t.Fatal(err)
+	}
+	if _, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err != nil || !reserved {
+		t.Fatalf("cleanup after the worker's environment moved: reserved %v, err %v; want it reserved", reserved, err)
+	}
+}
+
 // A workflow close cannot select the explicit operator authority by passing a malformed lifecycle
 // input. The authority is stored when the authenticated root producer opened the tree, not inferred
 // from a zero/sentinel generation at cleanup.

@@ -21,7 +21,7 @@ func TestOwnsUnderIsTheRuleOfTheArchitectsChildOperations(t *testing.T) {
 		loop            = "LEGION-9"
 	)
 	member := func(key, parent string) Issue {
-		issue := Issue{Key: key, Tree: root}
+		issue := Issue{Key: key, Tree: root, Managing: root}
 		if parent != "" {
 			issue.Parent = new(parent)
 		}
@@ -52,7 +52,7 @@ func TestOwnsUnderIsTheRuleOfTheArchitectsChildOperations(t *testing.T) {
 		{name: "a sub-architect on an issue in a cycle", architect: child, target: looped, owns: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := OwnsUnder(members, root, tc.architect, byKey[tc.target], nil); got != tc.owns {
+			if got := OwnsUnder(members, root, tc.architect, byKey[tc.target]); got != tc.owns {
 				t.Fatalf("OwnsUnder(the architect of %s, %s) = %t, want %t", tc.architect, tc.target, got, tc.owns)
 			}
 		})

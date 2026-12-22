@@ -1467,7 +1467,7 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		}
 		wake := false
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			wake, err = record.TreeLingers(ctx, e.store, tx, issue.Tree)
+			wake, err = record.IssueTreeLingers(ctx, e.store, tx, *issue)
 			if err != nil {
 				return err
 			}
@@ -1773,7 +1773,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return nil, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, e.store, tx, s.issue)
 	if err != nil {
 		return nil, err
 	}
@@ -2436,7 +2436,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	if err != nil || issue == nil {
 		return nil, nil, "", err
 	}
-	lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree)
+	lingers, err := record.IssueTreeLingers(ctx, store, tx, *issue)
 	if err != nil {
 		return nil, nil, "", err
 	}

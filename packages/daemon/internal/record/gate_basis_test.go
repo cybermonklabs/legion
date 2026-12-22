@@ -527,6 +527,7 @@ func TestStoreRoundTripsTheAncestorAnIssueIsAViewOn(t *testing.T) {
 	records := NewStore()
 	view := issueFixture("LEGION-217")
 	view.Phase, view.ViewOf = phase.Admitted, "LEGION-100"
+	view.Managing = view.Tree
 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, view))

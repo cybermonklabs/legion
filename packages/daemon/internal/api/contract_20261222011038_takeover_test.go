@@ -27,10 +27,10 @@ func init() {
 					TakeInResponse{Operation: takeInFixtureOperation, State: record.TakeInTaken, Kind: record.TakeInKindTakeover},
 				}},
 				AnswerAcknowledgeTakeover: {roots: typesOf(AcknowledgeTakeoverResponse{}), bodies: []any{
-					AcknowledgeTakeoverResponse{Operation: takeInFixtureOperation, State: record.TakeInAcknowledged, Message: takeoverFixtureMessage},
-					AcknowledgeTakeoverResponse{Operation: takeInFixtureOperation, State: record.TakeInPending},
-					AcknowledgeTakeoverResponse{Operation: takeInFixtureOperation, State: record.TakeInTaken},
-					AcknowledgeTakeoverResponse{Operation: takeInFixtureOperation, State: record.TakeInRefused},
+					AcknowledgeTakeoverResponse{Operation: takeInFixtureOperation, State: acknowledgementRecorded, Message: takeoverFixtureMessage},
+					AcknowledgeTakeoverResponse{Operation: takeInFixtureOperation, State: string(record.TakeInPending)},
+					AcknowledgeTakeoverResponse{Operation: takeInFixtureOperation, State: string(record.TakeInTaken)},
+					AcknowledgeTakeoverResponse{Operation: takeInFixtureOperation, State: string(record.TakeInRefused)},
 				}},
 			}
 		},
@@ -87,4 +87,32 @@ func TestAcknowledgeTakeoverAnswerGolden(t *testing.T) {
 		t.Fatalf("issue architect's acknowledgement = %d %s, want 200", acknowledged.Code, acknowledged.Body)
 	}
 	golden(t, "acknowledge-takeover.json", json.RawMessage(acknowledged.Body.Bytes()))
+}
+
+func TestTakeoverAcknowledgementNotifiesTheProposedParentsArchitect(t *testing.T) {
+	t.Parallel()
+	const source, destination, parent = "LEGION-208", "LEGION-210", "LEGION-211"
+	h, _, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+		opts.Handlers, _ = statusHandlers(opts.Record)
+	})
+	seedTree(t, h, source)
+	seedTree(t, h, destination, parent)
+	statuses.issues[source] = dispatch.Issue{Key: source, Status: "todo", LastSeq: 8}
+	manager := newLiveClaim(t, h, source, claim.RoleArchitect)
+	newLiveClaim(t, h, destination, claim.RoleArchitect)
+	sub := newLiveClaimIn(t, h, destination, parent, claim.RoleArchitect)
+	req := AcknowledgeTakeoverRequest{
+		GrantID: manager.grant(t), Issue: source, Tree: destination, Parent: parent, Revision: new(uint64(0)), Operation: takeInFixtureOperation,
+	}
+	answer := h.requestUnsettled(http.MethodPost, "/legion/v1/children/acknowledge-takeover", req, nil)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("acknowledge takeover = %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	var issue, recipient string
+	err := h.store.Pool().QueryRow(t.Context(), `select issue, payload->>'claim' from outbox
+		where kind = 'notice' and payload->>'kind' = 'child-status' and strpos(payload->>'reason', $1) > 0`,
+		req.Operation).Scan(&issue, &recipient)
+	if err != nil || issue != parent || recipient != string(sub.token) {
+		t.Fatalf("acknowledgement notice to %s (%s), %v; want the architect of %s (%s)", issue, recipient, err, parent, sub.token)
+	}
 }

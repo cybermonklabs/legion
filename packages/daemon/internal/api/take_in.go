@@ -68,9 +68,6 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "take-in records are unavailable")
 		return
 	}
-	if req.Parent != "" && !s.takeInParent(w, r, grant, req.Parent) {
-		return
-	}
 	if s.answerTakeIn(w, r, req, grant, architect.Session, false) {
 		return
 	}
@@ -81,6 +78,9 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 	read := s.cachedIssueReader("take_in")
 	issue, found := read(w, r, req.Issue)
 	if !found {
+		return
+	}
+	if req.Parent != "" && req.Parent != intake.ParentKey(issue.Parent) && !s.takeInParent(w, r, grant, req.Parent) {
 		return
 	}
 	fact := intake.TakeIn{Issue: issue, Operation: req.Operation, Tree: grant.Tree, Parent: req.Parent,
@@ -104,11 +104,7 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 func (s *server) takeInParent(w http.ResponseWriter, r *http.Request, grant credential.Grant, key string) bool {
 	parent, err := store.ReadOnly(r.Context(), s.pool, "read take-in parent "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		issue, err := s.records.Issue(ctx, tx, key)
-		if err != nil || issue == nil {
-			return nil, err
-		}
-		managing, err := record.ReadManagingTree(ctx, s.records, tx, *issue)
-		if err != nil || managing != grant.Tree {
+		if err != nil || issue == nil || issue.Managing != grant.Tree {
 			return nil, err
 		}
 		return issue, nil
@@ -204,19 +200,7 @@ func (s *server) answerTakeIn(w http.ResponseWriter, r *http.Request, req TakeIn
 			s.writeFailure(w, r, http.StatusConflict, "OPERATION_REUSED", "the operation belongs to a different take-in request")
 			return true
 		}
-		if take.State == record.TakeInAcknowledged {
-			if !applied {
-				return false
-			}
-			managing, _, err := managingTakeInAnswer(r.Context(), s, req.Issue)
-			if err != nil || managing != grant.Tree {
-				s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", "the acknowledgement did not reserve this takeover")
-				return true
-			}
-			answer.Kind = record.TakeInKindTakeover
-		} else {
-			answer.Kind, answer.State, answer.Code, answer.Message = take.Kind, take.State, take.RefusalCode, take.RefusalMessage
-		}
+		answer.Kind, answer.State, answer.Code, answer.Message = take.Kind, take.State, take.RefusalCode, take.RefusalMessage
 	}
 	s.writeAnswer(w, r, AnswerTakeIn, http.StatusOK, answer)
 	return true
@@ -232,18 +216,11 @@ func managingTakeInAnswer(ctx context.Context, s *server, issue string) (string,
 		if err != nil {
 			return management{}, err
 		}
-		managers, err := s.records.IssueManagers(ctx, tx, []string{issue})
-		if err != nil {
-			return management{}, err
-		}
-		if manager, found := managers[issue]; found {
-			return management{tree: manager.Tree, takeover: true}, nil
-		}
 		if recorded == nil {
 			return management{}, nil
 		}
 		revision, err := s.records.ManagementRevision(ctx, tx, issue)
-		return management{tree: recorded.Tree, takeover: revision > 0}, err
+		return management{tree: recorded.Managing, takeover: revision > 0 || recorded.Managing != recorded.Tree}, err
 	})
 	return got.tree, got.takeover, err
 }

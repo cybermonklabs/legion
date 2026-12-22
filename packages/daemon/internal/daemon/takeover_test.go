@@ -281,6 +281,47 @@ func TestLiveHandoverRequiresExactAcknowledgement(t *testing.T) {
 	})
 }
 
+func TestTakeoverKeepingTheParentRequiresTheReceivingRootArchitect(t *testing.T) {
+	r := newTakeInRig(t, 2, nil)
+	root, source := r.key, r.issues[1].key
+	rootOwner := r.workerOf(root, claim.RoleArchitect)
+	manager := r.workerOf(source, claim.RoleArchitect)
+	r.givePlan("implementer", "tester")
+	r.openGate(phase.Implementing)
+	parent := r.childInBacklog()
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{
+		GrantID: rootOwner.grant(), Issues: []string{parent},
+	}, false); status != http.StatusOK {
+		t.Fatalf("release the proposed parent's workflow = %d %s, want 200", status, body)
+	}
+	sub := r.workerOf(parent, claim.RoleArchitect)
+	awaitTakeInHolder(r, sub)
+	r.person(http.MethodPatch, "/api/v1/issues/"+source, map[string]string{"parent": parent}, http.StatusOK, nil)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the independent source to mirror its current Dispatch parent", func() bool {
+		var gotTree, gotParent string
+		return r.st.Pool().QueryRow(t.Context(), `select tree, parent from issues where key = $1`, source).
+			Scan(&gotTree, &gotParent) == nil && gotTree == source && gotParent == parent
+	})
+	if sub.tree != root || sub.issue == root {
+		t.Fatalf("the taker is not a sub-architect of %s: claim %s, issue %s, tree %s", root, sub.token, sub.issue, sub.tree)
+	}
+
+	for _, row := range []struct{ name, parent string }{{"parent omitted", ""}, {"current parent named", parent}} {
+		t.Run(row.name, func(t *testing.T) {
+			terms := takeoverTerms{Issue: source, Tree: root, Parent: row.parent, Operation: uuid.NewString()}
+			status, body := terms.acknowledge(r, manager.grant())
+			acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+			before := readTakeoverSnapshot(r, source)
+			if before.shown["parent"] != parent || before.reservations != "[]" {
+				t.Fatalf("the source has no current parent %s or already has a reservation: %+v", parent, before)
+			}
+			status, body = terms.takeIn(r, sub.grant())
+			requireTakeoverRefusal(t, "take_in keeping the parent by a sub-architect", status, body, http.StatusForbidden, "TAKE_IN_NOT_PERMITTED")
+			before.unchanged(r, source)
+		})
+	}
+}
+
 func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
 	r := newTakeInRig(t, 2, nil, func(r *tasksRig) { r.cfg.Linger = time.Hour })
 	oldRoot, destination := r.key, r.issues[1].key

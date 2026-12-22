@@ -19,7 +19,7 @@ func init() {
 		identityAnswers: []AnswerID{AnswerAcknowledgeTakeover},
 		enumeratedFields: []EnumeratedField{
 			{Answer: AnswerAcknowledgeTakeover, KeyPath: "state", Values: []EnumeratedValue{
-				{Value: string(record.TakeInAcknowledged), Since: takeoverContract},
+				{Value: acknowledgementRecorded, Since: takeoverContract},
 				{Value: string(record.TakeInPending), Since: takeoverContract},
 				{Value: string(record.TakeInRefused), Since: takeoverContract},
 				{Value: string(record.TakeInTaken), Since: takeoverContract},

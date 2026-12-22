@@ -1932,31 +1932,14 @@ func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, ro
 	if len(owedByNews) == 0 {
 		return 0, nil
 	}
-	project, err := claim.ProjectToken(root.Project)
-	if err != nil {
-		return 0, err
-	}
-	keys := make([]string, 0, len(owedByNews))
-	for _, member := range owedByNews {
-		keys = append(keys, member.Key)
-	}
-	managers, err := e.store.IssueManagers(ctx, tx, keys)
-	if err != nil {
-		return 0, err
-	}
-	walks := make(map[string]record.OwnerWalk)
+	claims := record.NewNewsClaims(root, nil)
 	settled := 0
 	for _, member := range owedByNews {
-		managing := record.ManagingTree(member, managers)
-		walk, loaded := walks[managing]
-		if !loaded {
-			walk, err = record.ReadOwnerWalkOfTree(ctx, e.store, tx, project, managing)
-			if err != nil {
-				return 0, err
-			}
-			walks[managing] = walk
+		owner, err := claims.OwningIssue(ctx, tx, e.store, member)
+		if err != nil {
+			return 0, err
 		}
-		if owner := walk.Owner(member, false); owner == "" || owner == root.Tree {
+		if owner == "" || owner == root.Tree {
 			continue
 		}
 		if err := e.store.SettleOpening(ctx, tx, member.Key, record.AudienceHolder, acceptingStepAgent(member), true); err != nil {

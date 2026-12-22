@@ -90,6 +90,7 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 		}
 	}
 	if ownersRetro(w) {
+		// A retro's handoff reads the grant's own issue, and the old manager's session ends before the retro starts.
 		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err
 	}
@@ -938,7 +939,7 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 	stops := ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange &&
 		ended.EndedBy != record.RetroEndMergeMoved && !InWorkflow(issue)
 	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if stops, err = record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil {
+		if stops, err = record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -1211,7 +1212,7 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 		}
 		left[root.Key] = owed
 	}
-	members, err := e.treeMembers(ctx, tx, root)
+	members, err := e.lifecycleMembers(ctx, tx, root)
 	if err != nil {
 		return intake.Result{}, err
 	}

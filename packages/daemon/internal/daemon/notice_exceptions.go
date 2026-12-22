@@ -656,7 +656,7 @@ func (r *outbox) issueTree(ctx context.Context, issue string) (root string, ling
 			return err
 		}
 		root = recorded.Tree
-		lingers, err = record.TreeLingers(ctx, r.records, tx, recorded.Tree)
+		lingers, err = record.IssueTreeLingers(ctx, r.records, tx, *recorded)
 		return err
 	})
 	if err != nil {

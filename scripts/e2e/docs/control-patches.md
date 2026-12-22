@@ -70,7 +70,7 @@ The Dispatch holder check remains in force in these two mutants.
 Run each control with `bash scripts/e2e/composed-workflows.sh --control NAME --evidence-dir DIR`.
 The driver applies both `management-fence` patches in the same run.
 The live row keeps the old architect's acceptance open at the late `register_plan`, so the ownership-read patch in `record/store.go` is what makes the named assertion fail.
-The claim patch in `workflow/take_over.go` also disables suspend and forget, but at that point the open acceptance already keeps the claim alive.
+The claim patch in `workflow/take_over.go` leaves the old session off the settlement record, so the transfer never asks to suspend or forget it.
 
 | Control | Mutation | Assertion text that must appear |
 | --- | --- | --- |

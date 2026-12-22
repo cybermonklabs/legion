@@ -93,8 +93,8 @@ func assertPlanRefused(t *testing.T, recorder *httptest.ResponseRecorder, reason
 }
 
 // givenPlan is the fact a plan of one task a with steps records.
-func givenPlan(issue string, generation uint64, by claim.Token, artifactID string, version int, steps ...plan.Step) intake.PlanGiven {
-	return intake.PlanGiven{Issue: issue, Generation: generation, GivenBy: by, Plan: plan.Plan{ArtifactID: artifactID, Version: version,
+func givenPlan(issue string, generation uint64, by liveClaim, artifactID string, version int, steps ...plan.Step) intake.PlanGiven {
+	return intake.PlanGiven{Issue: issue, Generation: generation, GivenBy: by.token, Session: by.session, Plan: plan.Plan{ArtifactID: artifactID, Version: version,
 		Tasks: []plan.Task{{ID: "a", Steps: steps, Text: "Do the change."}}}}
 }
 
@@ -227,9 +227,9 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 			t.Fatalf("register version 7 = %d %s, want 200 with %s: b needs a, and b alone is a task that no task needs", taken.Code, taken.Body, several)
 		}
 		want := []intake.Fact{
-			givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
-			givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
-			givenPlan("LEGION-208", 1, architect.token, planDoc, 5),
+			givenPlan("LEGION-208", 1, architect, planDoc, 4, implementerReviewer...),
+			givenPlan("LEGION-208", 1, architect, planDoc, 4, implementerReviewer...),
+			givenPlan("LEGION-208", 1, architect, planDoc, 5),
 		}
 		got := facts.recorded()
 		if len(got) != len(want)+1 || !reflect.DeepEqual(got[:len(want)], want) {
@@ -354,7 +354,7 @@ func TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing(t *testing.T)
 	if again := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); again.Code != http.StatusOK {
 		t.Fatalf("the retry once the read works = %d %s, want 200", again.Code, again.Body)
 	}
-	if got, want := facts.recorded(), []intake.Fact{givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...)}; !reflect.DeepEqual(got, want) {
+	if got, want := facts.recorded(), []intake.Fact{givenPlan("LEGION-208", 1, architect, planDoc, 4, implementerReviewer...)}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts after the retry = %#v, want %#v", got, want)
 	}
 }
@@ -375,7 +375,7 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 	const unread = "Legion took version 4 of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them"
-	given := []intake.Fact{givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...)}
+	given := []intake.Fact{givenPlan("LEGION-208", 1, architect, planDoc, 4, implementerReviewer...)}
 
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
 	if got := facts.recorded(); !reflect.DeepEqual(got, given) {
@@ -1082,8 +1082,8 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 		"issue is outside the architect tree")
 
 	want := []intake.Fact{
-		givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
-		givenPlan("LEGION-209", 0, architect.token, childDoc, 1, implementerReviewer...),
+		givenPlan("LEGION-208", 1, architect, planDoc, 4, implementerReviewer...),
+		givenPlan("LEGION-209", 0, architect, childDoc, 1, implementerReviewer...),
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: the root's at its run, the child's at generation 0", got, want)
@@ -1126,11 +1126,11 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		t.Fatalf("the first owner's give after the issue left its tree = %d %s, want it handed to the workflow", recorder.Code, recorder.Body)
 	}
 
-	adopting := givenPlan("LEGION-209", 0, earlier.token, childDoc, 3, implementerReviewer...)
+	adopting := givenPlan("LEGION-209", 0, earlier, childDoc, 3, implementerReviewer...)
 	adopting.Adopting = "LEGION-208"
 	want := []intake.Fact{
-		givenPlan("LEGION-209", 0, earlier.token, childDoc, 1, implementerReviewer...),
-		givenPlan("LEGION-209", 1, owner.token, childDoc, 2, implementerReviewer...),
+		givenPlan("LEGION-209", 0, earlier, childDoc, 1, implementerReviewer...),
+		givenPlan("LEGION-209", 1, owner, childDoc, 2, implementerReviewer...),
 		adopting,
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
@@ -1182,8 +1182,8 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	}
 
 	want := []intake.Fact{
-		givenPlan("LEGION-209", 1, sub.token, childDoc, 1, implementerReviewer...),
-		givenPlan("LEGION-209", 1, root.token, childDoc, 3, implementerReviewer...),
+		givenPlan("LEGION-209", 1, sub, childDoc, 1, implementerReviewer...),
+		givenPlan("LEGION-209", 1, root, childDoc, 3, implementerReviewer...),
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: the sub-architect's plan while it owned the issue, then the root's, and no fact of the refused calls", got, want)
@@ -1218,7 +1218,7 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 		}
 	}
 	// The fact carries the generation the route read, which the workflow judges again.
-	stop := intake.TaskStopped{Issue: "LEGION-208", Task: "a", By: architect.token, Generation: 1}
+	stop := intake.TaskStopped{Issue: "LEGION-208", Task: "a", By: architect.token, Session: architect.session, Generation: 1}
 	if got, want := facts.recorded(), []intake.Fact{stop, stop}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: each stop its own fact", got, want)
 	}

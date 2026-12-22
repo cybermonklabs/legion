@@ -612,7 +612,7 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 		t.Fatalf("stop the default steps = %d %s, want 200", stopped.Code, stopped.Body)
 	}
 	const id = "plan:LEGION-209:1:" + childDoc + ":1"
-	fact := intake.PlanGiven{Issue: "LEGION-209", Generation: 1, GivenBy: w.root.token, Plan: plan.Plan{ArtifactID: childDoc, Version: 1,
+	fact := intake.PlanGiven{Issue: "LEGION-209", Generation: 1, GivenBy: w.root.token, Session: w.root.session, Plan: plan.Plan{ArtifactID: childDoc, Version: 1,
 		Tasks: []plan.Task{{ID: "a", Steps: implementerReviewer, Text: "Do the change."}}}}
 	deliver := func(what string) map[string]string {
 		t.Helper()

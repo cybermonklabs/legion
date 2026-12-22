@@ -136,7 +136,7 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 			if closed.Code != http.StatusOK {
 				t.Fatalf("close = %d: %s", closed.Code, closed.Body)
 			}
-			want := intake.CloseRoot{Issue: "LEGION-208", Reason: "The person answered: close it.", By: architect.token, Generation: treeGeneration,
+			want := intake.CloseRoot{Issue: "LEGION-208", Reason: "The person answered: close it.", By: architect.token, Session: architect.session, Generation: treeGeneration,
 				Held: &intake.HeldRead{Branches: []intake.BranchRead{tc.want}}}
 			if got := facts.recorded(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("close facts = %#v, want %#v", got, want)

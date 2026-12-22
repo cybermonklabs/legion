@@ -367,6 +367,10 @@ func (noArtifacts) TakeIn(context.Context, string, dispatch.TakeInRequest) (disp
 	return dispatch.TakeInAnswer{}, errors.New("unexpected take-in")
 }
 
+func (noArtifacts) TakeOver(context.Context, string, dispatch.TakeOverRequest) (dispatch.TakeOverAnswer, error) {
+	return dispatch.TakeOverAnswer{}, errors.New("unexpected takeover")
+}
+
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }

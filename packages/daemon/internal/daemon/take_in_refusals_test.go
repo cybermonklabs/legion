@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -47,7 +50,7 @@ func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
 				switch {
 				case takeInPOST(req):
 					takeIns.Add(1)
-				case req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/api/v2/issues/") && strings.HasSuffix(req.URL.Path, "/takeover"):
+				case takeoverPOST(req):
 					takeovers.Add(1)
 				}
 				proxy.ServeHTTP(w, req)
@@ -98,6 +101,147 @@ func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
 	}
 	r.key = child
 	r.workStep(worker, step)
+}
+
+func takeoverPOST(req *http.Request) bool {
+	return req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/api/v2/issues/") && strings.HasSuffix(req.URL.Path, "/takeover")
+}
+
+func reservePlannedTakeover(r *tasksRig, terms takeoverTerms, taker *stepClaimant) {
+	r.t.Helper()
+	status, body := terms.takeIn(r, taker.grant())
+	var answer api.TakeInResponse
+	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || answer.Operation != terms.Operation || answer.Kind != "takeover" {
+		r.t.Fatalf("take_in = %d %s, want a takeover reservation for %s", status, body, terms.Operation)
+	}
+}
+
+func TestTakeoverDoesNotFallBackToTakeInOnAnOlderDispatch(t *testing.T) {
+	var takeIns, takeovers atomic.Int32
+	r := newTakeInRig(t, 2, func(board *scratchDispatch) string {
+		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case takeoverPOST(req):
+					takeovers.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"code":"NO_ROUTE","error":"no route for POST `+req.URL.Path+`"}`)
+					return
+				case takeInPOST(req):
+					takeIns.Add(1)
+				}
+				proxy.ServeHTTP(w, req)
+			})
+		})
+	})
+	root, source := r.key, r.issues[1].key
+	taker, manager := r.workerOf(root, claim.RoleArchitect), r.workerOf(source, claim.RoleArchitect)
+	terms := takeoverTerms{Issue: source, Tree: root, Parent: root, Operation: uuid.NewString()}
+	status, body := terms.acknowledge(r, manager.grant())
+	acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+	before := readTakeoverSnapshot(r, source)
+	if before.shown["parent"] != nil || before.reservations != "[]" {
+		t.Fatalf("the source already has a parent or reservation: %v, %s", before.shown["parent"], before.reservations)
+	}
+	reservePlannedTakeover(r, terms, taker)
+	awaitTakeInOutcome(r, terms.Operation, "refused")
+	var code string
+	if err := r.st.Pool().QueryRow(t.Context(), `select refusal_code from take_ins where operation = $1`, terms.Operation).Scan(&code); err != nil ||
+		code != "NO_ROUTE" || takeovers.Load() != 1 || takeIns.Load() != 0 {
+		t.Fatalf("refused takeover = %s (err %v), %d takeover calls and %d take-in calls; want NO_ROUTE, one takeover and no fallback",
+			code, err, takeovers.Load(), takeIns.Load())
+	}
+	after := readTakeoverSnapshot(r, source)
+	if !reflect.DeepEqual(before.shown, after.shown) || !reflect.DeepEqual(before.events, after.events) ||
+		before.issue != after.issue || before.management != after.management {
+		t.Fatalf("an older Dispatch changed %s's issue or management: before %+v, after %+v", source, before, after)
+	}
+}
+
+func TestTakeoverSettlesAStoredReceiptAfterTheIssueMovesAgain(t *testing.T) {
+	committed := make(chan error, 1)
+	moved := make(chan json.RawMessage)
+	var writes atomic.Int32
+	r := newTakeInRig(t, 3, func(board *scratchDispatch) string {
+		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
+			proxy.ModifyResponse = func(response *http.Response) error {
+				if !takeoverPOST(response.Request) {
+					return nil
+				}
+				if writes.Add(1) != 1 {
+					return fmt.Errorf("the stored takeover receipt was not accepted on its first delivery")
+				}
+				var reply struct {
+					Issue     json.RawMessage `json:"issue"`
+					TakenOver json.RawMessage `json:"taken_over"`
+					Changed   bool            `json:"changed"`
+				}
+				defer response.Body.Close()
+				if err := json.NewDecoder(response.Body).Decode(&reply); err != nil {
+					committed <- err
+					return err
+				}
+				if response.StatusCode != http.StatusOK || !reply.Changed || len(reply.TakenOver) == 0 {
+					err := fmt.Errorf("Dispatch did not commit the parent-changing takeover: HTTP %d, %+v", response.StatusCode, reply)
+					committed <- err
+					return err
+				}
+				committed <- nil
+				select {
+				case reply.Issue = <-moved:
+				case <-response.Request.Context().Done():
+					return response.Request.Context().Err()
+				}
+				reply.Changed = false
+				encoded, err := json.Marshal(reply)
+				if err != nil {
+					return err
+				}
+				response.Body = io.NopCloser(bytes.NewReader(encoded))
+				response.ContentLength = int64(len(encoded))
+				response.Header.Del("Content-Length")
+				return nil
+			}
+			return proxy
+		})
+	})
+
+	root, source, later := r.key, r.issues[1].key, r.issues[2].key
+	taker, manager := r.workerOf(root, claim.RoleArchitect), r.workerOf(source, claim.RoleArchitect)
+	terms := takeoverTerms{Issue: source, Tree: root, Parent: root, Operation: uuid.NewString()}
+	status, body := terms.acknowledge(r, manager.grant())
+	acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+	reservePlannedTakeover(r, terms, taker)
+	if err := testwait.Receive(t, "the takeover write to commit before its reply is read", committed); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/issues/" + source
+	var first scratchIssue
+	r.person(http.MethodGet, path, nil, http.StatusOK, &first)
+	if first.Parent == nil || *first.Parent != root {
+		t.Fatalf("Dispatch did not commit parent %s before the move: %+v", root, first)
+	}
+	r.person(http.MethodPatch, path, map[string]string{"parent": later}, http.StatusOK, nil)
+	var latest json.RawMessage
+	r.person(http.MethodGet, path, nil, http.StatusOK, &latest)
+	var shown scratchIssue
+	if err := json.Unmarshal(latest, &shown); err != nil || shown.Parent == nil || *shown.Parent != later {
+		t.Fatalf("the replay fixture has no later parent %s: %s (%v)", later, latest, err)
+	}
+	select {
+	case moved <- latest:
+	case <-time.After(stepRecordsWait):
+		t.Fatal("the daemon did not read the replay answer")
+	}
+	awaitTakeInOutcome(r, terms.Operation, "taken")
+	if writes.Load() != 1 {
+		t.Fatalf("the daemon called the takeover route %d times; want one replay answer", writes.Load())
+	}
+	var key string
+	if err := r.st.Pool().QueryRow(t.Context(), `select parent from issues where key = $1`, source).Scan(&key); err != nil || key != later {
+		t.Fatalf("settling the stored receipt left parent %q (err %v), want the current Dispatch parent %s", key, err, later)
+	}
 }
 
 func TestPendingTakeInSettlesWhenDispatchRefuses(t *testing.T) {

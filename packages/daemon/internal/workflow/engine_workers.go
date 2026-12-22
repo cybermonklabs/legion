@@ -434,6 +434,7 @@ func entryWorker(s TaskScope, role claim.Role, entry record.Run) (claim.Token, e
 				return worker, nil
 			}
 		}
+		// A retro's handoff reads the grant's own issue, and the old manager's session ends before the retro starts.
 		return record.OwnerClaim(s.issue)
 	}
 	return record.EntryWorker(project, s.issue.Key, s.issue.Generation, role, entry, func() (record.PlanStep, bool) {

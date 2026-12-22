@@ -19,11 +19,15 @@ import (
 // session's write the daemon sets back (sessionStatusWrite), which leaves it. While a chain of
 // writes is queued, it can briefly hold an earlier write's echo.
 type Issue struct {
-	Key     string
-	Tree    string
-	Project string
-	Title   string
-	Parent  *string
+	Key  string
+	Tree string
+	// Managing can differ from Tree until the workers keep no open run in the old environment.
+	Managing string
+	// ManagedAway excludes the issue from its environment tree's lifecycle once its parent moves.
+	ManagedAway bool
+	Project     string
+	Title       string
+	Parent      *string
 	// Phase and Hold are where the issue stands as the record keeps it for Dispatch's status and
 	// Dispatch's API (issues.phase, held_from and hold_reason): the copy of what the workflow's one
 	// function computes from the issue's plan rows and its own states (workflow's derivedStanding),

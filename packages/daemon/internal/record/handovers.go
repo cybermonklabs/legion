@@ -24,7 +24,7 @@ type Handover struct {
 // nothing. The daemon's executor reads it before the write; intake enforces the durable fence
 // again when the write's event arrives.
 func HandOverHolds(issue, root *Issue, handover *Handover, write StatusWrite) bool {
-	return issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree &&
+	return issue != nil && !issue.ManagedAway && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree &&
 		handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger && root.LingersAt(handover.Generation)
 }
 

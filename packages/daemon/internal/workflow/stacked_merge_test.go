@@ -52,6 +52,7 @@ func stackedClaim(t *testing.T, issue string, role claim.Role) claim.Token {
 
 func assertStackedMergeNotice(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Notice {
 	t.Helper()
+	issue = storedIssue(t, pool, issue.Key)
 	notices := noticesOf(t, pool, issue.Key, record.PRMergedIntoBaseNotice)
 	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
 		t.Fatalf("merge notices for %s = %+v, want one %s for an architect", issue.Key, notices, record.PRMergedIntoBaseNotice)

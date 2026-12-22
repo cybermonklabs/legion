@@ -91,6 +91,7 @@ func TestPutStandingRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T)
 	}
 	standing := recorded
 	standing.Running = fixtureRunning
+	standing.Managing = standing.Tree
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.Issue(ctx, tx, recorded.Key)
 		must(t, err)
@@ -702,6 +703,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	// writes nothing of (fixtureRunning).
 	want := issue
 	want.Running = fixtureRunning
+	want.Managing = issue.Tree
 
 	inTx(t, st, func(tx pgx.Tx) {
 		gotIssue, err := records.Issue(ctx, tx, issue.Key)
@@ -903,6 +905,7 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 	records := NewStore()
 	taken := issueFixture("LEGION-215")
 	taken.Phase, taken.Status, taken.TakenBack = phase.Admitted, "todo", true
+	taken.Managing = taken.Tree
 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, taken))
@@ -939,6 +942,7 @@ func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 	records := NewStore()
 	left := issueFixture("LEGION-216")
 	left.Phase, left.Status, left.HandedOverFrom = phase.Admitted, "todo", "LEGION-200"
+	left.Managing = left.Tree
 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, left))
@@ -1156,6 +1160,7 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 	cleared.Hold = nil
 	want := cleared
 	want.Running = fixtureRunning
+	want.Managing = cleared.Tree
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, cleared, cleared.Phase)
 		got, err := records.Issue(ctx, tx, cleared.Key)
