@@ -1723,7 +1723,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		for lastBefore.Add(check).Before(keptEnd) {
 			lastBefore = lastBefore.Add(check)
 		}
-		socketChecksResolve(t, rig.verifierClock, first.Add(check), lastBefore, check)
+		socketChecksResolve(t, rig.served, rig.verifierClock, first.Add(check), lastBefore, check)
 		beforeReads := rig.verifierClock.reads.Load()
 		fake.Set(lastBefore)
 		waitUntil(t, "the check before the kept answer's end to read the kept answer", func() bool {

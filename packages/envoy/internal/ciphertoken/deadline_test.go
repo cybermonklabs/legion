@@ -488,7 +488,7 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 			}
 		}
 		if r.broker.Count() != 1 {
-			t.Fatalf("the flight's two requests cost %d introspections, want 1", r.broker.Count())
+			t.Fatalf("the flight's three requests cost %d introspections, want 1", r.broker.Count())
 		}
 		if _, _, err := r.verifier.LiveUntil(t.Context(), presented(token)); err != nil || r.broker.Count() != 2 {
 			t.Fatalf("the request after it = %v after %d introspections, want a fresh introspection's answer: an answer expired on arrival is never kept", err, r.broker.Count())
