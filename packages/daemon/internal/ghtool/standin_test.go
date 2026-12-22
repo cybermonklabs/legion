@@ -43,7 +43,7 @@ func TestMain(m *testing.M) {
 	if deadline, ok := testwait.BinaryDeadline(); ok {
 		programbound.SetDeadline(deadline)
 	}
-	os.Exit(testpg.Main("legion_ghtool_test", m.Run))
+	os.Exit(testpg.Main("legion_ghtool_test", func() int { return testwait.Run(m) }))
 }
 
 // startedAsTheStandIn says whether this process was started as the stand-in gh: this test binary

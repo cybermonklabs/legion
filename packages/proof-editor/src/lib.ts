@@ -185,7 +185,6 @@ import {
   removeRecordMark,
   retypeMark as retypeRecordMark,
 } from "./record-mark-retype";
-import type { EditorReferences } from "./reference-decorations";
 import {
   setReferences as applyReferences,
   referenceDecorationsPlugin,
@@ -196,6 +195,7 @@ import {
   setReferencePicker as applyReferencePicker,
   referencePickerPlugin,
 } from "./reference-picker";
+import type { EditorReferences } from "./reference-titles";
 import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
 import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
@@ -276,16 +276,16 @@ export type {
   RetypeRefusal,
 } from "./record-mark-retype";
 export type {
-  EditorReferences,
-  OfferedReference,
-  ReferenceCandidate,
-  ReferenceTarget,
-} from "./reference-decorations";
-export type {
   EditorReferencePicker,
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "./reference-picker";
+export type {
+  EditorReferences,
+  OfferedReference,
+  ReferenceCandidate,
+  ReferenceTarget,
+} from "./reference-titles";
 export type { ScrollerLabels } from "./scroller-names";
 export type {
   TypedBlockAttributes,

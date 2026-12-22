@@ -88,8 +88,16 @@ func TestTheRestoreWritesInBatchesWithinItsBounds(t *testing.T) {
 
 	if !t.Run("with one spec vector gone it writes every other row in batches within its bounds", func(t *testing.T) {
 		ctx := t.Context()
-		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, spec.Artifact, spec.Number); err != nil {
-			t.Fatalf("take away the vector of %+v: %v", spec, err)
+		// The update that sets the markdown null keeps the row's vector (artifact_versions_search
+		// keeps it, as for a row turned into a delta), so a statement of its own nulls the vector
+		// after it.
+		for _, statement := range []string{
+			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+			`update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement, spec.Artifact, spec.Number); err != nil {
+				t.Fatalf("take away the vector of %+v: %v", spec, err)
+			}
 		}
 		fill = testFiller(database, nil, io.Discard)
 		fill.maxSweepRows, fill.maxSweepBytes = maxRows, maxBytes
