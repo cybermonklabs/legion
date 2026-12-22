@@ -1081,12 +1081,12 @@ func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
 // listIssueAsksV2 answers GET /api/v2/issues/{key}/asks: an issue's asks, oldest first, one page
 // of them.
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireSeenIssueV2(w, r, key) {
+	if !s.requireIssueInView(w, r, key, viewer, errorf(apicode.IssueNotFound, "no issue %s", key)) {
 		return
 	}
 	query := v2Query[issueAsksV2Query](r)

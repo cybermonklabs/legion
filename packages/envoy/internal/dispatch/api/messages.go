@@ -1261,8 +1261,12 @@ var (
 // any other. An activity page limits the roots before building their threads. At a cut the list
 // answers no page (refuseThreadPageAtCut), and its threads leave out what messagesAtTheCut names.
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
+	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
+		return
+	}
 	who, viewer, ok := s.actingViewer(w, r)
-	if !ok || refuseThreadPageAtCut(w, r) {
+	if !ok {
 		return
 	}
 	page, err := parseThreadPage(r.URL.Query(), "in", "none")
