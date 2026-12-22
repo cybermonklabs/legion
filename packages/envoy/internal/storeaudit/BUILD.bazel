@@ -91,7 +91,10 @@ go_test(
     # Each shard's builds Job peaked at 8.20 to 9.32 GiB (the test container, its Bazel build and the
     # test together), and a tenth over that passes CI's local memory (.bazelrc, build:ci
     # --local_resources=memory=9600), so each shard reserves the whole of it and runs alone in its leg.
-    tags = ["resources:memory:9600"],  # keep
+    tags = [
+        "merge-group-excluded",
+        "resources:memory:9600",
+    ],  # keep
     # The hub runs Linux release binaries of nats-server, so Bazel skips the test on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
