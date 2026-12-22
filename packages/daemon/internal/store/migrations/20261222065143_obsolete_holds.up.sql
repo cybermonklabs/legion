@@ -115,6 +115,7 @@ declare
   v_claim_prefix text;
   v_own_claim text;
   v_work text;
+  v_takes_unnamed boolean;
   v_agent text;
   v_round_named boolean;
   v_payload jsonb;
@@ -169,6 +170,10 @@ begin
       v_queue_phase := case w.running_kind when 'merge' then 'merging' else 'retro' end;
     end if;
     v_claim_prefix := 'legion-' || w.project_token || '-' || lower(w.issue) || '-';
+    -- Work queued before starts and deliveries named their plan task is the default task's alone,
+    -- where that task runs the default steps and has no sibling.
+    v_takes_unnamed := w.task='default' and w.steps_by_default
+      and not exists (select 1 from plan_tasks other where other.issue=w.issue and other.generation=w.generation and other.task<>w.task);
     v_join_recovered := false;
     select exists (select 1 from step_starts s
       where (s.issue,s.generation,s.task,s.kind) = (w.issue,w.generation,w.task,w.running_kind)
@@ -303,8 +308,7 @@ begin
           and o.payload @> jsonb_build_object('op','start','tree',w.tree,'role',m.role,'generation',w.generation,'entry',r.entry,'phase',v_queue_phase)
           and coalesce(nullif(o.payload->>'claim',''),v_own_claim) = r.claim
           and coalesce(nullif(o.payload->>'branch',''),'legion/' || w.issue) = w.work_branch
-          and (o.payload->>'planTask'=w.task or coalesce(o.payload->>'planTask','')='' and w.task='default' and w.steps_by_default
-            and not exists (select 1 from plan_tasks other where other.issue=w.issue and other.generation=w.generation and other.task<>w.task))
+          and (o.payload->>'planTask'=w.task or coalesce(o.payload->>'planTask','')='' and v_takes_unnamed)
           and nullif(o.payload->>'task','') is not null
           order by (o.id=any(coalesce(v_delivered_rows,'{}'::bigint[]))),o.id limit 1;
         v_queue_delivered := v_start.id = any(coalesce(v_delivered_rows,'{}'::bigint[]));
@@ -325,8 +329,7 @@ begin
             select 1 from claims c where c.token=r.claim and c.role=m.role))
           and not p.news_only
           and coalesce(nullif(p.branch,''),'legion/' || w.issue)=w.work_branch
-          and (p.plan_task=w.task or p.plan_task='' and w.task='default' and w.steps_by_default
-            and not exists (select 1 from plan_tasks other where other.issue=w.issue and other.generation=w.generation and other.task<>w.task));
+          and (p.plan_task=w.task or p.plan_task='' and v_takes_unnamed);
         v_work := coalesce(nullif(v_start.payload->>'task',''),nullif(r.entry_task,''),nullif(v_pending.task,''));
         v_round_named := case when v_start.id is not null then coalesce((v_start.payload->>'roundNamed')::boolean,false)
           when r.entry_task <> '' then m.role = 'reviewer' or m.phase = 'step'
