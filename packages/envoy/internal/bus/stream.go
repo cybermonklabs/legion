@@ -1639,7 +1639,7 @@ func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.Je
 	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	switch {
 	case errors.Is(err, nats.ErrStreamNotFound):
-		return nil, StoreNotMade(Stream, true, err)
+		return nil, fmt.Errorf("%s is missing, and %w (%w)", Stream, ErrStreamNotMade, err)
 	case unanswered(err) || ctx.Err() != nil:
 		return nil, namedRequest(read, err)
 	case err != nil:
