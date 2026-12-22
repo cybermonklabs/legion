@@ -125,7 +125,7 @@ func gitHubProfile(served policy.Secret) bool {
 // blocked; Create starts again with checkAlways where that request is gone once it holds its
 // locks. A read that fails runs the check. Only an ask that reached here reads: one a live grant
 // answered, one naming no GitHub profile and one the policy decides at once never do.
-func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names, sorted []string, set *policy.Set, facts projectFacts, reason string, target record.Target, checkAlways bool) (blocked bool, err error) {
+func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, scope requestScope, names, sorted []string, set *policy.Set, facts projectFacts, reason string, target record.Target, checkAlways bool) (blocked bool, err error) {
 	profiled := false
 	for _, name := range names {
 		if gitHubProfile(set.Secrets[name]) {
@@ -146,7 +146,7 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names, s
 		return false, nil
 	}
 	if !checkAlways {
-		if overlap, err := m.pendingOverlap(ctx, enr.ID, sorted); err == nil && overlap {
+		if overlap, err := m.pendingOverlap(ctx, scope, sorted); err == nil && overlap {
 			return true, nil
 		}
 	}
