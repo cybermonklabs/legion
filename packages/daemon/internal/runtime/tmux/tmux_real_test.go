@@ -725,9 +725,9 @@ func (r *rig) workspace(issue string) string {
 	return filepath.Join(r.stateDir, "workspaces", issue)
 }
 
-// probe is rt's Probe of loc, bounded by the test binary's deadline (testwait.Context): the rig's
-// command timeout runs on its fake clock, which a probe does not move, so a tmux client that never
-// answers would hold the probe to the binary's alarm, and the row fails by name instead.
+// probe is rt's Probe of loc, bounded by testwait.Context: the rig's command timeout runs on its
+// fake clock, which a probe does not move, so a tmux client that never answers would hold the probe
+// to the binary's alarm, and the row fails by name instead.
 func probe(t *testing.T, rt *Runtime, loc runtime.Locator) runtime.Observation {
 	t.Helper()
 	obs, err := rt.Probe(testwait.Context(t), loc)
@@ -888,8 +888,7 @@ func awaitGone(t *testing.T, rt *Runtime, loc runtime.Locator, after string) {
 const costlyPace = 50 * time.Millisecond
 
 // paced is read asked at most once per every, for a testwait.Until whose question costs
-// something; the wait is still testwait's, bounded by the test binary's deadline and failing by
-// name.
+// something; the wait is still testwait.Until's, with its bound and its failure by name.
 func paced[T any](every time.Duration, read func() (T, bool)) func() (T, bool) {
 	var last time.Time
 	return func() (T, bool) {
@@ -999,8 +998,8 @@ func readReport(t *testing.T, workspace string, pid int) map[string]any {
 }
 
 // awaitSweepReport is the next report on observations. Observe closes its channel when its context
-// ends, and testwait.Context ends at the moment a wait gives up, so a closed channel is a sweep
-// that never came, said so, not a report of zero.
+// ends, and that context ends with a testwait.Context, so a closed channel is a sweep that never
+// came within that bound, said so, not a report of zero.
 func awaitSweepReport(t *testing.T, what string, observations <-chan runtime.Observation) runtime.Observation {
 	t.Helper()
 	type read struct {
@@ -2367,9 +2366,9 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 
 // paneShell runs script under /bin/sh in dir with env alone, as the agent's bash tool runs a
 // command in a pane, and answers what it printed. what names the call in a failure. The shell and
-// every process it starts run in a process group of their own, which is killed once the test's
-// waits give up (testwait.Context: the test binary's deadline less testwait's margin), so a call
-// that never returns fails the test by name before the package reaches go test's alarm.
+// every process it starts run in a process group of their own, which is killed when its
+// testwait.Context ends, so a call that never returns fails the test by name before the package
+// reaches go test's alarm.
 func paneShell(t *testing.T, what, dir, script string, env []string) []byte {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -2383,7 +2382,7 @@ func paneShell(t *testing.T, what, dir, script string, env []string) []byte {
 	started := time.Now()
 	out, err := shell.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("%s did not return within %s, the test binary's deadline less testwait's margin, and its process group was killed: `%s` in %s printed %q", what, time.Since(started).Round(time.Millisecond), script, dir, out)
+		t.Fatalf("%s did not return within %s, its testwait bound, and its process group was killed: `%s` in %s printed %q", what, time.Since(started).Round(time.Millisecond), script, dir, out)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v: %s", what, err, out)
