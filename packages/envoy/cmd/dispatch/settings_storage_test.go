@@ -26,23 +26,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_NATIVE_REMOVAL_STEP": func(t *testing.T) {
-		// No reader takes the setting: with either value gcp:Dispatch renders, the boot resolves
-		// exactly what it resolves without it.
-		without := resolveWith(t, nil)
-		for _, value := range []string{"on", "off"} {
-			if with := resolveWith(t, map[string]string{"DISPATCH_NATIVE_REMOVAL_STEP": value}); !reflect.DeepEqual(with, without) {
-				t.Errorf("DISPATCH_NATIVE_REMOVAL_STEP=%s changed the boot configuration:\n%+v\nwant\n%+v", value, with, without)
-			}
-		}
-		// config check and migrate refuse a DISPATCH_ variable the table does not list, and take
-		// this one: config check passes, and migrate, whose same check runs before it opens the
-		// database, refuses only a setting planted to stop it there.
-		env := map[string]string{"DISPATCH_NATIVE_REMOVAL_STEP": "on"}
-		requireConfigCheck(t, env, 0, "config check: OK")
-		env["DISPATCH_PARENT_STATUS_RULE"] = "invalid-secret"
-		if out := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE: invalid", "migrate"); strings.Contains(out, "DISPATCH_NATIVE_REMOVAL_STEP") {
-			t.Errorf("migrate refused DISPATCH_NATIVE_REMOVAL_STEP:\n%s", out)
-		}
+		requireUnreadRenderedSetting(t, "DISPATCH_NATIVE_REMOVAL_STEP", false, "on", "off")
+	},
+	"DISPATCH_PUSH_VAPID_KEY": func(t *testing.T) {
+		requireUnreadRenderedSetting(t, "DISPATCH_PUSH_VAPID_KEY", true, "push-vapid-key-that-must-not-print")
 	},
 	"DATABASE_URL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
@@ -108,3 +95,37 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 })
+
+// requireUnreadRenderedSetting holds a setting gcp:Dispatch renders and no reader takes: with each
+// value, the boot resolves exactly what it resolves without it. config check and migrate refuse a
+// DISPATCH_ variable the table does not list, and take this one: config check passes, and migrate,
+// whose same check runs before it opens the database, refuses only a setting planted to stop it there.
+// A secret's value is printed by neither, with the test hooks off or on.
+func requireUnreadRenderedSetting(t *testing.T, name string, secret bool, first string, more ...string) {
+	t.Helper()
+	without := resolveWith(t, nil)
+	for _, value := range append([]string{first}, more...) {
+		if with := resolveWith(t, map[string]string{name: value}); !reflect.DeepEqual(with, without) {
+			t.Errorf("%s=%s changed the boot configuration:\n%+v\nwant\n%+v", name, value, with, without)
+		}
+	}
+	hooks := []string{""}
+	if secret {
+		hooks = append(hooks, "1")
+	}
+	for _, hook := range hooks {
+		env := map[string]string{name: first}
+		if hook != "" {
+			env["DISPATCH_TEST_HOOKS"] = hook
+		}
+		out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
+		env["DISPATCH_PARENT_STATUS_RULE"] = "invalid-secret"
+		migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE: invalid", "migrate")
+		if strings.Contains(migrated, name) {
+			t.Errorf("migrate refused %s:\n%s", name, migrated)
+		}
+		if secret && strings.Contains(out+errOut+migrated, first) {
+			t.Errorf("config check or migrate printed the value of %s (DISPATCH_TEST_HOOKS=%q):\n%s%s%s", name, hook, out, errOut, migrated)
+		}
+	}
+}

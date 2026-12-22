@@ -285,8 +285,8 @@ func groupWithout(group map[string]string, name string) map[string]string {
 // These rows do not refuse a value in their boot reader. Some are flags whose
 // reader only tests equality; others are paths the caller reads at use time, or
 // a secret taken as written. The browser RUM rows turn RUM
-// off with a warning when their set is incomplete. DISPATCH_SIGNIN_WORKSPACE_DOMAINS
-// and DISPATCH_NATIVE_REMOVAL_STEP have no reader.
+// off with a warning when their set is incomplete. DISPATCH_SIGNIN_WORKSPACE_DOMAINS,
+// DISPATCH_NATIVE_REMOVAL_STEP and DISPATCH_PUSH_VAPID_KEY have no reader.
 var configCheckFreeText = strings.Fields(`
 ENVOY_ALLOW_REMOTE_NATS
 DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
@@ -294,7 +294,7 @@ DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_N
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
 DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
-DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP
+DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP DISPATCH_PUSH_VAPID_KEY
 `)
 
 func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {
