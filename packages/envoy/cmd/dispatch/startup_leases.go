@@ -99,10 +99,6 @@ func (startup *startupState) reserveLeases() {
 	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
 	// this connection while it computes through the shared pool, so it reserves one like a loop.
 	leases.checkStates = reserve("check states")
-	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
-	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
-	// reserved here so that this process's count is the same with the setting off.
-	leases.parentStatusFix = reserve("parent status fix")
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	leases.legionFacts = reserve("Legion facts")
@@ -111,6 +107,13 @@ func (startup *startupState) reserveLeases() {
 	var err error
 	if leases.intake, err = delivery.ReserveIntakeLeases(leaseCallers); err != nil {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
+		os.Exit(1)
+	}
+	// The CI intake's two callers - its hold and the hold's renewal - whether or not this
+	// configuration starts it (delivery.ReserveCIIntakeLeases). It takes no consumer lease: it
+	// creates its durable when the hub holds none, and never deletes or changes it.
+	if leases.ciIntake, err = delivery.ReserveCIIntakeLeases(leaseCallers); err != nil {
+		slog.Error("dispatch: reserve the lease pool for the CI intake", "error", err)
 		os.Exit(1)
 	}
 	// The Legion state intake's three callers - its durable's consumer lease, its hold and the

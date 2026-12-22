@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -60,7 +61,7 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	// Boot pass.
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateForServing(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
@@ -164,9 +165,10 @@ func (startup *startupState) openDatabase() {
 	// document_search alone, so a process that served with the table unfilled would answer a
 	// search with documents missing. The rolling deploy keeps that correct - the release
 	// before this one serves every request until this process has filled the table and begins
-	// serving.
+	// serving. The migrations have run, so the database holds the head's schema
+	// (versions.HeadForm).
 	// Boot fill.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
+	if filled, err := database.FillDocumentSearch(ctx, dispatchversions.HeadForm); err != nil {
 		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
 		os.Exit(1)
 	} else if filled > 0 {

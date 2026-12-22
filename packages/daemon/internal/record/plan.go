@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The plan of an issue is four tables (store migrations 20261117034837_issue_plans and
@@ -180,13 +181,9 @@ func GivenByOwner(ctx context.Context, store Store, tx pgx.Tx, version PlanVersi
 
 // GivenByEarlierOwners says whether version, the plan in force of a generation of issue, is one
 // that only earlier owners gave: an owner's version (PlanSourceOwner) of which no giver is an
-// architect of issue's tree now (GivenByOwner). The owner of an issue changes where an orphan is
-// admitted again as a root of its own and where an adoption moves a member to another tree, and a
-// version that only earlier owners gave is not the new owner's to run: the issue's first step
-// passes it over (PlansOfEarlierOwners, workflow's passOverEarlierOwners), so a give of a plan
-// before that step is judged as though the version were gone (workflow's versionRefusal), and a
-// plan given at generation 0 still waits there while the issue's own generation holds only such a
-// version (workflow's waitsAtZero).
+// architect of issue's tree now (GivenByOwner). Adoption and an orphan's re-admission can change
+// the owners without changing the plan's givers. The first-step selection separately checks
+// whether passing over that plan would omit work.
 func GivenByEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
 	if version.Source != PlanSourceOwner {
 		return false, nil
@@ -367,7 +364,9 @@ type PlanTask struct {
 // after the wait (SetStepWait to none) clears it. AgentWaitSince is the moment that await_agent
 // holds the start from (its AgentWait.Since), which the start writes as the wait's moment
 // (step_wait_since) where its move ended the wait the core's save wrote, so the core's next load
-// orders its waiters as it decided them.
+// orders its waiters as it decided them. StartFresh says a retry asked the held start to begin its
+// claim in a session of its own (the workflow core's Owe.Fresh, plan_tasks.start_fresh): the core
+// reads it as its wait's start, and the start after the wait asks for that session.
 type WaitedStart struct {
 	StepWaitFrom   phase.Phase
 	StartReport    string
@@ -376,6 +375,7 @@ type WaitedStart struct {
 	StartPull      PullRequestSnapshot `json:"-"`
 	StartFirst     bool                `json:"-"`
 	StartMovedBack bool
+	StartFresh     bool `json:",omitempty"`
 	Readmission    *Readmission
 	// AgentWaitEffect and AgentWaitSince are not read back with the kept start; they write the
 	// marker column and the wait's moment alone.
@@ -1163,7 +1163,7 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 // workflow took that version, read back after any give of it, the version in force given again
 // among them. It is [] where the version added none, where it was taken before its write recorded
 // what it added (store migration 20261204223521_plan_added), and where the store holds no such
-// version: one a first step passed over since (workflow's passOverEarlierOwners deletes it).
+// version: for example, a version the first step passed over.
 func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error) {
 	added := []string{}
 	err := tx.QueryRow(ctx, `select added from issue_plans where issue = $1 and generation = $2 and version = $3 and artifact_id = $4`,
@@ -1172,6 +1172,53 @@ func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, gener
 		return nil, fmt.Errorf("read the tasks version %d of the plan of %s at generation %d added: %w", version, issue, generation, err)
 	}
 	return added, nil
+}
+
+// TasksAdded is, for each task id a version of the plan of issue at generation added
+// (PlanVersion.Added), the highest such version: an id a version removed and a later version gave
+// again names a new task, whose rows and runs start at that later version. An id no recorded
+// version added, every id of a version taken before its write recorded what it added (store
+// migration 20261204223521_plan_added), is not in it.
+func (s *Postgres) TasksAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]int, error) {
+	describe := fmt.Sprintf("read the versions that added the tasks of the plan of %s at generation %d", issue, generation)
+	rows, err := tx.Query(ctx, `select task, max(version) from issue_plans, unnest(added) as task
+		where issue = $1 and generation = $2 group by task`, issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	added := map[string]int{}
+	var task string
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&task, &version}, func() error {
+		added[task] = version
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return added, nil
+}
+
+// EarlierPlanTasks reads branch ownership before generation, newest plan first. As in branch
+// assignment, work from before the newest next change belongs to a merge, not to this run.
+func (s *Postgres) EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error) {
+	rows, err := tx.Query(ctx, `select generation, task, branch, needs, state, running_kind, position
+		from plan_tasks where issue = $1 and generation > 0 and generation < $2
+		and generation >= coalesce((select newest_next_change from issues where key = $1 and newest_next_change <= $2), 0)
+		order by generation desc, task collate "C"`, issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("read earlier plan tasks of %s: %w", issue, err)
+	}
+	tasks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PlanTask, error) {
+		var generation int64
+		task := PlanTask{Issue: issue}
+		err := row.Scan(&generation, &task.Task, &task.Branch, &task.Needs, &task.State, &task.Place.Kind, &task.Place.Position)
+		task.Generation = uint64(generation)
+		return task, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read earlier plan tasks of %s: %w", issue, err)
+	}
+	return tasks, nil
 }
 
 // Plan reads the highest version, its tasks, steps and roles at generation, or nil with no rows.
@@ -1385,6 +1432,9 @@ func (s *Postgres) KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]Key
 // database is shared by every project's daemon. The state's projection reads it once for every
 // issue it serves.
 func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
 		where issues.project = $1
@@ -1410,7 +1460,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect`
+	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.start_fresh`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1452,7 +1502,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1650,14 +1700,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
-			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
+			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
-			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
+			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to
@@ -1844,7 +1894,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 // grows (WaitForJoin): the task_branch row of a join that a stop replaced is told from the join
 // that came after it by it.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
-	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_readmission = null,
+	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_fresh = false, start_readmission = null,
 	start_pull_known = false, start_pull_repo = '', start_pull_number = 0, start_first = false`
 
 // endsJoin is the assignments of an update of plan_tasks that end what a task keeps of the reports

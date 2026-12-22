@@ -46,9 +46,7 @@ const asksNodeFile = "../dispatch/store/migrations/20261125163550_asks_node.up.s
 // which the fourth attempt's start, about 16 s in, outlasts), and it gives up with a
 // *LockTimeoutError while the readers still read.
 //
-// Not parallel: the probe's bound is read on the wall clock, and the package's parallel tests,
-// which start only once the sequential ones have ended, would load the server and this process
-// beside it.
+//nolint:paralleltest // the probe's bound is read on the wall clock, and the package's parallel tests, which start only once the sequential ones have ended, would load the server and this process beside it.
 func TestAMigrationAppliesInALullOfOverlappingReads(t *testing.T) {
 	const (
 		readers = 4

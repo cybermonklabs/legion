@@ -27,7 +27,7 @@ import (
 // is skipped (testdb.Database).
 func emptyStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), testdb.Database(t, "legion_record_test"))
+	st, err := testpg.OpenStore(context.Background(), testdb.Database(t, "legion_record_test"))
 	if err != nil {
 		t.Fatalf("open the test database: %v", err)
 	}
@@ -82,8 +82,8 @@ func issueFixture(key string) Issue {
 	}
 }
 
-// readIssue reads the record of key through records, failing where none stands: the read that both
-// branch_started_test.go and claim_left_test.go run to watch one column of the issue across writes.
+// readIssue reads the record of key through records, failing where none stands: the read that
+// claim_left_test.go runs to watch one column of the issue across writes.
 func readIssue(t *testing.T, st *store.Store, records *Postgres, key string) *Issue {
 	t.Helper()
 	var got *Issue

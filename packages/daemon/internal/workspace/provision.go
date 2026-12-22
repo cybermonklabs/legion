@@ -599,9 +599,10 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 // a workspace of, on the task's branch as origin has it. The branch is on GitHub from the task's
 // start, made by the daemon before any step of the task starts, so ProvisionTask needs no default
 // branch, and a branch that neither the clone nor origin has is refused by name (createWorkspace)
-// rather than started anywhere else. A pane's or a pod's shim calls it, holding no credential of
-// provisioning's: the fetch goes through the clone's own origin and its credential helper, which
-// the issue's provisioning wrote, and brings that one branch.
+// rather than started anywhere else. A role calls it in its own turn, by `legion working-copy`
+// (cmd/legion's newWorkingCopyCommand), holding no credential of provisioning's: the fetch goes
+// through the clone's own origin and its credential helper, which the issue's provisioning wrote,
+// and brings that one branch.
 //
 // It runs the steps of Provision that make a workspace of a clone that is there, and none that
 // make or configure the clone. A working copy that is there already is brought up to date as
