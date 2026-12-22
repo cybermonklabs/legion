@@ -13,10 +13,11 @@
 -- every document's mentions.
 --
 -- The new columns on `refs` are `excerpt_block_id`, `excerpt_text` and `excerpt_version`. The
--- partial index is for `from_kind = 'artifact'` with null `excerpt_version`. On the
+-- partial index is for `from_kind = 'artifact'` with null `excerpt_version`. On the 2026-10-10
 -- production dump the reconciliation's first pass filled 7,498 mentions of 2,150 documents in 248 s
 -- at `GOMAXPROCS=2`.
 -- replaces: 0092_refs_excerpts.up.sql sha256:c4bd62c1312998401527e35bacb2b2687a1ba7a75f0d71a254a37c9d23974553
+-- replaces: 0092_refs_excerpts.up.sql sha256:54a447e3de256fb9f8c54da26a4de2db906f08e8262b6f440073a68b7b321db3
 alter table refs
   add column excerpt_block_id text,
   add column excerpt_text text,

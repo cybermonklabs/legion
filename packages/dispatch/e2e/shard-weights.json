@@ -4479,7 +4479,7 @@
         "a page whose entry chunk is missing on every load reloads three times and stops": 0.96,
         "a page whose entry chunk is missing once reloads and renders the app": 1.41,
         "a page whose main stylesheet fails once reloads and renders styled": 1.89,
-        "a route with no margin reserves no gutter for a margin rail": 3.04,
+        "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox": 3.04,
         "a script from another origin that fails under an /assets/ path leaves the page alone": 1.93,
         "an entry chunk's reloads and a page chunk's share the tab's three": 2.72,
         "the sidebar scrolls, so Sign out is reachable with a navigation taller than the viewport": 1.87

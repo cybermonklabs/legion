@@ -260,15 +260,18 @@ func TestTheLargestHeadsTheServerReadsAreStoredAndOneByteMoreGets431(t *testing.
 	freshSender := senders[read]
 	require.Equal(t, http.StatusRequestHeaderFieldsTooLarge, fresh(read+1), "a head of %d bytes on a new connection", headOf(read+1, small))
 
-	keptMax := headOf(read, small) + 4096
-	kept := read + keptMax - headOf(read, large)
+	// Protocol detection peeks at the first 14 bytes before net/http starts
+	// counting a new connection's HTTP/1 headers. There is no such peek on
+	// a reused connection, so its limit cannot be derived from fresh().
+	const keptMax = (48 + 8) << 10
+	kept := keptMax - headOf(1, large) + 1
 	require.Equal(t, keptMax, headOf(kept, large))
 	keptSender := next()
 	require.Equal(t, []int{http.StatusOK, http.StatusOK},
 		count(exchange(t, address, rawGitHubRequest("primer-1", "1", small), rawGitHubRequest(keptSender, hookOf(kept), large))),
 		"a head of %d bytes on a kept-alive connection", keptMax)
 	require.Equal(t, []int{http.StatusOK, http.StatusRequestHeaderFieldsTooLarge},
-		count(exchange(t, address, rawGitHubRequest("primer-2", "1", small), rawGitHubRequest(next(), hookOf(read+4097), small))),
+		count(exchange(t, address, rawGitHubRequest("primer-2", "1", small), rawGitHubRequest(next(), hookOf(keptMax-headOf(1, small)+2), small))),
 		"a head of %d bytes on a kept-alive connection", keptMax+1)
 
 	bodies, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
