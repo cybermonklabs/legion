@@ -145,7 +145,8 @@ func Capture(ctx context.Context, command Command) Output {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
 	}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Stdout = struct{ io.Writer }{stdout}
+	cmd.Stderr = struct{ io.Writer }{stderr}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// What stopped the command, and the command's own timeout where that is what stopped it.
 	type stopped struct {
