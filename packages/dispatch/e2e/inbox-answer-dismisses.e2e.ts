@@ -461,18 +461,27 @@ async function expectTheColumnStop(
     "data-testid",
     "inbox-pane-scroller"
   );
-  const followsHead = await scroller.evaluate((stop) => {
-    const head = stop.closest('[data-testid="inbox-pane"]')?.querySelector(":scope > header");
-    return (
-      head != null && (head.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    );
-  });
-  expect(followsHead, "the focused pane scroller follows the pane head").toBe(true);
   await expect(selectedRow(page)).toHaveCount(1);
   const next = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
   expect(next, "the row the Inbox selected next").not.toBe(left);
   await expect(scroller).toContainText(shows[next] ?? `the words of ${next}`);
   await expect(scroller).not.toContainText(shows[left] ?? `the words of ${left}`);
+  // The shared head now sits inside the card, within the focused scroll region.
+  const root = scroller.getByText(shows[next] ?? `the words of ${next}`, {
+    exact: true,
+  });
+  const followsHead = await root.filter({ visible: true }).evaluate((body) => {
+    const card = body.closest("[data-ask-card], [data-inbox-thread-card]");
+    const head = card?.querySelector("[data-ask-card-head]");
+    return (
+      head != null &&
+      body.closest('[data-testid="inbox-pane-scroller"]')?.contains(head) === true &&
+      head.getClientRects().length > 0 &&
+      !head.contains(body) &&
+      (head.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    );
+  });
+  expect(followsHead, "the focused pane scroller holds the shared head before its body").toBe(true);
   expect(await page.evaluate(() => window.scrollY), "the page's scroll position").toBe(
     scrollBefore.page
   );
