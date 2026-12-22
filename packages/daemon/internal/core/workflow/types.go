@@ -108,15 +108,17 @@ type State struct {
 	// LeavesCI is the engine's Config.TestingLeavesCI: the testing move judges only the checks that
 	// no CI job runs. The daemon wires it off.
 	LeavesCI bool
-	// Tested is, for each task whose tester's report waits on the check states (its row carries a
-	// serial and no verdict), what the issue holds at the head that report tested, sorted by Task.
+	// Tested is what the issue holds at the head a tester's report tested, for each task whose report
+	// stands (StandingTester) and for the event's report where it carries a serial, sorted by Task.
+	// That report replaces its step's row before the decision reads the states, so where both name
+	// one task and head, the entry holds the fence of the event's report's serial.
 	Tested []TestedStates
 	// WaitBounds are the bounds of testing moves' waits that are pending: the wait of each report
 	// whose move asked for its bound (EffectWaitBound) and whose bound event has not been applied, in
-	// the order they were asked. The loader reads them from the pending testing_wait_bound rows. The
-	// step adds a wait where it asks for its bound, and drops a wait when that wait's bound event
-	// arrives, whatever the event then decides: the timer fired, so no bound of that wait is pending
-	// any more.
+	// the order they were asked. The loader reads them from the pending testing_wait_bound rows at a
+	// report or a testing event. The step adds a wait where it asks for its bound, and drops a wait
+	// when that wait's bound event arrives, whatever the event then decides: the timer fired, so no
+	// bound of that wait is pending any more.
 	WaitBounds []TestingWait
 }
 
