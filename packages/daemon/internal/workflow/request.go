@@ -68,7 +68,7 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	}
 	read := entered.ReadEntry()
 	task := read.Place.Task
-	if move, ok := fact.(intake.BackwardMove); ok && move.Task != "" {
+	if move, ok := fact.(intake.BackwardMove); ok && move.Task != "" && read == (record.StepEntry{}) {
 		// An ended acceptance leaves no entry, so only the request still names its task.
 		task = move.Task
 	}

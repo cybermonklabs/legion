@@ -330,13 +330,13 @@ func (l *ownerStepsLive) returnAcceptanceAtMovedHead() {
 	if waiting.Place.Position != 4 || waiting.StepWait != record.StepWaitAttestation || waiting.JoinedHead != stepRecordsHead {
 		t.Fatalf("after signing off %s's old evidence: task %+v; want acceptance waiting on attestation", l.key, waiting)
 	}
-	noMerger := func() {
+	checkMergeRun := func(want bool) {
 		t.Helper()
 		var started bool
 		if err := l.st.Pool().QueryRow(t.Context(), `select exists (
 			select 1 from step_starts where issue = $1 and kind = 'merge'
-		)`, l.key).Scan(&started); err != nil || started {
-			t.Fatalf("merge run before fresh acceptance: exists=%v, read error=%v; want no run", started, err)
+		)`, l.key).Scan(&started); err != nil || started != want {
+			t.Fatalf("merge run exists = %v, read error = %v; want %v", started, err, want)
 		}
 	}
 	l.waitSteps("the first acceptance to close in Dispatch", func(read stepRecordsRead) error {
@@ -346,7 +346,7 @@ func (l *ownerStepsLive) returnAcceptanceAtMovedHead() {
 		}
 		return nil
 	})
-	noMerger()
+	checkMergeRun(false)
 	l.note("%s's pull request %d moved from %s to %s during acceptance; sign-off left it waiting for attestation, with no merger",
 		l.key, l.number, stepRecordsHead, movedHead)
 
@@ -376,20 +376,25 @@ func (l *ownerStepsLive) returnAcceptanceAtMovedHead() {
 	tester := l.worker(claim.RoleTester)
 	tester.take()
 	waitStartedAt("step", 2, 2, movedHead)
-	l.finish(tester, "test", testCompletion(movedHead), phase.Reviewing)
 	reviewer := l.worker(claim.RoleReviewer)
+	previous := l.d.claim(reviewer.token).Generation
+	l.finish(tester, "test", testCompletion(movedHead), phase.Reviewing)
+	resumed := l.awaitResumePast(reviewer.token, previous)
+	l.awaitActualLaunch(reviewer.token, resumed)
+	reviewer.closeConn()
+	reviewer.relaunched()
 	reviewer.take()
 	waitStartedAt("step", 3, 2, movedHead)
-	reviewer.endTurn()
 	l.approveAt(reviewer, l.number, movedHead)
-	l.waitPhase(phase.Accepting)
-	noMerger()
+	l.finish(reviewer, "review", api.HandoffCompleteRequest{Summary: "Reviewed the current head.", Commit: movedHead}, phase.Accepting)
+	checkMergeRun(false)
 
 	signOff()
 	l.waitPhase(phase.Merging)
 	l.worker(claim.RoleMerger).take()
 	waitStartedAt("step", 4, 2, movedHead)
 	waitStartedAt("merge", 0, 1, movedHead)
+	checkMergeRun(true)
 	l.note("%s returned to testing without a new branch or plan; the tester and reviewer passed %s, and only its fresh sign-off started the merger", l.key, movedHead)
 }
 
