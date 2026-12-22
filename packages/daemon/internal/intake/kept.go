@@ -308,17 +308,6 @@ func decodeKeptAs[F Fact](raw []byte) (Fact, error) {
 	return f, err
 }
 
-// PullRequestNamesOf is repo and the other name of the configured rename pair that names it, the
-// names one pull request's facts can carry: the keep reads them under its consumer's renames, and a
-// recording under its engine's (workflow.Engine.PullRequestNames).
-func PullRequestNamesOf(renames ghrepo.Renames, repo string) []string {
-	names := []string{repo}
-	if partner, paired := renames.Partner(repo); paired {
-		names = append(names, partner.String())
-	}
-	return names
-}
-
 // recordable is a pull request a recorder fact can record, and the point the fact records it at
 // when no stream message delivered the fact: for a fact that stands for a read of GitHub, the
 // stream position read just before that read (StreamAt), the zero point where none was read.
@@ -584,7 +573,7 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 	if !ok {
 		return false, false, nil
 	}
-	names := PullRequestNamesOf(message.renames, repo)
+	names := message.renames.Names(repo)
 	created, seq, found, err := record.PullRequestRecordingPoint(ctx, tx, names, number)
 	if err != nil {
 		return false, false, err

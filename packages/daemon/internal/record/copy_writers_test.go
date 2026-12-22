@@ -7,7 +7,9 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -48,6 +50,78 @@ func TestEveryWriterOfTheCopyIsAReading(t *testing.T) {
 			t.Errorf("%s names %s nowhere in %s, which the set of the copy's writers holds", writer.file, writer.method, writer.function)
 		}
 	}
+}
+
+// Every SQL write that can create a merge or change its identity must pass through
+// writePullRequestMerges. The live writes are listed too, so a new spelling change cannot
+// quietly move only the live row. The control plants both kinds of bypass.
+func TestTheMergeArchiveHasOneWriter(t *testing.T) {
+	want := []copyWriter{
+		{file: "internal/record/rename.go", function: "RenameIssueRepository", method: "update pull_requests set repo"},
+		{file: "internal/record/store_pull_request_merges.go", function: "rekeyPullRequestMerges", method: "delete from pull_request_merges"},
+		{file: "internal/record/store_pull_request_merges.go", function: "writePullRequestMerges", method: "insert into pull_request_merges"},
+		{file: "internal/record/store_pull_request_writes.go", function: "(*Postgres).MovePullRequest", method: "update pull_requests set repo"},
+		{file: "internal/record/store_pull_request_writes.go", function: "(*Postgres).PutPullRequest", method: "insert into pull_requests"},
+	}
+	if got := mergeWriteSites(t, filepath.Join("..", ".."), "cmd", "internal"); !slices.Equal(got, want) {
+		t.Errorf("merge writes = %+v, want exactly %+v", got, want)
+	}
+
+	t.Run("planted writes outside the archive route", func(t *testing.T) {
+		// Source, not an executed SQL statement. Run the same parser and classifier on it.
+		source := "package fixture\nfunc planted() { query(`update pull_request_merges set taken_in = null`); query(`update pull_requests set repo = ''`) }"
+		file, err := parser.ParseFile(token.NewFileSet(), "planted.go", source, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := declarationMergeWrites("planted.go", "planted", file.Decls[0])
+		want := []copyWriter{
+			{file: "planted.go", function: "planted", method: "update pull_request_merges"},
+			{file: "planted.go", function: "planted", method: "update pull_requests set repo"},
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the scan found %+v, want both planted bypasses %+v", got, want)
+		}
+	})
+}
+
+var mergeWriteSQL = regexp.MustCompile(`\b(?:(?:insert into|delete from|update|merge into) pull_request_merges|insert into pull_requests|update pull_requests set repo)\b`)
+
+func declarationMergeWrites(file, function string, decl ast.Decl) []copyWriter {
+	var sites []copyWriter
+	ast.Inspect(decl, func(node ast.Node) bool {
+		literal, ok := node.(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return true
+		}
+		text, err := strconv.Unquote(literal.Value)
+		if err != nil {
+			return true
+		}
+		for _, write := range mergeWriteSQL.FindAllString(strings.Join(strings.Fields(strings.ToLower(text)), " "), -1) {
+			sites = append(sites, copyWriter{file: file, function: function, method: write})
+		}
+		return true
+	})
+	return sites
+}
+
+func mergeWriteSites(t *testing.T, module string, dirs ...string) []copyWriter {
+	t.Helper()
+	var sites []copyWriter
+	files := 0
+	for _, dir := range dirs {
+		files += eachDeclaration(t, module, dir, func(file, function string, decl ast.Decl) {
+			sites = append(sites, declarationMergeWrites(file, function, decl)...)
+		})
+	}
+	if files < 100 {
+		t.Fatalf("read %d production Go files under %v, want the daemon's whole source", files, dirs)
+	}
+	slices.SortFunc(sites, func(a, b copyWriter) int {
+		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.function, b.function), cmp.Compare(a.method, b.method))
+	})
+	return sites
 }
 
 // copyWriters is every use of a method of copyWriterMethods in the non-test Go source under each

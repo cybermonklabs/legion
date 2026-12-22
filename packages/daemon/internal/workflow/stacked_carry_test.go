@@ -186,6 +186,8 @@ func (r *waitRig) proofOfRootCarrier() *record.WaitCarried {
 }
 
 // A later own merge to the base supersedes the stacked merge, even if its row is then cleared.
+// The control in Job daemon-go-6ljcc reads only stacked takes: once the newer row clears,
+// it restores #43's hold instead of honoring the newer own take.
 func TestANewerOwnMergeDoesNotReviveAnEarlierStackedWait(t *testing.T) {
 	t.Parallel()
 	rig := stackedChildRig(t)

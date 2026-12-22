@@ -912,7 +912,7 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 			}
 		case path.carrier != nil:
 			if pr.MergedIntoIssueBase {
-				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr, path); err != nil {
+				if err := e.closeOtherTasksOnCarrierPath(ctx, tx, issue, pr, path); err != nil {
 					return err
 				}
 			}

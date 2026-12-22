@@ -1638,6 +1638,75 @@ func TestLinkedWebhookRecoveryKeepsEarlierRunMergeExcluded(t *testing.T) {
 	}
 }
 
+// A moved link changes the owner of the live pull request after the old link is removed.
+// Keeping the old owner in the merge table must not make the new issue's read fail.
+func TestAMovedMergedLinkRecordsItsNewOwnerOnReadAndBoot(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"outbox", "boot"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			const from, to, number = "CAPTURE-2", "CAPTURE-1", 86
+			ctx := t.Context()
+			github := newLinkedGitHub(t)
+			rig := newLinkedRig(t, isolatedOutboxPool(t), github)
+			rig.seedWebhookIssue(t)
+			seedTickIssue(t, rig.pool, record.Issue{Key: from, Tree: from, Project: "CAPTURE", Repo: "acme/widgets",
+				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: from, Phase: phase.Implementing,
+				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 7})
+			rig.clock.advance(time.Minute)
+			at := rig.clock.Now()
+			const branch, head = "fix/deploy", "linked-head"
+			github.mu.Lock()
+			github.pulls = []linkedPull{{repo: linkedDeploy, number: number, branch: branch, base: "main", head: head,
+				state: "closed", merged: true, mergedAt: at, updatedAt: at}}
+			github.mu.Unlock()
+			seedLinks(t, rig.pool, from, []record.PullRequestLink{{Issue: from, Repo: linkedDeploy, Number: number}},
+				record.PullRequest{Issue: from, Repo: linkedDeploy, Number: number, Branch: branch, Base: "main",
+					HeadSHA: head, MergeSHA: "merge-86", State: record.PullRequestMerged, MergedAt: at})
+			if old := linkedRow(t, rig.pool, linkedDeploy, number); old == nil || old.Issue != from || old.State != record.PullRequestMerged {
+				t.Fatalf("premise: linked merge = %+v, want it recorded for %s", old, from)
+			}
+
+			if route == "boot" {
+				rig.dispatch.mu.Lock()
+				rig.dispatch.links[to] = []string{"https://github.com/" + linkedDeploy + "/pull/86"}
+				rig.dispatch.mu.Unlock()
+				boot := rig.applyWebhookBoot(t)
+				if len(boot.Reads) != 1 || boot.Reads[0].Issue != to {
+					t.Fatalf("boot reads = %+v, want the moved link's read for %s", boot.Reads, to)
+				}
+			} else {
+				fact := intake.DispatchIssue{Key: to, Seq: 50, Type: "issue.updated", Status: "in_progress", Title: to,
+					Rank: "U", ResolvedRepo: "acme/widgets", LinksKnown: true, Links: []intake.PullRequestLink{{Repo: linkedDeploy, Number: number}}}
+				if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "move-merged-link", fact, rig.w.handlers...); err != nil {
+					t.Fatalf("apply the link move: %v", err)
+				}
+				if old := linkedRow(t, rig.pool, linkedDeploy, number); old != nil {
+					t.Fatalf("premise: old live row still exists after the link moved: %+v", old)
+				}
+				if err := rig.outbox().RunOnce(ctx); err != nil {
+					t.Fatalf("run the moved link's outbox read: %v", err)
+				}
+				if reads := rig.webhookReads(t); len(reads) != 0 {
+					t.Errorf("outbox reads after the moved link was read = %+v, want none waiting to retry", reads)
+				}
+			}
+			if got := linkedRow(t, rig.pool, linkedDeploy, number); got == nil || got.Issue != to || got.State != record.PullRequestMerged {
+				t.Fatalf("read the moved linked merge = %+v, want it recorded for %s", got, to)
+			}
+			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				merges, err := rig.w.records.PullRequestMergesFrom(ctx, tx, []string{linkedDeploy}, branch)
+				if err == nil && (len(merges) != 1 || merges[0].Issue != to || merges[0].Number != number) {
+					t.Errorf("kept merges = %+v, want one for the new owner %s", merges, to)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // linkedGadgets is the repository of acme/gadgets#5, the pull request CAPTURE-1 links in the tests
 // of a link read that keeps failing (seedGadgetLink).
 const linkedGadgets = "acme/gadgets"

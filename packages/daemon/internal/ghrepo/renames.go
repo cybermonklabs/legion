@@ -168,6 +168,14 @@ func (r Renames) Partner(name string) (Repository, bool) {
 	return partner, found
 }
 
+// Names returns the recorded repository name followed by its configured rename partner, if any.
+func (r Renames) Names(repo string) []string {
+	if partner, paired := r.Partner(repo); paired {
+		return []string{repo, partner.String()}
+	}
+	return []string{repo}
+}
+
 // MovedTo is the repository a configured pair moved `recorded` to, and whether a pair moved it:
 // the pair's `to` when `recorded` is that pair's `from`, compared without case as GitHub compares
 // names, and the zero Repository with false for every other name, the pair's `to` among them. It

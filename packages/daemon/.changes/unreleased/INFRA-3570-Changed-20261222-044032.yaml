@@ -5,7 +5,7 @@ body: >-
   the child's task and stands it in `verifying` at that merge, where its close waits for its checks
   and for a merge out of other issues' branches that contains that merge commit, which the read of
   its checks proves by GitHub's comparison, not by a merge time. The proof can still use an
-  intermediate merge whose pull request row a next change removed. A production check opens on
+  intermediate issue's merge after that issue starts new work. A production check opens on
   the containing merge. A child held with its task stopped takes its own merge where its task stands.
   Its merge, not its owning architect's `done`, stands it in `verifying`; where something holds that move, its
   architect is told what, and a `done` on it is set back and moves nothing. A root's merge into

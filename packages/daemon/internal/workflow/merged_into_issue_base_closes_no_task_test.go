@@ -1,11 +1,13 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -295,4 +297,57 @@ func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 				deeper, closes, closesOf42, otherIssueBranch)
 		}
 	})
+}
+
+// Once the child starts another change, the older merge can still be carried but it cannot
+// close any pull request that the new tasks opened.
+func TestAnOldStackedMergeDoesNotCloseTasksOfTheNextChange(t *testing.T) {
+	t.Parallel()
+	const child, repo = "LEGION-208", "sjawhar/legion"
+	pool, apply := mergedIntoBase(t, mergeCase{base: otherIssueBranch, otherPull: true, stacked: true, child: true})
+	issue := storedIssue(t, pool, child)
+	if issue.Phase != phase.Verifying {
+		t.Fatalf("premise: the child's stacked merge left it in %s, want verifying", issue.Phase)
+	}
+	engine := noCheckEngine()
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := engine.StartNextChange(ctx, tx, issue, nil, ChangeInPlace(issue))
+		return err
+	})
+	issue = storedIssue(t, pool, child)
+	if !record.OnNextChange(issue) || issue.NextChangeFollows != 42 || storedPullRequest(t, pool, repo, 42) != nil {
+		t.Fatalf("premise: the old merged row is not cleared by the change: %+v", issue)
+	}
+	seedTasks(t, pool, child, issue.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"},
+			state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+			state: record.TaskRunning, place: stepPlace(1)})
+	for _, task := range []struct {
+		id     string
+		number int
+	}{{"a", 54}, {"b", 55}} {
+		branch := claim.IssueBranch(child) + "." + task.id + "-next"
+		seedTaskBranch(t, pool, child, task.id, branch)
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: repo, Number: task.number,
+			Branch: branch, HeadSHA: "next-head-" + task.id, Base: "main"})
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		rows, err := record.NewStore().TaskPullRequestRows(t.Context(), tx, child)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Number == 55 && row.Task == "b" && row.State == record.PullRequestOpen {
+				return nil
+			}
+		}
+		t.Fatalf("premise: the new task's open pull request #55 is absent from %+v", rows)
+		return nil
+	})
+	mustTake(t, "the older merge's carrier", apply("merged-50", intake.PullRequestMerged{Repo: repo, Number: 50,
+		HeadSHA: "head-50", MergeSHA: "merge-50", Base: "main", MergedAt: linkedAt.Add(2 * time.Minute)}))
+	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+		t.Fatalf("the old merge queued closes of the new change's pull requests: %+v", closes)
+	}
 }

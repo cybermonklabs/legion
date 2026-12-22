@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// The backfill must copy the known merges, not open PRs or a linked merge presented as an own take.
+// Job daemon-go-9jzhj also runs the rollback chain: it must restore the old index and remove this table.
 func TestThePullRequestMergeMigrationKeepsOnlyRecordedMerges(t *testing.T) {
 	t.Parallel()
 	const issue, repo, branch, base = "LEGION-208", "acme/widgets", "legion/LEGION-208", "legion/LEGION-300"

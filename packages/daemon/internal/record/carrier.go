@@ -36,7 +36,7 @@ func CarrierPaths(ctx context.Context, records Store, renames ghrepo.Renames, tx
 	if merge.Repo == "" || merge.Base == "" {
 		return nil, nil
 	}
-	repos := MergeRepositoryNames(renames, merge.Repo)
+	repos := renames.Names(merge.Repo)
 	type arrival struct {
 		branch string
 		merge  string
@@ -92,18 +92,10 @@ func CarrierPaths(ctx context.Context, records Store, renames ghrepo.Renames, tx
 	return paths, nil
 }
 
-// MergeRepositoryNames gives a merge walk all names under which a repository may have recorded a merge.
-func MergeRepositoryNames(renames ghrepo.Renames, repo string) []string {
-	if partner, paired := renames.Partner(repo); paired {
-		return []string{repo, partner.String()}
-	}
-	return []string{repo}
-}
-
 // StackedMergesBehind follows the edges into branch, its join branch, and each of their sources.
 // This identifies candidates to wake, not proof that the carrier contains any of their commits.
 func StackedMergesBehind(ctx context.Context, records Store, renames ghrepo.Renames, tx pgx.Tx, repo, branch string) ([]PullRequestMerge, error) {
-	repos := MergeRepositoryNames(renames, repo)
+	repos := renames.Names(repo)
 	seen := map[string]bool{branch: true}
 	frontier := []string{branch}
 	add := func(branch string) {
@@ -127,42 +119,4 @@ func StackedMergesBehind(ctx context.Context, records Store, renames ghrepo.Rena
 		merges = append(merges, hops...)
 	}
 	return merges, nil
-}
-
-// PullRequestRowsOnBranchUnder is each pull request row of repo's branch under both names of its
-// configured rename pair (Store.PullRequestRowsOnBranch), not the first name that answers
-// (ghrepo.Under): an issue that keeps the old name and one that took the new name can each hold a
-// pull request on one branch, and a walk of another issue's branch must see both. The rows of the
-// two names merge in the store's order: open ones first, then the newest merge first, then by
-// number.
-func PullRequestRowsOnBranchUnder(ctx context.Context, records Store, renames ghrepo.Renames, tx pgx.Tx, repo, branch string) ([]PullRequest, error) {
-	rows, err := records.PullRequestRowsOnBranch(ctx, tx, repo, branch)
-	if err != nil {
-		return nil, err
-	}
-	partner, paired := renames.Partner(repo)
-	if !paired {
-		return rows, nil
-	}
-	also, err := records.PullRequestRowsOnBranch(ctx, tx, partner.String(), branch)
-	if err != nil {
-		return nil, err
-	}
-	rows = append(rows, also...)
-	slices.SortStableFunc(rows, func(a, b PullRequest) int {
-		if aOpen, bOpen := a.State == PullRequestOpen, b.State == PullRequestOpen; aOpen != bOpen {
-			if aOpen {
-				return -1
-			}
-			return 1
-		}
-		if aNone, bNone := a.MergedAt.IsZero(), b.MergedAt.IsZero(); aNone != bNone {
-			if bNone {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(b.MergedAt.Compare(a.MergedAt), cmp.Compare(a.Number, b.Number))
-	})
-	return rows, nil
 }

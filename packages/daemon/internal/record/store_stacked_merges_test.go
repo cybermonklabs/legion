@@ -16,6 +16,7 @@ import (
 // StackedMergesInto reads only the merges into another issue's branch recorded on one base.
 // Its generic plan uses the partial index on pull_request_merges. The control drops the index
 // in a transaction it rolls back and requires the same plan to scan the table.
+// Job daemon-go-6zcxn ran both plans and observed the scan only after the index was dropped.
 func TestTheStackedMergesOfABaseAreOneIndexedRead(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

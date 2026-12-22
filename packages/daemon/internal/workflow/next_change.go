@@ -719,9 +719,9 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // that merged is still owed (Issue.MergerCompletionOwed): the merger was started on its step, the
 // merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed, and with the check an earlier run of the issue left open closed,
-// replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
-// table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
-// (changeMerged), nil where the merge ended no open change.
+// replaced by this merge (closeEarlierCheck). It records the verifying entry's own take
+// (KeepOwnMerge) and returns the end of a next change (changeMerged), or nil if none ends.
+// Both the table's entry (enterVerifying) and a lingering tree's take call it.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
 	if ownMergeTakes(issue, pr) {

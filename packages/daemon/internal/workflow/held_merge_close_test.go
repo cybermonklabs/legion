@@ -571,6 +571,7 @@ func TestAMergeLeavesAStoppedChildHeldWhileAnotherTaskAwaitsItsAttestation(t *te
 
 // A link read can recheck an already recorded merge during a batch. It is not a new
 // merge observation and must not tell the architect that the merge just landed.
+// Job daemon-go-krvbs applies this test to dedd2b30: the batch sends the original notice again.
 func TestALinkBatchDoesNotRepeatAStoppedMergeNotice(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, false)
@@ -595,6 +596,25 @@ func TestALinkBatchDoesNotRepeatAStoppedMergeNotice(t *testing.T) {
 	if notices := noticesOfKind(t, rig.pool, waitChild, "pr-merged"); len(notices) != 0 {
 		t.Errorf("the link batch repeated the stopped merge notice: %+v", notices)
 	}
+}
+
+// The boot is the first observation of this merge, not just a recheck of a recorded merge.
+// Dropping merged's post-batch callback would leave the stopped child's architect untold.
+func TestABootLinkReadTellsOfTheFirstStoppedMergeOnce(t *testing.T) {
+	t.Parallel()
+	rig := heldChildAwaitingAttestation(t, false)
+	pr := storedPullRequest(t, rig.pool, waitRepo, waitChildNumber)
+	if pr == nil || pr.State != record.PullRequestOpen {
+		t.Fatalf("premise: the child's pull request is %+v, want it still open", pr)
+	}
+	read := linkRead(waitChild, waitRepo, waitChildNumber, record.PullRequestMerged, pr.Branch)
+	read.HeadSHA, read.Base, read.MergeSHA, read.MergedAt = headTwo, "main", waitChildMerge, waitMergedAt
+	rig.fact(intake.DaemonBooted{Boot: 1, Links: &intake.BootLinks{
+		Issues: map[string]intake.IssueLinks{waitChild: {Seq: 50, Links: []intake.PullRequestLink{{Repo: waitRepo, Number: waitChildNumber}}}},
+		Reads:  []intake.PullRequestLinkReadDone{read},
+	}})
+	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "its first merge read at boot")
+	stoppedMergeNotice(t, rig, "its plan holds tasks that are not done: b")
 }
 
 // heldChildAwaitingAttestation is the held child whose run takes task attestations: task b's own

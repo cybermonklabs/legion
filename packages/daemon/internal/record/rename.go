@@ -25,7 +25,8 @@ import (
 //
 // The columns are every one the migrations give the repository an issue or its work is on now:
 // issues.repo and issues.github_repo (0047, 0048), pull_requests.repo (0004),
-// cleared_pull_requests.repo (20261120144241), production_checks.repo (0049),
+// pull_request_merges.repo (20261222141703), cleared_pull_requests.repo (20261120144241),
+// production_checks.repo (0049),
 // repo_notes.resolved_repo (0047), the merge snapshot's issues.merge_repo (20261201223437) and the
 // repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656),
 // and close_comments.repo (20261221033520), whose key the pass makes again of the new name.
@@ -55,6 +56,7 @@ type RenameTable string
 const (
 	RenameTableIssues              RenameTable = "issues"
 	RenameTablePullRequests        RenameTable = "pull_requests"
+	RenameTablePullRequestMerges   RenameTable = "pull_request_merges"
 	RenameTableClearedPullRequests RenameTable = "cleared_pull_requests"
 	RenameTableProductionChecks    RenameTable = "production_checks"
 	RenameTableRepoNotes           RenameTable = "repo_notes"
@@ -76,7 +78,7 @@ const (
 
 // RenameTables are the tables whose columns hold a repository name, in the order the rename pass
 // writes and logs them.
-var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
+var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTablePullRequestMerges, RenameTableClearedPullRequests, RenameTableProductionChecks,
 	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
 	RenameTableCloseComments}
 
@@ -114,6 +116,8 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			where project = $1 and (lower(repo) = lower($2) or lower(github_repo) = lower($2))
 			and ($3::text[] is null or key = any($3))`},
 		{RenameTablePullRequests, `select p.issue, p.repo, ''::text from pull_requests p join issues i on i.key = p.issue
+			where i.project = $1 and lower(p.repo) = lower($2) and ($3::text[] is null or p.issue = any($3))`},
+		{RenameTablePullRequestMerges, `select p.issue, p.repo, ''::text from pull_request_merges p join issues i on i.key = p.issue
 			where i.project = $1 and lower(p.repo) = lower($2) and ($3::text[] is null or p.issue = any($3))`},
 		{RenameTableClearedPullRequests, `select c.issue, c.repo, ''::text from cleared_pull_requests c join issues i on i.key = c.issue
 			where i.project = $1 and lower(c.repo) = lower($2) and ($3::text[] is null or c.issue = any($3))`},
@@ -276,6 +280,11 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
+	kept, err := rekeyPullRequestMerges(ctx, tx, issue, from, to, 0)
+	if err != nil {
+		return RenameWrite{}, fmt.Errorf("rename the kept merges of %s from %s to %s: %w", issue, from, to, err)
+	}
+	written.Rows[RenameTablePullRequestMerges] = kept
 	// Each run names its pull request by its repository and number (Run.PullRequest), so the name a
 	// run keeps follows the row it names onto the new name. A run naming a row the clear above
 	// deleted, whose number another issue holds on the new name, keeps the old name: the new one

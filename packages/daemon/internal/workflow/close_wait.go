@@ -137,12 +137,9 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // stackedCarryOf reads the own merge independently of the current snapshot, which a later
-// linked merge can replace. The durable own take outlives a generation clear, and the proof
-// outlives the carrier's live row.
+// linked merge can replace. The durable own take outlives a generation clear or hand-over,
+// and the proof outlives the carrier's live row.
 func stackedCarryOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stored record.StoredWait, answer *record.CheckReadAnswer) (stackedCarry, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return stackedCarry{}, nil
-	}
 	row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return stackedCarry{}, err
@@ -180,6 +177,26 @@ func StackedMergeToProve(ctx context.Context, tx pgx.Tx, records record.Store, i
 		return nil, err
 	}
 	return carry.own, nil
+}
+
+// askStackedCloseReads wakes verifying issues whose own stacked merge is behind the carrier.
+// The read still needs GitHub's comparisons to prove that their changes are in the carrier.
+func (e *Engine) askStackedCloseReads(ctx context.Context, tx pgx.Tx, issues []record.Issue, hops map[string][]PullRequestKey) error {
+	for _, issue := range issues {
+		if issue.Phase != phase.Verifying {
+			continue
+		}
+		own, err := StackedMergeToProve(ctx, tx, e.store, issue)
+		if err != nil {
+			return err
+		}
+		if own != nil && e.namesCarriedPull(hops[issue.Key], own.Repo, own.Number) {
+			if err := e.askCloseRead(ctx, tx, issue); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // openChildren is each child of the read's Dispatch issue that the children-first rule reads as

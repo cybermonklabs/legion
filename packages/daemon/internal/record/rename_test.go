@@ -35,6 +35,7 @@ func storedNames(t *testing.T, ctx context.Context, tx pgx.Tx, key string) map[s
 		{"issues.repo", "select repo from issues where key = $1"},
 		{"issues.github_repo", "select github_repo from issues where key = $1"},
 		{"pull_requests.repo", "select repo from pull_requests where issue = $1"},
+		{"pull_request_merges.repo", "select repo from pull_request_merges where issue = $1"},
 		{"production_checks.repo", "select repo from production_checks where issue = $1"},
 		{"repo_notes.resolved_repo", "select resolved_repo from repo_notes where issue = $1"},
 		{"cleared_pull_requests.repo", "select repo from cleared_pull_requests where issue = $1"},
@@ -116,7 +117,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		must(t, err)
 		want := []RenameCandidate{
 			{Issue: "LEGION-1", Rows: map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1,
-				RenameTableProductionChecks: 1, RenameTableRepoNotes: 1, RenameTableMergeSnapshot: 1},
+				RenameTablePullRequestMerges: 1, RenameTableProductionChecks: 1, RenameTableRepoNotes: 1, RenameTableMergeSnapshot: 1},
 				Spellings: []string{"SJAWHAR/Legion", "Sjawhar/legion"}},
 			{Issue: "LEGION-3", Rows: map[RenameTable]int{RenameTableMergeSnapshot: 1}},
 			{Issue: "LEGION-9", Rows: map[RenameTable]int{RenameTableRepoNotes: 1}, Spellings: []string{from}},
@@ -129,7 +130,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		}
 		left := renameLeft(t, ctx, tx, "LEGION", from)
 		if want := map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1, RenameTableProductionChecks: 1,
-			RenameTableRepoNotes: 2, RenameTableMergeSnapshot: 2, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
+			RenameTablePullRequestMerges: 1, RenameTableRepoNotes: 2, RenameTableMergeSnapshot: 2, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
 			RenameTableCloseComments: 0}; !reflect.DeepEqual(left, want) {
 			t.Fatalf("rows on %s before the write = %v, want %v", from, left, want)
 		}
@@ -146,7 +147,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		if got, want := storedNames(t, ctx, tx, "LEGION-1"), map[string]string{"issues.repo": to, "issues.github_repo": to,
-			"pull_requests.repo": to, "production_checks.repo": to, "repo_notes.resolved_repo": to, "cleared_pull_requests.repo": to}; !reflect.DeepEqual(got, want) {
+			"pull_requests.repo": to, "pull_request_merges.repo": to, "production_checks.repo": to, "repo_notes.resolved_repo": to, "cleared_pull_requests.repo": to}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("LEGION-1's names = %v, want %s on every one", got, to)
 		}
 		if got := storedNames(t, ctx, tx, "LEGION-9"); got["repo_notes.resolved_repo"] != to {
@@ -168,7 +169,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 			t.Fatalf("the merge snapshots and the merges the next changes follow = %q, want %q: each on %s, the numbers as they were", merges, want, to)
 		}
 		none := map[RenameTable]int{RenameTableIssues: 0, RenameTablePullRequests: 0, RenameTableClearedPullRequests: 0, RenameTableProductionChecks: 0,
-			RenameTableRepoNotes: 0, RenameTableMergeSnapshot: 0, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
+			RenameTablePullRequestMerges: 0, RenameTableRepoNotes: 0, RenameTableMergeSnapshot: 0, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
 			RenameTableCloseComments: 0}
 		if left := renameLeft(t, ctx, tx, "LEGION", from); !reflect.DeepEqual(left, none) {
 			t.Fatalf("rows on %s after the write = %v, want none", from, left)
@@ -177,6 +178,131 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		must(t, err)
 		if !reflect.DeepEqual(again.Rows, none) || again.Deleted != nil {
 			t.Fatalf("a second write of LEGION-1 = %+v, want nothing written", again)
+		}
+	})
+}
+
+// The rename cannot drop the old name from configuration before renaming the merges it keeps
+// after a generation clear. Two records of the same merge combine their known facts and take.
+func TestARenameKeepsTheMergedPullRequestAfterItsLiveRowIsGone(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const from, to, key, branch = "acme/old", "acme/new", "LEGION-208", "legion/LEGION-208"
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := issueFixture(key)
+		issue.Repo, issue.GitHubRepo = to, to
+		must(t, writeIssue(ctx, tx, records, issue))
+		old := PullRequest{Issue: key, Repo: from, Number: 43, Branch: branch, Base: "legion/LEGION-300",
+			HeadSHA: "head-43", MergeSHA: "merge-43", State: PullRequestMerged, MergedIntoIssueBase: true}
+		must(t, records.PutPullRequest(ctx, tx, old))
+		must(t, records.KeepOwnMerge(ctx, tx, key, from, old.Number, 2))
+		newName := PullRequest{Issue: key, Repo: "Acme/New", Number: old.Number, Branch: branch, State: PullRequestMerged}
+		must(t, records.PutPullRequest(ctx, tx, newName))
+		must(t, records.KeepOwnMerge(ctx, tx, key, newName.Repo, old.Number, 1))
+		must(t, records.DeletePullRequest(ctx, tx, from, old.Number))
+		must(t, records.DeletePullRequest(ctx, tx, to, old.Number))
+
+		candidates, err := RenameCandidates(ctx, tx, issue.Project, from, nil)
+		must(t, err)
+		if len(candidates) != 1 || candidates[0].Issue != key || candidates[0].Rows[RenameTablePullRequestMerges] != 1 {
+			t.Errorf("rename candidates = %+v, want the kept merge of %s", candidates, key)
+		}
+		wrote, err := RenameIssueRepository(ctx, tx, key, from, to)
+		must(t, err)
+		if wrote.Rows[RenameTablePullRequestMerges] != 1 {
+			t.Errorf("rename writes = %+v, want one kept merge moved", wrote.Rows)
+		}
+		remaining, err := records.PullRequestMergesFrom(ctx, tx, []string{from}, branch)
+		must(t, err)
+		if len(remaining) != 0 {
+			t.Errorf("the old name still holds %+v after rename", remaining)
+		}
+		got, err := records.LatestOwnMerge(ctx, tx, key)
+		must(t, err)
+		if got == nil || got.Repo != to || got.Number != old.Number || got.Base != old.Base ||
+			got.SHA != old.MergeSHA || got.Head != old.HeadSHA || !got.MergedIntoIssueBase {
+			t.Fatalf("renamed own merge = %+v, want the full record of #%d under %s", got, old.Number, to)
+		}
+		var generation int
+		must(t, tx.QueryRow(ctx, `select taken_in from pull_request_merges where lower(repo) = lower($1) and number = $2`,
+			to, old.Number).Scan(&generation))
+		if generation != 2 {
+			t.Fatalf("the merged take is from generation %d, want 2", generation)
+		}
+	})
+}
+
+// Moving only the live pull request can hit a merge previously read under the destination
+// name. The move preserves the single actual take instead of replacing it with that observation.
+func TestMovingAPullRequestMergesItsKeptTakeIntoTheNewName(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const from, to, key, other, branch = "acme/old", "acme/new", "LEGION-208", "LEGION-209", "legion/LEGION-208"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture(key)))
+		must(t, writeIssue(ctx, tx, records, issueFixture(other)))
+		old := PullRequest{Issue: key, Repo: from, Number: 43, Branch: branch, Base: "main",
+			HeadSHA: "head-43", MergeSHA: "merge-43", State: PullRequestMerged}
+		must(t, records.PutPullRequest(ctx, tx, old))
+		must(t, records.KeepOwnMerge(ctx, tx, key, from, old.Number, 2))
+		observation := old
+		observation.Repo, observation.Issue = to, other
+		must(t, records.PutPullRequest(ctx, tx, observation))
+		must(t, records.DeletePullRequest(ctx, tx, to, old.Number))
+
+		must(t, records.MovePullRequest(ctx, tx, from, old.Number, to))
+		kept, err := records.PullRequestMergesFrom(ctx, tx, []string{from, to}, branch)
+		must(t, err)
+		if len(kept) != 1 || kept[0].Issue != key || kept[0].Repo != to {
+			t.Fatalf("kept merges after moving the live row = %+v, want one with the take's owner %s under %s", kept, key, to)
+		}
+		own, err := records.LatestOwnMerge(ctx, tx, key)
+		must(t, err)
+		if own == nil || own.Repo != to || own.Number != old.Number {
+			t.Fatalf("own take after the move = %+v, want #%d under %s", own, old.Number, to)
+		}
+	})
+}
+
+// A later link to the newest own merge must not erase the take and expose an older stacked one.
+func TestALaterLinkDoesNotEraseAnotherIssuesNewestOwnTake(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const owner, links, repo = "LEGION-208", "LEGION-209", "acme/widgets"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture(owner)))
+		must(t, writeIssue(ctx, tx, records, issueFixture(links)))
+		stacked := PullRequest{Issue: owner, Repo: repo, Number: 43, Branch: "legion/LEGION-208", Base: "legion/LEGION-300",
+			HeadSHA: "head-43", MergeSHA: "merge-43", State: PullRequestMerged, MergedIntoIssueBase: true}
+		direct := stacked
+		direct.Number, direct.HeadSHA, direct.MergeSHA = 50, "head-50", "merge-50"
+		direct.Base, direct.MergedIntoIssueBase = "main", false
+		must(t, records.PutPullRequest(ctx, tx, stacked))
+		must(t, records.KeepOwnMerge(ctx, tx, owner, repo, stacked.Number, 1))
+		must(t, records.PutPullRequest(ctx, tx, direct))
+		must(t, records.KeepOwnMerge(ctx, tx, owner, repo, direct.Number, 2))
+		must(t, records.DeletePullRequest(ctx, tx, repo, stacked.Number))
+		must(t, records.DeletePullRequest(ctx, tx, repo, direct.Number))
+
+		direct.Issue = links
+		must(t, records.PutPullRequest(ctx, tx, direct))
+		got, err := records.PullRequestByNumber(ctx, tx, repo, direct.Number)
+		must(t, err)
+		if got == nil || got.Issue != links {
+			t.Fatalf("the live link's merge = %+v, want it on %s", got, links)
+		}
+		own, err := records.LatestOwnMerge(ctx, tx, owner)
+		must(t, err)
+		if own == nil || own.Number != direct.Number || own.MergedIntoIssueBase {
+			t.Fatalf("the first issue's newest own take = %+v, want its non-stacked #%d", own, direct.Number)
+		}
+		other, err := records.LatestOwnMerge(ctx, tx, links)
+		must(t, err)
+		if other != nil {
+			t.Fatalf("observation alone gave the linking issue an own take: %+v", other)
 		}
 	})
 }

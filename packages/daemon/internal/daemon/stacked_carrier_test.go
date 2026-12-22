@@ -37,8 +37,10 @@ import (
 // the same pull request and its carrier. A carrier that holds the merge closes the child, after
 // its production check on that carrier's merge where the project runs one. No actor writes done
 // on the child.
-// The test also clears an intermediate merge row before the carrier lands, or the final
-// carrier's row after it queues the read. The same Git-backed compare must still prove the path.
+// The intermediate-row case clears the parent's merge before the carrier lands. The final-row
+// case clears the child's own row and then the carrier's, between its merge and the queued read.
+// With only the tests applied at 3a928e75 (Job daemon-go-pwkjd), the first got no read and the
+// second read still left the child in verifying.
 //
 // The faults it catches are a stacked child's merge that moves nothing, which leaves its close to
 // an actor's done (its control: ownMergeTakes reading a child's merge into another issue's branch
@@ -57,8 +59,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 		production bool
 		early      bool
 		rename     bool
-		cleared    bool
-		grandchild bool
+		clear      string
 	}{
 		{name: "containing_without_production", carrier: "containing"},
 		{name: "containing_with_production", carrier: "containing", production: true},
@@ -71,8 +72,8 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 		{name: "two_merges_into_the_same_intermediate_base", carrier: "converging"},
 		{name: "carrier_event_before_the_childs_merge", carrier: "containing", early: true},
 		{name: "merge_event_under_the_partner_name", carrier: "containing", rename: true},
-		{name: "carrier_and_child_merge_rows_cleared", carrier: "containing", cleared: true},
-		{name: "intermediate_merge_row_cleared", carrier: "containing", cleared: true, grandchild: true},
+		{name: "carrier_and_child_merge_rows_cleared", carrier: "containing", clear: "final"},
+		{name: "intermediate_merge_row_cleared", carrier: "containing", clear: "intermediate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -108,7 +109,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			git(http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/stale-root", "sha": rootTip}, http.StatusCreated)
 			childHead := repo.Commit(t, childBranch, map[string]string{"child.txt": "child\n"}, "child work")
 			parent, childBase := root, rootBranch
-			if tc.grandchild {
+			if tc.clear == "intermediate" {
 				parent, childBase = "LEGION-303", claim.IssueBranch("LEGION-303")
 				repo.Commit(t, childBase, map[string]string{"middle.txt": "middle\n"}, "middle work")
 			}
@@ -140,7 +141,7 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			engine := workflow.New(records, cfg, quietLogger(), workflowtest.Core)
 			putOutboxIssue(t, pool, records, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: repoName, GitHubRepo: repoName,
 				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
-			if tc.grandchild {
+			if tc.clear == "intermediate" {
 				putOutboxIssue(t, pool, records, record.Issue{Key: parent, Parent: new(root), Tree: root, Project: "LEGION", Repo: repoName, GitHubRepo: repoName,
 					DefaultBranch: "main", Title: "intermediate child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"})
 			}
@@ -315,8 +316,8 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.cleared {
-				if tc.grandchild {
+			if tc.clear != "" {
+				if tc.clear == "intermediate" {
 					putPull(record.PullRequest{Issue: parent, Number: 44, Branch: childBase, Base: rootBranch, HeadSHA: childMerge})
 					carrierHead = merge(rootBranch, childBase)
 					now = now.Add(time.Minute)
@@ -332,8 +333,8 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 			}
 			carrierMerged()
 			down.Store(tc.carrier == "unavailable")
-			if tc.cleared {
-				if !tc.grandchild {
+			if tc.clear != "" {
+				if tc.clear == "final" {
 					clearMergeRow(root, carrier)
 				}
 				due, err := runner.listDue(ctx, child, []record.OutboxKind{record.OutboxKindCloseRead}, now)

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // pullRequestColumns are the columns of a pull request row, with, in place of a task the table
@@ -692,6 +694,44 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, 
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return collectPullRequests(rows, describe, "OpenPullRequestsOnBase")
+}
+
+// PullRequestRowsOnBranchUnder is each pull request row of repo's branch under both names of its
+// configured rename pair (Store.PullRequestRowsOnBranch), not the first name that answers
+// (ghrepo.Under): an issue that keeps the old name and one that took the new name can each hold a
+// pull request on one branch, and a walk of another issue's branch must see both. The rows of the
+// two names merge in the store's order: open ones first, then the newest merge first, then by
+// number.
+func PullRequestRowsOnBranchUnder(ctx context.Context, records Store, renames ghrepo.Renames, tx pgx.Tx, repo, branch string) ([]PullRequest, error) {
+	rows, err := records.PullRequestRowsOnBranch(ctx, tx, repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	partner, paired := renames.Partner(repo)
+	if !paired {
+		return rows, nil
+	}
+	also, err := records.PullRequestRowsOnBranch(ctx, tx, partner.String(), branch)
+	if err != nil {
+		return nil, err
+	}
+	rows = append(rows, also...)
+	slices.SortStableFunc(rows, func(a, b PullRequest) int {
+		if aOpen, bOpen := a.State == PullRequestOpen, b.State == PullRequestOpen; aOpen != bOpen {
+			if aOpen {
+				return -1
+			}
+			return 1
+		}
+		if aNone, bNone := a.MergedAt.IsZero(), b.MergedAt.IsZero(); aNone != bNone {
+			if bNone {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(b.MergedAt.Compare(a.MergedAt), cmp.Compare(a.Number, b.Number))
+	})
+	return rows, nil
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {

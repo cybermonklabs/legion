@@ -412,9 +412,11 @@ type Store interface {
 	PullRequestMergesFrom(ctx context.Context, tx pgx.Tx, repos []string, branch string) ([]PullRequestMerge, error)
 	// StackedMergesInto reads the observed merges that targeted another issue's base.
 	StackedMergesInto(ctx context.Context, tx pgx.Tx, repos []string, base string) ([]PullRequestMerge, error)
-	// KeepOwnMerge records the entry to verifying at an issue's own recorded merge.
+	// KeepOwnMerge records the entry to verifying at an issue's own merge. It fails if the live
+	// pull request is not recorded as merged for that issue.
 	KeepOwnMerge(ctx context.Context, tx pgx.Tx, issue, repo string, number int, generation uint64) error
-	// LatestOwnMerge includes takes to the final base, not just stacked takes.
+	// LatestOwnMerge reads the newest take by generation, then merge time. It includes takes to
+	// the final base, not just stacked takes, and returns nil if no take was recorded.
 	LatestOwnMerge(ctx context.Context, tx pgx.Tx, issue string) (*PullRequestMerge, error)
 	// PullRequestsOf is the pull request of each of issues' merge (MergePullRequest), by issue key;
 	// an issue the record holds no such pull request for has no entry, and no issues reads nothing.

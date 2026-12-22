@@ -1,6 +1,6 @@
--- A generation clear deletes pull request rows, not the merges GitHub made. Keep the observed
--- merges for the forward ancestry check and the reverse wake walk. taken_in records the issue's
--- own take, not a linked merge or the merge of a different task. A later take to the final base
+-- A generation clear deletes pull request rows, not the merges GitHub made. CarrierPaths and
+-- StackedMergesBehind read these recorded merges. taken_in records the issue's own take, not a
+-- linked merge or the merge of a different task. A later take to the final base
 -- supersedes an earlier stacked take even after its pull request row is cleared.
 --
 -- The backfill uses recorded merged rows only. Mark an own take only where the recorded own

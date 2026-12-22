@@ -1938,6 +1938,40 @@ func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
 	}
 }
 
+// A hand-over changes the root of the tree, not where the child merged. Dropping the
+// wait because the child is now a root would close it before its work reached main.
+func TestAHandedOverChildStillAwaitsTheMergeThatCarriesItsWork(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	seedCarry(t, pool, nil)
+	const pull, base = 43, "legion/" + carryRoot
+	rcMerging(t, pool, carryChild, pull)
+	rcApply(t, pool, admission, "stacked-merge", intake.PullRequestMerged{
+		Repo: "acme/widgets", Number: pull, Base: base, MergeSHA: rcMergeOf(pull), HeadSHA: "head-43", MergedAt: fixedNow,
+	})
+	assertWaiting := func() {
+		t.Helper()
+		got := issue(t, pool, carryChild)
+		var wait record.StoredWait
+		if err := json.Unmarshal(got.CloseWait, &wait); err != nil {
+			t.Fatal(err)
+		}
+		if got.Phase != phase.Verifying || got.ClosedOnChecksAt != nil ||
+			!slices.ContainsFunc(wait.PullRequests, func(pr record.WaitPullRequest) bool {
+				return pr.Number == pull && pr.Hold == record.PullRequestHoldUncarried
+			}) {
+			t.Fatalf("the child is %s with close %v and waits %+v, want verifying with #%d still to carry", got.Phase, got.ClosedOnChecksAt, wait.PullRequests, pull)
+		}
+	}
+	assertWaiting()
+	handOver(t, pool, admission)
+	pass := rcCheck(carryChild, pull, "")
+	pass.ComparedWith[0].Branch = base
+	rcRead(t, pool, admission, carryChild, 2, time.Second, pass)
+	assertWaiting()
+}
+
 // Today's two paths stand where D17 keeps them: an unfinished handed run is carried in place at the
 // hand-over, with no next change, and a person-confirmed never-merged root runs its whole tree
 // again with the tree's run raised.
