@@ -1162,6 +1162,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
 		}
 	}
+	for i, project := range args.IssueCreateOutageProjects {
+		if bus.HoldsSeed(project) {
+			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
+		}
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
