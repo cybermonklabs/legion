@@ -1493,8 +1493,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # alone suite runs it with a worker count of 4. browser: the browser image the alone targets run
 # in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
 # under. exclusive runs it alone in its leg.
-# Uncached runs on four-CPU build pods took 250.4–308.7 s. Keep the 840 s deadline
-# and full-lane-only placement until the layout rows run as separate targets.
+# deadline: its one measured attempt, times 1.15, in whole minutes.
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
