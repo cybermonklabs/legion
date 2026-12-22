@@ -376,6 +376,8 @@ describe("the command", () => {
   const noMoves = join(scratch, "no-moves.md");
   writeFileSync(noMoves, "# The row map\n\n## The rows that moved\n\nNone.\n");
   const map = join(fixtures, "row-map.md");
+  // These reports do not add moves to the checkout's ledger.
+  const baseMoves = fileURLToPath(new URL("../row-moves.ts", import.meta.url));
 
   test("exits 0 for a report against itself", () => {
     const run = runTool(
@@ -384,7 +386,9 @@ describe("the command", () => {
       "--head",
       join(fixtures, "base.json"),
       "--row-map",
-      map
+      map,
+      "--base-row-moves",
+      baseMoves
     );
     expect(run.out).toContain("10 base rows, 10 head rows: 10 kept, 0 moved, 0 deleted, 0 lost");
     expect(run.code).toBe(0);
@@ -397,7 +401,9 @@ describe("the command", () => {
       "--head",
       join(fixtures, "head.json"),
       "--row-map",
-      map
+      map,
+      "--base-row-moves",
+      baseMoves
     );
     for (const id of [noStaging, pipelineApi, phoneColumn, stageTiming])
       expect(run.out).toContain(id);
