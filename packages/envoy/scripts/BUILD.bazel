@@ -272,6 +272,7 @@ harness_test(
 # Job test-x86_64: one shard per gate group. The test runs without a cluster or bus.
 harness_test(
     name = "legacy_subjects_gate_test",
+    size = "medium",
     src = "legacy-subjects-gate.test.sh",
     data = [
         "legacy-subjects-gate.sh",
@@ -279,7 +280,7 @@ harness_test(
         "lib/legacy-subjects-purge-nats.sh",
         "//packages/envoy/infra/core:testdata/authorization-callout.golden",
     ] + glob(["lib/legacy-subjects-gate-*.*"]),
-    deadline = 900,
+    deadline = 300,
     parts = "--groups",
     shard_count = 4,
     tags = ["x86_64"],
@@ -496,6 +497,7 @@ static_binaries(
 # keep
 harness_test(
     name = "e2e_refill",
+    size = "medium",
     src = "e2e-refill.sh",
     args = [
         "--binaries",
@@ -506,7 +508,7 @@ harness_test(
         "lib/nats-host.sh",
         ":e2e_refill_binaries",
     ],
-    deadline = 3600,
+    deadline = 300,
     shard_count = 7,
     # Linux only: the script needs setsid and flock, and on Linux each shard's NATS has its own
     # loopback address.
