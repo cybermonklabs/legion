@@ -18,20 +18,22 @@ def cycle : State := { (default : State) with
   issue := "L-7", generation := 3, owner := "L-1/architect", attests := true, runningAgentsKnown := true,
   lastEffect := 9,
   tasks := [
-    { (default : Task) with id := "u", state := TaskRunning, «at» := 1, wait := WaitAgent, pass := 1,
-      passedHead := "u0", line := [{ (default : LineStep) with phase := Implementing, role := Implementer,
-        claim := "cu", agent := "k", implements := true }] },
-    { (default : Task) with id := "w", state := TaskRunning, «at» := 1, needs := ["u"], joinAttempt := 1,
+    { (default : Task) with
+      id := "u", state := TaskRunning, «at» := 1, wait := WaitAgent, pass := 1, passedHead := "u0",
+      line := [{ (default : LineStep) with
+        phase := Implementing, role := Implementer, claim := "cu", agent := "k", implements := true }] },
+    { (default : Task) with
+      id := "w", state := TaskRunning, «at» := 1, needs := ["u"], joinAttempt := 1,
       joinedHead := "w0", joinedInputs := [{ key := "u", head := "u0" }],
-      line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := "cw", agent := "k",
-        attests := true }] }],
-  agentWaiters := [{ (default : AgentWaiter) with generation := 3, task := "u", place := 1, role := Implementer,
-    claim := "cu", agent := "k", claimAgent := "cu", since := 100, episode := 7,
-    start := { (default : Owe) with claim := "cu", role := Implementer, task := "u", place := 1,
-      phase := Implementing } }],
+      line := [{ (default : LineStep) with
+        phase := Testing, role := Tester, claim := "cw", agent := "k", attests := true }] }],
+  agentWaiters := [{ (default : AgentWaiter) with
+    generation := 3, task := "u", place := 1, role := Implementer, claim := "cu", agent := "k",
+    claimAgent := "cu", since := 100, episode := 7,
+    start := { (default : Owe) with
+      claim := "cu", role := Implementer, task := "u", place := 1, phase := Implementing } }],
   runningAgents := [{ (default : AgentOccupant) with task := "w", place := 1, agent := "k", claimAgent := "cw" }],
-  openRuns := [{ generation := 3, task := "w", place := 1, role := Tester, claim := "cw", entry := 2,
-    retroOpen := false }],
+  openRuns := [{ generation := 3, task := "w", place := 1, role := Tester, claim := "cw", entry := 2, retroOpen := false }],
   owed := [{ effect := 5, claim := "cw", task := "w", place := 1, role := Tester, entry := 2 }] }
 
 /-- The same cycle with another task verifying. -/
@@ -72,9 +74,10 @@ def forcedRejoin (X : Stepping) (k : Nat) : Stepping :=
         then rejoinedRow row else row),
       linked := if step.role == Reviewer then withoutLinkedDecisions X.s.linked else X.s.linked },
     effects := X.effects ++ emitted (mootOf X.s.issue Core.EntrySuperseded) X.s.lastEffect owedT ++
-      [{ (default : Effect) with id := L + 1, kind := EffectJoin,
-        join := { task := T.id, attempt := T.joinAttempt + 1, role := step.role, place := firstAttesting T,
-          phase := step.phase, «from» := standing T, reason := rejoinReason, carried := false } }],
+      [{ (default : Effect) with
+          id := L + 1, kind := EffectJoin,
+          join := { task := T.id, attempt := T.joinAttempt + 1, role := step.role, place := firstAttesting T,
+                    phase := step.phase, «from» := standing T, reason := rejoinReason, carried := false } }],
     «at» := X.«at» }
 
 /-- The plant's forced rejoin is the copy's rejoin where no task verifies. -/
