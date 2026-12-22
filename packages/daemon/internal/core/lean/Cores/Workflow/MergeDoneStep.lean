@@ -471,12 +471,13 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     exact mainOut_of (KeepsMain.settleAttestations
       (rreach_main hc hm (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
 
-/-- What a move of the task an own pull request's event names reads: it stands at its implementation step. -/
-theorem impl_facts {T : Task} {b : Bool} (h : ¬(!b || standing T != Implementing) = true) :
+/-- What a move of the task an own pull request's event names reads: it stands at its implementation step (the event's
+first guard, which also holds every passed task). -/
+theorem impl_facts {T : Task} {b c : Bool} (h : ¬(!b || standing T != Implementing || c) = true) :
     (stepAt T T.«at»).2 = true ∧ (stepAt T T.«at»).1.phase ≠ Merging := by
   have e : standing T = Implementing := by
     simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h
-    exact h.2
+    exact h.1.2
   refine ⟨MergedNeverBack.stepAt_ok_of_standing e (by decide) (by decide) (by decide) (by decide) (by decide), ?_⟩
   rw [phase_of_standing e (by unfold StepPhaseOf; decide)]
   decide
