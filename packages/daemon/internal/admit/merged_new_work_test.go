@@ -48,12 +48,19 @@ var mnwMerged = record.Merge{Number: 11, Head: "head-11", SHA: "merge-11", Base:
 // mnwFrom is the branch origin each next change of mnwMerged carries (record.IssueBranch.From).
 var mnwFrom = record.BranchFrom{Base: "main", MergedHead: "head-11"}
 
-// mnwIssue is key's record standing at at with status, in tree under parent, at generation, on
-// acme/widgets at main, handed to Legion, at Dispatch's sequence mnwSeq.
 func mnwIssue(key, tree string, parent *string, at phase.Phase, status string, generation uint64) record.Issue {
-	return record.Issue{Key: key, Tree: tree, Parent: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	issue := record.Issue{Key: key, Tree: tree, Parent: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: key, Phase: at, Generation: generation, TreeGeneration: generation, Status: status, DispatchStatus: status,
 		Rank: "B", HandedOver: true, LastDispatchSeq: mnwSeq}
+	if at == phase.Verifying {
+		// These fixtures take the merge when it happens, before any seeded check read.
+		entry, err := json.Marshal(record.StoredWait{Entered: mnwMerged.MergedAt, EnteredGeneration: generation})
+		if err != nil {
+			panic(err)
+		}
+		issue.CloseWait = entry
+	}
+	return issue
 }
 
 // mnwSnapshot records mnwMerged as key's merge snapshot (ANSWERED).
@@ -1857,6 +1864,85 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 	})
 }
 
+func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		head string
+	}{
+		{name: "passes the checks"},
+		{name: "still lacks a carried head", head: rcHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			seedCarry(t, pool, nil)
+			const pull = 43
+			rcMerging(t, pool, carryChild, pull)
+			if tc.head != "" {
+				inTx(t, pool, func(tx pgx.Tx) {
+					_, err := record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: carryChild,
+						Generation: 1, CarriedBy: 1, Kind: record.DefectKindUnmergedHead, Head: tc.head,
+						UnmergedTask: "first", Text: "The first task's work is not merged.", ReportedAt: fixedNow.Add(-time.Minute)})
+					if err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			rcMerge(t, pool, admission, carryChild, pull)
+
+			before := issue(t, pool, carryChild)
+			var entry record.StoredWait
+			if err := json.Unmarshal(before.CloseWait, &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Entered.IsZero() || entry.EnteredGeneration != 1 {
+				t.Fatalf("the taken merge did not stamp generation 1: %s", before.CloseWait)
+			}
+			if _, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, carryChild, record.OutboxKindCloseRead); err != nil {
+				t.Fatal(err)
+			}
+			handOver(t, pool, admission)
+			var generation uint64
+			if err := pool.QueryRow(t.Context(), `select (payload->>'generation')::bigint from outbox
+				where issue = $1 and kind = $2 and next_at <= $3`,
+				carryChild, record.OutboxKindCloseRead, fixedNow).Scan(&generation); err != nil || generation != 2 {
+				t.Errorf("hand-over queued a due close read of generation %d, error %v; want generation 2", generation, err)
+			}
+
+			pass := rcCheck(carryChild, pull, "")
+			rcRead(t, pool, admission, carryChild, 1, time.Second, pass)
+			if got := issue(t, pool, carryChild); got.Phase != phase.Verifying || got.ClosedOnChecksAt != nil {
+				t.Fatalf("the read of generation 1 left %s in %s with close on checks %v, want verifying", carryChild, got.Phase, got.ClosedOnChecksAt)
+			}
+			var candidates []record.UnmergedHead
+			inTx(t, pool, func(tx pgx.Tx) {
+				var err error
+				candidates, err = record.NewStore().CarriedUnmergedHeads(t.Context(), tx, carryChild, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			if tc.head != "" && !slices.Equal(candidates, []record.UnmergedHead{{Task: "first", Head: tc.head}}) {
+				t.Errorf("the carried verification must check %s, got %+v", tc.head, candidates)
+			}
+			answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: carryChild, VerificationArtifactID: pass.ArtifactID,
+				Checks: []dispatch.CheckBlock{pass}}, Unmerged: candidates}
+			rcApply(t, pool, admission, "read-handed-child", intake.CloseChecksRead{Issue: carryChild, Generation: 2,
+				ReadAt: fixedNow.Add(2 * time.Second), Answer: &answer})
+			got := issue(t, pool, carryChild)
+			if tc.head != "" {
+				if got.Phase == phase.Done || got.ClosedOnChecksAt != nil {
+					t.Fatalf("the hand-over lost the unmerged head %s and allowed the issue to close", tc.head)
+				}
+			} else if got.Phase != phase.Done || got.ClosedOnChecksAt == nil {
+				t.Fatalf("the passing read left %s in %s with close on checks %v, want closed on checks", carryChild, got.Phase, got.ClosedOnChecksAt)
+			}
+		})
+	}
+}
+
 // Today's two paths stand where D17 keeps them: an unfinished handed run is carried in place at the
 // hand-over, with no next change, and a person-confirmed never-merged root runs its whole tree
 // again with the tree's run raised.
@@ -2013,17 +2099,17 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 }
 
 // A request after a park of the run an earlier request started leaves no request behind. In the
-// first two rows a person's todo on a closed root whose work merged starts its change 2, carrying
-// that person's request. The root is parked during that change, by the person's backlog or by the
-// controller's restart (backlog, then todo), and the later todo starts change 3. A park ends no
-// request: only the person's done ends a person's request with no pull request (R1). So change 3
-// must answer the parked change's request too, and its merge with its check passing ends both
-// requests and starts no third change. Carried by the parked change 2 alone, which never merges,
-// the first request would be a reason again once change 3 merged (record.CarriedNow), and the
-// judge of the close would start change 4 on it with nobody asking: the owner cannot withdraw a
-// person's request, so only another pull request or the person's done would end it.
+// first row a person's todo on a closed root whose work merged starts its change 2, carrying that
+// person's request. The person parks the root during that change (backlog), and the person's later
+// todo starts change 3. A park ends no request: only the person's done ends a person's request with
+// no pull request (R1). So change 3 must answer the parked change's request too, and its merge with
+// its check passing ends both requests and starts no third change. Carried by the parked change 2
+// alone, which never merges, the first request would be a reason again once change 3 merged
+// (record.CarriedNow), and the judge of the close would start change 4 on it with nobody asking: the
+// owner cannot withdraw a person's request, so only another pull request or the person's done would
+// end it. A controller's park also keeps all carried reasons.
 //
-// The third row holds the same rule in a rerun on today's path. A person's todo on a closed root
+// The last row holds the same rule in a rerun on today's path. A person's todo on a closed root
 // with no proof of its merge waits for the merge read; the person's backlog keeps the request and
 // confirms that the work never merged, and the todo after it reruns the work at generation 2, which
 // carries the request. That rerun is parked and asked again, so the second rerun at generation 3
@@ -2032,33 +2118,59 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 // the second rerun merged, and the judge would start a change on it with nobody asking.
 func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 	t.Parallel()
-	for _, who := range []string{"person", "controller"} {
-		t.Run("parked by the "+who, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 4)
-			mnwClosedRoot(t, pool, true, false)
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-			mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
-			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, who), mnwMove(mnwRoot, "", "todo", mnwSeq+3, who))
-			if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
-				t.Fatalf("%s after the park and the later todo stands at generation %d in %s, change %d of %d; want its change 3 open, the second",
-					mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-			}
+	t.Run("parked by the person", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "person"), mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
+			t.Fatalf("%s after the park and the later todo stands at generation %d in %s, change %d of %d; want its change 3 open, the second",
+				mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+		}
 
-			rcMerging(t, pool, mnwRoot, 30)
-			rcMerge(t, pool, admission, mnwRoot, 30)
-			rcRead(t, pool, admission, mnwRoot, 3, time.Second, rcCheck(mnwRoot, 30, ""))
+		rcMerging(t, pool, mnwRoot, 30)
+		rcMerge(t, pool, admission, mnwRoot, 30)
+		rcRead(t, pool, admission, mnwRoot, 3, time.Second, rcCheck(mnwRoot, 30, ""))
 
-			if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 0 || got.NextChanges != 2 {
-				t.Fatalf("%s after change 3 merged with its check passing stands at generation %d in %s, change %d of %d; want generation 3 with no change open and no third started",
-					mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-			}
-			requests := mnwRequests(t, pool, mnwRoot)
-			if len(requests) != 2 || slices.ContainsFunc(requests, func(r mnwRequest) bool { return !r.merged || r.withdrawn != "" }) {
-				t.Fatalf("the requests of %s after change 3 merged = %+v; want both ended by that merge, none withdrawn: a park ends no request", mnwRoot, requests)
-			}
-		})
-	}
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 0 || got.NextChanges != 2 {
+			t.Fatalf("%s after change 3 merged with its check passing stands at generation %d in %s, change %d of %d; want generation 3 with no change open and no third started",
+				mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+		}
+		requests := mnwRequests(t, pool, mnwRoot)
+		if len(requests) != 2 || slices.ContainsFunc(requests, func(r mnwRequest) bool { return !r.merged || r.withdrawn != "" }) {
+			t.Fatalf("the requests of %s after change 3 merged = %+v; want both ended by that merge, none withdrawn: a park ends no request", mnwRoot, requests)
+		}
+	})
+
+	t.Run("the controller's park keeps the running change's reasons", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "controller"))
+		got := issue(t, pool, mnwRoot)
+		if got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != phase.Done || got.Status != "backlog" {
+			t.Fatalf("%s after the controller's backlog = generation %d, phase %s, status %s, change %d; want change 2 parked at backlog",
+				mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange)
+		}
+		if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 1 || requests[0].withdrawn != "" {
+			t.Fatalf("the requests of %s after the controller's backlog = %+v, want the person's one, open", mnwRoot, requests)
+		}
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "controller"))
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
+			t.Fatalf("%s resumed at generation %d with change %d of %d, want the next generation carrying the parked reasons",
+				mnwRoot, got.Generation, got.NextChange, got.NextChanges)
+		}
+		requests := mnwRequests(t, pool, mnwRoot)
+		if !slices.ContainsFunc(requests, func(r mnwRequest) bool {
+			return r.role == record.RequesterPerson && r.carriedBy == 3 && r.withdrawn == ""
+		}) {
+			t.Fatalf("the restart's carried requests = %+v, want the original person's request in generation 3", requests)
+		}
+	})
 
 	t.Run("a person's rerun on today's path, parked and asked again", func(t *testing.T) {
 		pool := migratedPool(t)

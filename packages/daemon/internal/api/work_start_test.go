@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,6 +153,22 @@ func TestAnEarlierArchitectRunCannotCompleteTheCurrentDesign(t *testing.T) {
 	refused(t, response, http.StatusConflict, "DESIGN_COMPLETION_STALE")
 	if started := readIssue(t, h, key).WorkStart; started != nil {
 		t.Fatalf("earlier architect recorded current work start: %+v", started)
+	}
+}
+
+func TestADesignCompletionNamingAMergedPullRequestIsRefused(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
+	seedIssueAt(t, h, key, phase.Admitted)
+	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+	response := h.complete(HandoffCompleteRequest{
+		GrantID: owner.grant(t), DesignComplete: new(true), Summary: "Design complete.",
+		MergedPullRequest: &MergedPullRequestReport{Repo: "acme/widgets", Number: 41, MergeCommit: strings.Repeat("b", 40)},
+	})
+	refused(t, response, http.StatusBadRequest, "DESIGN_COMPLETION_FIELDS")
+	if started := readIssue(t, h, key).WorkStart; started != nil {
+		t.Fatalf("a design completion naming a merge recorded a receipt: %+v", started)
 	}
 }
 

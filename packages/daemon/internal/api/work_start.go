@@ -18,7 +18,7 @@ func (s *server) completeDesign(w http.ResponseWriter, r *http.Request, grant cr
 		return
 	}
 	if req.Commit != "" || req.Verdict != "" || req.CheckOpenedAt != nil || req.WakeAt != nil || req.LookID != "" ||
-		req.PlanRating != nil || req.PlanReason != nil || req.ReturnTo != nil || len(req.FailedTasks) != 0 {
+		req.PlanRating != nil || req.PlanReason != nil || req.ReturnTo != nil || len(req.FailedTasks) != 0 || req.MergedPullRequest != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "DESIGN_COMPLETION_FIELDS", "a design completion takes a summary and a report, not a step, retro or check verdict")
 		return
 	}

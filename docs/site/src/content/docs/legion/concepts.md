@@ -113,8 +113,8 @@ not Legion), with its evidence and a recommendation, and you decide whether it n
 The controller files that issue, with the `legion` label only when your answer asks Legion to work
 it. An architect also files the children of its own issue.
 
-The only statuses the controller sets are `todo`, `backlog` and `icebox` (`triage` is set by
-whoever files an issue). It reads pull requests as the review App.
+The controller can set `todo`, `backlog` and `icebox`. It can pause verification but cannot close
+an issue. It reads pull requests as the review App.
 
 ## Trees and the architect
 
@@ -971,9 +971,12 @@ The daemon adds no read, wake or timer for it.
 
 The daemon's own reading of the merged pull request, by GitHub's webhook or by its own read,
 records the merge, whether the merger's completion arrived before that or after it.
-A merge no longer closes the issue by itself: once the last pull request of the issue that holds
-its close merges, the issue moves to `verifying`, and [the close](#the-close) says what it waits
-for.
+A task with a pull request of its own must wait for that pull request to merge.
+If the task has no implementation step and no pull request of its own, a linked merge can satisfy that wait.
+The daemon can take that linked merge when the task enters `merging` or when the merge arrives.
+The issue moves to `verifying` once no linked pull request holds it.
+During startup, the daemon waits until it has read the issue's links.
+[The close](#the-close) says what it waits for.
 
 ## The close
 
@@ -982,14 +985,33 @@ It holds no admission slot, no worker starts for the phase, and the move suspend
 It stays there until all of these hold:
 
 - each check of its Verification document passes at a basis that counts for the recorded merge;
+- each check of the approved version that the current version still holds has a check in
+  Dispatch's answer: one the answer leaves out holds the close, and the owning architect is told of
+  it once while it stays missing;
 - its [production check](#the-production-check) of that merge passes, where the project runs one;
 - no issue beneath it is in the workflow, and no open child beneath it;
+- each task's passed commit is held by a merged pull request of the issue's set.
+  Legion gives any missing commit to the architect as an input to the next change.
+  A cherry-pick or a rebase makes another commit and does not count.
+  Each new change carries the missing commit until a fresh read confirms a merge contains it, or a person closes the issue manually.
+  A later change does not have to prove the same commit again, even if it starts from a squash merge;
 - no defect waits, and no next change is open.
+
+An open row of a check's fail stops holding the close once the answer lists that check and every
+check of its id counts and passes. An open row of a production check's fail stops holding it once
+production checking is on and its production check passes. Every other open row holds it.
+
+A read of the checks counts only where it is of the issue's own generation and began after the
+issue's newest entry into `verifying` or into that generation, the start of a next change among
+them. A read whose answer is empty, does not decode, or is JSON `null` does not count. The
+upgrade to this release stamps, once, each issue in `verifying` or on a next change with no entry
+of its generation, such as one an earlier release stored, as entered then, so a read from before
+the upgrade does not close it.
 
 The daemon then closes it and writes `done`.
 The retro beside the merge holds no close, so the close on the checks does not wait for it.
-Where all of that already holds when the merge lands, the issue closes at the first read of its
-checks after it.
+The merge itself closes nothing, even where all of that already holds when it lands: the issue
+enters `verifying`, and the next read of its checks closes it.
 A merged issue that waits only for an issue beneath it stands in `verifying` too, so a root whose
 tree still runs waits there for the rest of its tree.
 A child held at `admitted` under its root starts at the root's merge, and the root's close waits
@@ -1196,8 +1218,11 @@ and Legion closes nothing over a fail.
 Work that is owed after the merge and is no defect is a check of the Verification document whose
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
-The owning architect's `done` on a child whose pull request merged is set back: such a child closes
-by its checks.
+When merged work awaits verification, Legion sets back an agent session's `done`, `backlog`,
+`icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
+verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
+verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
+child is also set back.
 A child held with its task stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.
@@ -1229,7 +1254,7 @@ that run after the merge.
 It reads that work in the comment that begins `Reopened after an early close:`, or else in the
 reason of whoever asked.
 A request of a person ends with no pull request only on that person's `done`.
-Another person's `done`, or a session's, closes the issue and leaves that request open.
+Another person's `done` closes the issue and leaves that request open; a session's is set back.
 Legion's message on the issue names each request left open and who ends it: that person sets the
 issue to `icebox`, then to `done`, which starts no change.
 The next request on the issue carries an open request on.
