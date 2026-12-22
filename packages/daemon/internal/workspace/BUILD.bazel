@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:exclude virtual_gitworktree_test.go
+
 go_library(
     name = "workspace",
     srcs = [
@@ -113,7 +115,6 @@ go_test(
         "testhelpers_test.go",
         "verified_history_test.go",
         "virtual_gitcache_test.go",
-        "virtual_gitworktree_test.go",
         "virtual_halfbuilt_test.go",
         "virtual_kept_test.go",
         "virtual_refs_test.go",
@@ -131,7 +132,6 @@ go_test(
     deadline = 900,  # keep
     embed = [":workspace"],
     tags = ["x86_64"],
-    tools = ["bubblewrap"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
@@ -160,6 +160,22 @@ go_test(
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@org_golang_x_sys//unix",
     ],
+)
+
+# Bubblewrap creates its own mount and user namespaces. The existing CI userns
+# preparation runs for this target, not for the rest of the workspace package.
+# keep
+go_test(
+    name = "workspace_virtual_namespace_test",
+    srcs = ["virtual_gitworktree_test.go"],
+    embed = [":workspace"],
+    tags = [
+        "no-sandbox",
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = ["bubblewrap"],
+    deps = ["//packages/daemon/internal/ghrepo"],
 )
 
 # The note src/git-lock.test.ts of //packages/pi-shared holds git-lock.ts's copy to.
