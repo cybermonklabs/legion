@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAMigratedEpochAdoptsSurvivingConsumers(t *testing.T) {
@@ -134,6 +135,209 @@ func TestAReplacementEpochFinishesBindingAfterAFailedOpen(t *testing.T) {
 			epoch, found, err, event.Sequence)
 	}
 }
+
+func TestAFreshConsumerMeasuresRetentionAgainBeforeCreatingItsReplacement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	consumers := openIntake(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	name := WakeConsumerName(spec.Project)
+	checkpoint := publishWakes(t, js, 1)[0]
+	old := selectionOf(t, pool, name).Current
+	if got := fetchSeqs(t, stream, old); !slices.Equal(got, []uint64{checkpoint}) {
+		t.Fatalf("old consumer delivered %v, want [%d]", got, checkpoint)
+	}
+	d := consumers.durables[wakeDurable]
+	if err := consumers.checkpointConsumer(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.DeleteConsumer(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	messages := publishWakes(t, js, 3)
+	purged := false
+	consumers.js = afterEpochStreamRead{JetStream: js, after: func() {
+		if !purged {
+			purged = true
+			if err := stream.Purge(ctx, jetstream.WithPurgeSequence(messages[2])); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}}
+	if err := consumers.remakeConsumer(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	epoch, found, err := consumers.latestEpoch(ctx, name)
+	if !purged || err != nil || !found || epoch.Gap == nil || epoch.Gap.Reason != record.IntakeGapRetention ||
+		epoch.Gap.From != messages[0] || epoch.Gap.To != messages[1] {
+		t.Fatalf("epoch after retention during reservation = %+v, found %v, %v; want a retention gap from %d through %d",
+			epoch, found, err, messages[0], messages[1])
+	}
+}
+
+type afterEpochStreamRead struct {
+	jetstream.JetStream
+	after func()
+}
+
+func (s afterEpochStreamRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := s.JetStream.Stream(ctx, name)
+	if err == nil {
+		s.after()
+	}
+	return stream, err
+}
+
+func TestAFreshBootRecordsLossWhileAConsumerOfAMigratedEpochIsMissing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	logical := dispatchConsumerName(spec.Project)
+	first := publish(t, js, issueSubject("CAPTURE-3"), capturedIssueUpdatedEnvelope(t))
+	lost := publish(t, js, issueSubject("CAPTURE-3"), capturedIssueUpdatedEnvelope(t))
+	keep := publish(t, js, issueSubject("CAPTURE-3"), capturedIssueUpdatedEnvelope(t))
+	if err := stream.Purge(ctx, jetstream.WithPurgeSequence(keep.Sequence)); err != nil {
+		t.Fatal(err)
+	}
+	putRecord(t, pool, logical, consumernames.Record{Current: consumernames.FreshName(logical), Start: first.Sequence})
+	if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
+		values ($1, 1, 0, $2, now(), now())`, logical, int64(first.Sequence)); err != nil {
+		t.Fatal(err)
+	}
+	consumers := openIntake(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	epoch, found, err := consumers.latestEpoch(ctx, logical)
+	if err != nil || !found || epoch.Gap == nil || epoch.Gap.Reason != record.IntakeGapRetention ||
+		epoch.Gap.From != lost.Sequence || epoch.Gap.To != lost.Sequence || epoch.StartSeq != keep.Sequence ||
+		epoch.CheckpointDispatchID != 0 {
+		t.Fatalf("epoch after replacing a migrated consumer = %+v, found %v, %v; want the gap at %d, start %d and no cursor",
+			epoch, found, err, lost.Sequence, keep.Sequence)
+	}
+}
+
+func TestTwoLostDurablesRemakeUnderIndependentPoolMarks(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec.CheckpointEvery = time.Hour
+	consumers := openIntake(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	consumers.sweepEvery = time.Hour
+	names := map[string]string{}
+	stopped := make(chan struct{})
+	ready := make(chan struct{}, 2)
+	defer func() {
+		select {
+		case <-stopped:
+		default:
+			close(stopped)
+		}
+	}()
+	for _, kind := range []durableKind{githubDurable, wakeDurable} {
+		d := consumers.durables[kind]
+		names[d.name] = selectionOf(t, pool, d.name).Current
+		d.consumer = stopFetchOnSignal{Consumer: d.consumer, started: ready, stopped: stopped}
+	}
+	run, cancel := context.WithCancel(pg.Worker(ctx, pg.ClassFacts))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- consumers.Run(run) }()
+	for range 2 {
+		select {
+		case <-ready:
+		case err := <-done:
+			t.Fatalf("intake stopped before starting both consumers: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	// Pause both selection reads after they take a pool connection. A shared mark refuses the
+	// second acquire instead of letting both reads wait for this Postgres lock.
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background())
+	var pid int32
+	if _, err := lock.Exec(ctx, `lock intake_consumers in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	for _, physical := range names {
+		if err := stream.DeleteConsumer(ctx, physical); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stopped)
+	testwait.Eventually(t, "both lost consumers separately hold a connection while waiting for the selection table", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("intake stopped while the two durables were lost: %v", err)
+		default:
+		}
+		var waiting int
+		if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and query like 'select record, revision from %' and $1 = any(pg_blocking_pids(pid))`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting == 2
+	})
+	if err := lock.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "both lost consumers were remade and intake still runs", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("intake stopped before remaking both durables: %v", err)
+		default:
+		}
+		for logical, old := range names {
+			selected := selectionOf(t, pool, logical).Current
+			if selected == "" || selected == old {
+				return false
+			}
+			if _, err := stream.Consumer(ctx, selected); err != nil {
+				return false
+			}
+		}
+		return true
+	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("stop intake after both remakes: %v", err)
+	}
+}
+
+// The first fetches both see a closed delivery channel after the test deletes their real
+// JetStream consumers. Subsequent opens use JetStream normally.
+type stopFetchOnSignal struct {
+	jetstream.Consumer
+	started chan<- struct{}
+	stopped <-chan struct{}
+}
+
+func (c stopFetchOnSignal) Consume(jetstream.MessageHandler, ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
+	c.started <- struct{}{}
+	return signaledFetchStop{c.stopped}, nil
+}
+
+type signaledFetchStop struct{ stopped <-chan struct{} }
+
+func (c signaledFetchStop) Stop()                   {}
+func (c signaledFetchStop) Drain()                  {}
+func (c signaledFetchStop) Closed() <-chan struct{} { return c.stopped }
 
 func TestAFreshBootAdoptsTheEpochOfACandidateThatReachedJetStream(t *testing.T) {
 	t.Parallel()
