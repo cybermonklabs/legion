@@ -131,17 +131,20 @@
 # run watchman as a declared input (bazel/tools/defs.bzl's watchman tool): as for a jj row, it
 # holds the zip the primary serves to the row's `primary_digest` and the member to the row's
 # digest.
+# DuckDB takes a copy, as jj does, and its reader is ci_tools_archive alone, for the tests that run
+# DuckDB as a declared input (bazel/tools/defs.bzl's duckdb tool): as for a jj row, it holds the
+# tarball the primary serves to the row's `primary_digest` and the member to the row's digest.
 #
-# WHY THE BUN, jj AND watchman ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
+# WHY THE BUN, jj, watchman AND DuckDB ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
 # Each of those rows has two sources that serve different archives of the same program: a GitHub
-# zip and an npm tarball for Bun, a GitHub tarball and a copy of the binary alone for jj, and a
-# GitHub zip and a copy of the binary alone for watchman.
+# zip and an npm tarball for Bun, a GitHub tarball and a copy of the binary alone for jj and
+# DuckDB, and a GitHub zip and a copy of the binary alone for watchman.
 # The only literal both can be held to is the digest of the binary that ends up installed, so that
 # is what those rows pin, and the check runs on the primary path too.
 # `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all, so
 # that action holds the Bun the third party installed to the same digest as one the second source
-# served. The jj tarball and the watchman zip the primaries serve each carry a digest of their own
-# in `primary_digest`, as uv's tarball does, and .github/scripts/ci-tools.sh and
+# served. The jj and DuckDB tarballs and the watchman zip the primaries serve each carry a digest
+# of their own in `primary_digest`, as uv's tarball does, and .github/scripts/ci-tools.sh and
 # bazel/ci_tools.bzl hold each to it before they take the member out.
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
@@ -373,6 +376,45 @@ tools:
     max_time: 60
     mirror_from: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux-arm64.zip
     mirror_member: watchman-v2026.12.14.00-linux-arm64/bin/watchman
+
+  # DuckDB's command-line program, which the query files of packages/envoy/docs/queries run on.
+  # This row is its own pin. bazel/ci_tools.bzl's ci_tools_archive fetches `primary`, the release's
+  # glibc build for linux-amd64, for the tests that run DuckDB as a declared input, and holds it to
+  # `primary_digest` before it takes `primary_member` out. The digest is of that member, the binary
+  # itself, so the primary and the second source are held to one literal; `mirror_from` is the same
+  # asset, and `mirror_member` is the binary inside it, which is what the copy holds.
+  # `primary_digest` is the `digest` GitHub's API gives the release asset, read on 2026-12-22 and
+  # equal to the sha256 of the downloaded tarball.
+  - name: duckdb
+    version: 2.0.1
+    digest: 47d96c334a04beb3b6b9d6571eb49b97af9f6ab2d4f96d4d8eb9a3f406962117
+    digest_of: the duckdb binary itself, the 78117056-byte `duckdb` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz
+    primary_digest: b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca
+    primary_digest_of: the release tarball duckdb-cli-linux-amd64.tar.gz, whole
+    primary_member: duckdb
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz
+    mirror_member: duckdb
+
+  # DuckDB for an arm64 machine: the same release, its glibc linux-arm64 tarball. As on the row
+  # above, the digest is of the `duckdb` member of the tarball `primary` names; `primary_digest` is
+  # the release's own asset digest for that tarball, which this one was read out of.
+  - name: duckdb-aarch64
+    version: 2.0.1
+    digest: d889f0b27a8f601ec6a83b76806509de8269c0d9f07966cd6d9460ef07a07627
+    digest_of: the duckdb binary itself, the 75508568-byte `duckdb` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-arm64.tar.gz
+    primary_digest: 84e37891fcc45c887e30220f51a4914995cd8174139e87f8efd311ac83c956a7
+    primary_digest_of: the release tarball duckdb-cli-linux-arm64.tar.gz, whole
+    primary_member: duckdb
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-arm64.tar.gz
+    mirror_member: duckdb
 
   # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:
   # `oven-sh/setup-bun` fetches the GitHub zip itself, and .github/actions/setup-bun is the one

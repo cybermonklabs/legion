@@ -415,6 +415,9 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    # The DuckDB of .github/ci-tools.yaml's duckdb rows, which DUCKDB names: internal/linequery
+    # runs the query files over the lines the tests keep.
+    "//bazel/tools:duckdb",
 ]
 
 go_test(
@@ -435,7 +438,10 @@ go_test(
     embed = [":dispatch_lib"],
     # Every build of a command its tests ask cmdtest for is a declared binary (_TEST_BINARIES), so
     # no test runs the host go, and it runs in the sandbox with the Postgres its services start.
-    env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
+    env = {
+        "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    },  # keep
     services = ["postgres"],  # keep
     # Its tests that name a source path or the build's commit read them from the tree of the
     # declared files made a git repository of one commit (source_tree_git, testcheckout), not from

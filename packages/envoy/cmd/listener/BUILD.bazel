@@ -443,6 +443,9 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/bus:go_files",
     "//packages/envoy/internal/session:go_files",
     "//packages/envoy/internal/store:go_files",
+    # The DuckDB of .github/ci-tools.yaml's duckdb rows, which DUCKDB names: internal/linequery
+    # runs the query files over the lines the tests keep.
+    "//bazel/tools:duckdb",
 ]
 
 go_test(
@@ -936,7 +939,10 @@ go_test(
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 1800,  # keep
     embed = [":listener_lib"],
-    env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
+    env = {
+        "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+        "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
+    },  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     # Its inner keeps no args, so the groups and listener_writer_inventory_test (go_test_part's

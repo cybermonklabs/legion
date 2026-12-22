@@ -135,6 +135,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "duckdb",
+    repository = "duckdb",
+    target = "duckdb",
+)
+
+linux_tool(
     name = "helm",
     repository = "helm",
     target = "helm",
@@ -326,6 +332,7 @@ linux_tool(
         "codex": ["codex"],
         "crane": ["crane"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
+        "duckdb": ["duckdb"],
         "gh": ["gh"],
         "go": [],
         "gofmt": [],

@@ -103,6 +103,10 @@ case $tool in
     case ${DOCKER_COMPOSE_2_12_2:-} in "$runfiles"/*) ;; *) fail "DOCKER_COMPOSE_2_12_2 is '${DOCKER_COMPOSE_2_12_2:-}', which is no runfile" ;; esac
     prints "$release" "$DOCKER_COMPOSE_2_12_2" version --short
     ;;
+  duckdb)
+    names DUCKDB duckdb
+    prints "v$release" duckdb -version
+    ;;
   lean)
     declared lean >/dev/null && declared lake >/dev/null
     prints "$release" lean --version

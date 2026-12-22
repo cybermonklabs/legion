@@ -58,6 +58,10 @@ TOOLS = {
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
+    # DuckDB's command-line program of .github/ci-tools.yaml's duckdb rows, which the query files of
+    # packages/envoy/docs/queries run on: on PATH and in DUCKDB, the variable internal/linequery
+    # reads it from.
+    "duckdb": struct(path = ["//bazel/tools:duckdb"], files = {"DUCKDB": "//bazel/tools:duckdb"}),
     # The gh the worker image ships, pinned by its Dockerfile's ARG GH_TOOL and ARG GH_SHA256
     # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
     # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).

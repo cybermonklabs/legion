@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "linequery",
+    srcs = ["linequery.go"],
+    embedsrcs = ["testdata/copied-entry.json"],
+    importpath = "github.com/sjawhar/envoy/internal/linequery",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/docs/queries",
+        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+go_test(
+    name = "linequery_test",
+    srcs = ["queries_test.go"],
+    data = glob(["testdata/**"]) + [
+        # The DuckDB of .github/ci-tools.yaml's duckdb rows, which DUCKDB names.
+        "//bazel/tools:duckdb",  # keep
+    ],
+    env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
+    deps = [":linequery"],
+)

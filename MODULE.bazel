@@ -230,6 +230,24 @@ ci_tools_archive(
     row = "watchman-aarch64",
 )
 
+# DuckDB's command-line program, which the query files' tests run: the row's digest is of the binary
+# itself, the member of the release tarball, so the repository holds that one file.
+ci_tools_archive(
+    name = "duckdb_linux_amd64",
+    build_file_content = 'exports_files(["duckdb"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "duckdb",
+    row = "duckdb",
+)
+
+ci_tools_archive(
+    name = "duckdb_linux_arm64",
+    build_file_content = 'exports_files(["duckdb"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "duckdb",
+    row = "duckdb-aarch64",
+)
+
 ci_tools_archive(
     name = "changie_linux_amd64",
     build_file_content = 'exports_files(["changie"])',
