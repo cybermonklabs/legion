@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
@@ -34,8 +35,7 @@ type Task struct {
 	// Route reads, inside the task's transaction after its opening statements, the keys the task
 	// must hold now; a task whose keys moved runs again on them (RerouteError). Nil checks no route.
 	Route func(ctx context.Context, tx pg.Tx) ([]Key, error)
-	// Open runs the task: it opens one write transaction on ctx and calls Body in it.
-	Open func(ctx context.Context) error
+	Open  func(ctx context.Context) error
 	// message is the id of the messages row the task consumes; only the pump sets it.
 	message int64
 }
@@ -72,7 +72,6 @@ var (
 	ErrSelfWait = errors.New("engine: a running task cannot wait for another outside its transaction")
 )
 
-// checkTask returns ErrInvalidTask, saying why, for a task Submit cannot run.
 func checkTask(t *Task) error {
 	invalid := func(format string, args ...any) error {
 		return fmt.Errorf("%w %q: %s", ErrInvalidTask, t.Name, fmt.Sprintf(format, args...))
@@ -87,8 +86,11 @@ func checkTask(t *Task) error {
 		if !key.valid() {
 			return invalid("key %q is not a valid key", key.String())
 		}
-		if key.kind == kindGlobal && len(lockOrder(t.Keys)) > 1 {
-			return invalid("the global key never shares a task with another key")
+		if key.kind == kindGlobal {
+			if slices.ContainsFunc(t.Keys, func(other Key) bool { return other != key }) {
+				return invalid("the global key never shares a task with another key")
+			}
+			break // Every key equals the valid Global key.
 		}
 	}
 	if !t.Root.valid() {
@@ -106,16 +108,4 @@ func checkTask(t *Task) error {
 		}
 	}
 	return nil
-}
-
-// overlaps reports whether a and b share a key.
-func overlaps(a, b []Key) bool {
-	for _, x := range a {
-		for _, y := range b {
-			if x == y {
-				return true
-			}
-		}
-	}
-	return false
 }

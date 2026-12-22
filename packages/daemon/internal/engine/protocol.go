@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -31,23 +32,20 @@ func (e *RerouteError) Error() string {
 	return "engine: the task's route moved to " + strings.Join(names, ", ")
 }
 
-// maxBeforeNextHooks bounds the hooks one task runs before the next task on its keys.
 const maxBeforeNextHooks = 64
 
-// taskScope is a task as its context carries it from Submit to Body.
 type taskScope struct {
 	// engine is the engine that runs the task: nil under Alone.
 	engine *Engine
 	// run is the task's place in the scheduler: nil for a task that joined a transaction or runs
 	// under Alone, which holds no key of its own.
-	run       *run
-	name      string
-	keys      []Key
-	held      []Key
-	fact      *FactMark
-	route     func(ctx context.Context, tx pg.Tx) ([]Key, error)
-	message   int64
-	firstSent bool
+	run     *run
+	name    string
+	keys    []Key
+	held    []Key
+	fact    *FactMark
+	route   func(ctx context.Context, tx pg.Tx) ([]Key, error)
+	message int64
 
 	mu              sync.Mutex
 	bodyRan         bool
@@ -70,7 +68,6 @@ func newScope(e *Engine, r *run, t *Task, keys []Key) *taskScope {
 	return &taskScope{engine: e, run: r, name: t.Name, keys: keys, held: keys, fact: t.Fact, route: t.Route, message: t.message}
 }
 
-// result is Submit's answer once the task's Open returned err.
 func (s *taskScope) result(err error) (Done, error) {
 	if err != nil {
 		return Done{}, err
@@ -80,7 +77,6 @@ func (s *taskScope) result(err error) (Done, error) {
 	return s.done, nil
 }
 
-// project is the project the scope's engine sends messages for, "" for none.
 func (s *taskScope) project() string {
 	if s.engine == nil {
 		return ""
@@ -97,11 +93,11 @@ func runJoined(ctx context.Context, e *Engine, t *Task, keys []Key) (Done, error
 	if !holds(outer.held, keys) {
 		return Done{}, fmt.Errorf("%w: joined task %q asks for keys outside its enclosing task", ErrInvalidTask, t.Name)
 	}
-	scope := &taskScope{engine: e, name: t.Name, keys: keys, held: outer.held, fact: t.Fact, route: t.Route, message: t.message}
+	scope := newScope(e, nil, t, keys)
+	scope.held = outer.held
 	return scope.result(t.Open(withScope(ctx, scope)))
 }
 
-// alone runs each task at once on the caller's goroutine: no queue, no worker, no key.
 type alone struct{}
 
 // Alone is a Submitter with no queue and no workers, for a pool that has no engine: it checks a
@@ -171,8 +167,8 @@ func Body(ctx context.Context, tx pg.Tx, fn func(ctx context.Context, turn Turn)
 		if err != nil {
 			return err
 		}
-		if moved := lockOrder(keys); !holds(s.keys, moved) {
-			return &RerouteError{Keys: moved}
+		if !holds(s.keys, keys) {
+			return &RerouteError{Keys: lockOrder(keys)}
 		}
 	}
 	if s.run != nil {
@@ -203,7 +199,7 @@ func Body(ctx context.Context, tx pg.Tx, fn func(ctx context.Context, turn Turn)
 
 // open reads the opening batch's results, or runs the statements for a joined or Alone task.
 func (s *taskScope) open(ctx context.Context, tx pg.Tx) ([]pg.CommandTag, error) {
-	if s.firstSent {
+	if s.run != nil {
 		tags := pg.Opened(ctx)
 		want := 1
 		if s.message != 0 {
@@ -248,10 +244,9 @@ func (s *taskScope) releaseAtCommit() {
 	s.engine.release(s.run)
 }
 
-// holds reports whether every key of want is among held.
 func holds(held, want []Key) bool {
 	for _, key := range want {
-		if !overlaps(held, []Key{key}) {
+		if !slices.Contains(held, key) {
 			return false
 		}
 	}

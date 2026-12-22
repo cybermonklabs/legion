@@ -26,7 +26,6 @@ const (
 	FactsConnections = Workers + 1
 )
 
-// Config is what New builds an engine from.
 type Config struct {
 	// Pool is the database the pump reads its due messages from and delivers them on.
 	Pool *pg.Pool
@@ -49,13 +48,12 @@ type Config struct {
 // Engine runs tasks on their keys: one task per key at a time, in the order they were submitted on
 // that key, at most Workers at once and at most QueueBound waiting or running.
 type Engine struct {
-	pool       *pg.Pool
-	project    string
-	owners     *Owners
-	workers    int
-	queueBound int
-	log        *slog.Logger
-	now        func() time.Time
+	pool    *pg.Pool
+	project string
+	owners  *Owners
+	workers int
+	log     *slog.Logger
+	now     func() time.Time
 	// handlers is each message kind's handler, and kinds their kinds, as the pump's read takes them.
 	handlers map[MessageKind]MessageHandler
 	kinds    []string
@@ -65,8 +63,7 @@ type Engine struct {
 	// places holds one token per task that waits or runs; Submit waits on it holding nothing.
 	places chan struct{}
 
-	mu  sync.Mutex
-	seq uint64
+	mu sync.Mutex
 	// queues is each key's waiting and running tasks in submission order. A task runs only at the
 	// head of each of its queues and stays there until it is released. An empty queue is deleted,
 	// so the map holds at most maxTaskKeys × QueueBound keys.
@@ -82,9 +79,7 @@ type Engine struct {
 	series Series
 }
 
-// run is one submitted task's place in the scheduler.
 type run struct {
-	seq      uint64
 	keys     []Key
 	root     Root
 	queuedAt time.Time
@@ -98,7 +93,6 @@ type run struct {
 // owners.
 var ErrTwoHandlers = errors.New("engine: a message kind has two handlers")
 
-// New is an engine of cfg.
 func New(cfg Config) (*Engine, error) {
 	workers, queueBound := cfg.Workers, cfg.QueueBound
 	if workers == 0 {
@@ -137,7 +131,7 @@ func New(cfg Config) (*Engine, error) {
 	}
 	slices.Sort(kinds)
 	e := &Engine{
-		pool: cfg.Pool, project: cfg.Project, owners: cfg.Owners, workers: workers, queueBound: queueBound,
+		pool: cfg.Pool, project: cfg.Project, owners: cfg.Owners, workers: workers,
 		log: log, now: now, handlers: handlers, kinds: kinds, wake: make(chan struct{}, 1),
 		places: make(chan struct{}, queueBound),
 		queues: map[Key][]*run{}, holders: map[Key]int{}, flight: map[Root]int{},
@@ -164,7 +158,6 @@ func (e *Engine) Submit(ctx context.Context, t Task) (Done, error) {
 	}
 }
 
-// submit runs t once on its keys.
 func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	if err := ctx.Err(); err != nil {
 		return Done{}, err
@@ -204,14 +197,11 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	}
 	scope := newScope(e, r, &t, keys)
 	defer e.release(r)
-	scope.firstSent = true
 	openCtx := pg.WithFirst(pg.InClass(ctx, pg.ClassFacts), scope.opening()...)
 	err := t.Open(withScope(openCtx, scope))
 	return scope.result(err)
 }
 
-// checkOwner returns ErrUnownedFact for a fact the owner table does not list, and ErrInvalidTask
-// for a mark whose policy is not its owner row's.
 func (e *Engine) checkOwner(f *FactMark) error {
 	if f == nil || e.owners == nil {
 		return nil
@@ -226,13 +216,10 @@ func (e *Engine) checkOwner(f *FactMark) error {
 	return nil
 }
 
-// enqueue gives a task that holds a place the next sequence number, appends it to each of its
-// keys' queues, and starts it if it can start now.
 func (e *Engine) enqueue(keys []Key, root Root) *run {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.seq++
-	r := &run{seq: e.seq, keys: keys, root: root, queuedAt: e.now(), start: make(chan struct{})}
+	r := &run{keys: keys, root: root, queuedAt: e.now(), start: make(chan struct{})}
 	e.series.QueuedTasks++
 	e.series.PeakQueuedTasks = max(e.series.PeakQueuedTasks, e.series.QueuedTasks)
 	for _, key := range keys {
@@ -244,8 +231,8 @@ func (e *Engine) enqueue(keys []Key, root Root) *run {
 }
 
 // promoteLocked starts, in submission order, each waiting task that heads every one of its queues
-// while a worker is free. The waiting task of the lowest sequence number waits only on running
-// tasks, which each end, so the scheduler cannot deadlock.
+// while a worker is free. The first waiting task can be blocked only by running tasks, which
+// each end, so the scheduler cannot deadlock.
 func (e *Engine) promoteLocked() {
 	kept := e.pending[:0]
 	for _, r := range e.pending {
@@ -259,7 +246,6 @@ func (e *Engine) promoteLocked() {
 	e.pending = kept
 }
 
-// headsLocked reports whether r heads the queue of each of its keys.
 func (e *Engine) headsLocked(r *run) bool {
 	for _, key := range r.keys {
 		if queue := e.queues[key]; len(queue) == 0 || queue[0] != r {
@@ -319,7 +305,6 @@ func (e *Engine) release(r *run) {
 	e.promoteLocked()
 }
 
-// isReleased reports whether r has been released.
 func (e *Engine) isReleased(r *run) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

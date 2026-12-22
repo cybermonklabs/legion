@@ -81,8 +81,10 @@ func send(ctx context.Context, tx pg.Tx, to Key, kind MessageKind, payload []byt
 	case !json.Valid(payload):
 		return fmt.Errorf("engine: the payload of %s to %s is not JSON", kind, to)
 	}
-	statement := sendStatement(project, to, kind, payload)
-	if !due.IsZero() {
+	var statement pg.Statement
+	if due.IsZero() {
+		statement = sendStatement(project, to, kind, payload)
+	} else {
 		statement = sendAtStatement(project, to, kind, payload, due)
 	}
 	if _, err := tx.Exec(ctx, statement); err != nil {
@@ -92,7 +94,6 @@ func send(ctx context.Context, tx pg.Tx, to Key, kind MessageKind, payload []byt
 	return nil
 }
 
-// wakePump tells the pump that a message committed.
 func (e *Engine) wakePump() {
 	if e.dropWakes.Load() {
 		return
@@ -103,7 +104,6 @@ func (e *Engine) wakePump() {
 	}
 }
 
-// message is one due row the pump delivers.
 type message struct {
 	id      int64
 	key     string
@@ -186,6 +186,9 @@ func (e *Engine) pumpRound(ctx context.Context) (int, error) {
 	})
 	if err != nil {
 		return 0, err
+	}
+	if len(due) == 0 {
+		return 0, nil
 	}
 	var order []string
 	byKey := make(map[string][]message, len(due))
