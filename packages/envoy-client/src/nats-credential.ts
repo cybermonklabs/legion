@@ -286,6 +286,9 @@ export function brokerNatsCredential(
   source: string = NATS_AUTH_VAR,
   tradeDeadlineMs: number = TRADE_DEADLINE_MS
 ): BrokerNatsCredential {
+  if (usesTokenFile(env)) {
+    throw new LoggableError("token-file NATS credentials require sessionNatsCredential");
+  }
   const traded = brokerTokenFor(env, session);
   let held: TradedToken | undefined;
   let generation = 0;
@@ -473,16 +476,24 @@ function tokenFileNatsCredential(
     if (sessionName(session) !== own)
       throw new LoggableError("the NATS session changed while loading its token-file key");
     client = next;
-    for (;;) {
+    let lastFileError: LoggableError | undefined;
+    const checkDeadline = () => {
+      if (signal?.aborted && life === undefined && lastFileError !== undefined) {
+        throw lastFileError;
+      }
       signal?.throwIfAborted();
+    };
+    for (;;) {
+      checkDeadline();
       if (sessionName(session) !== own)
         throw new LoggableError("the NATS session changed while reading its token file");
       try {
         await next.token(signal);
         break;
       } catch (error) {
-        signal?.throwIfAborted();
-        if (!wait) throw new LoggableError(messageFor(error));
+        checkDeadline();
+        lastFileError = new LoggableError(messageFor(error));
+        if (!wait) throw lastFileError;
         await sleep(TOKEN_FILE_READY_RETRY_MS, signal, true);
       }
     }

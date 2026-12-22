@@ -10,7 +10,12 @@ import { unhostedDispatch } from "./dispatch-commands/host-session";
 import { readEnvoyConfig } from "./envoy-config";
 import { envoySettings } from "./envoy-settings";
 import { brokerRedialDelays, natsConnectionOptions } from "./nats-connection";
-import { keepNatsCredential, sessionNatsCredential } from "./nats-credential";
+import {
+  brokerNatsCredential,
+  keepNatsCredential,
+  sessionNatsCredential,
+  tradeFailureReason,
+} from "./nats-credential";
 import { createEnvoyClient } from "./transport";
 
 async function withTokenFile(
@@ -195,6 +200,25 @@ test("token-file NATS readiness throws the lifetime's reason rather than an earl
     expect(result).toBe(life.reason);
     await replace("new-token");
     expect(credential.authenticator("nonce")).toMatchObject({ auth_token: "new-token" });
+  }));
+
+test("bounded token-file readiness names the missing file when the deadline expires", () =>
+  withTokenFile(async (env) => {
+    const credential = sessionNatsCredential(env, "session-one");
+    const reason = await credential.ready({ waitForReady: true, boundMs: 400 }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(tradeFailureReason(reason)).toContain("CIPHER_TOKEN_FILE");
+  }));
+
+test("the trading-only NATS factory refuses a token-file environment", () =>
+  withTokenFile(async (env, replace) => {
+    await replace("file-token");
+    expect(() => brokerNatsCredential(env, "session-one")).toThrow("sessionNatsCredential");
+    const session = sessionNatsCredential(env, "session-one");
+    await session.ready();
+    expect(session.authenticator("nonce")).toMatchObject({ auth_token: "file-token" });
   }));
 
 test("each NATS reconnect rereads the file, including a newly mismatched session", () =>
