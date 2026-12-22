@@ -29,10 +29,10 @@ import (
 // owe_task carrier), and the end of the run a task left is written by the start that follows it
 // (the engine's start ends its issue's over runs first), else by the core's settle of the fact
 // (end_step with Result stopped, endOverRun), each with the end the end_step carrier names. Nor is a
-// start: the tasks a move past a task's last step made ready start at the apply's settle
-// (queueReady, runReady). The wait on open children is the await_children carrier's to write, with
-// the task the held start would have given. Applied, Owed and LastEffect are what the runner keeps:
-// the spent key, the kept owed effects and the last minted id.
+// start: the tasks made ready by a pass of the last step or by entering the merge gate start at
+// the apply's settle (queueReady, runReady). The wait on open children is the await_children
+// carrier's to write, with the task the held start would have given. Applied, Owed and LastEffect
+// are what the runner keeps: the spent key, the kept owed effects and the last minted id.
 func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next workflow.State) error {
 	issue, err := c.store.Issue(ctx, tx, subject)
 	if err != nil {
@@ -260,8 +260,8 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // release of a task held before its retro for its children (the settle's releaseHeldRetro: held for
 // them, then running or verifying at the same place) writes the task free of its hold here, and
 // leaves the rest of the release, the issue's status and write among it, to the carrier of its start
-// (deferRelease, Engine.ReleaseHeldStep). A move past the task's last step is kept for the apply's
-// settle, which starts each task it made ready (queueReady). A move into the wait on open children
+// (deferRelease, Engine.ReleaseHeldStep). Passing the last step or entering the merge gate queues
+// a check for ready tasks at the apply's settle (queueReady). A move into the wait on open children
 // is the await_children carrier's to stand the issue in, so it puts the issue nowhere here. The task
 // of a run with no plan rows has no row, and the step moves it nowhere.
 // The finish signal marks a new pass of the last step. Attesting a task that already passed
@@ -347,20 +347,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			case standing == "" && !deferredMove(ctx, task.ID):
 				standing = task.ID
 			}
-			// A move past the task's last step starts, at the apply's settle, each task of the plan
-			// that move made ready, as the engine's move past a task's last step starts them after it.
-			// A take queues none: its carrier starts them, once, in a tree that runs, and none in a
-			// lingering tree (writeTake).
-			if !take && passedSteps(task.State) && !passedSteps(before.State) {
-				finished = true
-				role := ""
-				if before.At >= 1 && before.At <= int64(len(before.Line)) {
-					role = before.Line[before.At-1].Role
-				}
-				if err := queueReady(ctx, issue.Key, task.ID, claim.Role(role)); err != nil {
-					return "", false, err
-				}
-			}
 		}
 		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
 			return "", false, err
@@ -387,6 +373,19 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		}
 		if task.Wait != before.Wait && (task.Wait != "" || !waitEnded) {
 			if err := c.saveWait(ctx, tx, issue, task, clockOf(next.MovedAt)); err != nil {
+				return "", false, err
+			}
+		}
+		// An attester can start when its input reaches the merge gate, even if that input
+		// did not change place or state. A merge take starts its dependents through its carrier.
+		passed := !take && passedSteps(task.State) && !passedSteps(before.State)
+		finished = finished || passed
+		if passed || (workflow.WaitsAtMergeGate(task) && !workflow.WaitsAtMergeGate(before)) {
+			var role claim.Role
+			if before.At >= 1 && before.At <= int64(len(before.Line)) {
+				role = claim.Role(before.Line[before.At-1].Role)
+			}
+			if err := queueReady(ctx, issue.Key, task.ID, role); err != nil {
 				return "", false, err
 			}
 		}

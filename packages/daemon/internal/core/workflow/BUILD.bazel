@@ -58,6 +58,7 @@ go_test(
         "first_join_table_test.go",
         "first_start_table_test.go",
         "gate_read_asked_test.go",
+        "issue_final_done_test.go",
         "late_report_table_test.go",
         "late_review_other_task_test.go",
         "lost_workers_test.go",

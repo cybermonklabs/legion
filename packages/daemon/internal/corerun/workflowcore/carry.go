@@ -1385,23 +1385,19 @@ func deferredMove(ctx context.Context, task string) bool {
 	return ok
 }
 
-// queueReady keeps Save's move of task of subject past its last step, a step of role, for the
-// apply's settle, which starts each task it made ready (runReady); an error where ctx holds no
-// queue, since no settle would start them.
+// queueReady records that a task's last step made other tasks ready, including when its merge
+// gate still waits for an attester. The apply's settle starts those tasks (runReady).
 func queueReady(ctx context.Context, subject, task string, role claim.Role) error {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
-		return fmt.Errorf("move task %s of %s past its last step: the apply opened no queue to start the tasks it made ready", task, subject)
+		return fmt.Errorf("start tasks made ready by task %s of %s: the apply opened no queue", task, subject)
 	}
 	q.ready = append(q.ready, passed{subject: subject, task: task, role: role})
 	return nil
 }
 
-// runReady starts, for each move past a task's last step Save kept (queueReady), in order, each
-// task of its issue's plan that waits and whose needs are done, on the issue as the apply wrote it
-// (Engine.StartReady), as the engine's own move past a task's last step starts them after it
-// (transition). It runs after every carrier, so the end of the run the task left is already named
-// (end_step) when a start ends that run, and empties the queue.
+// runReady starts waiting tasks whose needs are now ready, on the issue as the apply wrote it.
+// It runs after every carrier so the last step's run has already ended (end_step).
 func (c Core) runReady(ctx context.Context, tx pgx.Tx) error {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {

@@ -41,6 +41,9 @@ func TestATaskStartsAfterItsNeedsMergeUnlessItAttestsIt(t *testing.T) {
 				{Task: "b", Needs: []string{"a"}, State: record.TaskWaiting},
 				{Task: "t", Needs: []string{"a"}, Attests: []string{"a"}, State: record.TaskWaiting},
 			}}
+			if tc.state == record.TaskDone {
+				stored.Tasks[0].Place = record.TaskPlace{Kind: record.PlaceMerge}
+			}
 			for _, task := range []struct {
 				id    string
 				start bool
@@ -74,6 +77,7 @@ func TestTheFirstStepOfATaskWhoseNeedMergedStartsFromMain(t *testing.T) {
 		textTask{id: "e", needs: []string{"a", "b"}, roles: []string{"implementer"}, conflicts: []string{"b"}},
 		textTask{id: "f", needs: []string{"b"}, roles: []string{"implementer"}})
 	stored.Tasks[1].Merges, stored.Tasks[1].State, stored.Tasks[1].PassedHead = true, record.TaskDone, "a1"
+	stored.Tasks[1].Place = record.TaskPlace{Kind: record.PlaceMerge}
 
 	c := stepText(t, stored, "c", 1)
 	holds(t, "first step of c", c, " This task starts from main, which holds the merge of task a.")

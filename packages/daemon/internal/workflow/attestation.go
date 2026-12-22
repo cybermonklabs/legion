@@ -316,7 +316,7 @@ func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskSc
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", s.walk.Task)
 	}
 	if !ownFailed {
-		if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
+		if _, err := e.waitAttestation(ctx, tx, &s, trigger, row); err != nil {
 			return err
 		}
 	}
@@ -435,20 +435,22 @@ func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskSc
 	return err
 }
 
-func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
+// waitAttestation closes the step's run and refreshes s after entering the wait. It reports
+// whether it wrote a new wait, so only the first entry into the merge gate starts its attesters.
+func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, row record.PhaseRow) (bool, error) {
 	if s.walk.Wait == record.StepWaitAttestation {
-		return nil
+		return false, nil
 	}
-	if err := e.nameMoveEnd(ctx, s, trigger, stepSite{}, row); err != nil {
-		return err
+	if err := e.nameMoveEnd(ctx, *s, trigger, stepSite{}, row); err != nil {
+		return false, err
 	}
 	since := e.now()
 	if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, record.StepWaitAttestation, &since); err != nil {
-		return err
+		return false, err
 	}
 	s.walk.Wait, s.walk.WaitSince = record.StepWaitAttestation, &since
-	_, err := e.putScope(ctx, tx, &s)
-	return err
+	_, err := e.putScope(ctx, tx, s)
+	return err == nil, err
 }
 
 // requeueJoin never starts a second session. It uses the normal join/start boundary and carries
