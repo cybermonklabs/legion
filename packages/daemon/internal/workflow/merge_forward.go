@@ -1037,7 +1037,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 		}
 	}
 	landed := *asked
-	landed.Landed = pr.HeadSHA
+	landed.Landed = asked.Head
 	pr.MergeForward = &landed
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
