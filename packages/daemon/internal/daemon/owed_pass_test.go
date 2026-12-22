@@ -699,7 +699,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
-	t.Cleanup(func() { stop(); <-stopped })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the owed-pass loop to end", stopped) })
 	// Registered after the stop, so it runs before it.
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -815,7 +815,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
-	t.Cleanup(func() { stop(); <-stopped })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the owed-pass loop to end", stopped) })
 
 	r.running(t, root, "A")
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
