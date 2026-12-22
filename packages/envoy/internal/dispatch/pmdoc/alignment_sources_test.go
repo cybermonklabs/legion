@@ -181,10 +181,11 @@ func (t alignGenTruth) editedAlone(held, uploaded *Node) bool {
 // may stand in for held's parent, or both under the roots; where it comes from a live block of
 // held's content, under held's parent or the live block its own parent comes from, in held's
 // run, where held's content occurs once, so the text reads it as held edited in place; and where,
-// under a parent that may stand in for held's, it is the one new text of held's run and held the
-// one live block of that run that survives nowhere unchanged (editedAlone), whether it is new or
-// comes from another live block, since the text cannot tell held edited in place from a new block
-// or from two blocks swapped across a landmark and edited.
+// under a parent that may stand in for held's, it is the one new text of held's run between the
+// children whose content occurs once among each parent's (siblingRuns) and held the one live
+// block of that run that survives nowhere unchanged (editedAlone), whether it is new or comes from
+// another live block, since the text cannot tell held edited in place from a new block or from
+// two blocks swapped across a landmark and edited.
 func (t alignGenTruth) right(held, uploaded *Node) bool {
 	ref := t.ref
 	source := t.sources[uploaded]
@@ -195,25 +196,22 @@ func (t alignGenTruth) right(held, uploaded *Node) bool {
 	if liveParent == ref.liveRoot != (nextParent == ref.nextRoot) || liveParent != ref.liveRoot && !t.right(liveParent, nextParent) {
 		return false
 	}
-	changed := !ref.sameWritten(held, uploaded)
-	if changed && t.editedAlone(held, uploaded) {
+	number := t.segments(liveParent, nextParent)
+	sameRun := number[held] == number[uploaded]
+	liveAt, liveOf := t.rank(held, number)
+	if ref.sameWritten(held, uploaded) {
+		nextAt, nextOf := t.rank(uploaded, number)
+		return sameRun && liveAt == nextAt && liveOf == nextOf
+	}
+	if t.editedAlone(held, uploaded) {
 		return true
 	}
-	if changed && source == nil {
+	if source == nil || !sameRun {
 		return false
 	}
-	number := t.segments(liveParent, nextParent)
-	if number[held] != number[uploaded] {
-		return false
-	}
-	liveAt, liveOf := t.rank(held, number)
-	if changed {
-		sourceParent := ref.parent[source]
-		return ref.sameWritten(source, held) && liveOf == 1 &&
-			(sourceParent == liveParent || nextParent != ref.nextRoot && sourceParent == t.sources[nextParent])
-	}
-	nextAt, nextOf := t.rank(uploaded, number)
-	return liveAt == nextAt && liveOf == nextOf
+	sourceParent := ref.parent[source]
+	return ref.sameWritten(source, held) && liveOf == 1 &&
+		(sourceParent == liveParent || nextParent != ref.nextRoot && sourceParent == t.sources[nextParent])
 }
 
 // positioned reports whether held comes through where the edits left it: under the block held's
