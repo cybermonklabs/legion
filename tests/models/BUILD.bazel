@@ -109,9 +109,15 @@ with_tools_test(
         "stall-notice-envoy",
         "deep",
     ],
-    data = _MANIFEST_READS + ["matrix-leg.sh", "//:bazel_pins"],
+    data = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//:bazel_pins",
+    ],
     env = {"FORMAL_MODELS_PENDING_DEEP": "airlock"},
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "resources:memory:512",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",

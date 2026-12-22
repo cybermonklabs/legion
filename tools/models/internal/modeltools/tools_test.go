@@ -61,6 +61,7 @@ func TestDeclaredToolsRefuseAMissingFileOrVariable(t *testing.T) {
 		{name: "Apalache", remove: "apalache-dist-0.62.4/apalache/lib/apalache.jar", want: "apalache.jar"},
 		{name: "JAVA_HOME", unset: "JAVA_HOME", want: "JAVA_HOME must name an absolute runfiles path"},
 		{name: "a row", unset: "APALACHE_ROW", want: "APALACHE_ROW is unset"},
+		{name: "the Quint row", unset: "QUINT_ROW", want: "QUINT_ROW is unset"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			home := declaredLayout(t)
@@ -86,13 +87,5 @@ func TestDeclaredToolsRefuseAMissingFileOrVariable(t *testing.T) {
 	}
 	if _, err := Tools(false); err != nil {
 		t.Fatalf("without Java: %v", err)
-	}
-}
-
-func TestMissingQuintRowIsRefused(t *testing.T) {
-	t.Setenv("QUINT_ROW", "")
-	_, err := Tools(false)
-	if err == nil || !strings.Contains(err.Error(), "QUINT_ROW is unset") {
-		t.Fatalf("error = %v, want missing declared row", err)
 	}
 }
