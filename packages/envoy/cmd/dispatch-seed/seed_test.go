@@ -96,11 +96,14 @@ const oldSchemaScale = 0.001
 
 // dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
 // the head's: their trigger functions, whose triggers go with them, and their three tables. First
-// it drops search_items_bm25_config, the one function of 20261213152844 left on top of them, so
-// the schema holds none of that either. A test process has no checkout of that release to
-// migrate from.
+// it drops what 20261213152844 and 20261222224943 made on top of them, so the schema holds none of
+// that either: the tables search_items_bm25_terms, whose foreign key would refuse the drop of
+// search_items, and search_items_bm25_terms_fill, and the search_items_bm25_* functions, whose
+// triggers go with them. A test process has no checkout of that release to migrate from.
 const dropBeforeSearchTable = `
-	drop function search_items_bm25_config cascade;
+	drop table search_items_bm25_terms, search_items_bm25_terms_fill;
+	drop function search_items_bm25_terms_write, search_items_bm25_terms_of, search_items_bm25_min_bytes,
+	              search_items_bm25_fieldnorm, search_items_bm25_fingerprint, search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`

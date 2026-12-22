@@ -71,9 +71,9 @@ func (startup *startupState) startStoreLoops() {
 	// that skipped tries again every five minutes until the labelling is over, so a holder killed
 	// mid-pass costs the fill that wait rather than lasting until something next boots
 	// (runLeasedFill in api/leased_fill.go, the loop this fill, the meaning vector fill and the
-	// search items fill below make their passes through, says why the retry is written there and
-	// not taken from duty's loops). Each fill stops of its own accord, so its goroutine and lease
-	// connection go back for good once its pass is over.
+	// search items and BM25 counts fills below make their passes through, says why the retry is
+	// written there and not taken from duty's loops). Each fill stops of its own accord, so its
+	// goroutine and lease connection go back for good once its pass is over.
 	// Boot fill.
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
@@ -104,16 +104,23 @@ func (startup *startupState) startStoreLoops() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	//
+	// Once that fill's pass returns, the same goroutine makes the BM25 counts fill's pass, the
+	// counts of each long search item, under the same lease and the same reservation, so at most one
+	// process makes either pass at a time (api.RunBM25CountsFill). That pass waits for serving
+	// first, as the keyword fill does, since its pause reads the answers reads this process serves.
+	//
 	// The search word counts (migration 20261219040000), each project's count of its rows of
 	// search_items that hold each word, are kept by triggers on search_items for every project their
 	// list does not hold, and the walk fills each listed project under the lease
 	// search-word-counts-fill, whenever the list holds one (api.RunSearchWordCountsFill). It walks
-	// only once the fill has finished, so it runs on the fill's goroutine after the fill's loop
-	// returns, on the fill's reservation of the lease pool: the two never hold a connection of the
-	// pool at once.
-	// Boot fill, then a timer that stays.
+	// only once the fill has finished, and it never returns, so it runs last on the fill's goroutine,
+	// after the BM25 counts fill's pass returns, on the fill's reservation of the lease pool: no two
+	// of them hold a connection of the pool at once, nor take turns with each other on the search
+	// items lock.
+	// Boot fills, then a timer that stays.
 	go func() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
 		api.RunSearchWordCountsFill(ctx, database, searchItemsFillLeases)
 	}()
 	// The search indexes, where the boot did not build them before serving

@@ -299,7 +299,8 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 //
 // depths are the read's three depths, by name (searchBM25Depths): production passes
 // searchBM25ProductionDepths, and a test copies it and changes the one it measures. The read's
-// WITH holds the reads of the condition's rows, its only CTEs.
+// WITH holds the reads of the condition's rows and the probe of the word statistics the stored
+// counts' scores take (searchBM25Probe), its only CTEs.
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
@@ -331,15 +332,18 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	if len(named) > 0 {
 		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
 	}
-	var lists []string
+	var lists, ctes []string
 	if len(scans) > 0 {
 		// A candidate a body scan found carries the score that scan gives it
 		// (searchBM25BodyScan). A title-only candidate, and a kind's condition-first row
-		// (searchBM25ConditionFirst), is scored from its text on the index over every kind, or,
-		// while that index is missing, on its kind's own index if that exists.
-		score := "coalesce(c.score, " + searchBM25TextScore(searchBM25Index) + ")"
+		// (searchBM25ConditionFirst), is scored from its stored word counts where it has them, else
+		// from its text, on the index over every kind (searchBM25TermsScore), or, while that index is
+		// missing, from its text on its kind's own index if that exists.
+		score := "coalesce(c.score, " + searchBM25TermsScore("c.kind", "c.id") + ", " + searchBM25TextScore(searchBM25Index) + ")"
 		if allKindMissing {
 			score = "coalesce(c.score, " + searchBM25KindScore(scored) + ")"
+		} else {
+			ctes = append(ctes, searchBM25Probe())
 		}
 		title := ""
 		if titles {
@@ -365,15 +369,22 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	if len(lists) == 0 {
 		return "", false
 	}
-	with := ""
 	if len(conditions) > 0 {
-		conditions = append([]string{searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)}, conditions...)
-		with = "with " + strings.Join(conditions, ",\n     ") + "\n"
+		ctes = append(append(ctes, searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)), conditions...)
+	}
+	with := ""
+	if len(ctes) > 0 {
+		with = "with " + strings.Join(ctes, ",\n     ") + "\n"
 	}
 	return with + `select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
- order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
+ ` + searchBM25ReadOrder, titles && len(scans) > 0
 }
+
+// searchBM25ReadOrder is the order the BM25 read answers its rows in, the last clause of its
+// statement (searchBM25ReadSQL) whatever CTEs it opens with, by which the tests know the read
+// among a search's statements (isBM25ReadSQL).
+const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
 
 // searchBM25Label is the test of a row's own project label each scan of the read, and the capped
 // count (searchBM25Counted), makes before its owner probes (searchBM25OwnerFilter): the projects the
@@ -720,17 +731,18 @@ func searchBM25ConditionBounded(must string) string {
 
 // searchBM25RescoredScan is scan, a wide body scan that selects each row's text after its score,
 // with its first depth rows in the scan's order, ties ordered as the list orders them (written_at
-// desc, id), scored from the text the scan's own row holds on searchBM25Index (the text score the
-// read gives a narrow scan's candidates), every other row keeping the scan's score, and the rows
-// ordered by those scores: the form measured on production (searchBM25RescoreDepth).
+// desc, id), scored as the read scores a narrow scan's candidates, from their stored word counts
+// where they have them and else from the text the scan's own row holds, on searchBM25Index
+// (searchBM25TermsScore), every other row keeping the scan's score, and the rows ordered by those
+// scores: the form measured on production (searchBM25RescoreDepth).
 func searchBM25RescoredScan(scan string, depth int) string {
 	return fmt.Sprintf(`(select c.kind, c.id, c.written_at, c.item, c.name, c.body, c.score
    from (select b.kind, b.id, b.written_at, b.item, b.name, b.body,
                 case when row_number() over (order by b.score, b.written_at desc, b.id) <= %[2]d
-                     then %[3]s else b.score end as score
+                     then coalesce(%[3]s, %[4]s) else b.score end as score
            from (%[1]s) b) c
   order by c.score, c.written_at desc, c.id
-  limit %[4]d)`, scan, depth, searchBM25TextScoreOf("b.text", searchBM25Index), contracts.SearchKindDepth)
+  limit %[5]d)`, scan, depth, searchBM25TermsScore("b.kind", "b.id"), searchBM25TextScoreOf("b.text", searchBM25Index), contracts.SearchKindDepth)
 }
 
 // searchBM25KindScore scores a title-only candidate, and a kind's condition-first row
@@ -763,6 +775,121 @@ func searchBM25TextScore(index string) string {
 // read's query ($1).
 func searchBM25TextScoreOf(text, index string) string {
 	return `bm25_text_bm25query_score(` + text + `, to_bm25query($1, ` + store.QuoteLiteral(index) + `))`
+}
+
+// searchBM25ProbeName is the CTE of the read's word statistics (searchBM25Probe).
+const searchBM25ProbeName = "bm25_probe"
+
+// searchBM25Probe is the definition of the CTE of the read's word statistics: a row for each
+// lexeme of the read's query ($1) under the configuration of the stored counts
+// (search_items_bm25_config), with its count in the query, its idf on searchBM25Index's statistics,
+// that index's average length, and the stamp counts of this configuration carry
+// (search_items_bm25_fingerprint). pg_textsearch 1.5.1 has no SQL function for idf or the average
+// length, so the CTE takes them from its scores of probe texts: the score of a text on itself is
+// idf × f(tf, length) × the query's count, f(tf, dl) = tf (k1 + 1) / (tf + k1 (1 - b + b dl /
+// avgdl)), k1 1.2 and b 0.75 (src/types/query.c, bm25_text_bm25query_score). The average length
+// is solved from one token of a single lexeme scored alone and in a text of 40 positions, the token
+// of the highest score; each such token's idf from its score alone; and the idf of a lexeme whose
+// token holds more than one lexeme (a hyphenated word) from that token's score less those of its
+// other lexemes. The solve divides by the difference of the two scores' inverses, so a longer
+// second text makes their float4 rounding a smaller part of it; 40 is the last length before
+// pg_textsearch's fieldnorm first rounds one (it keeps 41 as 40). Each probe text is the lexeme's
+// own token in the query (ts_debug), not the lexeme: a lexeme read again as a text is often another
+// lexeme ('releas' reads 'relea', 'embed' reads 'emb'). The Search page
+// (docs/site/src/content/docs/dispatch/server/search.md) holds what production measured of the
+// token probes and the lexeme ones. A lexeme whose idf no token solves has a null idf, and then no
+// candidate is scored from counts (searchBM25TermsScore). Nor is one where the index scores texts
+// under another configuration than search_items_bm25_config names, as after the function changed
+// and before the index was built again: the stamp is then null.
+func searchBM25Probe() string {
+	index := store.QuoteLiteral(searchBM25Index)
+	score := func(text, query string) string {
+		return `abs(bm25_text_bm25query_score(` + text + `, to_bm25query(` + query + `, ` + index + `)))`
+	}
+	factor := func(tf, length string) string { return searchBM25TermWeight(tf, length, "probe_avgdl.avgdl") }
+	// Every alias here is the probe's own (probe_*): EXPLAIN names a relation an alias already took
+	// with a number (i_1), and the probe stands first in the read, so an alias it shared with the
+	// read's scans (i, s, t, v) would rename theirs in every plan the tests read.
+	return fmt.Sprintf(`%[1]s as materialized (
+  with probe_config as (select search_items_bm25_config() as config),
+       probe_indexed as (select probe_option.option_value::regconfig as config
+                           from pg_catalog.pg_class probe_class
+                          cross join lateral pg_catalog.pg_options_to_table(probe_class.reloptions) probe_option
+                          where probe_class.oid = pg_catalog.to_regclass(%[7]s) and probe_option.option_name = 'text_config'),
+       probe_words as (select probe_word.lexeme, coalesce(array_length(probe_word.positions, 1), 1) as qf
+                         from probe_config cross join lateral unnest(to_tsvector(probe_config.config, $1)) probe_word),
+       probe_tokens as (select distinct on (probe_debug.lexemes[1]) probe_debug.lexemes[1] as lexeme, probe_debug.token,
+                               probe_parts.parts, probe_parts.length, %[2]s as s
+                          from probe_config cross join lateral ts_debug(probe_config.config, $1) probe_debug
+                         cross join lateral (select array_agg(probe_part.lexeme) as parts,
+                                                    sum(coalesce(array_length(probe_part.positions, 1), 1)) as length
+                                               from unnest(to_tsvector(probe_config.config, probe_debug.token)) probe_part) probe_parts
+                         where array_length(probe_debug.lexemes, 1) = 1 and probe_debug.lexemes[1] in (select lexeme from probe_words)
+                         order by probe_debug.lexemes[1], length(probe_debug.token)),
+       probe_average as (select 0.9 * (40 / nullif(probe_pair.s1, 0) - 1 / nullif(probe_pair.s2, 0))
+                                / nullif(1.3 * (1 / nullif(probe_pair.s2, 0) - 1 / nullif(probe_pair.s1, 0)), 0) as avgdl
+                           from (select probe_token.s as s1, %[3]s as s2
+                                   from probe_tokens probe_token
+                                  where probe_token.parts = array[probe_token.lexeme] and probe_token.s > 0
+                                  order by probe_token.s desc limit 1) probe_pair),
+       probe_avgdl as (select (select avgdl from probe_average) as avgdl),
+       probe_single as (select probe_token.lexeme, probe_token.s / %[4]s as idf
+                          from probe_tokens probe_token cross join probe_avgdl
+                         where probe_token.parts = array[probe_token.lexeme]),
+       probe_solved as (select probe_token.lexeme,
+                               coalesce(probe_known.idf,
+                                        (probe_token.s - (select coalesce(sum(probe_other.idf * %[5]s * probe_piece.n), 0)
+                                                            from (select probe_vector.lexeme, coalesce(array_length(probe_vector.positions, 1), 1) as n
+                                                                    from probe_config cross join lateral unnest(to_tsvector(probe_config.config, probe_token.token)) probe_vector) probe_piece
+                                                            join probe_single probe_other on probe_other.lexeme = probe_piece.lexeme
+                                                           where probe_piece.lexeme <> probe_token.lexeme))
+                                        / nullif(%[6]s * probe_own.n, 0)) as idf
+                          from probe_tokens probe_token cross join probe_avgdl
+                          left join probe_single probe_known on probe_known.lexeme = probe_token.lexeme
+                         cross join lateral (select coalesce(array_length(probe_vector.positions, 1), 1) as n
+                                               from probe_config cross join lateral unnest(to_tsvector(probe_config.config, probe_token.token)) probe_vector
+                                              where probe_vector.lexeme = probe_token.lexeme) probe_own)
+  select probe_query.lexeme, probe_query.qf, probe_solved.idf, probe_avgdl.avgdl,
+         (select case when (select probe_index.config from probe_indexed probe_index) = probe_config.config then search_items_bm25_fingerprint(probe_config.config) end
+            from probe_config) as stamp
+    from probe_words probe_query cross join probe_avgdl left join probe_solved on probe_solved.lexeme = probe_query.lexeme)`,
+		searchBM25ProbeName, score("probe_debug.token", "probe_debug.token"),
+		score("probe_token.token || repeat(' zzqxzz', 39)", "probe_token.token"),
+		factor("1", "1"), factor("probe_piece.n", "probe_token.length"), factor("probe_own.n", "probe_token.length"),
+		store.QuoteLiteral("public."+searchBM25Index))
+}
+
+// searchBM25TermsScore is the score of the candidate whose kind and id are kind and id, SQL
+// expressions, from its stored word counts (search_items_bm25_terms, migration 20261222224943): the
+// sum over the query's lexemes it holds of idf × f(count, length) × the query's count, with the
+// statistics of the read's probe (searchBM25Probe), negated as pg_textsearch's text score is. It is
+// that text score within 1e-4 relatively (TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText;
+// the Search page, docs/site/src/content/docs/dispatch/server/search.md, holds what production
+// measured), and it reads two arrays where the text score tokenizes the whole text. It is null where
+// the candidate has no counts of the probe's stamp (a text of 4,096 bytes or less, an item the fill
+// has not reached, or counts of another configuration), or the probe solved no idf or average
+// length, so that the read scores it from its text
+// (TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout). Its aliases are its own, for the
+// reason the probe's are (searchBM25Probe).
+func searchBM25TermsScore(kind, id string) string {
+	return fmt.Sprintf(`(select -coalesce((select sum(probe_stat.idf * %[4]s * probe_stat.qf)
+                             from %[3]s probe_stat
+                            cross join lateral (select stored_terms.counts[array_position(stored_terms.lexemes, probe_stat.lexeme)] as n) stored_count
+                            where stored_count.n is not null), 0)
+   from search_items_bm25_terms stored_terms
+  where stored_terms.kind = %[1]s and stored_terms.id = %[2]s
+    and stored_terms.stamp = (select probe_stamp.stamp from %[3]s probe_stamp limit 1)
+    and (select bool_and(probe_solved_all.idf is not null and probe_solved_all.avgdl is not null) from %[3]s probe_solved_all))`,
+		kind, id, searchBM25ProbeName, searchBM25TermWeight("stored_count.n", "stored_terms.length", "probe_stat.avgdl"))
+}
+
+// searchBM25TermWeight is BM25's weight of a term tf times in a text of length dl against the
+// index's average length avgdl, SQL expressions all: tf (k1 + 1) / (tf + k1 (1 - b + b dl /
+// avgdl)), k1 1.2 and b 0.75, as pg_textsearch 1.5.1 computes it (src/types/query.c,
+// bm25_text_bm25query_score). The probe solves the index's statistics through it and the counts
+// score sums it (searchBM25Probe, searchBM25TermsScore), so a change to it moves both together.
+func searchBM25TermWeight(tf, dl, avgdl string) string {
+	return `(` + tf + ` * 2.2 / (` + tf + ` + 1.2 * (0.25 + 0.75 * (` + dl + `) / ` + avgdl + `)))`
 }
 
 // searchBM25RankedTitleScan is the ordered title scan of kind. The title scans of a read

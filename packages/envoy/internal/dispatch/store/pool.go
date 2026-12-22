@@ -430,10 +430,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - embeddings-project-key-fill: the embeddings project_key fill
 //     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the search items fill (api.RunSearchItemsFill).
+//   - search-items-fill: the search items fill followed by the BM25 counts fill, sequentially
+//     under one reservation and lease (api.RunSearchItemsFill, api.RunBM25CountsFill).
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), which
-//     the search items fill's caller runs once that fill's loop has returned, so the one caller is
-//     inside one of the two names at a time.
+//     the search items fill's caller runs once the BM25 counts fill's loop has returned, so the one
+//     caller is inside one of the two names at a time.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
