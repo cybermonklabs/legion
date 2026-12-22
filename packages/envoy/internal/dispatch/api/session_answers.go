@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -293,7 +293,7 @@ func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
 func sessionAnswersWithin(items []model.SessionAnswer, maxChars int) []model.SessionAnswer {
 	sum := 0
 	for index, item := range items {
-		sum += itemblocks.Units16(item.Text) + itemblocks.Units16(item.DispatchWords)
+		sum += text.Units16(item.Text) + text.Units16(item.DispatchWords)
 		if sum > maxChars {
 			return items[:index+1]
 		}

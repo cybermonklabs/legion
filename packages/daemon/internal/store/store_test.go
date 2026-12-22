@@ -592,8 +592,8 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 }
 
 // A migration whose own text runs a session SET, one without LOCAL, leaves that setting on its
-// connection after the commit. apply resets that connection's session before the connection
-// returns to the pool (releaseMigrationConn). So after migrate returns, no connection that the pool
+// connection after the commit. The migration's session resets that connection before the connection
+// returns to the pool (pg.Session.Release). So after migrate returns, no connection that the pool
 // can give carries the migration's statement_timeout or search_path. The test holds as many
 // connections as the pool can give at once (its MaxConns) and reads each one, because the
 // migration ran on one of them. Each one must read what a new connection reads, and the idle bound
@@ -601,9 +601,9 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 // transaction on a connection of its own and reads them back. The SETs survive a commit, so the
 // row shows that the reset clears them.
 //
-// Control: remove the discard all and the DeallocateAll from releaseMigrationConn, so the
-// connection returns to the pool as the migration left it, and this fails: a pooled connection
-// reads 77s and the row's schema.
+// Control: remove the discard all and the DeallocateAll from pg.Session's end, so the connection
+// returns to the pool as the migration left it, and this fails: a pooled connection reads 77s and
+// the row's schema.
 func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -658,7 +658,7 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	for i := range maxConns {
 		// acquiring carries no mark, so the pool refuses none of these and the release that
 		// acquire returns has nothing to clear.
-		conn, _, err := store.pool.acquire(acquiring)
+		conn, _, err := store.pool.PG().Acquire(acquiring)
 		if err != nil {
 			t.Fatalf("acquire pooled connection %d of %d: %v", i+1, maxConns, err)
 		}
