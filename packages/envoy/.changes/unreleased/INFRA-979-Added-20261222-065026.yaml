@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The timeline reads the history load's unknown intervals: each interval of a project whose daemon
+  state no source holds (a hole of `legion_observations`, or the boundary before the store's oldest
+  state message), which the load writes as a row of kind `unknown` in `events.legion_state_events`,
+  is a segment `unknown` in `events.issue_intervals` and the stored timeline for the time it covers,
+  ahead of every other claim, a stage visit's included; every moment outside it, the state spans and
+  the stage visits read as before. A new table, `events.state_unknown_intervals`, keeps the
+  intervals. Migration `20261222123432_state_unknown_intervals`, which Dispatch applies at boot,
+  makes them and marks the issues of the rows stored before it changed.
+time: 2026-12-22T06:50:26Z
+custom:
+    Issue: INFRA-979
