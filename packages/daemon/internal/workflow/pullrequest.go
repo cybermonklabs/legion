@@ -136,10 +136,10 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
-	if recorded != nil && recorded.State == record.PullRequestOpen && pr.State == record.PullRequestOpen &&
+	if recorded != nil && recorded.State != record.PullRequestMerged && pr.State == record.PullRequestOpen &&
 		recorded.Base != "" && pr.Base != "" && recorded.Base != pr.Base {
 		partner, _ := e.cfg.RepositoryRenames.Partner(pr.Repo)
-		if err := e.store.RememberBaseMergeWait(ctx, tx, pr.Repo, partner.StringOrEmpty(), pr.Number, recorded.Base, pr.Base); err != nil {
+		if err := e.store.RememberBaseMergeWait(ctx, tx, pr.Repo, partner.StringOrEmpty(), pr.Number, recorded.Base); err != nil {
 			return err
 		}
 	}

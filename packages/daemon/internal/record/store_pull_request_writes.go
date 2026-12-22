@@ -154,14 +154,12 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
 }
 
-func (s *Postgres) RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase, toBase string) error {
+func (s *Postgres) RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase string) error {
 	// A reopen or a change to the prerequisite's own base can arrive after this retarget.
-	// Save the destination for the merge itself to check.
-	_, err := tx.Exec(ctx, `insert into pull_request_base_merge_waits
-		(base_repo, base_number, dependent_repo, dependent_number, retargeted_base)
-		select repo, number, $1, $2, $4 from pull_requests
-		where lower(repo) in (lower($1), lower(nullif($5, ''))) and branch = $3 and state <> 'merged' and number <> $2
-		on conflict do nothing`, repo, number, fromBase, toBase, partner)
+	_, err := tx.Exec(ctx, `insert into pull_request_base_merge_waits (base_repo, base_number, dependent_repo, dependent_number)
+		select repo, number, $1, $2 from pull_requests
+		where lower(repo) in (lower($1), lower(nullif($4, ''))) and branch = $3 and state <> 'merged' and number <> $2
+		on conflict do nothing`, repo, number, fromBase, partner)
 	if err != nil {
 		return fmt.Errorf("remember the base merge wait of %s#%d: %w", repo, number, err)
 	}
@@ -178,14 +176,14 @@ func (s *Postgres) TakeBaseMergedDependents(ctx context.Context, tx pgx.Tx, merg
 		delete from pull_request_base_merge_waits
 		where base_repo = (select repo from pull_requests where lower(repo) = lower($1) and number = $4)
 		  and base_number = $4
-		returning dependent_repo, dependent_number, retargeted_base
+		returning dependent_repo, dependent_number
 	)
 	`+openPullRequestsOnBaseSQL+`
 	union all
 	select `+pullRequestColumns+` from waits
 	join pull_requests on repo = dependent_repo and number = dependent_number
-	where base <> $2 and retargeted_base = $5 and state = 'open'
-	order by issue, branch, number`, merged.Repo, merged.Branch, partner, merged.Number, merged.Base)
+	where base <> $2 and state = 'open'
+	order by issue, branch, number`, merged.Repo, merged.Branch, partner, merged.Number)
 	describe := fmt.Sprintf("take the dependents of merged pull request %s#%d", merged.Repo, merged.Number)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)

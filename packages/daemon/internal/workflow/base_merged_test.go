@@ -182,19 +182,21 @@ func TestBaseMergedNotice(t *testing.T) {
 func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 	t.Parallel()
 	for _, order := range []struct {
-		name          string
-		retargetFirst bool
-		fixture       baseMergedFixture
-		retargetBase  string
-		wantNone      bool
+		name             string
+		retargetFirst    bool
+		fixture          baseMergedFixture
+		retargetBase     string
+		dependentReopens bool
 	}{
 		{name: "merge first"},
 		{name: "retarget first", retargetFirst: true},
 		{name: "merge first with stale prerequisite base", fixture: baseMergedFixture{prerequisiteBase: new("release")}},
 		{name: "retarget first with stale prerequisite base", retargetFirst: true, fixture: baseMergedFixture{prerequisiteBase: new("release")}},
 		{name: "retarget first with no recorded prerequisite base", retargetFirst: true, fixture: baseMergedFixture{prerequisiteBase: new("")}},
-		{name: "retarget to a different merge target", retargetFirst: true, retargetBase: "release", wantNone: true},
+		{name: "retarget to a different destination", retargetFirst: true, retargetBase: "release"},
 		{name: "retarget first and reopen last", retargetFirst: true, fixture: baseMergedFixture{prerequisiteClosed: true}},
+		{name: "dependent retargets on reopen", retargetFirst: true, dependentReopens: true},
+		{name: "retarget first with stacked prerequisite", retargetFirst: true, fixture: baseMergedFixture{prerequisiteBase: new("legion/" + bmW)}},
 		{name: "merge first and reopen last", fixture: baseMergedFixture{prerequisiteClosed: true}},
 		{name: "merge first across repository rename", fixture: baseMergedFixture{renamed: true}},
 		{name: "retarget first across repository rename", retargetFirst: true, fixture: baseMergedFixture{renamed: true}},
@@ -222,17 +224,22 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 			}
 			applyRetarget := func() {
 				t.Helper()
-				apply("retarget", retarget)
-				if pr := storedPullRequest(t, pool, retarget.Repo, 34); pr == nil || pr.Base != base {
-					t.Fatalf("pull request #34 after retarget = %+v, want base %s", pr, base)
+				if order.dependentReopens {
+					apply("dependent closed", intake.PullRequestClosed{Repo: retarget.Repo, Number: retarget.Number, HeadSHA: retarget.HeadSHA})
+					if pr := storedPullRequest(t, pool, retarget.Repo, retarget.Number); pr == nil || pr.State != record.PullRequestClosed {
+						t.Fatalf("pull request #34 after close = %+v, want closed", pr)
+					}
+					apply("dependent reopened", intake.PullRequestOpened{Repo: retarget.Repo, Number: retarget.Number,
+						Branch: retarget.Branch, HeadSHA: retarget.HeadSHA, Base: base, UpdatedAt: retarget.UpdatedAt, Reopened: true})
+				} else {
+					apply("retarget", retarget)
+				}
+				if pr := storedPullRequest(t, pool, retarget.Repo, retarget.Number); pr == nil || pr.State != record.PullRequestOpen || pr.Base != base {
+					t.Fatalf("pull request #34 after retarget = %+v, want open on %s", pr, base)
 				}
 			}
 			checkNotice := func() {
 				t.Helper()
-				if order.wantNone {
-					assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
-					return
-				}
 				told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
 				if len(told) != 1 || told[0].Role != claim.RoleArchitect ||
 					!strings.Contains(told[0].Reason, "pull request #12 of "+bmY) ||

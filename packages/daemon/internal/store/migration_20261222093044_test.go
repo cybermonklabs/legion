@@ -11,14 +11,14 @@ func TestTheBaseMergeWaitWayBackRestoresTheReleaseBefore(t *testing.T) {
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
 	before := schemaShape(t, st)
-	if shape := columnShape(t, st, "pull_request_base_merge_waits", "retargeted_base"); shape != "" {
-		t.Fatalf("retargeted_base exists before migration: %s", shape)
+	if shape := columnShape(t, st, "pull_request_base_merge_waits", "base_number"); shape != "" {
+		t.Fatalf("the wait table exists before the migration: %s", shape)
 	}
 	if applied := migrateThrough(t, st, version); applied != 1 {
 		t.Fatalf("applied %d migrations, want only the base merge wait migration", applied)
 	}
-	if columnShape(t, st, "pull_request_base_merge_waits", "retargeted_base") == "" {
-		t.Fatal("the migration did not create the wait's retarget destination")
+	if columnShape(t, st, "pull_request_base_merge_waits", "base_number") == "" {
+		t.Fatal("the migration did not create the wait table")
 	}
 	after := schemaShape(t, st)
 	undo := wayBackOf(t, version, "the release that keeps base merge waits")
