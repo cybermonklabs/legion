@@ -380,10 +380,12 @@ func TestHeldIndexesInspectOnlyChangedSubtrees(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const remote = "dispatch://DOC-2/artifact/plan-md#b-new"
-			apply := func(update []byte, id string, want []string) {
+			const local = "dispatch://DOC-1/artifact/plan-md#b-local"
+			apply := func(update []byte, id string, want []string, wantRef string) {
 				t.Helper()
 				var full int
 				var inspected, indexed []string
+				var hasEntry bool
 				row.doc.View(func(*crdt.ApplyView) {
 					row.holds.scanned = func(whole bool, id string) {
 						if whole {
@@ -399,19 +401,24 @@ func TestHeldIndexesInspectOnlyChangedSubtrees(t *testing.T) {
 				}
 				row.doc.View(func(*crdt.ApplyView) {
 					row.holds.scanned = nil
-					indexed = row.holds.refs[heldBlock{id: id, typ: "plan_task"}]["needs"].values
+					var attrs map[string]heldReferences
+					attrs, hasEntry = row.holds.refs[heldBlock{id: id, typ: "plan_task"}]
+					indexed = attrs["needs"].values
 				})
 				if full != 0 || !reflect.DeepEqual(inspected, want) {
 					t.Errorf("trusted edit made %d full scans and inspected %q, want no full scan and %q", full, inspected, want)
 				}
-				if !reflect.DeepEqual(indexed, []string{remote}) {
-					t.Errorf("the index learned %q, want only the qualified need %q", indexed, remote)
+				if wantRef == "" {
+					if hasEntry {
+						t.Errorf("a block with only a local need has an index entry: %q", indexed)
+					}
+				} else if !reflect.DeepEqual(indexed, []string{wantRef}) {
+					t.Errorf("the index learned %q, want only the qualified need %q", indexed, wantRef)
 				}
 			}
 			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(row.doc, nil), 849)
-			apply(pageAttribute("plan_task", "needs", []any{
-				"dispatch://DOC-1/artifact/plan-md#b-local", remote,
-			})(t, writer), "edit", []string{"edit"})
+			apply(pageAttribute("plan_task", "needs", []any{local})(t, writer), "edit", []string{"edit"}, "")
+			apply(pageAttribute("plan_task", "needs", []any{local, remote})(t, writer), "edit", []string{"edit"}, remote)
 			fragment := writer.GetXmlFragment(fragmentName)
 			insert := docspeer.Transact(writer, func(tx *crdt.Transaction) {
 				role := crdt.NewYXmlElement("plan_role")
@@ -423,7 +430,7 @@ func TestHeldIndexesInspectOnlyChangedSubtrees(t *testing.T) {
 				task.SetAttributeValue(tx, "needs", []any{remote})
 				task.InsertElement(tx, 0, crdt.NewYXmlElement("paragraph"))
 			})
-			apply(insert, "nested", []string{"role", "nested"})
+			apply(insert, "nested", []string{"role", "nested"}, remote)
 		})
 	}
 }
@@ -1730,8 +1737,11 @@ func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T)
 			live := copyPageDocument(t, seed, 851)
 			fragment := live.GetXmlFragment(fragmentName)
 			holds := heldSizesOf(live, fragment, "")
+			var scratch noteScratch
 			live.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
-				holds.noteCommit(view, fragment, false)
+				defer scratch.clear()
+				scratch.collectChanged(view, fragment)
+				holds.noteCommit(view, scratch.changed)
 				return nil
 			})
 			live.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
