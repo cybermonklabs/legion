@@ -229,7 +229,6 @@ func TestTwoLostDurablesRemakeUnderIndependentPoolMarks(t *testing.T) {
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	spec.CheckpointEvery = time.Hour
 	consumers := openIntake(t, js, pool, spec)
 	t.Cleanup(consumers.Close)
 	consumers.sweepEvery = time.Hour
