@@ -16,6 +16,7 @@ func (s *server) handleCallbacks(w http.ResponseWriter, r *http.Request) {
 		groupRefusal(r.Method),
 		passedBeneathRefusal(r.Method),
 		nestedDropRefusal(r.Method),
+		otherDropRefusal(r.Method),
 	} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -42,6 +43,10 @@ func (s *server) judgeCallbacks(input string) (*ruleAtCall, error) {
 	if err := nestedDropRefusal(input); err != nil {
 		return nil, err
 	}
+	_ = otherDropOuter(input)
+	if err := otherDropRefusal(input + "/parent"); err != nil {
+		return nil, err
+	}
 	return nil, nil
 }
 
@@ -51,17 +56,42 @@ func nestedDropOuter(state string) error {
 	return nestedDropHelper(state)
 }
 
-// nestedDropHelper drops the predicate's error, so nestedDropOuter's result never holds it.
+// nestedDropHelper drops the predicate's error for the argument nestedDropOuter hands it.
 // corpus+: judgecarry/admitted-nested-drop
 func nestedDropHelper(state string) error {
 	_ = nestedDropRefusal(state)
 	return nil
 }
 
-// The judge's dropped call of nestedDropOuter reaches this predicate only beneath
-// nestedDropHelper's drop, so that call loses no refusal of it; the judge's own call carries it.
+// The judge's dropped call of nestedDropOuter hands this predicate, beneath nestedDropHelper's
+// drop, the judge's own input, with which the judge carries its own call of it: the census proves
+// the two calls the same, so the drop loses no refusal the judge does not answer.
 // corpus: judgecarry/admitted-nested-drop
 func nestedDropRefusal(state string) error {
+	if state == "locked" {
+		return errorf(apicode.PreconditionFailed, "the issue is locked")
+	}
+	return nil
+}
+
+// otherDropOuter answers what otherDropHelper answers; the judge drops its result.
+// corpus+: judgecarry/nested-drop-other-argument
+func otherDropOuter(state string) error {
+	return otherDropHelper(state)
+}
+
+// otherDropHelper drops the predicate's error for the judge's input.
+// corpus+: judgecarry/nested-drop-other-argument
+func otherDropHelper(state string) error {
+	_ = otherDropRefusal(state)
+	return nil
+}
+
+// The judge carries this predicate only for another argument than the one its dropped call of
+// otherDropOuter hands it beneath otherDropHelper's drop, so the refusal the write answers for
+// the judge's input is lost.
+// corpus: judgecarry/nested-drop-other-argument
+func otherDropRefusal(state string) error {
 	if state == "locked" {
 		return errorf(apicode.PreconditionFailed, "the issue is locked")
 	}
