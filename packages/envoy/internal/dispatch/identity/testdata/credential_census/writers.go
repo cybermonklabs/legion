@@ -1,8 +1,5 @@
-// Package credentialcensus holds the writes the control of the credential census scans
-// (TestTheCredentialCensusNamesAnUnlistedWriterByItsFunction in the identity package): one that
-// revokes every personal token and is on no census, and one that writes a token's last use alone,
-// which is no credential write. It sits under testdata, so no build compiles it; the census's scan
-// parses it and nothing else reads it.
+// Package credentialcensus holds writes for the credential census to parse: unlisted credential
+// writes and a token last-use update that is not a credential write.
 package credentialcensus
 
 // execer is the one method of a pool the writes below call.
@@ -20,4 +17,16 @@ func revokeEveryAgentToken(pool execer) error {
 // credential and makes none, so the control requires the scan to pass it over.
 func recordAgentTokenUse(pool execer, hash []byte) error {
 	return pool.Exec(`update agent_read_tokens set last_used_at = now() where token_hash = $1`, hash)
+}
+
+func dropPasskey(pool execer) error {
+	return pool.Exec(`delete from passkeys where email = $1`, "person@example.test")
+}
+
+func spendPasskeyLink(pool execer) error {
+	return pool.Exec(`update passkey_links set used_at = now()`)
+}
+
+func unconfirmPasskeyAccount(pool execer) error {
+	return pool.Exec(`update passkey_accounts set confirmed_at = null`)
 }

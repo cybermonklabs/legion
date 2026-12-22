@@ -20,9 +20,7 @@ import (
 type credentialClass int
 
 const (
-	// endsACredential is a writer after which a credential that resolved stops resolving: a
-	// cookie signed under an earlier session generation, a sign-in whose membership is
-	// forgotten, a personal token revoked or given a narrower set of scopes.
+	// A writer can end a cookie's generation, a sign-in, a personal token's authority, or an enrollment link.
 	endsACredential credentialClass = iota + 1
 	// makesOrConfirms is a writer that makes a credential, or confirms or extends one, so that
 	// nothing that resolved before it stops resolving.
@@ -38,20 +36,19 @@ type credentialWriter struct {
 // credentialCensusRule is what an unlisted writer is told: the rule its class carries, and where
 // that rule is proved, since this census proves only that the writer is named.
 const credentialCensusRule = "Every function that writes a credential is on the census (credentialWriters) with its class.\n" +
-	"A writer that ends a credential (endsACredential: after it, a cookie, a sign-in or a personal token that\n" +
-	"resolved stops resolving) drops the writing process's identity-cache entry once its transaction commits\n" +
-	"(ForgetLogin for a login, ForgetToken for a personal token), and has a row in\n" +
-	"TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest, which proves that the next request on that\n" +
-	"process is refused. A writer that makes or confirms one (makesOrConfirms) drops nothing.\n" +
-	"This census reads names; that table proves the drop."
+	"A writer that ends a cached credential (endsACredential) drops the writing process's identity-cache\n" +
+	"entry once its transaction commits (ForgetLogin for a login, ForgetToken for a personal token).\n" +
+	"TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest checks the existing sign-in and token\n" +
+	"revocations; the passkey deletion and recheck tests check passkey sessions. Enrollment links are not\n" +
+	"cached. A writer that makes or confirms a credential (makesOrConfirms) drops nothing.\n" +
+	"This census reads names; those tests prove the behavior."
 
 // credentialWriters is the census: every function of the Dispatch server (internal/dispatch and
 // cmd/dispatch) that holds a statement writing a credential, by the file it is declared in (a path
 // within the module) and its name (credentialFunction), with its class. A credential write is one
 // of user_sessions, of the refresh_token, confirmed_at or sub columns of people, or of agent_tokens
-// or agent_read_tokens in any column but last_used_at alone (writesACredential). A writer the scan
-// finds and this map does not name reds the test, and so does an entry that no writer answers,
-// since an entry for a function that writes no credential any more says nothing.
+// or agent_read_tokens in any column but last_used_at alone. Passkey credentials, accounts and
+// enrollment links are credential tables too. A missing or stale census entry fails the test.
 //
 // A function is listed for the statement it holds, not for the writes of the functions it calls:
 // the handlers that call revokeAgentTokenOf, and retirePlainBeforeSignIn and
@@ -92,6 +89,14 @@ var credentialWriters = map[string]map[string]credentialWriter{
 	"internal/dispatch/store/browser_sessions.go": {
 		"EnsureSessionIn":         {makesOrConfirms, "creates a login's first session generation, or keeps the one it has"},
 		"RevokeBrowserSessionsIn": {endsACredential, "ends every earlier browser session after logout, a failed membership check or a passkey deletion"},
+	},
+	"internal/dispatch/store/passkeys.go": {
+		"MakeLinkTx": {endsACredential, "replaces earlier unused links, which are never cached"},
+		"PgPasskeys.EnrollTx": {endsACredential, "spends the uncached enrollment link and records the new credential"},
+		"PgPasskeys.SignInTx": {makesOrConfirms, "records the credential's accepted use and confirms the account"},
+		"confirmPasskeySignInTx": {makesOrConfirms, "records the account's confirmation at sign-in"},
+		"PgPasskeys.ConfirmLockedTx": {makesOrConfirms, "renews confirmation after a successful listing recheck"},
+		"deletePasskeysTx": {endsACredential, "removes keys, clears confirmation and advances the browser session generation; the callers drop the login cache entry after commit"},
 	},
 }
 
@@ -141,10 +146,8 @@ func TestEveryStatementThatWritesACredentialIsListedWithItsClass(t *testing.T) {
 	}
 }
 
-// TestTheCredentialCensusNamesAnUnlistedWriterByItsFunction is the census's control. The scan of
-// testdata/credential_census names revokeEveryAgentToken, whose `update agent_tokens set
-// revoked_at = now()` no entry lists, by its function; it passes over recordAgentTokenUse, which
-// writes a token's last use alone; and it names the entry that no writer of the fixture answers.
+// TestTheCredentialCensusNamesAnUnlistedWriterByItsFunction requires the scan to name each
+// unlisted writer of a token, passkey, account or link, but not a token last-use update.
 func TestTheCredentialCensusNamesAnUnlistedWriterByItsFunction(t *testing.T) {
 	census := map[string]map[string]credentialWriter{
 		"credential_census/writers.go": {
@@ -155,10 +158,14 @@ func TestTheCredentialCensusNamesAnUnlistedWriterByItsFunction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"testdata/credential_census/writers.go revokeEveryAgentToken: update agent_tokens set revoked_at = now()"}
+	want := []string{
+		"testdata/credential_census/writers.go dropPasskey: delete from passkeys where email = $1",
+		"testdata/credential_census/writers.go revokeEveryAgentToken: update agent_tokens set revoked_at = now()",
+		"testdata/credential_census/writers.go spendPasskeyLink: update passkey_links set used_at = now()",
+		"testdata/credential_census/writers.go unconfirmPasskeyAccount: update passkey_accounts set confirmed_at = null",
+	}
 	if !slices.Equal(unlisted, want) {
-		t.Errorf("the scan named the unlisted writers %q, want %q: revokeEveryAgentToken by its function, "+
-			"and not recordAgentTokenUse, which writes last_used_at alone", unlisted, want)
+		t.Errorf("the scan named the unlisted writers %q, want %q (excluding the last-use update)", unlisted, want)
 	}
 	t.Logf("the scan names the fixture's unlisted writer: %s", strings.Join(unlisted, "; "))
 	if want := []string{"credential_census/writers.go forgetEverySignIn"}; !slices.Equal(stale, want) {
@@ -323,7 +330,7 @@ var (
 	// sits: a data-modifying common table expression writes one as a top-level statement does.
 	// Its groups are the verb and the table.
 	credentialTableWrite = regexp.MustCompile(`\b(insert into|update|delete from|merge into|truncate(?: table)?|copy) ` +
-		`(?:only )?(?:public\.)?(user_sessions|agent_tokens|agent_read_tokens|people)\b`)
+		`(?:only )?(?:public\.)?(user_sessions|agent_tokens|agent_read_tokens|people|passkeys|passkey_accounts|passkey_links)\b`)
 	// copyIn matches what follows the table of a copy that writes it (`copy t (a, b) from`); a
 	// copy to a file or a program reads the table.
 	copyIn = regexp.MustCompile(`^(?: ?\([^()]*\))? from\b`)
@@ -366,7 +373,8 @@ func writesCredentialColumns(verb, table, rest string) bool {
 	switch {
 	case verb == "copy" && !copyIn.MatchString(rest):
 		return false
-	case table == "user_sessions", verb == "delete from", verb == "merge into", strings.HasPrefix(verb, "truncate"):
+	case table == "user_sessions", table == "passkeys", table == "passkey_accounts", table == "passkey_links",
+		verb == "delete from", verb == "merge into", strings.HasPrefix(verb, "truncate"):
 		return true
 	}
 	var columns []string

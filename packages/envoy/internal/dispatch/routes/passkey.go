@@ -35,10 +35,18 @@ var passkeyCeremonies = [...]struct {
 	path    routing.Path
 	handler func(*router) http.HandlerFunc
 }{
-	{passkeyRegisterBeginPath, func(r *router) http.HandlerFunc { return r.limitPasskeyBegins(r.passkeyRegisterBegin) }},
-	{passkeyRegisterFinishPath, func(r *router) http.HandlerFunc { return r.passkeyRegisterFinish }},
-	{passkeyLoginBeginPath, func(r *router) http.HandlerFunc { return r.limitPasskeyBegins(r.passkeyLoginBegin) }},
-	{passkeyLoginFinishPath, func(r *router) http.HandlerFunc { return r.passkeyLoginFinish }},
+	{passkeyRegisterBeginPath, func(r *router) http.HandlerFunc {
+		return r.limitPasskeyRequests(r.passkeyBegins, r.passkeyRegisterBegin)
+	}},
+	{passkeyRegisterFinishPath, func(r *router) http.HandlerFunc {
+		return r.limitPasskeyRequests(r.passkeyFinishes, r.passkeyRegisterFinish)
+	}},
+	{passkeyLoginBeginPath, func(r *router) http.HandlerFunc {
+		return r.limitPasskeyRequests(r.passkeyBegins, r.passkeyLoginBegin)
+	}},
+	{passkeyLoginFinishPath, func(r *router) http.HandlerFunc {
+		return r.limitPasskeyRequests(r.passkeyFinishes, r.passkeyLoginFinish)
+	}},
 }
 
 // mountPasskeys mounts the ceremonies in every deployment. Their own gate serves only a

@@ -15,12 +15,8 @@ import (
 // passkeyLimitOrigin is the canonical origin of the router the begin bound's rows send to.
 const passkeyLimitOrigin = "http://dispatch.test"
 
-// TestPasskeyBeginsAnswer429PastTheirBound: each passkey ceremony's begin is bounded per caller
-// address in one process: ten begins from one address at once, then one a second, and a begin past
-// the bound is 429 PASSKEY_RATE_LIMITED with a Retry-After and no cookie. Another address keeps a
-// bound of its own, the addresses of one IPv6 /64 share one, both begins are bound, and the
-// finishes are not. The router's clock is held, so no room comes back between two requests but in
-// the step that moves the clock a second.
+// TestPasskeyBeginsAnswer429PastTheirBound checks the per-address begin and finish bounds.
+// The clock advances only where the test releases one request's worth of capacity.
 func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -40,7 +36,7 @@ func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
 	ctx.now = func() time.Time { return held }
 	// send posts to path from address as a page of the canonical origin does. A register begin
 	// carries a token of 32 bytes that names no link: the bound answers before any link is read.
-	send := func(path, address string) *httptest.ResponseRecorder {
+	send := func(path, address string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		body := "{}"
 		if path == "/auth/passkey/register/begin" {
 			body = `{"token":"` + strings.Repeat("A", 43) + `"}`
@@ -50,6 +46,9 @@ func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
 		request.Header.Set("Origin", passkeyLimitOrigin)
 		request.Header.Set("Sec-Fetch-Site", "same-origin")
 		request.Header.Set("Content-Type", "application/json")
+		for _, cookie := range cookies {
+			request.AddCookie(cookie)
+		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		return response
@@ -105,17 +104,49 @@ func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
 		past(t, "the eleventh register begin from one address at once", send(registerBegin, address))
 	})
 
-	// From the address the first row ran past its bound, every finish is still answered: with no
-	// ceremony cookie, as the ceremony that has none.
-	t.Run("the_finishes_are_not_bound", func(t *testing.T) {
-		for _, path := range []string{"/auth/passkey/login/finish", "/auth/passkey/register/finish"} {
-			for n := range 20 {
-				response := send(path, "198.51.100.7:40001")
-				if response.Code != http.StatusBadRequest || errorCodeOf(t, response) != "CEREMONY_EXPIRED" {
-					t.Fatalf("%s %d from an address past its begins' bound answered %d %s, want 400 CEREMONY_EXPIRED",
-						path, n+1, response.Code, response.Body.String())
+	t.Run("finishes_have_a_separate_bound_before_the_challenge_write", func(t *testing.T) {
+		const address = "198.51.100.10:40001"
+		const loginFinish = "/auth/passkey/login/finish"
+		chooseCookie := func(address string) *http.Cookie {
+			t.Helper()
+			answer := send(loginBegin, address)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("begin before the finish: HTTP %d, want 200", answer.Code)
+			}
+			for _, cookie := range answer.Result().Cookies() {
+				if cookie.Name == passkeyCeremonyCookieName(false) {
+					return cookie
 				}
 			}
+			t.Fatal("begin did not issue a ceremony cookie")
+			return nil
 		}
+		cookie := chooseCookie(address)
+		for range 9 {
+			within(t, "begin before the finish", send(loginBegin, address))
+		}
+		past(t, "the eleventh begin", send(loginBegin, address))
+		for range 10 {
+			within(t, "finish within its own bound", send(loginFinish, address, cookie))
+		}
+		var before, after int
+		count := `select count(*) from passkey_ceremonies`
+		if err := database.Pool.QueryRow(t.Context(), count).Scan(&before); err != nil || before != 1 {
+			t.Fatalf("the repeated finish left %d used challenges (error %v), want one", before, err)
+		}
+		fresh := chooseCookie("198.51.100.11:40001")
+		past(t, "the eleventh finish", send(loginFinish, address, fresh))
+		if err := database.Pool.QueryRow(t.Context(), count).Scan(&after); err != nil || after != before {
+			t.Fatalf("the refused finish left %d used challenges (error %v), want %d", after, err, before)
+		}
+	})
+	t.Run("register_finish_shares_the_finish_bound", func(t *testing.T) {
+		const address = "198.51.100.12:40001"
+		const registerFinish = "/auth/passkey/register/finish"
+		for range 10 {
+			within(t, "register finish within its bound", send(registerFinish, address))
+		}
+		past(t, "the eleventh register finish", send(registerFinish, address))
+		past(t, "login finish from the same address", send("/auth/passkey/login/finish", address))
 	})
 }

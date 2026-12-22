@@ -532,6 +532,8 @@ type routeRow struct {
 	RefusesClosedOwner bool
 	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
 	NoRequestKey bool
+	// CheckRequestKeyOnly validates the header without claiming a key for a route whose write is held.
+	CheckRequestKeyOnly bool
 	// ProjectScopedCallers declares that every caller of the route holds a credential scoped to
 	// one project, so the project check (withinProjectScope) answers before the handler: a key of
 	// no project is 403 PROJECT_SCOPE, never 404, and the route answers an existing project's key

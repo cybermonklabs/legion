@@ -1612,7 +1612,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	}
 	keyedWrite := keyedMethod(route)
 	if keyedWrite {
-		handler = s.gateHeldPasskeyLink(route, handler, s.keyedWrites(route, handler))
+		handler = s.keyedWrites(route, handler)
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,6 +72,45 @@ func TestAPasskeySignInOfAnUnlistedEmailIsRefused(t *testing.T) {
 				http.StatusUnauthorized, "PASSKEY_UNKNOWN")
 		})
 	}
+}
+
+func TestDelistingAPasskeyMemberRemovesProjectReadsFromTheirPersonalToken(t *testing.T) {
+	t.Parallel()
+	h := newPasskeyHarness(t)
+	const project, email, title = "INVITED", "token-holder@outside.example", "A project issue hidden after delisting"
+	h.createProject(t, project, passkeyAdmin)
+	h.invite(t, project, email)
+	created := h.write(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": title}, http.StatusCreated)
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(created.body, &issue); err != nil || issue.Key == "" {
+		t.Fatalf("create issue answered %s: %v", created, err)
+	}
+	device, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
+	h.requireMember(t, session, email, "restricted")
+	token := h.mintToken(t, session, "while listed", []string{"person"}, []string{project})
+	readIssue := func() httpAnswer {
+		return passkeyRequest(t, h.process, passkeyOrigin, http.MethodGet, "/api/v2/issues/"+issue.Key, "", nil, token.Token, "")
+	}
+	listed := readIssue()
+	requirePasskeyStatus(t, listed, http.StatusOK, "")
+	if !strings.Contains(string(listed.body), title) {
+		t.Fatal("the listed token's answer omitted the fixture issue")
+	}
+	h.uninvite(t, project, email)
+	begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "login", "{}")
+	requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "login", device.assert(t, begin.body), ceremony),
+		http.StatusForbidden, "NOT_LISTED")
+	h.requireSessionEnded(t, session)
+	refused := readIssue()
+	requirePasskeyStatus(t, refused, http.StatusNotFound, "ISSUE_NOT_FOUND")
+	if strings.Contains(string(refused.body), title) {
+		t.Fatal("the delisted token's answer exposed the fixture issue")
+	}
+	// The token still identifies the person. The missing issue is not a login failure.
+	who := passkeyRequest(t, h.process, passkeyOrigin, http.MethodGet, "/api/v2/me", "", nil, token.Token, "")
+	requirePasskeyStatus(t, who, http.StatusOK, "")
 }
 
 func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *testing.T) {

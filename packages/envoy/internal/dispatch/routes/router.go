@@ -600,7 +600,8 @@ type router struct {
 	// cspReportRate is the one limit of the reports POST /api/csp-reports takes from every caller
 	// of the process, cspReportsPerSecond with a burst of cspReportBurst (takeCSPReports).
 	cspReportRate *rate.Limiter
-	passkeyBegins *passkeyBeginLimiter
+	passkeyBegins   *passkeyLimiter
+	passkeyFinishes *passkeyLimiter
 	// apiV1Ending is the end of /api/v1 the context names (AppContext.apiV1End) and what the router
 	// writes for it, which endAPIV1 holds every path under /api/v1 to and gateAPIV1Member each single
 	// read a read of several records runs.
@@ -616,7 +617,8 @@ func newRouter(ctx *AppContext) *router {
 		assets:        newAssetCache(maxCachedAssetBytes),
 		pagePolicies:  pagePolicies{byTag: make(map[string]string)},
 		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
-		passkeyBegins: newPasskeyBeginLimiter(),
+		passkeyBegins:   newPasskeyLimiter(),
+		passkeyFinishes: newPasskeyLimiter(),
 		apiV1Ending:   newAPIV1Ending(ctx.apiV1End),
 	}
 }

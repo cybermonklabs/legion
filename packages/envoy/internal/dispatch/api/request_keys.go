@@ -502,6 +502,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
+		if mounted.CheckRequestKeyOnly {
+			handler(w, r)
+			return
+		}
 		actor, human, err := s.optionalActor(r)
 		if err != nil {
 			s.refuseKeyed(w, r, route, err, nil)

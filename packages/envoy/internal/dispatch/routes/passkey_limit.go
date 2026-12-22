@@ -11,55 +11,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// The begins take no credential and write no row. This per-process bound limits one client's
-// flood without giving strangers on other addresses a way to refuse a person's begins.
+// Each address has separate begin and finish budgets, so finishing a normal ceremony
+// does not consume room for another begin.
 const (
-	passkeyBeginsPerAddress  = rate.Limit(1)
-	passkeyBeginAddressBurst = 10
+	passkeyRequestsPerAddress = rate.Limit(1)
+	passkeyAddressBurst       = 10
 	// At the memory cap a new address is served without being remembered. Idle, refilled
-	// buckets are forgotten at most once per passkeyBeginIdle, keeping each begin bounded too.
-	passkeyBeginAddresses = 10000
-	passkeyBeginIdle      = time.Duration(passkeyBeginAddressBurst) * time.Second
+	// buckets are forgotten at most once per passkeyAddressIdle.
+	passkeyAddresses   = 10000
+	passkeyAddressIdle = time.Duration(passkeyAddressBurst) * time.Second
 )
 
-type passkeyBeginLimiter struct {
+type passkeyLimiter struct {
 	mu        sync.Mutex
-	byAddress map[string]*passkeyBeginBucket
+	byAddress map[string]*passkeyBucket
 	swept     time.Time
 }
 
-type passkeyBeginBucket struct {
+type passkeyBucket struct {
 	limiter *rate.Limiter
 	seen    time.Time
 }
 
-func newPasskeyBeginLimiter() *passkeyBeginLimiter {
-	return &passkeyBeginLimiter{byAddress: map[string]*passkeyBeginBucket{}}
+func newPasskeyLimiter() *passkeyLimiter {
+	return &passkeyLimiter{byAddress: map[string]*passkeyBucket{}}
 }
 
-func (l *passkeyBeginLimiter) allow(address string, now time.Time) bool {
-	address = passkeyBeginKey(address)
+func (l *passkeyLimiter) allow(address string, now time.Time) bool {
+	address = passkeyAddressKey(address)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	bucket, found := l.byAddress[address]
 	if !found {
-		if len(l.byAddress) >= passkeyBeginAddresses && now.Sub(l.swept) >= passkeyBeginIdle {
+		if len(l.byAddress) >= passkeyAddresses && now.Sub(l.swept) >= passkeyAddressIdle {
 			l.forgetIdle(now)
 			l.swept = now
 		}
-		if len(l.byAddress) >= passkeyBeginAddresses {
+		if len(l.byAddress) >= passkeyAddresses {
 			return true
 		}
-		bucket = &passkeyBeginBucket{limiter: rate.NewLimiter(passkeyBeginsPerAddress, passkeyBeginAddressBurst)}
+		bucket = &passkeyBucket{limiter: rate.NewLimiter(passkeyRequestsPerAddress, passkeyAddressBurst)}
 		l.byAddress[address] = bucket
 	}
 	bucket.seen = now
 	return bucket.limiter.AllowN(now, 1)
 }
 
-// passkeyBeginKey shares a bucket across one IPv6 /64, since a host commonly holds that whole
+// passkeyAddressKey shares a bucket across one IPv6 /64, since a host commonly holds that whole
 // range. IPv4-mapped IPv6 addresses share the IPv4 address's bucket.
-func passkeyBeginKey(address string) string {
+func passkeyAddressKey(address string) string {
 	addr, err := netip.ParseAddr(address)
 	if err != nil {
 		return address
@@ -72,21 +72,20 @@ func passkeyBeginKey(address string) string {
 	return network.String()
 }
 
-func (l *passkeyBeginLimiter) forgetIdle(now time.Time) {
+func (l *passkeyLimiter) forgetIdle(now time.Time) {
 	for address, bucket := range l.byAddress {
-		if now.Sub(bucket.seen) >= passkeyBeginIdle {
+		if now.Sub(bucket.seen) >= passkeyAddressIdle {
 			delete(l.byAddress, address)
 		}
 	}
 }
 
-// limitPasskeyBegins reads the caller address the outer router already resolved, so the access
-// log, token checks and ceremony bound all judge the same address and trusted-proxy header.
-func (r *router) limitPasskeyBegins(next http.HandlerFunc) http.HandlerFunc {
+// limitPasskeyRequests uses the same resolved caller address as the access log and token checks.
+func (r *router) limitPasskeyRequests(limiter *passkeyLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
-		if !r.passkeyBegins.allow(auth.ForwardedAddress(req), r.now()) {
+		if !limiter.allow(auth.ForwardedAddress(req), r.now()) {
 			w.Header().Set("Retry-After", "1")
-			writeCodeError(w, http.StatusTooManyRequests, "too many passkey ceremonies begun: try again in a moment", "PASSKEY_RATE_LIMITED")
+			writeCodeError(w, http.StatusTooManyRequests, "too many passkey requests: try again in a moment", "PASSKEY_RATE_LIMITED")
 			return
 		}
 		next(w, req)
