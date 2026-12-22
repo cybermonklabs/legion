@@ -197,6 +197,8 @@ type bootConfig struct {
 	// (delivery.WithTakeDeadline). Its zero value keeps production's bounds. Only
 	// DISPATCH_TEST_INTAKE_TAKE_DEADLINE, under the test hooks, sets it.
 	IntakeTakeDeadline clock.Deadline
+	// DeliveryShortHolds selects the shorter delivery hold schedule in subprocess tests only.
+	DeliveryShortHolds bool
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.

@@ -3120,14 +3120,11 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 // one two-second standby poll, and eight seconds for the broker operations.
 const frozenHolderTakeOverWithin = 15*time.Second + 2*time.Second + 8*time.Second
 
-// frozenHolderResumedWindow is how long the row keeps publishing once the frozen process has
-// resumed: three of the intake's renewal intervals (delivery.intakeHoldRenew, 5 s), in which the
-// resumed intake's loop has run its hold renewal and its check of the durable
-// (delivery.heldDurable.check) three times over and its bind poll
-// (delivery.durableBindInterval, 2 s) seven times. Whatever a process that resumed holding
-// nothing would still do -- bind the durable, handle a message of it -- it has those loops'
-// turns to do it in, with messages arriving throughout.
-const frozenHolderResumedWindow = 3 * 5 * time.Second
+// Keep publishing across three lease renewal and durable check intervals after resuming
+// the old holder. The standby poll is also halved, so it has the same chances to bind.
+const frozenHolderResumedWindow = 3 * delivery.ShortTestIntakeRenewal
+
+const frozenHolderLossReportWithin = 15 * time.Second
 
 // frozenHolderHandledWithin bounds a wait for a round's pull requests to be handled. One
 // handling is four calls to a GitHub on loopback and a few writes, so this is a hang guard and
@@ -3178,6 +3175,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	envFor := func(process string) map[string]string {
 		env := githubAppEnv(t, fake.serve(t, process))
 		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = (10 * time.Second).String()
+		env["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
 		return env
 	}
 	pair.startEach(t, envFor("A"), envFor("B"))
@@ -3243,11 +3241,6 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 		return err == nil && info.Config.DeliverSubject == bindings[durable].subject && info.NumAckPending >= len(whileFrozen)
 	})
 	for _, durable := range deliveryDurables {
-		if holders[durable] == frozen {
-			expireDeliveryFixtureHold(t, pair.database, bindings[durable].hold)
-		}
-	}
-	for _, durable := range deliveryDurables {
 		if holders[durable] != frozen {
 			continue
 		}
@@ -3264,9 +3257,9 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 
 	resumedAt := frozen.signal(t, syscall.SIGCONT)
 	resumed = true
-	// The resumed holder must observe that ownership moved, even if its old local timer
-	// has not yet reached its loss deadline.
-	frozen.waitForLog(t, frozenHolderResumedWindow,
+	// The real standby waited for the row to expire, which came after the old holder's
+	// loss deadline; resuming cannot make the old holder handle its queued messages.
+	frozen.waitForLog(t, frozenHolderLossReportWithin,
 		`msg="dispatch delivery: the intake's hold is lost; it stops delivering"`, "name="+bus.DispatchDeliveryDurable)
 	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", bus.DispatchDeliveryDurable,
 		time.Since(resumedAt).Round(time.Millisecond))
