@@ -350,12 +350,13 @@ func ReplacedAtMerge(t Task) bool {
 // of a bound pull request that merges while its reruns run is. The bind, the reset and the merger's
 // word happen together, and only where the state's pull request is the task's own, the
 // replacement's row (the loader selects it, workflowcore's pullRequestRow): with another one loaded
-// nothing changes, and the rule applies again at the next settle or event.
-func (st *stepping) resetForReplacement(ti int) {
+// nothing changes, and the rule applies again at the next settle or event. It says whether it reset
+// the task.
+func (st *stepping) resetForReplacement(ti int) bool {
 	t := st.s.Tasks[ti]
 	pr := st.s.PullRequest
 	if !ReplacedAtMerge(t) || pr.State == "" || pr.Repo != t.PullRepo || pr.Number != t.PullNumber {
-		return
+		return false
 	}
 	why := replacedWhy(t)
 	newCode := t.MergePullHead == "" || t.MergePullHead != pr.Head
@@ -369,6 +370,7 @@ func (st *stepping) resetForReplacement(ti int) {
 	}
 	st.bindReruns(ti, why, stalePlaces(st.s, t, newCode), newCode)
 	st.tellMerger(ti)
+	return true
 }
 
 // A later owe or a held start means the latest run is not the start that stands.

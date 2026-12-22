@@ -321,3 +321,41 @@ func TestAReplacementAtTheSameHeadPassesNoRerunOnTheReplacedPullRequestsReview(t
 		}
 	})
 }
+
+// A settle that loaded another pull request than a replaced task's replacement (another task's,
+// the settle's subject) cannot reset that task for its replacement (resetForReplacement changes
+// nothing then), and it no longer skips the task's carried first rerun either (final review of
+// #11469 at 08819779, S3): task a at its merge, bound to o/r#7, its own pull request now o/r#8, owes
+// the tester's step again (Reruns [3]) carried into a generation where nothing starts it, and the
+// settle loads o/r#9. The tester's start is owed, told the task's own reason, and the merge stays on
+// #7 for the reset a fact that loads #8 makes. The control is the settle that loads #8, which resets
+// the task for it (TestASettleResetsATaskWhoseMergeAReplacementTook).
+func TestASettleThatLoadedAnotherPullRequestStartsAReplacedTasksCarriedRerun(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		loaded    int64
+		reason    string
+		reruns    []int64
+		mergePull int64
+	}{
+		{name: "the settle loaded another task's pull request", loaded: 9, reason: abWhyNewWork, reruns: []int64{3}, mergePull: 7},
+		{name: "control: the settle loaded the replacement", loaded: 8, reason: rpWhy, reruns: []int64{3, 4}, mergePull: 8},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := rpAtMerge("h3", func(s *State) {
+				s.Tasks[0].Reruns, s.Tasks[0].RerunWhy = []int64{3}, abWhyNewWork
+				s.Runs = nil
+				s.PullRequest.Number = c.loaded
+			})
+			got, effects := rrStep(t, start, NewSettle(300))
+			a := got.Tasks[0]
+			owe, owed := rpStart(effects, Tester, 3)
+			if !owed || !strings.Contains(owe.Reason, "Task a waits at its merge: "+c.reason+".") || !slices.Equal(a.Reruns, c.reruns) || a.MergePull != c.mergePull {
+				t.Fatalf("the settle owed the tester's start at place 3 %v told %q, left reruns %v and the merge on #%d; want it owed told %q, reruns %v, the merge on #%d: %v",
+					owed, owe.Reason, a.Reruns, a.MergePull, c.reason, c.reruns, c.mergePull, effectKinds(effects))
+			}
+		})
+	}
+}
