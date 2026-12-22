@@ -40,8 +40,8 @@ type apiRefusalBytes struct {
 	MessageChange messageChange `json:"message_change,omitzero"`
 }
 
-// messageChange is why a refusal that keeps its code and status answers another message than it
-// answered before that change: the kind of change, and the pull request that made it.
+// messageChange is the change that made a refusal, which keeps its code and status, answer
+// another message than it did before: the kind of change, and the pull request that made it.
 type messageChange struct {
 	Kind        string `json:"kind"`
 	PullRequest int    `json:"pull_request"`
@@ -55,6 +55,9 @@ var (
 	// limitedTokenRoutesNamed is a limited token's refusal naming the caller-introspection routes
 	// among the routes the token may call.
 	limitedTokenRoutesNamed = messageChange{Kind: "limited-token message", PullRequest: 6997}
+	// parentStatusRuleRestated is the parent-status rule's refusal stating the rule as each
+	// project now keeps it: a closed issue has no open issue below it.
+	parentStatusRuleRestated = messageChange{Kind: "parent-status rule's message", PullRequest: 9762}
 )
 
 type apiRefusalRows map[string]apiRefusalBytes
@@ -112,7 +115,7 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	t.Parallel()
 	rows := make(apiRefusalRows)
 	options := nearCopyVerdictOptions(t)
-	options.parentStatusRule = true
+	options.parentStatusRuleProjects = []string{ruleProject}
 	options.clock = clocktest.New(refusalFixtureTime)
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	apiBasicRefusalRows(t, rows, handler)
@@ -423,9 +426,9 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	rule := ruleRig{handler: handler, database: database}
 	parent := rule.file(t, "Refusal parent", "in_progress", "")
 	_ = rule.file(t, "Open child in the same project", "in_progress", parent)
-	rows.record(t, "v1/parent-status-conflict", "PARENT_STATUS_CONFLICT", 409, rule.send(t, patchOf(parent, map[string]any{"status": "done"})), nil)
+	rows.record(t, "v1/parent-status-conflict", "PARENT_STATUS_CONFLICT", 409, rule.send(t, patchOf(parent, map[string]any{"status": "done"})), &parentStatusRuleRestated)
 	statusPath := "/api/v1/issues/" + parent + "/status-change"
-	rows.record(t, "v1/status-change-conflict", "PARENT_STATUS_CONFLICT", 409, rule.send(t, statusChangeOf(parent, map[string]any{"status": "done"})), nil)
+	rows.record(t, "v1/status-change-conflict", "PARENT_STATUS_CONFLICT", 409, rule.send(t, statusChangeOf(parent, map[string]any{"status": "done"})), &parentStatusRuleRestated)
 	rows.record(t, "v1/status-change-refusal", "STATUS_CHANGE_INPUT", 400, rule.send(t, statusChangeOf(parent, map[string]any{})), nil)
 	rows.record(t, "v1/status-change-layer-refusal", "NO_IDENTITY", 401, dispatchRequest(t, handler, http.MethodPost, statusPath, map[string]any{"status": "done"}, ""), nil)
 

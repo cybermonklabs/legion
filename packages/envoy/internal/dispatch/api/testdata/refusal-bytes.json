@@ -190,7 +190,11 @@
         "\u003c/api/v2/issues/ACME-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"issues\":[{\"key\":\"ACME-2\",\"title\":\"Open child in the same project\",\"status\":\"in_progress\",\"relation\":\"child\"}]}\n"
+    "body": "{\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A closed issue has no open issue below it.\",\"issues\":[{\"key\":\"ACME-2\",\"title\":\"Open child in the same project\",\"status\":\"in_progress\",\"relation\":\"child\"}]}\n",
+    "message_change": {
+      "kind": "parent-status rule's message",
+      "pull_request": 9762
+    }
   },
   "v1/plain": {
     "status": 404,
@@ -257,7 +261,11 @@
         "\u003c/api/v2/issues/ACME-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"issues\":[{\"key\":\"ACME-2\",\"title\":\"Open child in the same project\",\"status\":\"in_progress\",\"relation\":\"child\"}],\"changed\":[]}\n"
+    "body": "{\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-2 (in_progress) is a child of ACME-1 and is not done. A closed issue has no open issue below it.\",\"issues\":[{\"key\":\"ACME-2\",\"title\":\"Open child in the same project\",\"status\":\"in_progress\",\"relation\":\"child\"}],\"changed\":[]}\n",
+    "message_change": {
+      "kind": "parent-status rule's message",
+      "pull_request": 9762
+    }
   },
   "v1/status-change-layer-refusal": {
     "status": 401,
@@ -565,7 +573,11 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"issues\":[{\"key\":\"ACME-5\",\"title\":\"Open child of the problem parent\",\"status\":\"in_progress\",\"relation\":\"child\"}]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A closed issue has no open issue below it.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A closed issue has no open issue below it.\",\"issues\":[{\"key\":\"ACME-5\",\"title\":\"Open child of the problem parent\",\"status\":\"in_progress\",\"relation\":\"child\"}]}\n",
+    "message_change": {
+      "kind": "parent-status rule's message",
+      "pull_request": 9762
+    }
   },
   "v2/plain": {
     "status": 404,
@@ -589,7 +601,11 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"issues\":[{\"key\":\"ACME-5\",\"title\":\"Open child of the problem parent\",\"status\":\"in_progress\",\"relation\":\"child\"}],\"changed\":[]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A closed issue has no open issue below it.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A closed issue has no open issue below it.\",\"issues\":[{\"key\":\"ACME-5\",\"title\":\"Open child of the problem parent\",\"status\":\"in_progress\",\"relation\":\"child\"}],\"changed\":[]}\n",
+    "message_change": {
+      "kind": "parent-status rule's message",
+      "pull_request": 9762
+    }
   },
   "v2/status-change-refusal": {
     "status": 400,

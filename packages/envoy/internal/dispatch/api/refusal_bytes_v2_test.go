@@ -54,12 +54,12 @@ type idPrefixCandidatesBody struct {
 }
 
 // v2KeepsErrorBody reports whether the /api/v2 row name is a refusal of a layer that keeps
-// ErrorBody: a row of the INFRA-979 tree or a test hook.
+// ErrorBody: a row OfINFRA979 marks or a test hook.
 func v2KeepsErrorBody(name string) bool {
 	return strings.HasPrefix(name, "v2/infra979/") || strings.HasPrefix(name, "v2/test-hook-")
 }
 
-// requireV2Rows holds each /api/v2 row to its form: a row of the INFRA-979 tree and a test hook
+// requireV2Rows holds each /api/v2 row to its form: a row OfINFRA979 marks and a test hook
 // keep application/json, and every other row is a problem read strictly (requireStrictProblem).
 // Each rich body a route the rules of /api/v2 bind declares (apiRoute.shape's Refusals, and the
 // decoder's queryKeyUnknownBody) has a row of v2RichRows that the test wrote.
@@ -271,8 +271,8 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 		return dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, body, "alice")
 	}
 	rows.record(t, "v2/issue-changed", "ISSUE_CHANGED", http.StatusConflict, patch(parent, map[string]any{"title": "Renamed", "expected_sequence": 1}), nil)
-	rows.record(t, "v2/parent-status-conflict", "PARENT_STATUS_CONFLICT", http.StatusConflict, patch(parent, map[string]any{"status": "done"}), nil)
-	rows.record(t, "v2/status-change-conflict", "PARENT_STATUS_CONFLICT", http.StatusConflict, patch(parent, map[string]any{"status": "done", "dry_run": true}), nil)
+	rows.record(t, "v2/parent-status-conflict", "PARENT_STATUS_CONFLICT", http.StatusConflict, patch(parent, map[string]any{"status": "done"}), &parentStatusRuleRestated)
+	rows.record(t, "v2/status-change-conflict", "PARENT_STATUS_CONFLICT", http.StatusConflict, patch(parent, map[string]any{"status": "done", "dry_run": true}), &parentStatusRuleRestated)
 	rows.record(t, "v2/status-change-refusal", "STATUS_CHANGE_INPUT", http.StatusBadRequest, patch(parent, map[string]any{"include_children": true}), nil)
 
 	foreignParent := rule.file(t, "Problem parent of a foreign child", "in_progress", "")

@@ -83,7 +83,6 @@ const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const requests: Recorded[] = [];
 let extraDashboardOrigin: string | undefined;
-let whoamiRequests = 0;
 /** Each request's `User-Agent`, in the order the requests came. */
 const userAgents: (string | null)[] = [];
 let triage = false;
@@ -424,8 +423,8 @@ const server = Bun.serve({
   fetch: keyedLayer(async (request: Request) => {
     const { pathname, search, searchParams } = new URL(request.url);
     userAgents.push(request.headers.get("user-agent"));
+    // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
     if (asksWhoami(pathname)) {
-      whoamiRequests++;
       return Response.json(
         extraDashboardOrigin === undefined
           ? WHOAMI_NO_CUT
@@ -717,7 +716,6 @@ let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
   extraDashboardOrigin = undefined;
-  whoamiRequests = 0;
   userAgents.length = 0;
   triage = false;
   blocksServer = { tableRows: true };
@@ -1519,9 +1517,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // `skill://using-dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
-  // Dispatch never saw because an argument is missing exits 2: a script reading the code alone
-  // tells it from a write Dispatch refused (a near copy), which exits 1.
+  // A script uses the status to tell a local usage error from a write Dispatch refused.
   test("a command missing a required argument is a usage error, exit 2", async () => {
     const { code, stdout } = await run(["issue", "--project", "DSP"], omp);
     expect(code).toBe(2);
@@ -2908,208 +2904,41 @@ describe("the dispatch CLI", () => {
   });
 
   const askOnIssue = ["ask", "--issue", "DSP-1"];
-  const shipChoices = "- Ship Friday\n- Wait until Monday";
-  const twoChoices = `Which should we do?\n\n${shipChoices}`;
-  const optionProblem =
-    /^- The question offers choices without selectable options\. Give each choice its own --option\.$/m;
+  const twoChoices = "Which should we do?\n\n- Ship Friday\n- Wait until Monday";
   const postedAsks = () =>
     requests.filter(({ method, path }) => method === "POST" && path.endsWith("/asks"));
 
-  test.each([
-    ["two bullets", twoChoices, "inline", []],
-    ...[
-      "Your options:",
-      "The options:",
-      "Two ways to finish:",
-      "Two options:",
-      "Here are the options:",
-      "Please choose one:",
-      "Options for the release:",
-      "Choices for Monday:",
-      "Alternatives to consider:",
-    ].map((lead) => [lead, `${lead}\n${shipChoices}`, "inline", []] as const),
-    [
-      "inline options after please choose",
-      "Please choose one: ship Friday or wait until Monday.",
-      "inline",
-      [],
-    ],
-    [
-      "inline options with a qualified heading",
-      "Options for the release: ship Friday or wait until Monday.",
-      "inline",
-      [],
-    ],
-    [
-      "two bullets after a recommendation",
-      "Which site should host the guide? I recommend the intranet.\n\n- Intranet: Staff access.\n- Partner portal: Partner access.",
-      "inline",
-      [],
-    ],
-    [
-      "two bullets after a separate recommendation",
-      "Which should we do?\n\nI recommend Friday.\n\n- Ship Friday\n- Wait until Monday",
-      "inline",
-      [],
-    ],
-    [
-      "two bullets after a multi-sentence recommendation",
-      "Which should we do? I recommend Friday. The team is ready.\n\n- Ship Friday\n- Wait until Monday",
-      "inline",
-      [],
-    ],
-    [
-      "two bullets after a separate multi-sentence recommendation",
-      "Which should we do?\n\nRecommendation: Friday. The team is ready.\n\n- Ship Friday\n- Wait until Monday",
-      "inline",
-      [],
-    ],
-    ["numbered choices", "Pick a release date:\n1. Friday\n2. Monday", "inline", []],
-    ["wrapped alternatives", "**Should we ship Friday,\nor wait until Monday?**", "file", []],
-    ["inline alternatives", "Should we ship Friday or wait until Monday?", "inline", []],
-    [
-      "alternatives after a leading condition",
-      "If the review slips, should we ship Friday or wait until Monday?",
-      "inline",
-      [],
-    ],
-    [
-      "alternatives after a name",
-      "Alex, should we ship Friday or wait until Monday?",
-      "inline",
-      [],
-    ],
-    [
-      "alternatives after a decision label",
-      "**Decision:** Should we ship Friday or wait until Monday?",
-      "inline",
-      [],
-    ],
-    [
-      "alternatives after a choice question's colon",
-      "Which should we do: ship Friday or wait until Monday?",
-      "inline",
-      [],
-    ],
-    [
-      "whether introducing two actions",
-      "Should we decide whether to ship Friday or wait until Monday?",
-      "inline",
-      [],
-    ],
-    [
-      "a choice after a condition",
-      "Should we ship Friday if staging passes, or wait until Monday?",
-      "inline",
-      [],
-    ],
-    [
-      "a choice after alternative triggers",
-      "Should we ship Friday if staging or production passes, or wait until Monday?",
-      "inline",
-      [],
-    ],
-    ["emphasized alternatives", "Should we ship **Friday** or **Monday**?", "inline", []],
-    ["inline code alternatives", "Should we use `deploy` or `stage`?", "inline", []],
-    ["alternatives in quotes", "Should we use “deploy” or “stage”?", "inline", []],
-    ["issue number alternatives", "Should we start with #12 or #13?", "inline", []],
-    ["a quoted decision prompt", "“Should we ship Friday or wait until Monday?”", "inline", []],
-    ["bare alternatives", "Ship Friday, or wait until Monday?", "inline", []],
-    [
-      "prose list",
-      "Two ways to finish: ship Friday, or wait until Monday. Which one?",
-      "inline",
-      [],
-    ],
-    ["explicit labels", "Which date? (A) Ship Friday; (B) Wait until Monday.", "stdin", []],
-    ["lettered choices", "Which option?\nA: Ship Friday\nB: Wait", "inline", []],
-    ["empty options", twoChoices, "inline", ["--options-json", "[]"]],
-  ] as const)(
-    "ask preflight refuses %s without selectable options",
-    async (_, text, source, flags) => {
-      const file = join(stateDir, "ask.txt");
-      if (source === "file") writeFileSync(file, text);
-      const question =
-        source === "inline"
-          ? ["--question", text]
-          : ["--question-file", source === "stdin" ? "-" : file];
-      const argv = [...askOnIssue, ...question, ...flags];
-      const stdin = source === "stdin" ? text : "";
-      const call = await run(argv, omp, stdin);
-      const dry = await run([...argv, "--dry-run"], omp, stdin);
-
-      expect(postedAsks()).toEqual([]);
-      expect(call.code, call.stdout).toBe(2);
-      expect(call.stdout).toMatch(optionProblem);
-      expect(dry).toEqual(call);
-    }
-  );
-
-  test("ask preflight leaves an unrelated artifact refusal alone", async () => {
-    const argv = [...askOnIssue, "--artifact", "spec", "--question", "Which section needs work?"];
-    const call = await run(argv, omp);
-    expect(call.code).toBe(2);
-    expect(call.stdout).toContain("would be dropped");
-    expect(call.stdout).toContain("--option");
-    expect(call.stdout).not.toMatch(optionProblem);
+  test("ask sends a question that lists choices without --option", async () => {
+    const argv = [...askOnIssue, "--question", twoChoices];
+    const dry = await run([...argv, "--dry-run"], omp);
+    expect(dry.code, dry.stdout).toBe(0);
+    expect(JSON.parse(dry.stdout)).toEqual({ issue: "DSP-1", question: twoChoices });
     expect(postedAsks()).toEqual([]);
+
+    const call = await run(argv, omp);
+    expect(call.code, call.stdout).toBe(0);
+    const posts = postedAsks();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.body).toHaveProperty("question", twoChoices);
+    expect(posts[0]?.body).not.toHaveProperty("options");
   });
 
-  test("ask preflight refuses before looking up an unconfigured dashboard origin", async () => {
+  test("ask refuses an overlong question before looking up the dashboard origin", async () => {
     extraDashboardOrigin = "https://board.example.test";
     const argv = ["ask", "--ref", `${extraDashboardOrigin}/issues/DSP-1`, "--question"];
     const valid = await run([...argv, "When can the release ship?"], omp);
     expect(valid.code, valid.stdout).toBe(0);
-    expect(whoamiRequests).toBe(1);
     expect(postedAsks()).toHaveLength(1);
-    requests.length = 0;
-    whoamiRequests = 0;
+    expect(userAgents.length).toBeGreaterThan(1);
     userAgents.length = 0;
 
-    const call = await run([...argv, twoChoices], omp);
-    const dry = await run([...argv, twoChoices, "--dry-run"], omp);
-    expect(userAgents).toEqual([]);
+    const call = await run([...argv, "x".repeat(1001)], omp);
     expect(call.code, call.stdout).toBe(2);
-    expect(call.stdout).toMatch(optionProblem);
-    expect(dry).toEqual(call);
+    expect(call.stdout).toMatch(/^- .*1001 UTF-16 .*1000/m);
+    expect(userAgents).toEqual([]);
   });
 
-  test.each([
-    "When can the release ship?",
-    "The build is green.\n- Staging passed\n- The queue is empty\n\nWhat should we measure next?",
-    "Could you review the release?\n- The build is green.\n- The queue is empty.",
-    "Should I rotate the token?",
-    "Should I rotate the token or not?",
-    "Do you want me to restart the worker if staging or production fails?",
-    "If staging or production fails, should I restart the worker?",
-    "Do you want me to check whether staging or production is slower?",
-    "Should I check whether the token needs rotation or has already expired?",
-    "What did the release check find?\n\nYour notes:\n- Staging passed\n- Production was not tested",
-    "What changed?\n\nOptions parsing changed:\n- Blank values now fail\n- Duplicate flags now fail",
-    "Which port is listening?\n- The staging probe passed.\n- Production was not tested.",
-    "Which version is running?\n- Staging: v1\n- Production: v2",
-    "What changed?\nA: v1\nB: v2",
-    "What does this example assert?\n\n```text\n(A) Ship Friday\n(B) Wait until Monday\n```",
-    "What does this excerpt say?\n\n> Option A: Ship Friday.\n> Option B: Wait until Monday.",
-    "Which should we do? We discussed the rollout last week.\n- Staging is green.\n- Production is idle.",
-    "Which should we do? I recommend Friday. What is the current state?\n- Staging is green.\n- Production is idle.",
-    "What does this example mean?\n\n*'Should we ship Friday or wait until Monday?'*",
-    "What does this example mean?\n\n“Should we ship Friday or wait until Monday?”",
-    "Can you check whether the token needs rotation or has already expired?",
-  ])("ask preflight accepts genuine free-text question %j", async (question) => {
-    const argv = [...askOnIssue, "--question", question];
-    const dry = await run([...argv, "--dry-run"], omp);
-    expect(dry.code, dry.stdout).toBe(0);
-    expect(JSON.parse(dry.stdout)).toEqual({ issue: "DSP-1", question });
-    expect(postedAsks()).toEqual([]);
-    const call = await run(argv, omp);
-    expect(call.code, call.stdout).toBe(0);
-    expect(postedAsks()).toEqual([
-      expect.objectContaining({ body: expect.objectContaining({ question }) }),
-    ]);
-  });
-
-  test("ask preflight sends the offered choices when repeated --option supplies them", async () => {
+  test("ask sends the choices supplied by repeated --option flags", async () => {
     const argv = [
       ...askOnIssue,
       "--question",
@@ -3153,7 +2982,6 @@ describe("the dispatch CLI", () => {
     expect(postedAsks()).toEqual([]);
     expect(call.code, call.stdout).toBe(2);
     expect(call.stdout).toMatch(/^- .*1001 UTF-16 .*1000/m);
-    expect(call.stdout).not.toMatch(optionProblem);
     expect(dry).toEqual(call);
   });
 
@@ -4162,8 +3990,7 @@ describe("the dispatch entry as its own process", () => {
   }
 
   // Exit 2, not 1: an argument this CLI refuses before it calls Dispatch is a usage error, and 1
-  // is any other failure, a write Dispatch refused among them (`skill://using-dispatch`, "Exit 2 is a
-  // usage error").
+  // is any other failure, including a write Dispatch refused.
   //
   // The row runs the entry as a child process, and bun's unwritten 5,000 ms per-test default is a
   // limit on that work rather than on a hang. Measured in a 2-CPU pod: 0.37 s idle; under 16 busy
@@ -4211,8 +4038,8 @@ describe("the dispatch entry as its own process", () => {
 
   // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY), and
   // what the writer reads is the whole of the server's message, which says where the question
-  // belongs. The refusal opens with the server's code, because `skill://using-dispatch` has every
-  // agent branch on the code, and the server's message follows it unchanged. It runs the entry
+  // belongs. The refusal opens with the server's code so a script can choose what to do
+  // without parsing the prose. The server's message follows unchanged. It runs the entry
   // twice over too, as the row above does.
   test("exits nonzero on the server's decision-block refusal, printing its code and its whole message", async () => {
     const refusal = `DECISION_BLOCK_IN_BODY: ${decisionBlockRefusal(2)}`;
@@ -4895,8 +4722,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(new Set(checkKeys).size).toBe(2);
   });
 
-  // `skill://using-dispatch` promises exit 1 for a refusal, and a create the near-copy gate stops made
-  // nothing: a caller that reads the status must not be told an issue was filed.
+  // A caller that reads only the exit status must not think a refused issue was filed.
   test("a create the near-copy gate refuses exits 1, and a create it lets through exits 0", async () => {
     const candidates = [
       {
