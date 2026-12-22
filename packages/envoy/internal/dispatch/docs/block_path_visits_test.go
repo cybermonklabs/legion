@@ -1,8 +1,11 @@
+//go:build block_path_counted
+
 package docs
 
 import (
 	"bufio"
 	"errors"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -22,41 +25,34 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
-	blockPathProbeEnv = "DOCS_BLOCK_PATH_COUNTED_CALL"
 	blockPathSmallEnv = "DOCS_BLOCK_PATH_VISIT_SMALL_FIXTURE"
 	blockPathProbeRan = "counted block path: "
 )
 
+var blockPathProbe = flag.String("block-path-probe", "", "measure one block-path control or call")
+
 func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	t.Parallel()
-	if os.Getenv(blockPathProbeEnv) != "" {
-		t.Fatal("a counted child must not start another counted binary")
+	if testing.CoverMode() != "atomic" {
+		t.Fatal("the block-path test needs an atomic coverage build")
+	}
+	if *blockPathProbe != "" {
+		runBlockPathProbe(t, *blockPathProbe)
+		return
 	}
 	storetest.SkipWithoutDatabase(t)
 
-	// Build once and subtract a child that stops just before the call. The counted child
-	// makes the weak load rendering and settlement deterministic before the two paths split.
-	// Each child is a process of its own, which counts its coverage blocks and its allocations
-	// alone, so the tests beside this one change neither count, and the four measured shapes run
-	// beside each other, each with a profile of its own.
+	// Run the declared instrumented binary on both sides of each measurement. The process
+	// that stops just before the call counts only fixture setup and teardown.
 	dir := t.TempDir()
-	// Use the checkout's module: go:embed refuses runfiles symlinks.
-	// The host build and the visit-site parser must read that same source tree.
-	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
-	binary := filepath.Join(dir, "counted.test")
-	// Atomic coverage keeps each block's visit count exact. With cgo off, no host C compiler or
-	// linker runs, so the build opens no C header or start file that the target does not declare.
-	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
-		"-covermode=atomic", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
-	build.Dir = module
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build counted docs tests: %v\n%s", err, out)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
+	module := filepath.Join("..", "..", "..")
 	sites := findBlockPathVisitSites(t, module)
 
 	if !t.Run("full scan control", func(t *testing.T) {
@@ -123,10 +119,10 @@ func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathV
 	if deadline, ok := t.Deadline(); ok {
 		timeout = time.Until(deadline).String()
 	}
-	child := exec.CommandContext(testwait.Context(t), binary, "-test.run=^TestBlockPathCountedChild$", "-test.count=1", "-test.v",
-		"-test.coverprofile="+profile.Name(), "-test.timeout="+timeout)
+	child := exec.CommandContext(testwait.Context(t), binary, "-test.run=^TestBlockPathVisitsInProportionToItsPath$", "-test.count=1", "-test.v",
+		"-block-path-probe="+arg, "-test.coverprofile="+profile.Name(), "-test.timeout="+timeout)
 	// Inherit the same database URL and run no other tests alongside the measured call.
-	child.Env = append(os.Environ(), blockPathProbeEnv+"="+arg, "GOMAXPROCS=1")
+	child.Env = append(os.Environ(), "GO_TEST_WRAP=0", "GOMAXPROCS=1")
 	out, err := child.CombinedOutput()
 	_, result, ran := strings.Cut(string(out), blockPathProbeRan)
 	if err != nil || !ran {
@@ -139,14 +135,9 @@ func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathV
 	return sites.profileVisits(t, profile.Name()), count
 }
 
-// TestBlockPathCountedChild prepares the same fixture with and without the measured call.
-//
-//nolint:paralleltest // measures process-wide allocations with runtime.ReadMemStats.
-func TestBlockPathCountedChild(t *testing.T) {
-	arg := os.Getenv(blockPathProbeEnv)
-	if arg == "" {
-		t.Skip("the child process that counts BlockPath visits")
-	}
+// runBlockPathProbe prepares the same fixture with and without the measured call.
+func runBlockPathProbe(t *testing.T, arg string) {
+	t.Helper()
 	parts := strings.Split(arg, "|")
 	if len(parts) != 3 {
 		t.Fatalf("invalid counted call %q", arg)
