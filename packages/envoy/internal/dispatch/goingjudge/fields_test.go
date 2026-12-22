@@ -25,6 +25,7 @@ const (
 	compoundRows   = `{"DEMO-17":{"assignee":"eli@example.com","status":"todo"}}`
 	eli            = "eli@example.com"
 	otherEli       = "z-eli@example.com"
+	sameLocalEli   = "eli@example.net"
 	nearbyEli      = "elina@example.com"
 
 	// The directory adapter returns substring hits, not eligible assignments.
@@ -70,18 +71,108 @@ func TestJ1InstalledFieldLiterals(t *testing.T) {
 	}
 }
 
+func TestJ1FieldTargetResolution(t *testing.T) {
+	t.Run("confident no-match excludes only the contextual lead", func(t *testing.T) {
+		rig := fieldRig{
+			t: t, input: Input{Words: "Move OPS-7 to backlog; it duplicates OPS-8."},
+			issues: []string{"OPS-7", "OPS-8"}, operations: []string{statusQuestion},
+			targetChoices: map[string]agentloop.Decision{
+				"OPS-8": choice("no-match", map[string]float64{"OPS-8": .01, "no-match": .99}),
+			},
+			completeTargets: []string{"OPS-7"},
+		}
+		plan, ask, err := rig.run(.8)
+		rig.assertDraft(plan, ask, err, `{"OPS-7":{"status":"backlog"}}`)
+	})
+	t.Run("uncertain no-match cannot silently drop a lead", func(t *testing.T) {
+		rig := fieldRig{
+			t: t, input: Input{Words: "Move OPS-7 to backlog; check OPS-8 too."},
+			issues: []string{"OPS-7", "OPS-8"}, operations: []string{statusQuestion},
+			targetChoices: map[string]agentloop.Decision{
+				"OPS-8": choice("no-match", map[string]float64{"OPS-8": .45, "no-match": .55}),
+			},
+		}
+		plan, ask, err := rig.run(.8)
+		if plan != nil || ask == nil || err != nil || rig.completed {
+			t.Fatalf("an uncertain target must ask before completeness: plan=%+v ask=%+v err=%v", plan, ask, err)
+		}
+	})
+}
+
+const privateIssueTitle = "PRIVATE: embargoed UTF migration"
+
+func TestJ1UnreadableFieldLead(t *testing.T) {
+	for _, answer := range []struct {
+		name string
+		read agentwire.CallAnswer
+	}{
+		{"not readable as the person", agentwire.CallAnswer{
+			Status: http.StatusNotFound, ContentType: "application/json", Body: []byte(`{"key":"UTF-8","project":"UTF","title":"` + privateIssueTitle + `"}`),
+		}},
+		{"not valid UTF-8 JSON evidence", jsonAnswer(`{"key":"UTF-8","project":"UTF","title":"` + privateIssueTitle + "\xff\"}")},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			t.Run("context does not prevent an authorized draft", func(t *testing.T) {
+				rig := fieldRig{
+					t: t, input: Input{Words: "Move OPS-7 to backlog; it breaks UTF-8 output."},
+					issues: []string{"OPS-7", "UTF-8"}, operations: []string{statusQuestion},
+					issueAnswers: map[string]agentwire.CallAnswer{"UTF-8": answer.read}, completeTargets: []string{"OPS-7"},
+				}
+				plan, ask, err := rig.run(.8)
+				rig.assertDraft(plan, ask, err, `{"OPS-7":{"status":"backlog"}}`)
+			})
+			t.Run("requested unreadable target refuses the entire draft", func(t *testing.T) {
+				rig := fieldRig{
+					t: t, input: Input{Words: "Move OPS-7 and UTF-8 to backlog."},
+					issues: []string{"OPS-7", "UTF-8"}, operations: []string{statusQuestion},
+					issueAnswers: map[string]agentwire.CallAnswer{"UTF-8": answer.read}, unresolvedScope: true,
+				}
+				plan, ask, err := rig.run(.8)
+				if plan != nil || ask == nil || err != nil || !rig.issueReads["UTF-8"] || !rig.scopeAsked || rig.completed {
+					t.Fatalf("missing requested target must ask, not draft a subset or return a read error: plan=%+v ask=%+v err=%v", plan, ask, err)
+				}
+				if strings.Contains(ask.Question, privateIssueTitle) || slices.Contains(ask.Choices, "UTF-8") || strings.Contains(strings.Join(ask.Choices, "\n"), privateIssueTitle) {
+					t.Fatalf("clarification disclosed an unreadable record: %+v", ask)
+				}
+			})
+		})
+	}
+}
+
+func TestJ1FieldScopeUsesTypedCompleteness(t *testing.T) {
+	for _, tc := range []struct {
+		name, words, want string
+		issues            []string
+	}{
+		{"all describes the context", "Set OPS-7 to todo; all checks pass now.", `{"OPS-7":{"status":"todo"}}`, []string{"OPS-7"}},
+		{"each refers to a complete named set", "Move each of OPS-21 and OPS-31 to backlog.", `{"OPS-21":{"status":"backlog"},"OPS-31":{"status":"backlog"}}`, []string{"OPS-21", "OPS-31"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := fieldRig{
+				t: t, input: Input{Words: tc.words}, issues: tc.issues, operations: []string{statusQuestion}, completeTargets: tc.issues,
+			}
+			plan, ask, err := rig.run(.8)
+			rig.assertDraft(plan, ask, err, tc.want)
+		})
+	}
+}
+
 func TestJ1UnresolvedFieldScopeBuildsNoRows(t *testing.T) {
 	for _, tc := range []struct {
 		name, words, page string
+		issues            []string
 	}{
-		{"named example is not a complete set", "Move every issue like OPS-21 to backlog.", ""},
-		{"current page is not an implicit field target", "Move the export issues to backlog.", "OPS-21"},
+		{"named example is not a complete set", "Move every issue like OPS-21 to backlog.", "", []string{"OPS-21"}},
+		{"current page is not an implicit field target", "Move the export issues to backlog.", "OPS-21", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := fieldRig{t: t, input: Input{Words: tc.words, PageIssue: tc.page}, operations: []string{statusQuestion}}
+			rig := fieldRig{
+				t: t, input: Input{Words: tc.words, PageIssue: tc.page}, issues: tc.issues,
+				operations: []string{statusQuestion}, unresolvedScope: true,
+			}
 			plan, ask, err := rig.run(.8)
-			if plan != nil || ask == nil || err != nil || !rig.schemaRead || !rig.fieldBatch {
-				t.Fatalf("unresolved scope must ask without reading or drafting a subset: plan=%+v ask=%+v err=%v", plan, ask, err)
+			if plan != nil || ask == nil || err != nil || !rig.schemaRead || !rig.fieldBatch || rig.completed {
+				t.Fatalf("unresolved scope must ask without drafting a subset: plan=%+v ask=%+v err=%v", plan, ask, err)
 			}
 		})
 	}
@@ -116,7 +207,7 @@ func TestJ1AssigneeUsesPersonCandidates(t *testing.T) {
 		technical     bool
 	}{
 		{"ambiguous despite a confident winner", "eli", jsonAnswer(twoElis), []string{eli, otherEli}, otherEli, false},
-		{"exact email disambiguates", eli, jsonAnswer(`[{"name":"Eli","email":"z-eli@example.com"},{"name":"Eli","email":"eli@example.com"}]`), []string{eli}, eli, false},
+		{"exact email disambiguates", eli, jsonAnswer(`[{"name":"Eli","email":"z-eli@example.com"},{"name":"Eli","email":"eli@example.net"},{"name":"Eli","email":"eli@example.com"}]`), []string{eli}, eli, false},
 		{"valid empty directory result", "eli", jsonAnswer(`[]`), nil, "", false},
 		{"substring alone is unresolved", "eli", jsonAnswer(`[{"name":"Elina","email":"elina@example.com"}]`), nil, "", false},
 		{"duplicate identity is one choice", eli, jsonAnswer(`[{"name":"Eli","email":"eli@example.com"},{"name":"Elijah","email":"eli@example.com"}]`), []string{eli}, eli, false},
@@ -136,8 +227,8 @@ func TestJ1AssigneeUsesPersonCandidates(t *testing.T) {
 				return
 			}
 			rig.assertAssignmentRefusal(plan, ask, err, tc.technical)
-			if !tc.technical && !slices.Equal(ask.Choices, rig.offeredKeys) {
-				t.Fatalf("clarification choices %v, want exact eligible choices in canonical email order %v", ask.Choices, rig.offeredKeys)
+			if !tc.technical && !slices.Equal(ask.Choices, tc.eligible) {
+				t.Fatalf("clarification choices %v, want exact eligible choices in canonical email order %v", ask.Choices, tc.eligible)
 			}
 		})
 	}
@@ -178,8 +269,8 @@ func TestJ1InvalidFieldJudgmentsBuildNoRows(t *testing.T) {
 				return
 			}
 			rig.assertAssignmentRefusal(plan, ask, err, false)
-			if !slices.Equal(ask.Choices, rig.offeredKeys) {
-				t.Fatalf("invalid judgment exposed different choices: got %v, want %v", ask.Choices, rig.offeredKeys)
+			if !slices.Equal(ask.Choices, []string{eli}) {
+				t.Fatalf("invalid judgment exposed choices %v, want only %s", ask.Choices, eli)
 			}
 		})
 	}
@@ -194,6 +285,7 @@ func compoundFieldRig(t *testing.T) fieldRig {
 
 var fieldIssueReads = map[string]string{
 	"OPS-7":   `{"key":"OPS-7","project":"OPS","title":"Follow-up: page on-call when the queue backs up","status":"done","priority":1,"assignee":"eli@example.com"}`,
+	"OPS-8":   `{"key":"OPS-8","project":"OPS","title":"Duplicate alert","status":"triage"}`,
 	"OPS-21":  `{"key":"OPS-21","project":"OPS","title":"Alert: noisy CPU alert at night","status":"triage"}`,
 	"OPS-31":  `{"key":"OPS-31","project":"OPS","title":"Queue: dead letters are not shown on the dashboard","status":"triage"}`,
 	"DEMO-16": `{"key":"DEMO-16","project":"DEMO","title":"CSV export: times out on boards over 500 cards","status":"todo","priority":1}`,
@@ -207,6 +299,9 @@ type fieldRig struct {
 	input                 Input
 	issues, operations    []string
 	omitField             string
+	issueAnswers          map[string]agentwire.CallAnswer
+	targetChoices         map[string]agentloop.Decision
+	completeTargets       []string
 	declineOperation      string
 	mention, selected     string
 	people                agentwire.CallAnswer
@@ -279,6 +374,9 @@ func (r *fieldRig) readIssue(_ context.Context, tool string, args json.RawMessag
 		r.t.Fatalf("unexpected candidate read %s %s after field questions=%v", tool, args, r.fieldBatch)
 	}
 	r.issueReads[key] = true
+	if answer, ok := r.issueAnswers[key]; ok {
+		return answer, nil
+	}
 	return jsonAnswer(fieldIssueReads[key]), nil
 }
 
@@ -294,17 +392,24 @@ func (r *fieldRig) readPeople(_ context.Context, mention string, limit int) (age
 func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agentloop.DecideResult, error) {
 	r.t.Helper()
 	var state struct {
-		Words  string
-		Fields map[string]json.RawMessage `json:"selected_fields"`
+		Words   string
+		Fields  map[string]json.RawMessage `json:"selected_fields"`
+		Targets []struct{ Key string }    `json:"targets"`
 	}
 	if err := json.Unmarshal(req.State, &state); err != nil || state.Words != r.input.Words {
 		r.t.Fatalf("typed request lost the person's words: %s (%v)", req.State, err)
 	}
 	r.assertNoIneligiblePeople(string(req.State))
+	if strings.Contains(string(req.State), privateIssueTitle) {
+		r.t.Fatalf("judgment received evidence from an unreadable issue: %s", req.State)
+	}
 	answers := make(map[string]agentloop.Decision, len(req.Questions))
 	selected := 0
 	for name, q := range req.Questions {
 		r.assertNoIneligiblePeople(name, string(q.Criteria), q.Instructions)
+		if strings.Contains(string(q.Criteria), privateIssueTitle) || strings.Contains(q.Instructions, privateIssueTitle) {
+			r.t.Fatalf("judgment question disclosed an unreadable issue: %+v", q)
+		}
 		if name == assigneeChoice {
 			if !r.peopleRead || len(r.issueReads) != len(r.issues) || len(r.eligible) == 0 || r.offeredKeys != nil {
 				r.t.Fatalf("asked for an assignee without current exact candidates and issue evidence: %+v", q)
@@ -318,9 +423,16 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 			if !r.issueReads[key] {
 				r.t.Fatalf("asked about unread target %s", key)
 			}
+			if _, unreadable := r.issueAnswers[key]; unreadable {
+				r.t.Fatalf("asked for a target choice on unreadable lead %s", key)
+			}
 			var options map[string]string
 			if err := json.Unmarshal(q.Criteria, &options); err != nil || q.Type != "choice" || len(options) != 2 || options[key] == "" || options["no-match"] == "" {
 				r.t.Fatalf("invalid candidate options for %s: %+v", key, q)
+			}
+			if answer, ok := r.targetChoices[key]; ok {
+				answers[name] = answer
+				continue
 			}
 			answers[name] = choice(key, map[string]float64{key: .99, "no-match": .01})
 			continue
@@ -344,6 +456,15 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 			answers[name] = noul(.99)
 		case "complete":
 			r.completed = true
+			if r.completeTargets != nil {
+				keys := make([]string, 0, len(state.Targets))
+				for _, target := range state.Targets {
+					keys = append(keys, target.Key)
+				}
+				if !slices.Equal(keys, r.completeTargets) {
+					r.t.Fatalf("completeness received targets %v, want only confirmed targets %v", keys, r.completeTargets)
+				}
+			}
 			if r.declineOperation == prioQuestion {
 				if _, included := state.Fields["priority"]; included || len(state.Fields) != 1 || len(state.Fields["status"]) == 0 {
 					r.t.Fatalf("the completeness judgment must receive the partial status-only draft: %s", req.State)
@@ -379,7 +500,7 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 func (r *fieldRig) assertNoIneligiblePeople(texts ...string) {
 	r.t.Helper()
 	for _, text := range texts {
-		if strings.Contains(text, nearbyEli) || strings.Contains(text, "Elina") ||
+		if strings.Contains(text, nearbyEli) || strings.Contains(text, "Elina") || strings.Contains(text, sameLocalEli) ||
 			(r.mention != "" && !slices.Contains(r.eligible, otherEli) && strings.Contains(text, otherEli)) ||
 			(r.mention != "" && len(r.eligible) == 0 && strings.Contains(text, eli)) {
 			r.t.Fatalf("ineligible assignee in %q", text)
