@@ -29,9 +29,9 @@
 #      main or on a branch under force-march/, each compared exactly, and only when the
 #      inputs its event-fields artifact holds name no job and no two-builds-previous; a
 #      dispatch whose inputs cannot be read does not count. Under force-march/ it counts only
-#      when ci-route.sh routes it as the train for the account that started each attempt. A
-#      run with more than one attempt counts only when every test job of its latest attempt
-#      concluded success.
+#      when ci-route.sh routes it as the train for the account that started each attempt.
+# Under A and B, a run with more than one attempt counts only when every test job of its latest
+# attempt concluded success.
 #
 # Why rule B reads a dispatch's inputs: no field of the run that the runs API serves records its
 # route, and a dispatch that names a job or two-builds-previous tests one class of tests or the
@@ -64,9 +64,10 @@
 # can leave one of them skipped, since each test job's `if:` holds only while its run is not
 # cancelled. The latest attempt's list (actions/runs/<id>/jobs?filter=latest) holds those jobs
 # too. The read follows every re-run, whatever an earlier attempt concluded, so it does not rest
-# on reading that conclusion. It holds on main as under force-march/. A staging push is read the
-# same way, though ci-ok fails on every attempt of one after the first: the read does not rest on
-# that step of ci.yaml.
+# on reading that conclusion. It holds on main as under force-march/, on a merge group, whose
+# ci-ok runs on a cancelled attempt too, and on a staging push, though ci-ok's first step fails
+# any attempt of one after the first where ci-ok runs: the read rests neither on that step nor on
+# ci-ok's judge.
 #
 # A bypass push to main has no passing run of its tree yet, so its release skips. The bypass
 # check (main-bypass-check.yaml) dispatches ci.yaml on main's tip; once that run passes,
@@ -109,6 +110,29 @@ else
   _gh() { gh_wait_reset gh "$@"; }
 fi
 
+# latest_attempt_miss <run id> <run attempt>: why a run of rule A or B does not count by its
+# attempts, or nothing when it does: one attempt, or a latest attempt whose every test job, each
+# leg of test-arm64, test-x86_64 and test-browser, concluded success.
+latest_attempt_miss() {
+  local id=$1 attempts=$2 test_jobs
+  if ! [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
+    echo "has no attempt count to read"
+  elif [ "$attempts" != 1 ]; then
+    if ! test_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+      --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}'); then
+      echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
+    else
+      jq -rs --arg attempts "$attempts" '
+        if length == 0 then "has \($attempts) attempts, and its latest attempt lists no test job"
+        else map(select(.conclusion != "success"))
+          | if length == 0 then empty
+            else "has \($attempts) attempts, and in its latest attempt \(map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
+            end
+        end' <<<"$test_jobs" 2>/dev/null || echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
+    fi
+  fi
+}
+
 COMMIT_SHA=${COMMIT_SHA:-$GITHUB_SHA}
 COMMIT_TREE=${COMMIT_TREE:-$(git rev-parse --verify "$COMMIT_SHA^{tree}")}
 
@@ -119,10 +143,23 @@ echo "tree of $COMMIT_SHA is $COMMIT_TREE" >&2
 
 # --- Data fetching ---
 
-# Rule A: merge-group CI runs at this commit.
-MG_RUNS=$(_gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml \
+# Rule A: merge-group CI runs at this commit, each that concluded success held to its attempts.
+mg_listed=$(_gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml \
   --event merge_group --commit "$COMMIT_SHA" --limit 20 \
-  --json conclusion,headSha,workflowName)
+  --json conclusion,headSha,workflowName,databaseId,attempt)
+mg_listed=$(jq -c '.[]' <<<"$mg_listed")
+MG_RUNS='[]'
+while IFS= read -r mg; do
+  [ -n "$mg" ] || continue
+  if [ "$(jq -r .conclusion <<<"$mg")" = success ]; then
+    why=$(latest_attempt_miss "$(jq -r '.databaseId // ""' <<<"$mg")" "$(jq -r '.attempt // ""' <<<"$mg")")
+    if [ -n "$why" ]; then
+      echo "merge-group run $(jq -r '.databaseId // "with no id"' <<<"$mg") $why: not counted" >&2
+      continue
+    fi
+  fi
+  MG_RUNS=$(jq -c --argjson mg "$mg" '. + [$mg]' <<<"$MG_RUNS")
+done <<<"$mg_listed"
 
 # ci-ok check runs at this commit.
 COMMIT_CI_OK=$(_gh api \
@@ -178,7 +215,7 @@ for event in push workflow_dispatch; do
     if [ "$run_event" = workflow_dispatch ] && [ "$branch" != main ]; then
       why=''
       attempts=$(jq -r '.runAttempt // ""' <<<"$run")
-      if [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
+      if [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
         for ((n = 1; n <= attempts; n++)); do
           account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
             --jq '.triggering_actor.login // ""') || account=''
@@ -203,24 +240,7 @@ for event in push workflow_dispatch; do
         continue
       fi
     fi
-    why=''
-    attempts=$(jq -r '.runAttempt // ""' <<<"$run")
-    if ! [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
-      why="has no attempt count to read"
-    elif [ "$attempts" != 1 ]; then
-      if ! test_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
-        --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}'); then
-        why="has $attempts attempts, and the jobs of its latest attempt could not be read"
-      else
-        why=$(jq -rs --arg attempts "$attempts" '
-          if length == 0 then "has \($attempts) attempts, and its latest attempt lists no test job"
-          else map(select(.conclusion != "success"))
-            | if length == 0 then empty
-              else "has \($attempts) attempts, and in its latest attempt \(map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
-              end
-          end' <<<"$test_jobs" 2>/dev/null) || why="has $attempts attempts, and the jobs of its latest attempt could not be read"
-      fi
-    fi
+    why=$(latest_attempt_miss "$id" "$(jq -r '.runAttempt // ""' <<<"$run")")
     if [ -n "$why" ]; then
       echo "run $id on $branch $why: not counted" >&2
       continue
