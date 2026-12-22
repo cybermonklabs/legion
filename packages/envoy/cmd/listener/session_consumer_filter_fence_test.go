@@ -754,15 +754,15 @@ func TestACorrectivePassThatFindsTheRecordAskingForNoConsumerReportsNothingLeftB
 	requireFilters(t, rig, sessionID, kept)
 }
 
-// A fence whose read of the bucket after a write answers no row for the session plans no pass
-// from that answer: the filter that write left stands, and the live session goes on receiving
-// the topics it names (rowMovedUnder). A pass planned from no row sets the consumer's filter to
-// the session's agent subject alone, and the bucket answers no row for two reasons this listener
-// cannot tell apart, which cost differently. The bucket lost the row, as this case builds it: the
+// A fence of a writer that starts no pull, whose read of the bucket after a write answers no row
+// for the session, plans no pass from that answer: the filter that write left stands, and the live
+// session goes on receiving the topics it names (rowMovedUnder). The bucket answers no row for two
+// reasons this listener cannot tell apart. The bucket lost the row, as this case builds it: the
 // filter standing names what the session followed when the write read its row, as a rebuild that
 // reads the row missing keeps it (holdForMissingRow). Or a copy behind the bucket's leader has not
-// got the key yet, which takes a deployment of more than one replica (bus.KeyValue.Get): emptying
-// the filter there drops every topic a live session follows until its next heartbeat, 90 s away.
+// got the key yet, which takes a deployment of more than one replica (bus.KeyValue.Get). Only the
+// relay restart, which pulls once its settle ends, reads that answer as a move
+// (TestAHeldInterestRowSkipsNoFollowedMessageOnAnyRebuild).
 //
 // The hook below deletes the row's key past the registry between the refollow's read and its
 // consumer call, since every removal stores an emptied row rather than deleting it. The session's

@@ -60,10 +60,14 @@ var missingRowCauses = []struct {
 // stored; rebuild loses the row (lose) and makes the writer's write over it as the listener makes
 // it, and answers the pull a restart started. writer is what the hold's line and count name it by,
 // and restart says the writer is the relay's own restart, which a hold leaves pulling nothing.
+// settles says the restart's consumer call lands the filter of the row it read, which its settle
+// then corrects from the bucket's newest row (sessionRelays.settleFilter); a keep sends no call and
+// settles nothing.
 type heldRebuildCase struct {
 	name    string
 	writer  string
 	restart bool
+	settles bool
 	prepare func(t *testing.T, rig *relayRig, sessionID string) *relayRun
 	rebuild func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull
 }
@@ -73,7 +77,7 @@ type heldRebuildCase struct {
 // of a registration this listener did not answer, the repair after a registration, and the
 // narrowing of a controller role's former holder.
 var heldRebuildCases = []heldRebuildCase{
-	{"relay restart through KeepListed", filterAfterRestart, true, func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
+	{"relay restart through KeepListed", filterAfterRestart, true, false, func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		t.Helper()
 		listedAt := rig.deps.consumers.mark()
 		listed := rig.relays.listConsumers()[sessionID]
@@ -82,10 +86,10 @@ var heldRebuildCases = []heldRebuildCase{
 		}
 		return &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), listed: listed, listedAt: listedAt}
 	}, restartHeld},
-	{"relay restart through RestartAtFloor", filterAfterRestart, true, func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
+	{"relay restart through RestartAtFloor", filterAfterRestart, true, true, func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		return &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
 	}, restartHeld},
-	{"relay restart through RestartAtFloorDroppingRequests", filterAfterRestart, true, func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
+	{"relay restart through RestartAtFloorDroppingRequests", filterAfterRestart, true, true, func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		t.Helper()
 		// The run's pull that ended (relayRun.lost) is what sends its next restart through
 		// RestartAtFloorDroppingRequests.
@@ -96,13 +100,13 @@ var heldRebuildCases = []heldRebuildCase{
 		pull.Stop()
 		return &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), lost: pull}
 	}, restartHeld},
-	{"refollow after an unsubscribe", filterAfterUnsubscribe, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	{"refollow after an unsubscribe", filterAfterUnsubscribe, false, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		lose()
 		rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["notifications.team.heldunfollowed.all"]}`)
 		return nil
 	}},
-	{"settle of an unanswered registration", filterAfterUnansweredRegistration, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	{"settle of an unanswered registration", filterAfterUnansweredRegistration, false, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		// After each pass's consumer call another writer stores the session's key, so the pass's
 		// write is refused (store.ErrInterestPlanConflict): a value no row decodes from, which the
@@ -132,7 +136,7 @@ var heldRebuildCases = []heldRebuildCase{
 		}
 		return nil
 	}},
-	{"repair of the session's consumer", "repair after registration", false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	{"repair of the session's consumer", "repair after registration", false, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		lose()
 		if err := repairConsumer(t, rig, sessionID); err != nil {
@@ -140,7 +144,7 @@ var heldRebuildCases = []heldRebuildCase{
 		}
 		return nil
 	}},
-	{"narrowing of a controller role's former holder", filterAfterTakeover, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	{"narrowing of a controller role's former holder", filterAfterTakeover, false, false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		lose()
 		narrowFormerHolder(testwait.Context(t), rig.deps, rig.harness.config.logger, contracts.ControllerRoleToken("heldnarrow"), "ses_held_claimant", sessionID)
@@ -156,10 +160,40 @@ func restartHeld(t *testing.T, rig *relayRig, _ string, run *relayRun, lose func
 	return pull
 }
 
-// heldFollowed is the topic every case's session follows, and heldMessage a subject on it.
+// restartSettleHeld is a relay restart whose row is lost after the restart read it
+// (afterStoredRowRead) and before its settle reads the bucket again. With newer set, a newer row
+// naming one more topic (heldAdded) is stored first, and it is that row the bucket loses: the
+// restart's consumer call lands the filter of the row it read, which lacks that topic, and a pull
+// under it would skip that topic's messages. A delete or purge is answered at revision 0 either
+// way, so the settle cannot tell the two apart, and holds on both.
+func restartSettleHeld(newer bool) func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull {
+	return func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull {
+		t.Helper()
+		lost := false
+		rig.deps.consumers.afterStoredRowRead = func() {
+			if lost {
+				return
+			}
+			lost = true
+			if newer {
+				if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID}, []string{heldAdded}); err != nil {
+					t.Errorf("store a newer row for %s past the restart's read: %v", sessionID, err)
+				}
+			}
+			lose()
+		}
+		defer func() { rig.deps.consumers.afterStoredRowRead = nil }()
+		_, pull, _ := rig.relays.restart(testwait.Context(t), run)
+		return pull
+	}
+}
+
+// heldFollowed is the topic every case's session follows, heldMessage a subject on it, and
+// heldAdded the topic a newer row names that the bucket loses under a settle (restartSettleHeld).
 const (
 	heldFollowed = "notifications.dispatch.issue.HELDFOLLOWED.>"
 	heldMessage  = "notifications.dispatch.issue.HELDFOLLOWED.comment"
+	heldAdded    = "notifications.dispatch.issue.HELDADDED.>"
 )
 
 // A rebuild of a session consumer's filter that finds the session's interest row missing while
@@ -171,9 +205,12 @@ const (
 // registration - stores the row. A filter rebuilt from the missing row keeps the agent subject
 // alone: the restart's pull then moves the consumer past the messages stored before and during
 // the hold, and the pulling relay is offered nothing of the topic. A role claim made while the row
-// is missing writes no row, so every writer still holds after it. A relay restart of a held session
-// reads the row from the interest bucket's leader, so a copy that lags the leader and still answers
-// the lost row ends no hold.
+// is missing writes no row, so every writer still holds after it. A relay restart whose row goes
+// missing between its read and its settle's read holds in that settle and starts no pull either,
+// whether or not a newer row came first: a pull under its filter would skip any topic only that
+// newer row named.
+// A relay restart of a held session reads the row from the interest bucket's leader, so a copy
+// that lags the leader and still answers the lost row ends no hold.
 func TestAHeldInterestRowSkipsNoFollowedMessageOnAnyRebuild(t *testing.T) {
 	t.Parallel()
 	t.Run("a fresh listener serves the series at 0", func(t *testing.T) {
@@ -202,6 +239,26 @@ func TestAHeldInterestRowSkipsNoFollowedMessageOnAnyRebuild(t *testing.T) {
 					requirePullingHeld(t, writer, cause.cause, sessionID, cause.lose)
 				}
 			})
+		}
+	}
+	for _, restart := range heldRebuildCases {
+		if !restart.settles {
+			continue
+		}
+		for _, cause := range missingRowCauses {
+			for _, newer := range []bool{true, false} {
+				writer := restart
+				writer.name += " whose settle finds the row " + cause.name
+				if newer {
+					writer.name += " after a newer row"
+				}
+				writer.rebuild = restartSettleHeld(newer)
+				t.Run(writer.name, func(t *testing.T) {
+					t.Parallel()
+					sessionID := "ses_held_" + strings.NewReplacer(" ", "_", "'", "").Replace(writer.name)
+					requireRestartHeld(t, writer, cause.cause, sessionID, cause.lose)
+				})
+			}
 		}
 	}
 	for _, cause := range []int{0, 2} {
