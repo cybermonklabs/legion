@@ -124,6 +124,36 @@ func NamesOneApp(p Policy, credentials map[string]policyrev.CredentialAttributes
 				compare(n.Left, n.Entity)
 			case xast.NodeTypeContains:
 				compareMembership(n.Right, n.Left)
+			case xast.NodeTypeContainsAny:
+				if set, ok := n.Left.(xast.NodeTypeSet); ok {
+					for _, element := range set.Elements {
+						compareMembership(element, n.Right)
+					}
+				}
+				if set, ok := n.Right.(xast.NodeTypeSet); ok {
+					for _, element := range set.Elements {
+						compareMembership(element, n.Left)
+					}
+				}
+			case xast.NodeTypeLike:
+				if attribute(n.Arg, "resource", "appId") {
+					// A wildcard that matches different App IDs is not a one-App scope.
+					first, appID := "", ""
+					for key, app := range credentials {
+						if app.Kind != policy.TypeGitHubApp || app.AppID == "" || !n.Value.Match(types.String(app.AppID)) {
+							continue
+						}
+						if appID != "" && app.AppID != appID {
+							first = ""
+							break
+						}
+						appID = app.AppID
+						if first == "" || key < first {
+							first = key
+						}
+					}
+					remember(first)
+				}
 			}
 			return err == nil
 		})
