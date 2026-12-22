@@ -65,6 +65,7 @@ go_test(
         "on_main_table_test.go",
         "owe_leaves_place_table_test.go",
         "own_head_read_table_test.go",
+        "pass_head_test.go",
         "passed_return_test.go",
         "report_place_table_test.go",
         "rerun_delivered_test.go",

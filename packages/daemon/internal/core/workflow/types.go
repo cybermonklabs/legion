@@ -237,6 +237,10 @@ type Task struct {
 	// that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
+	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
+	// of the task asked (EffectReadForward), From "" where none is.
+	Forward Forward
 }
 
 type LineStep struct {
@@ -595,6 +599,7 @@ type Effect struct {
 
 	Message Message
 	Bind    ApprovalBinding
+	Forward ReadForward
 }
 
 // ApprovalBinding identifies the pull request and review entry that let a task move on.
@@ -654,7 +659,9 @@ type Owe struct {
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
-// session, the head, the verdict, the summary and the body.
+// session, the head, the verdict, the summary, the body, and the Record that holds it, the row's.
+// The runner tells a late review's report from what the Handoff carries, since the step that
+// carried it may have joined the reviewed task again and cleared the reviewer's row (rejoinedRow).
 type Handoff struct {
 	Word    string
 	Version int64
@@ -664,6 +671,7 @@ type Handoff struct {
 	Verdict string
 	Summary string
 	Body    string
+	Record  string
 }
 
 // Notice kinds.

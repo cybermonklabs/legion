@@ -158,13 +158,12 @@ func (r *rangeRig) startsAt(task string, place int) (int64, string) {
 	r.stands()
 	s := r.scope(task)
 	role := claim.Role(s.walk.Steps[place-1].Role)
-	var entry int64
-	var sent string
-	inNoTx(r.t, func(ctx context.Context, _ pgx.Tx) error {
-		var err error
-		entry, sent, err = r.engine.enter(r.engine.OpenFact(ctx), r.records.tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil, taskPull{})
-		return err
-	})
+	// The start applies its core event in the records' transaction, under the runner's context of it
+	// (taskRecords.scoped), as a fact's start does in the fact's transaction.
+	entry, sent, err := r.engine.enter(r.engine.OpenFact(r.records.scoped), r.records.tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil, taskPull{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	return entry, sent
 }
 

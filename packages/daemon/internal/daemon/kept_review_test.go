@@ -205,8 +205,9 @@ var keptStream = time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 // Control: let the recorder commit what it read before its transaction (apply a kept review its
 // reads did not resolve as it was kept, or skip it), and late-every-time records #86 on its first
 // run: the test finds the recording with no error where it wants none, or a review lost.
+//
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
-	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	for _, tc := range []struct {
 		name  string
 		every bool
