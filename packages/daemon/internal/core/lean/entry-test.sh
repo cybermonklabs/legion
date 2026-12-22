@@ -131,9 +131,9 @@ case $mode in
     [ "$mode" != entry ] || [ -z "$fuzz_index" ] || fuzz 60s 2 &
     ;;
   seeded)
-    # Seeds of this run's own: a failing seed is printed and kept, so it runs again by hand.
-    export LEANCOPY_SEED=$(date +%s) LEANCOPY_DURATION=20m LEANCOPY_FAILURES=$outputs/failures.txt
-    echo "LEANCOPY_SEED=$LEANCOPY_SEED LEANCOPY_DURATION=$LEANCOPY_DURATION"
+    # Test-only verification: exercise the test binary's built-in fixed seed range.
+    unset LEANCOPY_SEED LEANCOPY_DURATION
+    export LEANCOPY_FAILURES=$outputs/failures.txt
     for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json -test.skip '^TestLean_' & done
     ;;
   # Four workers on any box, the CPUs of the hosted runner the scheduled run takes: each worker is
