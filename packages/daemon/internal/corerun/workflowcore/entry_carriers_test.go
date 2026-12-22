@@ -26,7 +26,7 @@ func TestReadyEventsRouteUnspentAndTheirStartsAreCarried(t *testing.T) {
 			t.Errorf("the %s event spends its key, want none spent", e.Kind)
 		}
 	}
-	view := c.Effect(workflow.Effect{ID: 7, Kind: workflow.EffectStartReady, Ready: workflow.ReadyOp{Act: workflow.ReadyPrepare, Task: "a", Place: 1}})
+	view := c.Effect(workflow.Effect{ID: 7, Kind: workflow.EffectStartReady, Ready: workflow.ReadyOp{Act: workflow.ReadyPrepare, Task: "a"}})
 	if !view.Carry || view.Keep || view.Ends != 0 {
 		t.Errorf("the start_ready effect's view = %+v, want carried, kept by nothing and ending nothing", view)
 	}

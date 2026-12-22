@@ -233,10 +233,14 @@ type Task struct {
 	// (record.TaskLeft), which the core reads as done: a need that left lets no task start
 	// (NeedsDone). FirstStepAvailability is "" where the deployment lists the model of the plan role
 	// of the task's first step and FirstStepLost where it does not (the engine's Walk.lostAt), read
-	// for a waiting task alone.
+	// for a waiting task alone. OnIssueBranch says the task works on the issue's own branch
+	// (record.PlanTask.Branch is claim.IssueBranch of the issue), as its first start gave it: the
+	// first start of a task on a branch of its own, or of one that needs a task, joins its needs
+	// before any worker (startJoins).
 	WaitingForNeeds       bool   `json:",omitzero"`
 	RecordLeft            bool   `json:",omitzero"`
 	FirstStepAvailability string `json:",omitzero"`
+	OnIssueBranch         bool   `json:",omitzero"`
 }
 
 type LineStep struct {

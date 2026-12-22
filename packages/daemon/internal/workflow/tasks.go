@@ -82,13 +82,17 @@ func (e *Engine) FirstStepLost(issue record.Issue, stored *record.StoredPlan, ta
 //     the generation, else its slug's), then has the core decide its first start on the record as
 //     that write left it (CoreEvents.ReadyFirstStart).
 //   - ReadyHold moves the task to its first step and holds that start for the open children the
-//     core named (holdFirstStep), so no role starts and no join is queued while the parent waits.
+//     core named (holdFirstStep), so no role starts and no join is queued while the parent waits;
+//     where the core names the first join (op.Join), the step waits for it (joinFirst), and the
+//     return out of the children's wait queues it.
 //   - ReadyStart does what the move out of admitted does (transition): the task arrives at its first
 //     step, running (arrive: the Dispatch status of the phase its tasks then put the issue in, the
-//     move, the issue's write, its movement and the run's start), the step's role is started (start,
-//     whose start waits for the first join of the task's needs where its branch is not the issue's
-//     own or it needs a task), the reconcile of the tree's news is queued (queueMovedNews), and the
-//     merge forward follows the start (mergeForwardOnEntry). No first start names a pull request.
+//     move, the issue's write, its movement and the run's start), its step waits for the first join
+//     of its needs where the core names it (op.Join: the task works on a branch of its own or needs
+//     a task, joinFirst), the step's role is started (start, which queues that join first and
+//     starts no worker before it ends), the reconcile of the tree's news is queued
+//     (queueMovedNews), and the merge forward follows the start (mergeForwardOnEntry). No first
+//     start names a pull request.
 //
 // At the gate's opening the run's plan node is written once, after the first task's status and
 // before its start (writePlanOn), holding each task of the plan as that start left it (walksOf),
@@ -130,7 +134,7 @@ func (e *Engine) WriteReadyStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	switch op.Act {
 	case coreworkflow.ReadyHold:
-		return e.holdFirstStep(ctx, tx, s, steps[0], op.Cause, reason, openChildrenOf(op.Children), readmission)
+		return e.holdFirstStep(ctx, tx, s, steps[0], op.Join, op.Cause, reason, openChildrenOf(op.Children), readmission)
 	case coreworkflow.ReadyStart:
 	default:
 		return fmt.Errorf("start task %s of %s: the workflow core named no operation %q of a first start", op.Task, issue.Key, op.Act)
@@ -138,6 +142,11 @@ func (e *Engine) WriteReadyStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	from, _, err := e.arrive(ctx, tx, &s, trigger, steps[0], first, nil, record.PhaseRow{}, nil, "")
 	if err != nil {
 		return err
+	}
+	if op.Join {
+		if err := e.joinFirst(ctx, tx, &s); err != nil {
+			return err
+		}
 	}
 	// The role the start starts, read after arrive, on the walk moveTask moved to the task's first
 	// step: the role that step names (Walk.endingRole), at step a role the issue's plan defines, as
@@ -211,21 +220,42 @@ func openChildrenOf(children []coreworkflow.OpenChild) []record.OpenChild {
 	return open
 }
 
+// joinFirst writes that the first step of s's task, where the first start's move just put it,
+// running, waits for the first join of the task's needs (record.Store.WaitForJoin, at the next
+// attempt), as the workflow core named for that start (coreworkflow.ReadyOp.Join): the start then
+// queues the join's task_branch row before any worker (startWith, waitForJoin), and the end of the
+// join starts the step. s's walk takes the wait.
+func (e *Engine) joinFirst(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
+	since := e.now()
+	attempt, err := e.store.WaitForJoin(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, since)
+	if err != nil {
+		return err
+	}
+	s.walk.Wait, s.walk.WaitSince, s.walk.JoinAttempt = record.StepWaitJoin, &since, attempt
+	return nil
+}
+
 // holdFirstStep holds the start of s's task's first step, of the phase first, for open, the open
 // Dispatch children of s's issue that hold it, in the caller's transaction, as the transition's
 // guard holds the start its row chose (holdForChildren): the task, which waits for that step, moves
-// to it, running (moveTask), and the issue moves to awaiting_children in place of the start
-// (awaitChildren), holding it on the task's row with the task the step's worker would have been
-// given, composed with its disclosure reason and naming no pull request of its own, beside the
-// row the first-start rule resolves (resolvedFirst), which the return's run, start commit and
-// snapshot use. The cause says what made the task ready, and readmission names the person's
-// re-admission kept on the task's row (waitAtNoAct). No role starts, and no step ends.
-func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause, reason string, open []record.OpenChild,
-	readmission *record.Readmission) error {
+// to it, running (moveTask), waiting for its first join where the workflow core named one (join,
+// joinFirst), and the issue moves to awaiting_children in place of the start (awaitChildren),
+// holding it on the task's row with the task the step's worker would have been given, composed with
+// its disclosure reason and naming no pull request of its own, beside the row the first-start rule
+// resolves (resolvedFirst), which the return's run, start commit and snapshot use. The cause says
+// what made the task ready, and readmission names the person's re-admission kept on the task's row
+// (waitAtNoAct). No role starts, no join is queued and no step ends.
+func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, join bool, cause, reason string,
+	open []record.OpenChild, readmission *record.Readmission) error {
 	from := s.at()
 	moved := s
 	if err := e.moveTask(ctx, tx, &moved, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
+	}
+	if join {
+		if err := e.joinFirst(ctx, tx, &moved); err != nil {
+			return err
+		}
 	}
 	pull, err := e.resolvedFirst(ctx, tx, moved, firstStartPull)
 	if err != nil {

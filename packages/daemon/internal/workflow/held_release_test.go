@@ -38,12 +38,12 @@ import (
 // Task u, `implementer:x`, is what the pass starts. It holds the issue's own branch: every task
 // waits when the fixture gives the branches, so the first given, u's, is the issue's
 // (AssignTaskBranch), and n, a and h then start by hand (heldReleaseStart).
-//   - With no needs, its first step waits for no join (joinsNeeds): the trace's case. u stands at
-//     its first step running with no wait while the settle hands on x, then its start finds a an
-//     earlier waiter on x and waits behind it.
-//   - Needing n, its first step waits for the join of its needs (joinsNeeds), so u holds no agent
-//     while the settle hands on x. After the settle the join's end, which the outbox's task_branch
-//     row brings, starts u.
+//   - With no needs, its first step waits for no join (the workflow core names none: ReadyOp.Join):
+//     the trace's case. u stands at its first step running with no wait while the settle hands on
+//     x, then its start finds a an earlier waiter on x and waits behind it.
+//   - Needing n, its first step waits for the join of its needs (the core names it: ReadyOp.Join),
+//     so u holds no agent while the settle hands on x. After the settle the join's end, which the
+//     outbox's task_branch row brings, starts u.
 //
 // In each, a must have started by the end: its step waits for nothing and a start of it is queued.
 // Task z, needing the four and never started, is the plan's one task that no task needs, as intake

@@ -19,8 +19,9 @@ import (
 // no task, nor, from the issue's newest next change on, a generation before that change, and the
 // issue's own branch again for the one task a later version of a plan of one gives in place of its
 // stopped task). A task whose
-// branch is not the issue's own, or that needs other tasks, then waits for the join of its needs
-// (joinsNeeds): the move that starts it writes the wait (Engine.moveTask), and the start queues the
+// branch is not the issue's own, or that needs other tasks, then waits for the join of its needs,
+// as the workflow core names for its first start (coreworkflow.ReadyOp.Join, on the branch this
+// give wrote): the start's writer writes the wait (Engine.joinFirst), and the start queues the
 // task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none
 // waits for nothing: the issue_branch row its first step queues makes that branch (gateOpened). So
 // the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
@@ -30,8 +31,8 @@ import (
 //
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
-// working copy (standingPart) with no read of its own, and the move that follows reads the branch
-// the wait for a join is judged by.
+// working copy (standingPart) with no read of its own, and the core, which the start then asks,
+// reads the branch the wait for a join is judged by (coreworkflow.Task.OnIssueBranch).
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	issue, task := s.issue, s.walk.Task
 	if _, err := e.store.AssignTaskBranch(ctx, tx, s.taskID); err != nil {

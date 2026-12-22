@@ -526,13 +526,15 @@ type restarting struct {
 // writeRestart writes the start the workflow core decided for the restart of s's task (op): where s
 // is the restart startAtFirstStep has under way for that task, its scope as the restart left it,
 // else the task's scope on the plan the carrier read, with the reports the generation carries for
-// it. The task runs at step 1 with its stop's reason gone (moveTask), and the issue stands where its
-// tasks then put it (putScope): for a task alone, the phase of step 1. The Dispatch status of that
-// phase is queued over the status Dispatch shows, not through Engine.status: a hold changes no
-// status, so the record still reads the status of the phase the hold is from (releaseHeldRoot says
-// the same of a release). Step 1's role is started at a raised entry (start), which writes the start
-// of its step, and its entry counts as a move back, since it asks for the work again from the first
-// step; its task, start commit and new run name the one pull request this start chooses on its
+// it. The task runs at step 1 with its stop's reason gone (moveTask), waiting for the first join of
+// its needs where the core named one (op.Join: a task on a branch of its own, joinFirst), and the
+// issue stands where its tasks then put it (putScope): for a task alone, the phase of step 1. The
+// Dispatch status of that phase is queued over the status Dispatch shows, not through
+// Engine.status: a hold changes no status, so the record still reads the status of the phase the
+// hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a raised
+// entry (start), which writes the start of its step, and its entry counts as a move back, since it
+// asks for the work again from the first step; its task, start commit and new run name the one
+// pull request this start chooses on its
 // task's branch (startPull). The step the task stood in ended when it stopped (stopTask), so none is
 // ended here. After the start, the restart does what a move does after its start: it queues the
 // reconcile of the tree's news (queueMovedNews), and it acts on the pull request's merge forward as
@@ -580,6 +582,11 @@ func (e *Engine) writeRestart(ctx context.Context, tx pgx.Tx, s TaskScope, op co
 	}
 	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
+	}
+	if op.Join {
+		if err := e.joinFirst(ctx, tx, &s); err != nil {
+			return err
+		}
 	}
 	s.issue.Status = status
 	moved := s.issue

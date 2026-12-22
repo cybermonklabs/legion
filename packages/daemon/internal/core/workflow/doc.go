@@ -396,11 +396,13 @@
 //   - start_ready: Ready names one operation of a ready task's first start (a ReadyOp): Act stop (a
 //     lost first step: the task stops before it gets a branch, no join or worker), prepare (give the
 //     task its branch, then ask ready_first_start), hold (open children hold the start: Children)
-//     or start (move the task to its first step and start it there, behind the first join of its
-//     needs where it waits for one); the Task, Place, Role and Phase of its first step; the Origin,
-//     Source, Trigger, CompletedTask, CompletedRole and Cause the start writes; Opening, the first
-//     start of the gate's opening, which writes the plan node and the gate's notice; and a
-//     restart's StoppedAt, Waiting and Pass. It opens no wait and the runner keeps no send of it: the
+//     or start (move the task to its first step and start it there); the Task; for a hold or a
+//     start, Join, whether the move to the first step waits for the first join of the task's needs
+//     before any worker; the Origin, Source, Trigger, CompletedTask, CompletedRole and Cause the
+//     start writes; Opening, the first start of the gate's opening, which writes the plan node and
+//     the gate's notice; and a restart's StoppedAt, Waiting and Pass. The first step is the task's
+//     first place, which the engine reads on the plan it writes. It opens no wait and the runner
+//     keeps no send of it: the
 //     start it leads to is the engine's, handed to the core as every start the core did not owe is.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
@@ -975,12 +977,15 @@
 // readyHeld; a restart needs T where the restart read it (at StoppedAt with Pass, waiting or held as
 // Waiting says) and needing no task (RestartWaits: a restart of a task that needs one leaves it
 // waiting at no act, and the selection starts it). Anything else, a replay after T moved among it,
-// starts nothing. Otherwise start_ready starts T at Place, or holds it where the source is not the
-// gate's opening and open children hold the start by the issue's own boundary rule
+// starts nothing. Otherwise start_ready starts T at its first step, or holds it where the source is
+// not the gate's opening and open children hold the start by the issue's own boundary rule
 // (childwait.HoldsStart on ExplicitPlan, a merge of PullRequest to main, the children wait and the
-// first step's phase): the hold names OpenChildren, and no join or worker starts. Neither ready
-// event spends its key (the adapter's Spent): a task they started waits no more, so a replay starts
-// nothing again.
+// first step's phase): the hold names OpenChildren, and no join is queued or worker started while
+// it holds. The start or the hold names the first join (Join) where T works on a branch of its own
+// (not OnIssueBranch, read on the branch its prepare gave) or needs a task (startJoins): the one
+// task on the issue's own branch that needs none starts on it at once. Neither ready event spends
+// its key (the adapter's Spent): a task they started waits no more, so a replay starts nothing
+// again.
 //
 // # The review round
 //

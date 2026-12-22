@@ -345,10 +345,12 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // owner's retro and the holds of its retro already told, its needs, heads and joins, whether a need
 // carried from an ended change did not merge there (EndedUnmerged), what its step waits for, whether
 // a running task's join wait has no task_branch row of the issue's generation and the task's attempt
-// to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull
-// request, and whether it merged into another issue's branch (record.PullRequest.MergedIntoIssueBase,
-// which the engine decides when it records the merge). Its own pull request merged as the issue's
-// work is one of the facts its standing in verifying reads (line.verifiesOver).
+// to make it (JoinUnqueued, record.Store.TaskBranchQueued), whether it works on the issue's own
+// branch (OnIssueBranch, record.PlanTask.BranchOf, the branch the engine's walk reads), and the
+// state and head of its own pull request, and whether it merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge). Its
+// own pull request merged as the issue's work is one of the facts its standing in verifying reads
+// (line.verifiesOver).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -370,6 +372,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
 	t.WaitingForNeeds, t.RecordLeft = l.task.State == record.TaskWaiting, l.task.State == record.TaskLeft
+	t.OnIssueBranch = l.task.BranchOf(issue.Key) == claim.IssueBranch(issue.Key)
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.EndedUnmerged = l.task.EndedUnmerged

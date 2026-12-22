@@ -422,3 +422,63 @@ func TestAStepThatLetsAWaitingTasksNeedSelectsIt(t *testing.T) {
 		}
 	})
 }
+
+// The first start names whether the move to the task's first step waits for the first join of its
+// needs before any worker (ReadyOp.Join, startJoins), on the branch the start was given
+// (Task.OnIssueBranch): a task on a branch of its own joins, and so does a task that needs a task,
+// whatever branch it holds; the one task on the issue's own branch that needs none starts on it at
+// once. A start, a hold for the issue's open children and a restart each name it.
+//
+// The faults it catches: a join named by the needs alone (a task on a branch of its own that needs
+// none then starts on a branch no join made), a join named for every start (the one task on the
+// issue's own branch that needs none then waits for a join that nothing queues), and a hold or a
+// restart that names none.
+func TestAFirstStartNamesTheJoinOfItsNeeds(t *testing.T) {
+	t.Parallel()
+	planning := []LineStep{{Phase: Planning, Role: Planner, Claim: "p"}, {Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}
+	child := []OpenChild{{Key: "L-11", Status: "todo"}}
+	// waiting is x waiting at no act with needs, on the issue's own branch where onIssueBranch says,
+	// beside n, done; open names the issue's open children.
+	waiting := func(onIssueBranch bool, needs []string, open []OpenChild) State {
+		n := Task{ID: "n", At: 1, State: TaskDone, PassedHead: "hn", OnIssueBranch: true, Line: readyLine(Implementing, Implementer, true, false, false)}
+		x := Task{ID: "x", State: TaskRunning, WaitingForNeeds: true, Needs: needs, OnIssueBranch: onIssueBranch, Line: planning}
+		return State{Issue: "L-10", Generation: 4, OpenChildren: open, PullRequest: PullRequest{State: PullRequestOpen}, LastEffect: 1, Tasks: []Task{n, x}}
+	}
+	// stopped is x stopped at its first step after two passes, needing none.
+	stopped := func(onIssueBranch bool) State {
+		s := waiting(onIssueBranch, nil, nil)
+		s.Tasks[1] = Task{ID: "x", At: 1, State: TaskHeld, Pass: 2, OnIssueBranch: onIssueBranch, Line: planning}
+		return s
+	}
+	ordinary := ReadyFirstStart{Generation: 4, Task: "x", Place: 1, Source: ReadyVersion}
+	restart := ReadyFirstStart{Generation: 4, Task: "x", Place: 1, Origin: ReadyFromRestart, Source: ReadyRestart, StoppedAt: 1, Pass: 2}
+	for _, tc := range []struct {
+		name string
+		s    State
+		r    ReadyFirstStart
+		op   string
+		join bool
+	}{
+		{"a start on the issue's branch that needs none joins nothing", waiting(true, nil, nil), ordinary, "start:x", false},
+		{"a start on a branch of its own joins", waiting(false, nil, nil), ordinary, "start:x", true},
+		{"a start that needs a task joins on the issue's branch too", waiting(true, []string{"n"}, nil), ordinary, "start:x", true},
+		{"a start on a branch of its own that needs a task joins", waiting(false, []string{"n"}, nil), ordinary, "start:x", true},
+		{"a hold on a branch of its own names the join", waiting(false, nil, child), ordinary, "hold:x", true},
+		{"a hold that needs a task names the join", waiting(true, []string{"n"}, child), ordinary, "hold:x", true},
+		{"a hold on the issue's branch that needs none names no join", waiting(true, nil, child), ordinary, "hold:x", false},
+		{"a restart on a branch of its own joins", stopped(false), restart, "start:x", true},
+		{"a restart on the issue's branch joins nothing", stopped(true), restart, "start:x", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, effects := Step(tc.s, NewReadyFirstStart(10, tc.r))
+			if got := readyOps(effects); !slices.Equal(got, []string{tc.op}) {
+				t.Fatalf("ops = %v, want [%s]", got, tc.op)
+			}
+			i := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectStartReady })
+			if got := effects[i].Ready.Join; got != tc.join {
+				t.Fatalf("the %s names the first join %t, want %t", tc.op, got, tc.join)
+			}
+		})
+	}
+}

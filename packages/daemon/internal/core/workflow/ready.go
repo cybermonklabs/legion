@@ -63,10 +63,11 @@ const (
 	ReadyStop ReadyAct = "stop"
 	// ReadyPrepare gives the task its branch, then asks its first start (EventReadyFirstStart).
 	ReadyPrepare ReadyAct = "prepare"
-	// ReadyHold holds the first start for the issue's open children.
+	// ReadyHold holds the first start for the issue's open children: the task moves to its first
+	// step, waiting for its first join where the operation names one (Join), and no worker starts.
 	ReadyHold ReadyAct = "hold"
 	// ReadyStart moves the task to its first step and starts it, behind the first join of its
-	// needs where it waits for one.
+	// needs where the operation names one (Join).
 	ReadyStart ReadyAct = "start"
 )
 
@@ -102,17 +103,16 @@ type ReadyFirstStart struct {
 	Pass          int64
 }
 
-// ReadyOp is one operation of the start_ready effect: what to do (Act) for Task at Place, the first
-// step's Role and Phase, and what the start writes: how it was asked and by what (Origin, Source,
-// Trigger, CompletedTask, CompletedRole, Cause), whether it is the first start of the gate's opening,
-// which writes the plan node and the gate's notice (Opening), and a restart's standing (StoppedAt,
-// Waiting, Pass). A hold names the open children that hold it.
+// ReadyOp is one operation of the start_ready effect: what to do (Act) for Task, and what the start
+// writes: how it was asked and by what (Origin, Source, Trigger, CompletedTask, CompletedRole,
+// Cause), whether it is the first start of the gate's opening, which writes the plan node and the
+// gate's notice (Opening), a restart's standing (StoppedAt, Waiting, Pass), and, for a hold or a
+// start, whether the move to the first step waits for the first join of the task's needs before
+// any worker (Join, startJoins). A hold names the open children that hold it. The first step is
+// the task's first place, which the writer reads on the plan it writes.
 type ReadyOp struct {
 	Act           ReadyAct
 	Task          string
-	Place         int64
-	Role          string
-	Phase         Phase
 	Origin        ReadyOrigin
 	Source        ReadySource
 	Trigger       string
@@ -123,6 +123,7 @@ type ReadyOp struct {
 	StoppedAt     int64
 	Waiting       bool
 	Pass          int64
+	Join          bool
 	Children      []OpenChild `json:",omitempty"`
 }
 
@@ -223,9 +224,6 @@ func (st *stepping) selectReady(r Ready) {
 	for _, t := range readyTasks(st.s) {
 		op := ReadyOp{Act: ReadyPrepare, Task: t.ID, Origin: ReadyOrdinary, Source: r.Source, Trigger: r.Trigger,
 			CompletedTask: r.CompletedTask, CompletedRole: r.CompletedRole, Cause: r.Cause}
-		if stepCount(t) > 0 {
-			op.Place, op.Role, op.Phase = 1, t.Line[0].Role, t.Line[0].Phase
-		}
 		if t.FirstStepAvailability == FirstStepLost {
 			op.Act = ReadyStop
 		} else {
@@ -282,14 +280,24 @@ func letsANewNeed(s, next State, was, need Task) bool {
 	})
 }
 
+// startJoins says whether t's first start waits for the first join of its needs before any worker
+// starts: t works on a branch of its own (not OnIssueBranch), whose join makes it at the work of its
+// needs, or it needs a task. The one task on the issue's own branch that needs none starts on it at
+// once.
+func startJoins(t Task) bool {
+	return !t.OnIssueBranch || len(t.Needs) > 0
+}
+
 // readyFirstStart decides the first start r asks, after the task's branch was given. An ordinary
 // start needs the task still waiting at no act with its needs done; a restart needs the task where
 // the restart read it, at the same place and count of passes, stopped or waiting as it was, and no
 // need (RestartWaits). Anything else, a replay after the task moved among it, starts nothing. Open
 // children hold the start, except at the gate's opening, as the issue's own boundary rule says
 // (childwait.HoldsStart: only a plan the daemon chose takes its unbound children as inputs, and a
-// merge of the issue's own pull request to main ends that): the hold names them, and no join or
-// worker starts. Otherwise the task starts.
+// merge of the issue's own pull request to main ends that): the hold names them, and no join is
+// queued or worker started while it holds. Otherwise the task starts. The start or the hold names
+// whether the move to the first step waits for the task's first join (Join, startJoins), on the
+// branch the start was given.
 func readyFirstStart(s State, at core.Time, r ReadyFirstStart) (State, []Effect) {
 	t, ok := taskOf(s.Tasks, r.Task)
 	if r.Generation != s.Generation || !ok || r.Place < 1 || r.Place > stepCount(t) {
@@ -307,12 +315,10 @@ func readyFirstStart(s State, at core.Time, r ReadyFirstStart) (State, []Effect)
 		}
 	}
 	st := &stepping{s: s, at: at}
-	step := t.Line[r.Place-1]
-	op := ReadyOp{Act: ReadyStart, Task: t.ID, Place: r.Place, Role: step.Role, Phase: step.Phase, Origin: r.Origin, Source: r.Source,
-		Trigger: r.Trigger, CompletedRole: r.CompletedRole, Cause: r.Cause, Opening: r.Opening, StoppedAt: r.StoppedAt, Waiting: r.Waiting,
-		Pass: r.Pass}
+	op := ReadyOp{Act: ReadyStart, Task: t.ID, Origin: r.Origin, Source: r.Source, Trigger: r.Trigger, CompletedRole: r.CompletedRole,
+		Cause: r.Cause, Opening: r.Opening, StoppedAt: r.StoppedAt, Waiting: r.Waiting, Pass: r.Pass, Join: startJoins(t)}
 	if r.Source != ReadyGate && len(s.OpenChildren) > 0 &&
-		childwait.HoldsStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", string(step.Phase)) {
+		childwait.HoldsStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", string(t.Line[r.Place-1].Phase)) {
 		op.Act, op.Opening, op.Children = ReadyHold, false, slices.Clone(s.OpenChildren)
 	}
 	st.emit(Effect{Kind: EffectStartReady, Ready: op})
