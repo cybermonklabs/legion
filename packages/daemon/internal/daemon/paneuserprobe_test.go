@@ -330,6 +330,20 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	withDSN, withDSNPath := yaml("postgres_dsn: "+dsn("sslmode=disable")+"\n"+appsWithCommands, nil)
 	withAppKey, withAppKeyPath := yaml(appsWithKeys, fromTheEnvironment)
 	noKeyOfItsOwn, noKeyOfItsOwnPath := yaml(appsWithCommands, fromTheEnvironment)
+	implementAppToken, reviewAppToken := write("implement-app-account"), write("review-app-account")
+	appOperations := fmt.Sprintf(`github_apps:
+  implement:
+    app_id: "1"
+    token_command: exit 1
+    app_operations_url: https://cipher.example.test
+    app_operations_token_file: %q
+  review:
+    app_id: "2"
+    token_command: exit 1
+    app_operations_url: https://cipher.example.test
+    app_operations_token_file: %q
+`, implementAppToken, reviewAppToken)
+	withAppOperations, _ := yaml(appOperations, fromTheEnvironment)
 
 	// The helper the rows start from: the pane user, this process's pid, which the daemon reads
 	// /proc/<pid>/stat of while the helper holds after its answer, and every name of the pane
@@ -463,6 +477,10 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			says: []string{"the configuration file", withDSNPath, "chmod o-rwx,g-rwx"}},
 		{name: "the configuration file holds an App's private key", cfg: withAppKey, readable: []string{withAppKeyPath},
 			says: []string{"the configuration file", withAppKeyPath}},
+		{name: "the implement App operations token file", cfg: withAppOperations, readable: []string{implementAppToken},
+			says: []string{"github_apps.implement.app_operations_token_file", implementAppToken}},
+		{name: "the review App operations token file", cfg: withAppOperations, readable: []string{reviewAppToken},
+			says: []string{"github_apps.review.app_operations_token_file", reviewAppToken}},
 		{name: "the database URL comes from the environment, so the file is no key",
 			cfg: noKeyOfItsOwn, readable: []string{noKeyOfItsOwnPath}},
 		{name: "the daemon's own NATS seed file", cfg: config.Config{NatsDaemonNkeySeedFile: daemonSeed}, readable: []string{daemonSeed},
