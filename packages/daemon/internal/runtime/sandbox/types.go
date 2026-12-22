@@ -238,6 +238,9 @@ type Options struct {
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
 	// DispatchProject is the project the issues of Project are recorded under (config's project).
 	Namespace, Project, DispatchProject string
+	// RetireProjectRulesConfigMap names the ConfigMap whose legacy rules.md projection may be
+	// removed from stored Sandbox templates. Empty disables the migration.
+	RetireProjectRulesConfigMap string
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -459,8 +462,8 @@ type Options struct {
 	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
 	// (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// SlowCommandTimeout bounds requests that snapshot the working copy: adoption, start at a
-	// branch, and a workspace read. An update round can give its read a longer budget.
+	// SlowCommandTimeout bounds a request that snapshots the working copy: a workspace read. An
+	// update round can give its read a longer budget.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -507,8 +510,8 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
-	// AdoptWorkingCopy, go through it.
+	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes
 	// .repository_cache, whose defaults the daemon's configuration supplies): required for
@@ -657,6 +660,14 @@ type Options struct {
 	// daemon that runs with no GitHub App, which refuses the start of every role whose launcher
 	// names a tag and starts a launcher that names none as it is.
 	LeakCheck LeakCheckReader
+	// ProjectReleaseHolds is whether the daemon's project release holds every pod of the project
+	// now (internal/daemon's projectRelease). While it answers true the
+	// runtime makes no pod: createSandbox, the Running patch of a relaunch and of a repository
+	// cache's pod, ensureCacheSandbox, createProbe, ReplacePod and ReplaceIssuePod (replaceRoundPod)
+	// each refuse with runtime.ErrProjectReleased before they write anything (releaseHolds). It is
+	// read at each of those acts rather than once, because the mark is set while the daemon runs
+	// and cleared again only when the release's record could not be written. Nil holds nothing.
+	ProjectReleaseHolds func() bool
 	// Now stamps observations and ages pods and orphans; time.Now when nil.
 	Now func() time.Time
 	// Log receives what the runtime decides without being asked; slog.Default() when nil.

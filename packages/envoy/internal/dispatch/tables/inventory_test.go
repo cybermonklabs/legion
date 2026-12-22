@@ -35,10 +35,10 @@ func repositoryRoot(t testing.TB) string {
 	return testcheckout.In(t, *dispatchRoot)
 }
 
-// outsidePaths are the 20 paths outside internal/dispatch, under packages/envoy: each is held by a
+// outsidePaths are the 19 paths outside internal/dispatch, under packages/envoy: each is held by a
 // module or is listed in shared-packages.txt, and not both.
 var outsidePaths = []string{
-	"going", "dispatchblocks", "dispatchbody", "steprecord",
+	"going", "dispatchbody", "steprecord",
 	"cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
 	"internal/runnerlog", "loadtest", "loadtest/browsertype", "loadtest/listenerclient",
 	"loadtest/cluster", "loadtest/vm", "internal/weborigin", "internal/principal", "internal/pglisten",
@@ -61,9 +61,11 @@ var sharedFiles = []string{
 	"internal/cistore/empty_suite_test.go", "internal/cistore/expiry_test.go",
 	"internal/cistore/failed_checks_running_test.go", "internal/cistore/grant_test.go",
 	"internal/cistore/heap_bound_test.go", "internal/cistore/held_head_test.go",
+	"internal/cistore/held_record_test.go", "internal/cistore/held_refusals_test.go",
+	"internal/cistore/held_route_test.go",
 	"internal/cistore/jetstream_twins_test.go", "internal/cistore/legacy_test.go",
 	"internal/cistore/loop_test.go", "internal/cistore/merge_window_test.go",
-	"internal/cistore/read_requests_test.go",
+	"internal/cistore/read_requests_test.go", "internal/cistore/record_apps_test.go",
 	"internal/cistore/record_bound_test.go", "internal/cistore/record_fields_test.go", "internal/cistore/record_runs_test.go",
 	"internal/cistore/record_wait_bound_test.go",
 	"internal/cistore/render_test.go", "internal/cistore/rewatch_bench_test.go",
@@ -79,16 +81,19 @@ var sharedFiles = []string{
 	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
 	"internal/contracts/ci_lane.go", "internal/contracts/ci_ok.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
+	"internal/contracts/github_ci.go",
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
 	"internal/contracts/approval_frame_test.go",
-	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go", "internal/contracts/dedupe_test.go",
+	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go",
+	"internal/contracts/ci_unattributed_test.go", "internal/contracts/dedupe_test.go",
 	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
 	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",
+	"internal/contracts/github_ci_test.go",
 	"internal/contracts/golden_test.go", "internal/contracts/message_envelope_test.go",
 	"internal/contracts/normalize_pushed_at_test.go",
-	"internal/contracts/normalize_test.go", "internal/contracts/parallel_rule_test.go",
+	"internal/contracts/normalize_test.go",
 	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
 	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",
 	"internal/contracts/verdict_app_test.go",

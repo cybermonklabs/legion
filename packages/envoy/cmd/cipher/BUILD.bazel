@@ -4,7 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 # gazelle:build_tags moto
 # gazelle:build_tags onepasswordlive
 
-# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive).
+# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive-if-local).
 # keep
 ALONE = [
     "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
@@ -37,6 +37,22 @@ MODULES = [
     "TestTheBrokerBinaryLinksItsListedModules",
 ]
 
+# The rows that start the github-session relay. Its --runtime-dir check refuses a directory one of
+# whose ancestors belongs to a user other than root and the relay's own (openGitHubSessionDir).
+# CI runs each sandboxed test under linux-sandbox (.github/actions/setup-bazel/sandbox.bazelrc),
+# in a user namespace that maps the runner's uid alone, where every directory of root's, / among
+# them, reads as owned by the overflow uid 65534; so the relay refuses every directory there, and
+# cipher_github_session_test runs these rows outside the sandbox.
+# keep
+GITHUB_SESSION = [
+    "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
+    "TestGitHubSessionFixtureRejectsUnsafeTempBase",
+    "TestGitHubSessionRenewsOrStopsAtExpiry",
+    "TestGitHubSessionReportsUnreleasedGrantDecisions",
+    "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
+    "TestGitHubSessionStockCLI",
+]
+
 # The release tag version_test.go stamps into agent-secrets, which cipher_test_stamped carries.
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
@@ -56,6 +72,7 @@ go_library(
         "container.go",
         "enroll.go",
         "files.go",
+        "github_session.go",
         "grant.go",
         "identity.go",
         "identity_version_linux.go",
@@ -258,8 +275,8 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec
-# tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
+# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec and
+# chain tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
 # and, for cmd/cipherd's outage tests, the build with the test-only time unit, whose tag adds
 # renew_test_unit.go. Gazelle reads both tags as false, so cipher_lib holds neither file.
 # keep
@@ -337,6 +354,8 @@ go_test(
         "enroll_draining_test.go",
         "exec_wait_retry_test.go",
         "exec_wait_test.go",
+        "github_session_stock_test.go",
+        "github_session_test.go",
         "grant_test.go",
         "hostmode_linux_test.go",
         "hostmode_test.go",
@@ -368,6 +387,7 @@ go_test(
         "pod_renew_command_test.go",
         "pod_test.go",
         "pod_token_test.go",
+        "policy_retry_test.go",
         "proofkinds_test.go",
         "proxy_trust_command_test.go",
         "proxy_trust_fifo_linux_test.go",
@@ -432,6 +452,7 @@ go_test(
         "secret_tty_linux_test.go",
         "secret_type_test.go",
         "secret_value_refused_test.go",
+        "session_cancel_linux_test.go",
         "session_key_test.go",
         "session_projects_linux_test.go",
         "session_projects_test.go",
@@ -440,6 +461,7 @@ go_test(
         "signin_renewer_unix_test.go",
         "slowbroker_linux_test.go",
         "source_test.go",
+        "status_requester_test.go",
         "store_printed_test.go",
         "store_read_words_test.go",
         "store_registry_test.go",
@@ -457,11 +479,11 @@ go_test(
         "waits_test.go",
         "writer_options_test.go",
     ],
-    # The alone, backend-count and modules rows are cipher_alone_test's, cipher_backend_count_test's
-    # and cipher_modules_test's.
+    # The alone, backend-count, modules and github-session rows are cipher_alone_test's,
+    # cipher_backend_count_test's, cipher_modules_test's and cipher_github_session_test's.
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + MODULES),
+        anchored(ALONE + BACKEND_COUNT + MODULES + GITHUB_SESSION),
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":cipher",  # keep
@@ -643,7 +665,10 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # After its tests pass, the store-form count over this run's log: each test of BACKEND_COUNT must
@@ -685,6 +710,21 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+# GITHUB_SESSION, run outside the sandbox, where the relay reads the owners of its runtime
+# directory's ancestors as the host has them. Its rig rows read cipher_test's Postgres server, which
+# a service owner tagged no-sandbox starts on the host's loopback; such an owner stays external
+# (bazel/go/services.bzl's service_test_tags), so Bazel never takes its result from the cache.
+# keep
+go_test_part(
+    name = "cipher_github_session_test",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(GITHUB_SESSION),
+    ],
+    tags = ["no-sandbox"],
 )
 
 # The commands cipher_modules_test lists and builds with the declared go (this package and

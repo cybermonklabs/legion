@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -62,11 +63,18 @@ import (
 // every head they hold, none of them a change anybody made then, so the event of a backlog row
 // whose state is still the one stored is quiet (model.CheckStateChangedEventPayload.Quiet) and
 // reaches no follower of the issue as a card. The event of a state of no result before any CI run
-// of its check ended at the head (noResultYet) is quiet too where the head held no state, as each
-// check of a push's new head does, or where the check already held a state of no result there: it
-// tells a follower of no change it can act on. A state of no result that replaces a pass, a fail
-// or unknown, that follows a CI run that ended proving nothing, or of a check added at a head that
-// already holds states is not quiet. A row such a release stores after this process started
+// of its check ended at the head (noResultYet) is quiet too where the check held no state at the
+// head, as each check of a push's new head does and as a check a version of the Verification
+// document adds does at each open head, or where the check already held a state of no result
+// there: it tells a follower of no change it can act on. A state of no result that replaces a
+// pass, a fail or unknown, or that follows a CI run that ended proving nothing, is not quiet. The
+// yes of a check new at a head that already holds states, as a check a version adds is, is quiet
+// too, since a check added alone makes no head ready; its fail and its unknown are not. The set
+// form of a head whose set lost checks, which a version that removes a check publishes where no
+// check's own event carries the head's new set, is quiet unless the loss made the head ready
+// (readyByRemoval): every state the head still holds is yes, and a check it lost held a state
+// there that was not yes. At a head a removal made ready no event is quiet, whichever carries its
+// new set, an added check's yes included. A row such a release stores after this process started
 // publishes as any other change.
 //
 // A settle whose row Postgres refuses for good, a check_violation or a data exception (SQLSTATE
@@ -727,9 +735,10 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		return computed, err
 	}
 	var checks []displaymodel.CheckBlock
+	var doc checkapply.Doc
 	if held {
 		computed.artifact = &artifact.ID
-		if checks, err = c.beforeMergeChecks(ctx, artifact); err != nil {
+		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
 			return computed, err
 		}
 	}
@@ -758,9 +767,24 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	reads := make([]subjectCI, len(subjects))
 	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
 	for index, subject := range subjects {
-		scoped := placement.checksAt(subject.repo, checks)
+		applicable := make(map[string]bool, len(checks))
+		for _, pr := range subject.pullRequests {
+			for _, id := range checkapply.ChecksForPR(doc, subject.repo, pr.branch) {
+				applicable[id] = true
+			}
+		}
+		var scoped, ciChecks []displaymodel.CheckBlock
+		for _, check := range checks {
+			if !applicable[check.BlockID] {
+				continue
+			}
+			scoped = append(scoped, check)
+			if _, valid := checkapply.RepoScope(check.CIRepo); valid {
+				ciChecks = append(ciChecks, check)
+			}
+		}
 		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
+		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: ciChecks, pullRequests: subject.pullRequests})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
@@ -859,19 +883,18 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 	return artifact, true, nil
 }
 
-// beforeMergeChecks is the `before_merge` checks of artifact, in document order, each with the
-// version its words last changed in and their digest from the block index, and its results with
-// their retractions, as the results route loads them (checkBlocksOf, loadCheckResults,
-// loadCheckResultRetractions). A check of another `when` has no state.
-func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, error) {
+// beforeMergeChecks also returns the applicability document, which includes checks
+// of every when because each can name a branch.
+func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
 	markdown, err := c.docs.Text(ctx, artifact.ID)
 	if err != nil {
-		return nil, fmt.Errorf("read the Verification document %s: %w", artifact.ID, err)
+		return nil, checkapply.Doc{}, fmt.Errorf("read the Verification document %s: %w", artifact.ID, err)
 	}
 	all, err := checkBlocksOfRendering(artifact.ID, markdown, nil, nil)
 	if err != nil {
-		return nil, err
+		return nil, checkapply.Doc{}, err
 	}
+	doc := checkapply.DocOf(checkapplyChecks(all))
 	type indexed struct {
 		version int
 		sha256  string
@@ -879,29 +902,29 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	versions := map[string]indexed{}
 	rows, err := c.pool.Query(ctx, `select block_id, changed_version, text_sha256 from document_blocks where artifact_id = $1 and type = 'check'`, artifact.ID)
 	if err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
+		return nil, checkapply.Doc{}, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 	}
 	for rows.Next() {
 		var block string
 		var row indexed
 		if err := rows.Scan(&block, &row.version, &row.sha256); err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
+			return nil, checkapply.Doc{}, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 		}
 		versions[block] = row
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
+		return nil, checkapply.Doc{}, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 	}
 	addressChecks(all, artifact)
 	recorded, err := loadCheckResults(ctx, c.pool, artifact.ID)
 	if err != nil {
-		return nil, err
+		return nil, checkapply.Doc{}, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, c.pool, artifact.ID)
 	if err != nil {
-		return nil, err
+		return nil, checkapply.Doc{}, err
 	}
 	checks := make([]displaymodel.CheckBlock, 0, len(all))
 	for _, check := range all {
@@ -922,7 +945,7 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 		}
 		checks = append(checks, check)
 	}
-	return checks, nil
+	return checks, doc, nil
 }
 
 // ownRepository is the repository issue resolves to, lower-cased, and "" where it resolves to none
@@ -948,7 +971,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
-	add := func(repo, head string, number int, isFormer bool) {
+	add := func(repo, head, branch string, number int, isFormer bool) {
 		key := subjectKey{strings.ToLower(repo), head}
 		subject, held := grouped[key]
 		if !held {
@@ -959,24 +982,25 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool { return pr.number == number }) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, isFormer: isFormer})
+		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, branch: branch, isFormer: isFormer})
 		subject.current = subject.current || !isFormer
 	}
-	var repos []string
+	var repos, branches []string
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
-			add(head.Repo, head.HeadSHA, head.Number, false)
-			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
+			branch := head.ApplicabilityBranch()
+			add(head.Repo, head.HeadSHA, branch, head.Number, false)
+			repos, numbers, branches = append(repos, head.Repo), append(numbers, head.Number), append(branches, branch)
 		}
 	}
 	if len(repos) > 0 {
 		rows, err := c.pool.Query(ctx, `
 			with pulls as (
-				select p.repo, p.number, check_states_repo_spellings(p.repo) as spellings
-				from unnest($1::text[], $2::int[]) as p (repo, number)
+				select p.repo, p.number, p.branch, check_states_repo_spellings(p.repo) as spellings
+				from unnest($1::text[], $2::int[], $3::text[]) as p (repo, number, branch)
 			)
-			select p.repo, p.number, f.head_sha
+			select p.repo, p.number, f.head_sha, p.branch
 			from pulls p
 			join pull_request_former_heads f on lower(f.repo) = any(p.spellings) and f.number = p.number
 			cross join lateral (
@@ -984,23 +1008,23 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 				from pull_request_heads h where lower(h.repo) = any(p.spellings) and h.number = p.number
 			) lifetime
 			where lifetime.cutoff is null or (f.event_at is not null and f.event_at > lifetime.cutoff)
-			order by p.repo, p.number, f.head_sha`, repos, numbers)
+			order by p.repo, p.number, f.head_sha`, repos, numbers, branches)
 		if err != nil {
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		type former struct {
-			repo, head string
-			number     int
+			repo, head, branch string
+			number             int
 		}
 		formers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (former, error) {
 			var f former
-			return f, row.Scan(&f.repo, &f.number, &f.head)
+			return f, row.Scan(&f.repo, &f.number, &f.head, &f.branch)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {
-			add(f.repo, f.head, f.number, true)
+			add(f.repo, f.head, f.branch, f.number, true)
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
@@ -1061,17 +1085,31 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
+		scope, valid := checkapply.RepoScope(check.CIRepo)
+		if !valid {
+			check.Results = nil
+			placed[check.BlockID] = check
+			continue
+		}
 		results := slices.Clone(check.Results)
 		for index := range results {
 			result := &results[index]
 			moved := checkWordsMoved(&check, result)
 			stands := model.CommitOtherCommit
+			inScope := true
+			if scope != "" {
+				resultRepo, _ := checkapply.RepoScope(p.resultRepo(*result))
+				inScope = scope == resultRepo
+			}
 			switch {
+			case !inScope:
 			case former != nil:
-				if p.at(*result, former.repo, former.head) {
+				if (scope == "" || scope == former.repo) && p.at(*result, former.repo, former.head) {
 					stands = model.CommitAtBasis
 				}
-			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool { return p.at(*result, basis.repo, basis.head) }):
+			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
+				return (scope == "" || scope == basis.repo) && p.at(*result, basis.repo, basis.head)
+			}):
 				stands = model.CommitAtBasis
 			}
 			result.CheckWordsMoved, result.CommitStands = &moved, &model.ResultCommitStands{Answer: stands}
@@ -1080,26 +1118,6 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		placed[check.BlockID] = check
 	}
 	return placed
-}
-
-// checksAt is the checks of checks that have a state at a subject of repo: every one but a check
-// CI proves whose `ci_repo` names another repository, whose subjects are that repository's heads
-// alone (R3, ciRepoScopeOf).
-func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckBlock) []displaymodel.CheckBlock {
-	at := make([]displaymodel.CheckBlock, 0, len(checks))
-	for _, check := range checks {
-		if validCICheck(check, len(check.Results) > 0) {
-			scope := docs.CheckAttributesOfBlock(check).CIRepo
-			if parsed, ok := refs.ParseExternalRepo(scope); ok {
-				scope = parsed
-			}
-			if scope != "" && strings.ToLower(scope) != repo {
-				continue
-			}
-		}
-		at = append(at, check)
-	}
-	return at
 }
 
 // recordCIExpiry stores, before the settle's transaction opens, when the records of each current
@@ -1186,6 +1204,27 @@ func noResultYet(state checkStateAt) bool {
 	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult && !cicase.Ended(state.ciCase)
 }
 
+// readyByRemoval reports whether the checks a head's set lost, from before (the set stored), made
+// the head ready: each state the head still holds is yes, and a check it lost held a state there
+// that was not yes, or none. A head that was ready before the loss, or that a state not yes still
+// holds back, gains nothing a follower acts on.
+func readyByRemoval(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {
+	for _, state := range head.states {
+		if state.state != model.PassStandsYes {
+			return false
+		}
+	}
+	for _, check := range before {
+		if slices.Contains(head.checks, check) {
+			continue
+		}
+		if row, held := published[checkStateKey{head.repo, head.head, check}]; !held || row.state != model.PassStandsYes {
+			return true
+		}
+	}
+	return false
+}
+
 // publish appends one check.state_changed event for each state of computed that differs from the
 // one published at that head, or whose row no event carried (event_seq 0), and the set form for
 // each head whose set of checks moved, or whose row no event carried, with no check's event to
@@ -1208,9 +1247,11 @@ func noResultYet(state checkStateAt) bool {
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
 // rows it reads here are the newest published. The event of a row the backlog holds as it is
 // (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
-// issue from the backlog; so is the event of a state of no result yet (noResultYet) on a head that
-// held no state, or where the check's row already held no result. It answers the events, which
-// the caller publishes once the transaction has committed.
+// issue from the backlog; so is the event of a state of no result yet (noResultYet) where the
+// check held no state at the head, or where its row already held no result, the yes of a check new
+// at a head that holds a set, and the set form of a set that lost checks; but at a head the loss
+// made ready (readyByRemoval) no event is quiet. It answers the events, which the caller publishes
+// once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -1249,6 +1290,10 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		var setEventSeq int64
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
+		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
+		// A head the checks its set lost made ready (readyByRemoval) is a change a follower acts
+		// on, so no event at it is quiet, whichever event carries its new set.
+		madeReady := setHeld && !sameSet && readyByRemoval(head, setRow.checks, published)
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
@@ -1259,19 +1304,22 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			// A row no event carried whose state the settle still computes, and that the backlog
 			// holds as it is, is the backlog's: its event tells nobody of a change.
 			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
-			// A state of no result yet tells nobody of a change on a head that held no state (a
-			// push's new head, a pull request newly credited to the issue), or where the check
-			// already held a state of no result there. One that replaces a pass, a fail or unknown,
-			// that follows a CI run that ended proving nothing, or of a check added at a head that
-			// holds states, is shown.
+			// A state of no result yet tells nobody of a change where the check held no state at
+			// the head (a push's new head, a pull request newly credited to the issue, a check a
+			// version of the Verification document adds), or where it already held a state of no
+			// result there. One that replaces a pass, a fail or unknown, or that follows a CI run
+			// that ended proving nothing, is shown.
 			nothingYet := noResultYet(state) &&
-				(!setHeld || held && row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
+				(!held || row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
+			// The yes of a check new at a head that holds a set, as a check a version adds is,
+			// tells nobody of a change either: a check added alone makes no head ready.
+			addedYes := setHeld && !held && state.state == model.PassStandsYes
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-				Quiet: backlog || nothingYet,
+				Quiet: !madeReady && (backlog || nothingYet || addedYes),
 			})
 			if err != nil {
 				return nil, err
@@ -1282,18 +1330,22 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			}
 		}
 		keptSets[set] = true
-		if setHeld && setRow.eventSeq != 0 && sameStringSet(setRow.checks, head.checks) {
+		if sameSet && setRow.eventSeq != 0 {
 			continue
 		}
 		// The head's set of checks moved, the head is new, or no event carried the set stored. A
 		// check's event at this head carries the new set; with none, the set form tells it, so a
 		// reader can tell a head with no check from a head no event has reached yet. The set form
-		// of a set the backlog holds as it is, still the head's set, is quiet as a state's is.
+		// of a set the backlog holds as it is, still the head's set, is quiet as a state's is. So is
+		// that of a set that lost checks, as each open head's does after a version that removes a
+		// check (a check added carries the set in its own event), unless the loss made the head
+		// ready (readyByRemoval).
 		if setEventSeq == 0 {
-			backlog := setHeld && setRow.eventSeq == 0 && sameStringSet(setRow.checks, head.checks) && c.backlog.heldSet(issue, set, setRow.checks)
+			backlog := sameSet && setRow.eventSeq == 0 && c.backlog.heldSet(issue, set, setRow.checks)
+			notReady := setHeld && !sameSet && !madeReady
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog,
+				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog || notReady,
 			}); err != nil {
 				return nil, err
 			}

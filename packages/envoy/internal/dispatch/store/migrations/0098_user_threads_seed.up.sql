@@ -23,10 +23,11 @@
 -- reads do not.
 --
 -- A seeded row's read mark includes the newest reply already stored by the cutoff. On a copy of the
--- production dump (11,497 comments, 3,882 asks, 14,289 messages) the seed wrote 3,819
+-- 2026-10-12 production dump (11,497 comments, 3,882 asks, 14,289 messages) the seed wrote 3,819
 -- rows for three logins, all of them read, in 0.93 s.
 --
 -- replaces: 0098_user_threads_seed.up.sql sha256:6625dff547987c8d524c11b9527675798c7977f46c89f5c39fef3eaeb7ae6ca1
+-- replaces: 0098_user_threads_seed.up.sql sha256:aa9593e4193d5dfe27e08f6f1671cff2814a4457656da350da54c0a530f2261e
 -- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)

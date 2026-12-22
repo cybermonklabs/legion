@@ -50,9 +50,19 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    # A test's Go subprocess runs cgo with this compiler and its own headers and runtime.
+    "cc": struct(
+        files = {
+            "CC": "//bazel/tools:zig-cc.sh",
+            "LEGION_ZIG": "//bazel/tools:zig",
+        },
+        data = ["//bazel/tools:zig_lib"],
+        env = {"CGO_ENABLED": "1"},
+    ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
+    "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
@@ -61,6 +71,10 @@ TOOLS = {
     # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
     # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).
     "gh": struct(path = ["//bazel/tools:gh"], files = {"LEGION_TEST_GH": "//bazel/tools:gh"}),
+    "git": struct(
+        path = ["//bazel/tools:git"],
+        files = {"LEGION_TEST_GIT": "//bazel/tools:git"},
+    ),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
@@ -117,6 +131,7 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
+    "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
     # PyYAML for the runner's python3: PYTHONPATH names the repository's root, which holds the
     # yaml package, so `import yaml` reads the release its row pins and no host copy.
@@ -131,7 +146,11 @@ TOOLS = {
         dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
         data = ["//bazel/tools:quint_evaluator"],
     ),
+    "ryl": struct(path = ["//bazel/tools:ryl"]),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
+    # shfmt, the parser of scripts/e2e/lib/source-scan.ts, in LEGION_TEST_SHFMT, the variable the
+    # scan reads it from in place of fetching the release with .github/scripts/fetch-ci-tool.sh.
+    "shfmt": struct(files = {"LEGION_TEST_SHFMT": "//bazel/tools:shfmt"}),
     # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
     # tree, links dereferenced, into $TEST_TMPDIR/checkout and names it LEGION_TEST_CHECKOUT, which
     # testcheckout.Find and bazel/sh/checkout.sh read in place of the live checkout. A go command
@@ -142,11 +161,10 @@ TOOLS = {
     # source_tree, the tree made a git repository of one commit (fixed author and date), for a test
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
+    "sqruff": struct(path = ["//bazel/tools:sqruff"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
-    # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
-    # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
-    # libraries the repository's host-runtime.json keys, and in LEGION_TEST_TMUX, the variable
-    # pi-envoy's tmux place test reads the tmux it runs from.
+    # Ubuntu 24.04's tmux and the pinned libraries its wrapper loads (bazel/deb).
+    # The wrapper comes first on PATH and LEGION_TEST_TMUX names that same runfile.
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
@@ -161,14 +179,15 @@ TOOLS = {
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
 _LINUX_ARM64 = "@rules_go//go/platform:linux_arm64"
 
-def linux_tool(name, repository, target, arm64 = True, row = True):
-    """`name`, the target `target` of the repository `repository`_linux_amd64 or _linux_arm64, for
-    the target platform's CPU. A host other than Linux resolves it only for analysis: a test that
-    runs it is not built there. Without an arm64 build (arm64 = False) it is compatible with
-    x86_64 alone, so a test that holds it is skipped on an arm64 platform rather than run on a
-    binary the machine cannot execute; such a test also carries the x86_64 tag, which is what sends
-    it to an x86_64 leg of CI (.github/scripts/ci-targets). With row, `name`_row is that
-    repository's ci_tools_row.txt, the line naming the release it holds (bazel/ci_tools.bzl)."""
+def linux_tool(name, repository, target, arm64 = True, row = True, macos = False):
+    """Select the binary and, by default, its ci_tools_row.txt for the target OS and CPU.
+
+    macos adds the _darwin_amd64 and _darwin_arm64 repositories. Other non-Linux hosts
+    still resolve the Linux x86_64 repository for analysis only. Without an arm64 build,
+    the target is compatible with x86_64 only and its tests carry the x86_64 CI tag.
+    """
+    if macos and not arm64:
+        fail("macos requires both CPU builds for %s" % name)
     for suffix, wanted in [("", target)] + ([("_row", "ci_tools_row.txt")] if row else []):
         amd64 = "@%s_linux_amd64//:%s" % (repository, wanted)
         if not arm64:
@@ -179,13 +198,19 @@ def linux_tool(name, repository, target, arm64 = True, row = True):
                 visibility = ["//visibility:public"],
             )
             continue
+        choices = {
+            _LINUX_AMD64: amd64,
+            _LINUX_ARM64: "@%s_linux_arm64//:%s" % (repository, wanted),
+            "//conditions:default": amd64,
+        }
+        if macos:
+            choices.update({
+                "@rules_go//go/platform:darwin_amd64": "@%s_darwin_amd64//:%s" % (repository, wanted),
+                "@rules_go//go/platform:darwin_arm64": "@%s_darwin_arm64//:%s" % (repository, wanted),
+            })
         native.alias(
             name = name + suffix,
-            actual = select({
-                _LINUX_AMD64: amd64,
-                _LINUX_ARM64: "@%s_linux_arm64//:%s" % (repository, wanted),
-                "//conditions:default": amd64,
-            }),
+            actual = select(choices),
             visibility = ["//visibility:public"],
         )
 
@@ -262,6 +287,28 @@ def race_memory_attributes(limit_kb):
 # contract among them.
 _TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
 
+def image_attributes(images):
+    """The env, inherited variables, data and tags with which with-tools.sh loads images, the
+    oci_load targets (bazel/images) of a requires-docker test, before the test runs: with_tools_test's
+    public test takes them, and so does the runner of a Go test's service owner (bazel/go/defs.bzl),
+    which runs with-tools.sh after svcinit has started the servers. The test inherits DOCKER_ENV and
+    runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented setting), as
+    nothing outlives a test target but what it started, and the reaper's own image would be one more
+    pull. The data holds each loader and _TEST_DOCKER, so the rules that close the test's network
+    and the daemon's settings are in its key, and the tags one IMAGE_TAG tag for each image, so a
+    part of the test starts the same ones. images are relative to the calling package."""
+    if not images:
+        return struct(env = {}, env_inherit = [], data = [], tags = [])
+    return struct(
+        env = {
+            "LEGION_TEST_IMAGES": " ".join(["$(rlocationpath %s)" % image for image in images]),
+            "TESTCONTAINERS_RYUK_DISABLED": "true",
+        },
+        env_inherit = DOCKER_ENV,
+        data = images + [_TEST_DOCKER],
+        tags = [IMAGE_TAG + str(native.package_relative_label(image)) for image in images],
+    )
+
 def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
@@ -277,11 +324,9 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     where with-tools.sh reads a runfile.
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
-    before the test, each loading its image into the test's Docker; the test inherits DOCKER_ENV
-    and runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented
-    setting), as nothing outlives a test target but what it started, and the reaper's own image
-    would be one more pull. Its data also holds _TEST_DOCKER, so the rules that close its network
-    and the daemon's settings are in its key.
+    before the test, each loading its image into the test's Docker, with image_attributes' env,
+    inherited variables, data and tags. With services, the servers start first, as for tools, and
+    the owner runs in the runner's network namespace (bazel/go/services.bzl's service_test_tags).
 
     race_memory_limit_kb, a memory cap in kB, runs test under race_memory.py
     (race_memory_attributes)."""
@@ -290,24 +335,23 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         fail("with_tools_test %s: no tools, no images and no memory cap; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
     capped = race_memory_attributes(race_memory_limit_kb)
+    loaded = image_attributes(images)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env.update(capped.env)
+    test_env.update(loaded.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
     if "env_inherit" in kwargs:
         kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
     if images:
-        test_env["LEGION_TEST_IMAGES"] = " ".join(["$(rlocationpath %s)" % image for image in images])
-        test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
         inherited = list(kwargs.pop("env_inherit", None) or [])
-        kwargs["env_inherit"] = inherited + [variable for variable in DOCKER_ENV if variable not in inherited]
-        # One IMAGE_TAG tag for each image, so a part of this test starts the same ones.
-        tags = list(tags or []) + [IMAGE_TAG + str(native.package_relative_label(image)) for image in images]
+        kwargs["env_inherit"] = inherited + [variable for variable in loaded.env_inherit if variable not in inherited]
+        tags = list(tags or []) + loaded.tags
     deadline_test(
         name = name,
         src = "//bazel/tools:with-tools.sh",
         deadline = deadline,
-        data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), images + ([_TEST_DOCKER] if images else [])),
+        data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), loaded.data),
         env = test_env,
         tags = tags,
         cacheable = cacheable,

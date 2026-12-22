@@ -110,6 +110,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -189,8 +190,9 @@ var roleProfileRoles = []roleProfileRole{
 }
 
 // TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive is the proof (the file's header).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRoleProfileRun(t)
 	defer r.writeReport()
@@ -262,10 +264,13 @@ type roleProfileRun struct {
 	dispatchTokenFile string
 	expect            *roleProfileExpectations
 
+	// Under tmux: the Oh My Pi and the `legion` panes run, the run's Oh My Pi home and profile,
+	// Claude Code and what a Claude Code pane needs, the tmux socket directory, and the tmux link
+	// directory (hosttool.LinkDir).
 	omp, legion, home, profile            string
 	claude, bun, claudePlugins, claudeKey string
 	claudeModel                           string
-	tmuxDir, hostTmux                     string
+	tmuxDir, tmuxLinkDir                  string
 	// paneTmp is the TMPDIR every pane is told: a directory short enough for the unix socket a
 	// Claude Code pane's `legion claude-bridge` binds below it (legion-claude-<n>/inbox.sock),
 	// which the run's own work directory, deep under the test's temporary directory, is not.
@@ -335,7 +340,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.dsn = testDSN(t)
 	ctx := context.Background()
 	var err error
-	if r.st, err = store.Open(ctx, r.dsn); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.dsn); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
@@ -597,11 +602,7 @@ func (r *roleProfileRun) prepareTmux() {
 		t.Fatal(err)
 	}
 	r.tmuxDir = shortTempDir(t)
-	program, err := hosttool.Path("tmux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.hostTmux = tmuxOnlyDir(t, program)
+	r.tmuxLinkDir, _ = hosttool.LinkDir(t, "tmux")
 	r.paneTmp = testtmp.Dir(t, "legion-claude-4294967295/inbox.sock")
 	r.expect.readClaude(t, r.claudePlugins)
 	fmt.Printf("   Oh My Pi %s with this checkout's plugins in profile %s; Claude Code %s, its plugins %s, model %s\n",
@@ -1009,11 +1010,14 @@ func (r *roleProfileRun) bindAll() string {
 	return "0.0.0.0"
 }
 
-// The daemon's launcher directory must precede host tools so panes use its boot-resolved tools.
+// daemonEnviron is the daemon's own environment under tmux, which every pane inherits less the
+// names Legion owns (tmux.PaneEnvironment): the run's Oh My Pi home and profile, the tmux socket
+// directory, and what boot resolves Oh My Pi and Claude Code from. Its PATH leads with this
+// daemon's launcher directory, as every tmux deployment's must, and then the run's tmuxLinkDir.
 func (l *roleProfileLeg) daemonEnviron() []string {
 	r := l.run
 	environ := []string{
-		"PATH=" + workerbin.Path(r.hostTmux+string(os.PathListSeparator)+os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
+		"PATH=" + workerbin.Path(r.tmuxLinkDir+string(os.PathListSeparator)+os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
 		"TMPDIR=" + r.paneTmp, "XDG_STATE_HOME=" + filepath.Join(r.work, "xdg-state"), "TERM=xterm-256color",
 		liveOmpPathEnv + "=" + r.omp, "LEGION_CLAUDE_PATH=" + r.claude, "LEGION_BUN_PATH=" + r.bun,
 		claudePluginDirEnv + "=" + l.claudePlugins,
@@ -1033,7 +1037,8 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
 	r := l.run
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository,
+		_ func() bool) (runtime.Runtime, error) {
 		reads, err := resolveLaunchers(l.cfg, lookup, getenv, true)
 		if err != nil {
 			return nil, err
@@ -3027,8 +3032,7 @@ func (c *roleProfileClaim) sent(text string) string {
 
 // roleProfileTokens is the workflow's App tokens: workflowTokenRecorder's, each lease's git
 // identity with the noreply email GitHub gives the App's bot, as appauth's botIdentity reads it
-// from GET /users/<login>. The daemon hands that identity to the worker shim, which refuses a
-// working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
+// from GET /users/<login>, which a launch hands its role as its commit identity.
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
 func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {

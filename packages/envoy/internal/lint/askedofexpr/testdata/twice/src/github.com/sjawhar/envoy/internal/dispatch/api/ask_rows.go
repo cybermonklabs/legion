@@ -6,7 +6,7 @@ const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 
 var askReadColumns = askedOfPersonExpression
 
-var myRepliesOwner = askedOfPersonExpression
+var myRepliesNotOpenAsk = askedOfPersonExpression
 
 func listInbox() string { return askedOfPersonExpression }
 

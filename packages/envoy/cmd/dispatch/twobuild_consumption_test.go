@@ -54,7 +54,7 @@ func (b previousBuild) executable() twoBuildExecutable {
 func currentTwoBuildExecutable(t *testing.T) twoBuildExecutable {
 	t.Helper()
 	dir, commit := twoBuildCurrentSource(t)
-	path := cmdtest.BuildStamped(t, "envoy-dispatch", commit)
+	path := cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
 	keepTwoBuildCurrentBuild(t, "envoy-dispatch", path, twoBuildServerBuilder("cmdtest.BuildStamped"), dir, commit)
 	return twoBuildExecutable{path: path, stamp: commit,
 		input: twoBuildInput{Directory: dir, CheckoutCommit: commit}}
@@ -63,7 +63,7 @@ func currentTwoBuildExecutable(t *testing.T) twoBuildExecutable {
 func unstampedTwoBuildExecutable(t *testing.T, control string) twoBuildExecutable {
 	t.Helper()
 	dir, commit := twoBuildCurrentSource(t)
-	return twoBuildExecutable{path: cmdtest.Build(t, "envoy-dispatch"), input: twoBuildInput{
+	return twoBuildExecutable{path: cmdtest.Build(t, "envoy-dispatch", serverTag), input: twoBuildInput{
 		Directory: dir, CheckoutCommit: commit, Control: control,
 	}}
 }

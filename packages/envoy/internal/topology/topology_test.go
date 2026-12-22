@@ -355,6 +355,10 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 		{Stream: "KV_legion_tasks"},
 		{Stream: "ENVOY_CI_EVENTS"},
 		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
+		{Stream: "OBJ_envoy_intake_bodies"},
 	}
 	if !slices.Equal(changes, want) {
 		t.Fatalf("the apply returned %v, want %v", changes, want)
@@ -1524,10 +1528,8 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 	return names
 }
 
-// In the fresh consumer-name mode Dispatch makes its durable under a fresh name, so the apply on an
-// empty hub makes the five stores and, of the declared consumers, ClickHouse's alone, which keeps
-// its declared name in every mode; Check then owes Dispatch's durable to Dispatch on one line and
-// counts no difference. ClickHouse's durable gone is a difference, not owed.
+// The fresh-mode apply omits only Dispatch's durable; Check owes it to Dispatch.
+// A missing fixed-name durable is a difference, not owed.
 func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -1542,9 +1544,13 @@ func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 		{Stream: "KV_legion_tasks"},
 		{Stream: "ENVOY_CI_EVENTS"},
 		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
+		{Stream: "OBJ_envoy_intake_bodies"},
 	}
 	if !slices.Equal(changes, want) {
-		t.Fatalf("the fresh-mode apply returned %v, want exactly the five stores and ClickHouse's durable %v", changes, want)
+		t.Fatalf("the fresh-mode apply returned %v, want %v", changes, want)
 	}
 	h.settle(t, withoutFreshlyNamed(topology.Declared()))
 	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {

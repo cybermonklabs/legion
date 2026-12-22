@@ -18,6 +18,7 @@ import {
   PhaseOpArguments,
   type PhaseOpField,
   type PhaseOpRuntime,
+  PLAN_SINKS_HELD_INSTRUCTION,
   phaseOpParameters,
   RUN_SUPERSEDED_INSTRUCTION,
   STALE_ENTRY_INSTRUCTION,
@@ -228,6 +229,41 @@ test("a look's report names its check and its look and is posted as it is, with 
       lookId: LOOK_ID,
     });
   }
+});
+
+test.each([40, 64])("a merger reports %i-character GitHub commits", async (length) => {
+  const { ops, routes, posted, lookups } = runtime(
+    { ...implementer, role: "merger" },
+    stateAtPhase("merging")
+  );
+  const head = "1".repeat(length);
+  const mergeCommit = "2".repeat(length);
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Merged",
+      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+    })
+  ).resolves.toEqual({});
+  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
+  expect(lookups).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Merged",
+    verdict: "",
+    commit: head,
+    mergedPullRequest: { repo: "acme/widgets", number: 41, mergeCommit },
+  });
+
+  const control = runtime({ ...implementer, role: "tester" }, stateAtPhase("merging"));
+  await expect(
+    executePhaseOp(control.ops, {
+      op: "handoff_complete",
+      summary: "Merged",
+      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+    })
+  ).rejects.toThrow("Only the merger");
+  expect(control.routes).toEqual([]);
 });
 
 test.each(["done", "verifying"] as const)(
@@ -442,6 +478,27 @@ test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction 
   expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
 });
 
+// The daemon refuses a completion of an issue held for its plan's unrecorded needs
+// PLAN_SINKS_HELD, unspent, and ends that refusal with an instruction of its own
+// (`PlanSinksHeldInstruction` in packages/daemon/internal/record/record_holds.go). The daemon's
+// golden test (`packages/daemon/internal/api`, TestPlanSinksHeldInstructionGolden) writes its code
+// and its constant to `plan-sinks-held.json`: this case holds the tool's constant to the daemon's,
+// and the description to ending that code's clause, `PLAN_SINKS_HELD (` up to its `), `, with the
+// constant. It holds no word of the description.
+test("the description ends PLAN_SINKS_HELD's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("plan-sinks-held.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("PLAN_SINKS_HELD");
+  expect(PLAN_SINKS_HELD_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(PLAN_SINKS_HELD_INSTRUCTION);
+});
+
 // The daemon refuses a completion that is not of its task's own current run at the step the task
 // stands at HANDOFF_NOT_CURRENT_STEP and ends that refusal with an instruction of its own
 // (`NotCurrentStepInstruction` in packages/daemon/internal/core/workflow/words.go), which its golden
@@ -475,7 +532,7 @@ test("the description's HANDOFF_NO_PULL_REQUEST remedy runs jj in the task's wor
   const clause = description.slice(opens, description.indexOf("; one naming a closed", opens));
   expect([...clause.matchAll(/`(jj [^`]*)`/g)].map(([, command]) => command)).toEqual([
     "jj -R <copy> git fetch",
-    "jj -R <copy> new <branch>@origin",
+    'jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'',
     "jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'",
   ]);
   expect(clause).toContain(
@@ -1432,7 +1489,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -1492,7 +1549,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request',
     ],
   ] as const;
   for (const [input, message] of refusals) {

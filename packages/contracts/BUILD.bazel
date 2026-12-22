@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
@@ -14,6 +14,7 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/text:reads_contracts",
     "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
+    "//packages/envoy/listenerwire/native:reads_contracts",
 ]
 
 # These outputs are regenerated from declared sources, not read from the checkout.
@@ -64,8 +65,7 @@ bun_script_test(
     data = [":typecheck_files"],
 )
 
-# Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
-# own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
+# Job test-arm64: exercise the developer's `bun run build` command.
 bun_script_test(
     name = "build",
     data = glob(
@@ -73,6 +73,16 @@ bun_script_test(
         exclude = _GENERATED,
     ),
     deadline = 900,
+)
+
+# Node consumes the default exports from this directory. Naming the output dist
+# puts it at the exact path the Bun runner's workspace symlinks resolve.
+bun_build(
+    name = "dist",
+    srcs = [":srcs"],
+    out_dir = "dist",
+    script = "build",
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,
@@ -120,6 +130,18 @@ bun_output(
         "packages/contracts/scripts/gen-api.ts",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The Dispatch API's document (schemas/dispatch-openapi.json) alone, out of :api_generated, at its
+# path from the root. A target whose overlay is another directory takes it as data: the full browser
+# shards of //packages/dispatch, whose overlay is their group's import closure, and whose
+# e2e/visual-guard.ts reads it by path.
+genrule(
+    name = "dispatch_openapi_document",
+    srcs = [":api_generated"],
+    outs = ["schemas/dispatch-openapi.json"],
+    cmd = "cp $(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi.json $@",
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The daemon API's fixtures: the responses the plugins' tests read, and released-contracts.json
@@ -171,6 +193,7 @@ filegroup(
         # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
         # imports, which the web lane runs and the dashboard's typecheck compiles.
         "fixtures/agent-stream-stop.json",
+        "fixtures/rendered-answers.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -193,6 +216,8 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/github-ci-follow.json",
+        "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
         # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
@@ -207,8 +232,6 @@ filegroup(
     srcs = [
         "fixtures/command-reply-outcomes.json",
         "fixtures/daemon-notice/controller-alert.json",
-        "fixtures/daemon-notice/controller-architect-escalation.json",
-        "fixtures/daemon-notice/controller-escalation.json",
         "fixtures/daemon-notice/controller-wake.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
@@ -331,6 +354,21 @@ exports_files(
     ],
 )
 
+# A run's step.recorded and plan.recorded events as the bus carries them on the record family,
+# which outbox_test captures under -update and holds the committed copies to otherwise, and which
+# telemetry_test holds the event store's dispatch-record case to.
+# keep
+exports_files(
+    [
+        "fixtures/dispatch-events/plan-recorded.json",
+        "fixtures/dispatch-events/step-recorded.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+    ],
+)
+
 # The other route captures, compared byte-for-byte by api_test without -update.
 # keep
 exports_files(
@@ -389,6 +427,12 @@ exports_files(
     visibility = [
         "//packages/envoy/going/chips:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/shown-values.json"],
+    visibility = ["//packages/envoy/going/eval:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -458,6 +502,44 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/envoy-native/agent-input.json",
+        "fixtures/envoy-native/budgets.json",
+        "fixtures/envoy-native/context.json",
+        "fixtures/envoy-native/context-records.json",
+        "fixtures/envoy-native/dead-letter.json",
+        "fixtures/envoy-native/envelope.json",
+        "fixtures/envoy-native/digest.json",
+        "fixtures/envoy-native/frames.json",
+        "fixtures/envoy-native/inherited-read.json",
+        "fixtures/envoy-native/position.json",
+        "fixtures/envoy-native/presence.json",
+        "fixtures/envoy-native/receipts.json",
+        "fixtures/envoy-native/role-catchup.json",
+        "fixtures/envoy-native/subjects.json",
+        "fixtures/envoy-native/transfer.json",
+    ],
+    visibility = [
+        "//packages/envoy/listenerwire/native:__pkg__",
+        "//packages/envoy/positions:__pkg__",
+        "//packages/envoy/presence:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/github-ci-follow.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/store:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         "fixtures/whole-plan-refusals.json",
     ],
     visibility = [
@@ -506,6 +588,7 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/relay-too-large-notice.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
@@ -564,6 +647,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/legion:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
 )
 
