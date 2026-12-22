@@ -78,7 +78,7 @@ func readSchemaFleet(ctx context.Context, db store.Queryer) (schemaFleet, error)
 // page creates what another drops: after a rollback, a page of the newer build is read-only, and
 // the re-check closes its socket once no live process creates what it creates.
 func (f schemaFleet) admits(page schemaPage, documentSince int) bool {
-	return page.valid && page.creatable <= min(f.minVersion, f.maxCreatable) && page.version >= max(f.maxCreatable, documentSince)
+	return false
 }
 
 // schemaAdmissionKey is the room a document socket joined and the token its page presented, which
