@@ -1,0 +1,39 @@
+--- a/internal/kvwatch/complete.go
++++ b/internal/kvwatch/complete.go
+@@ -8,12 +8,23 @@
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"log/slog"
++	"os"
++	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// The C-4947-read-436 forcing (forced-run.sh): forcingReadOnce prints its marker once, and
++// forcingReadCount counts the reads of the session bucket whose cache CompleteRead has returned.
++var (
++	forcingReadOnce  sync.Once
++	forcingReadCount atomic.Int64
++)
++
+ // tellScanEnded tells a cache that asks (ScanEnd) that generation's scan has ended at its nil,
+ // under applyMu as the other hooks are called, while generation is still current.
+ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
+@@ -167,6 +178,12 @@
+ 		return
+ 	}
+ 	w.cache.CompleteRead(read)
++	// C-4947-read-436: the 2nd read of the session bucket waits 6 s after the cache's CompleteRead
++	// returns and before following is set.
++	if w.bucket == bus.SessionBucket && forcingReadCount.Add(1) == 2 {
++		forcingReadOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-436") })
++		time.Sleep(6 * time.Second)
++	}
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+ 	completes = w.completes(generation)
