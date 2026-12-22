@@ -79,6 +79,7 @@ import {
   type CommandInput,
   type Decision,
   decide,
+  type FrameAnswer,
   type Live,
   owedUnknownMark,
   supersedesCannotTell,
@@ -1854,6 +1855,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
+  /** What a frame does with the attempt `key` names (`decide`), for either kind of session: by its
+   *  record's decision (`decisionOf`), or, beside a bridge that takes receipts, by the facts the
+   *  state keeps beside its receipt and this process's hold of its Send. Read inside an action on
+   *  the attempt (`actOnAttempt`), or before a frame's accept (`prepare`). */
+  const frameOf = (key: string): FrameAnswer =>
+    state.kind === "record"
+      ? decisionOf(state, key).frame
+      : decide({ receipts: state.receiptFacts(key), holds: holdsAttempt(key) }).frame
+
   /** Saves again the mark of the Send of the attempt `key` names that the mod took as a prompt
    *  (`RecordTurnState.promptTaken`), before a frame of it is acknowledged: the frame that first
    *  saved it was not acknowledged where that save failed. */
@@ -2341,18 +2351,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       startHandoff()
       return frame === "take" ? "written" : "taken"
     }
-    /** Read inside an action on the attempt (`actOnAttempt`): the outcome this session saved for
-     *  the attempt (`savedSendOutcome`), which the answer from Dispatch this frame acts on may
-     *  predate: the Send's native write, whether Dispatch holds its write receipt or not, or this
-     *  session's hold of the Send an earlier frame of the attempt handed it, the row it still
-     *  waits for (`expectRow`). Where one stands, it starts the handoff, with no second write, and
-     *  answers "written" for a Send whose write receipt is still to be posted once the attempt is
-     *  free again, and "taken" for the rest. Undefined where none stands. */
+    /** Read inside an action on the attempt (`actOnAttempt`): what a frame of the attempt does
+     *  (`frameOf`), which the answer from Dispatch this frame acts on may predate: a native write
+     *  to settle, whether Dispatch holds its write receipt or not, or this session's hold of the
+     *  Send an earlier frame of the attempt handed it, the row it still waits for (`expectRow`).
+     *  Where one stands, it starts the handoff, with no second write, and answers "written" for a
+     *  Send whose write receipt is still to be posted once the attempt is free again, and "taken"
+     *  for the rest. Undefined where none stands. */
     const settleSavedByReceipts = (): "written" | "taken" | undefined => {
-      const saved = savedOutcome(key)
-      if (saved === undefined) return undefined
+      const frame = frameOf(key)
+      if (frame !== "take" && frame !== "taken") return undefined
       startHandoff()
-      return saved === "written" ? saved : "taken"
+      return frame === "take" ? "written" : "taken"
     }
     const settleSaved = receiptBridge ? settleSavedByReceipts : () => settleSavedByRecords(state)
     /** Puts the record of the attempt back to reserved, its links dropped, where its write was
@@ -2436,13 +2446,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }
     /** Starts the write as one action on the attempt (`actOnAttempt`), which first reads this
      *  session's record of a Stop's withdrawal (`state.withdrawal`), which keeps the Send
-     *  unwritten, then each outcome saved for the attempt while the pictures loaded
-     *  (`settleSaved`). The mod writes one Envoy event id once, so only these reads keep a frame
-     *  under another event id from writing the Send again. A Send whose write turned unknown
-     *  meanwhile (`state.nativeUnknown`), by a row or answer under its message's id alone, or by
-     *  a guarded bridge's hold of its line, is not written: the frame returns to the listener.
-     *  The write's answer is awaited once the attempt is free again, since the session takes the
-     *  message in its own time and nothing may wait on the attempt for that. */
+     *  unwritten, then what a frame of the attempt does as it stands once the pictures loaded
+     *  (`settleSaved`, `frameOf`). The mod writes one Envoy event id once, so only these reads keep
+     *  a frame under another event id from writing the Send again. A Send whose write turned
+     *  unknown meanwhile, by a row or answer under its message's id alone, or by a guarded bridge's
+     *  hold of its line, is not written, also while this process holds it: the frame returns to
+     *  the listener. The write's answer is awaited once the attempt is free again, since the
+     *  session takes the message in its own time and nothing may wait on the attempt for that. */
     const beginByReceipts = async <T>(
       start: (expected: AwaitedRow) => Promise<T>,
     ): Promise<
@@ -2453,7 +2463,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
         const saved = settleSavedByReceipts()
         if (saved !== undefined) return saved
-        if (state.nativeUnknown(key)) {
+        if (frameOf(key) !== "hand-over") {
           throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
         }
         startHandoff()
@@ -4380,12 +4390,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // A Send whose frame gets no answer yet neither hands the Send over again nor becomes a card,
       // and returns to the listener: a restored Send until a read of its transcript succeeds, and
       // one whose write cannot be told, as where a failed fsync may have dropped its row or a
-      // guarded bridge held its line back. Beside a bridge that takes receipts the state says so
-      // (`nativeUnknown`); elsewhere the attempt's record decides `wait` (`decide`).
-      const unresolved = receiptBridge
-        ? state.nativeUnknown(key)
-        : decisionOf(state, key).frame === "wait"
-      if (unresolved) {
+      // guarded bridge held its line back (`decide` answers `wait`).
+      if (frameOf(key) === "wait") {
         throw new UserTurnAcceptanceUnresolvedError(
           rendered.delivery,
           nativeUnknownReason(state, key),

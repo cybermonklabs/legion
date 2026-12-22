@@ -1,9 +1,9 @@
 // One record per attempt of a person's Send, for a terminal session and a pane whose Legion bridge
 // takes no receipts, and the one decision every caller reads from it (`decide`). A frame, a
 // recovery pass, a Stop and a give-up each read their answer from `decide`, so those four never
-// disagree about one attempt. A session whose bridge takes receipts keeps no records and never
-// reaches `decide`: that bridge's journal decides what reached Claude Code (`receiptTurnState` in
-// `./user-turn-state`).
+// disagree about one attempt. A session whose bridge takes receipts keeps no records: that bridge's
+// journal decides what reached Claude Code (`receiptTurnState` in `./user-turn-state`), and its
+// frame reads `decide` from the facts it keeps beside each receipt (`ReceiptFacts`).
 import type { InboxDrop } from "./legion-inbox"
 
 /** What an attempt came to, as its record saves it. Each state is saved before the act it permits:
@@ -208,6 +208,36 @@ export interface DecideInput {
   readonly boundPending: boolean
 }
 
+/** What a session whose Legion bridge takes receipts keeps of an attempt beside its receipt, which
+ *  `decide` reads for that session's frame in place of a record
+ *  (`ReceiptTurnState.receiptFacts` in `./user-turn-state`). */
+export interface ReceiptFacts {
+  /** Whether Claude Code has the Send cannot be told yet (`UserTurnState.nativeUnknown`): the
+   *  restore's read of the transcript failed, or what the bridge gave of the Send cannot tie its
+   *  write to the attempt. */
+  readonly unknown: boolean
+  /** A Stop's withdrawal of the attempt stands (`UserTurnState.withdrawal`). */
+  readonly withdrawn: boolean
+  /** The attempt's native write is counted (`UserTurnState.nativeWritten`). */
+  readonly written: boolean
+  /** Dispatch holds the attempt's outcome (`UserTurnState.receiptConfirmed`). */
+  readonly confirmed: boolean
+}
+
+/** What `decide` reads for a frame of a session whose bridge takes receipts. */
+export interface ReceiptDecideInput {
+  readonly receipts: ReceiptFacts
+  /** This process handed the Send over and still holds it (`Live.holds`). */
+  readonly holds: boolean
+}
+
+/** What a frame of a session whose bridge takes receipts does (`FrameAnswer`). That session's
+ *  recovery pass, Stop and give-up read the same facts themselves (`answerUnknownWrite`,
+ *  `canWithdrawByReceipts` and `answerGivenUpByReceipts` in `./user-turn-router`). */
+export interface ReceiptDecision {
+  readonly frame: Extract<FrameAnswer, "hand-over" | "take" | "taken" | "wait" | "refuse">
+}
+
 /** - `hand-over`: hand the Send to Claude Code, saving `handed` first.
  *  - `take`: settle the write: sync the record's row where it is not durable yet, then post the
  *    receipt.
@@ -274,12 +304,16 @@ const READ_STATES: Readonly<Partial<Record<AttemptState, true>>> = {
   "row-by-identity": true,
 }
 
-/** The answer every caller in a session that keeps records reads for one attempt. Pure: it reads
- *  only its input. The command and card inputs are read first, so a command or a card takes its
- *  own answer whatever record it, or another attempt of its message, holds. A card a Stop finds
- *  waiting in this process's queue is withdrawn where this process holds nothing of it; a frame of
- *  a card that comes back is never a Stop's candidate (`UserTurnRouter.withdrawalCandidate`). */
-export function decide(input: DecideInput): Decision {
+/** The answer every caller in a session that keeps records reads for one attempt, and the frame a
+ *  session whose bridge takes receipts reads for one (`receiptFrame`). Pure: it reads only its
+ *  input. The command and card inputs are read first, so a command or a card takes its own answer
+ *  whatever record it, or another attempt of its message, holds. A card a Stop finds waiting in
+ *  this process's queue is withdrawn where this process holds nothing of it; a frame of a card that
+ *  comes back is never a Stop's candidate (`UserTurnRouter.withdrawalCandidate`). */
+export function decide(input: DecideInput): Decision
+export function decide(input: ReceiptDecideInput): ReceiptDecision
+export function decide(input: DecideInput | ReceiptDecideInput): Decision | ReceiptDecision {
+  if ("receipts" in input) return receiptFrame(input)
   const { command, card, live } = input
   if (command.state !== "none") {
     const own = standing(input)
@@ -306,6 +340,18 @@ export function decide(input: DecideInput): Decision {
     return answer("wait", "nothing")
   }
   return decideAttempt(input, standing(input))
+}
+
+/** A frame of a session whose bridge takes receipts. A Send whose write cannot be told hands
+ *  nothing over and answers nothing, whatever else stands, a withdrawal or this process's hold
+ *  included, until a read of the transcript or a recovery pass decides it: its frame goes back to
+ *  the listener. */
+function receiptFrame({ receipts, holds }: ReceiptDecideInput): ReceiptDecision {
+  if (receipts.unknown) return { frame: "wait" }
+  if (receipts.withdrawn) return { frame: "refuse" }
+  if (receipts.written) return { frame: "take" }
+  if (receipts.confirmed || holds) return { frame: "taken" }
+  return { frame: "hand-over" }
 }
 
 /** Whether the attempt's own row, once a read or a live row finds it, decides the record, since that

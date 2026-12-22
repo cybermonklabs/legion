@@ -147,6 +147,7 @@ import {
   type DecideInput,
   owedUnknownMark,
   ownRowDecides,
+  type ReceiptFacts,
   ROW_NAMINGS,
   type RowNaming,
   supersedesCannotTell,
@@ -897,6 +898,9 @@ export interface RecordTurnState extends TurnState {
  *  `./legion-inbox`): each reservation's receipt, beside the bridge's own journal. */
 export interface ReceiptTurnState extends TurnState {
   readonly kind: "receipt"
+  /** What `decide` reads of the attempt `key` for a frame of it: what this state keeps beside its
+   *  receipt (`ReceiptFacts`). */
+  receiptFacts(key: string): ReceiptFacts
   /** The watched Sends answered `transcript_unread`, as last saved (`late_writes`). */
   lateWrites(): readonly LateWrite[]
   /** Whether a read of Claude Code's transcript, the restore's or a later one (`readNativeWrites`),
@@ -3538,6 +3542,11 @@ function receiptTurnState(
   const rowHeld = (key: string): boolean => syncFailed.has(key) || bridgeUnsynced.has(key)
   const transcriptUnread = (key: string): boolean =>
     nativeUnknown.has(key) && receipts.get(key) === "reserved"
+  const writeUntold = (key: string): boolean => transcriptUnread(key) || writeUnknown(key)
+  const nativeWritten = (key: string): boolean =>
+    !rowHeld(key) &&
+    (receipts.get(key) === "written" ||
+      (receipts.get(key) === "reserved" && recoverNative.has(key)))
   /** Whether the attempt `key` names may be held neither written nor unwritten (`legacyAnswer`,
    *  `stopLeftUnknown`, `legacyConflict`): reserved, no Stop withdrew it, and not counted written. */
   const mayMarkUnknown = (key: string): boolean =>
@@ -3558,6 +3567,12 @@ function receiptTurnState(
   covered.clear()
   return {
     kind: "receipt",
+    receiptFacts: (key) => ({
+      unknown: writeUntold(key),
+      withdrawn: withdrawals.has(key),
+      written: nativeWritten(key),
+      confirmed: receipts.get(key) === "confirmed",
+    }),
     handled: (key) => handled.has(key),
     handledBeforeReceipts: (key) => beforeReceipts.has(key),
     recordBeforeReceipts(key) {
@@ -3698,11 +3713,8 @@ function receiptTurnState(
     confirmReceipt,
     confirmRefusal,
     receiptConfirmed: (key) => receipts.get(key) === "confirmed",
-    nativeWritten: (key) =>
-      !rowHeld(key) &&
-      (receipts.get(key) === "written" ||
-        (receipts.get(key) === "reserved" && recoverNative.has(key))),
-    nativeUnknown: (key) => transcriptUnread(key) || writeUnknown(key),
+    nativeWritten,
+    nativeUnknown: writeUntold,
     transcriptUnread,
     writeUnknown,
     rowUnsynced: (key) => rowHeld(key) && receipts.get(key) === "reserved",
