@@ -52,10 +52,12 @@ func init() {
 // The answer this entry adds, written from the body its answer row above records: review-submit.json
 // is the review GitHub took, as `reviews/submit` answers it.
 func TestReviewSubmitAnswerGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "review-submit.json", ReviewSubmitResponse{ReviewID: 4201, Head: "c0de0000000000000000000000000000000000ff"})
 }
 
 func TestSubmittedReviewsAreAbsentBelowTheirContract(t *testing.T) {
+	t.Parallel()
 	entry := entryNumber(reviewSubmissionContract)
 	issue := Issue{SubmittedReviews: []SubmittedReviewView{submittedReviewContractView()}}
 	for _, contract := range []int{entry - 1, entry} {

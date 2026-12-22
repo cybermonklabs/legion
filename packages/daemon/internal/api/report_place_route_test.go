@@ -521,6 +521,7 @@ func routeNotCurrentStep(role string, at int, key string) string {
 // the report as current by the role's place on the line alone (step 3's): step 1's report closes
 // step 3, which no report of step 3 ever did.
 func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-304"
 	f := routeBuild(t, key, phase.Testing, []string{"alpha"}, []routeTask{
 		{id: "a", line: []routeStep{{"tester", "tester"}, {"alpha", "alpha"}, {"tester", "tester"}}, at: 3},
@@ -583,6 +584,7 @@ func routeReturnFlow(t *testing.T, zAgent string) *routeFlow {
 // again and that run's pass is taken; the boundary case, an earlier entry while the new run stands,
 // is rule 8's to answer.
 func TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent(t *testing.T) {
+	t.Parallel()
 	t.Run("a waits for beta's busy agent at step 2", func(t *testing.T) {
 		f := routeReturnFlow(t, "beta")
 		if got := f.standing("a"); !strings.HasPrefix(got, "running step/2 ") || !strings.Contains(got, `wait="agent"`) {
@@ -636,6 +638,7 @@ func TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent(t *test
 // It takes the obligations of a built flow, moves one obligation's deadline in the database, and
 // asks the comparison what changed.
 func TestTheRefusalsComparisonNamesAChangedObligation(t *testing.T) {
+	t.Parallel()
 	f := routeReturnFlow(t, "beta")
 	before := f.obligations()
 	if len(before) == 0 {

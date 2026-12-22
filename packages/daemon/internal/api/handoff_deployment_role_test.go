@@ -71,6 +71,7 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 // MISSING_FIELD, and with a report HANDOFF_REPORT_UNEXPECTED; with fail and returnTo 1 it is
 // taken. A verdict of one of Legion's roles but the tester is refused VERDICT_ROLE_FORBIDDEN.
 func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	one := 1
 	for _, tc := range []struct {
@@ -135,6 +136,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 // An unread step task backs a completion only for the role at that task's current place.
 // A second custom role cannot complete the checker's step merely because both run as step.
 func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	deployment := checkerDeployment()
 	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
@@ -175,6 +177,7 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 // A keyed implementer claim can run a custom step. Its completion follows the stored run's
 // custom role for every configured type: commit and pass/fail verdict, with no handoff record.
 func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	for _, kind := range []plan.Type{plan.TypeTesting, plan.TypeReview, plan.TypeImplementation} {
 		t.Run(string(kind), func(t *testing.T) {

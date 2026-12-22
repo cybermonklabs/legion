@@ -42,6 +42,7 @@ func init() {
 // A caller below the entry is served the member without `waitingOn`, and the entry's own caller
 // with it; serving the older caller leaves the source snapshot as it was.
 func TestTheDeclaredWaitOfALineMemberIsAbsentBelowItsContract(t *testing.T) {
+	t.Parallel()
 	entry := entryNumber(declaredWaitLineContract)
 	issue := Issue{WaitingLine: declaredWaitMember()}
 	for _, contract := range []int{entry - 1, entry} {
