@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -147,7 +148,12 @@ type Evaluator struct {
 	// Bot is the merge bot's view (BotView), read for a repository whose bot mode is not off: its
 	// facts with each snapshot, and whether it would take each pull request that could hold others
 	// by rank. Nil reads no bot, as for a repository whose bot is off.
-	Bot     BotView
+	Bot BotView
+	// Events appends and publishes the merge_window.stack_lending_changed of each completed pass
+	// that changes a repository's stack lending (storeStackLending). Nil appends through a broker
+	// of the evaluator's own, which no reader in the process subscribes to: the outbox still
+	// publishes each event it appends, from the log.
+	Events  *events.Broker
 	leaseMu sync.Mutex
 
 	mu               sync.Mutex
@@ -161,6 +167,11 @@ type Evaluator struct {
 	// botInputs is the last usable input this process delivered to each bot.
 	// Another replica completing an input does not refresh this process's bot.
 	botInputs map[string]string
+	// lendingTold is each repository whose stack lending this process has appended an event of
+	// since it started, so its first completed pass appends the lending whether or not it changed.
+	lendingTold map[string]bool
+	// ownEvents is the broker of Events' nil.
+	ownEvents *events.Broker
 }
 
 func (e *Evaluator) needsInputJudgement(repo, input string) bool {
