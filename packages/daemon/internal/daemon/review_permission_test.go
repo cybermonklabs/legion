@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,9 +90,9 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		{name: "a pull request the daemon does not record", login: "a-writer", number: 43, permission: "write", wantCalls: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
+			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
+				calls.Add(1)
 				if got, want := r.URL.Path, "/repos/acme/widgets/collaborators/"+tc.login+"/permission"; got != want {
 					t.Errorf("GitHub was asked %s, want %s", got, want)
 				}
@@ -142,8 +143,8 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("%s can write = %v, want %v", tc.login, got, tc.want)
 			}
-			if calls != tc.wantCalls {
-				t.Errorf("GitHub was asked %d times, want %d", calls, tc.wantCalls)
+			if got := int(calls.Load()); got != tc.wantCalls {
+				t.Errorf("GitHub was asked %d times, want %d", got, tc.wantCalls)
 			}
 			if tc.wantLog != "" && !strings.Contains(logs.String(), tc.wantLog) {
 				t.Errorf("logs = %s, want a line starting %s", logs.String(), tc.wantLog)
@@ -208,10 +209,9 @@ func TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := reviewPermissionPool(t)
-			calls := 0
+			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				if calls == 1 {
+				if calls.Add(1) == 1 {
 					http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 					return
 				}
@@ -236,8 +236,8 @@ func TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne(t *testing.T) {
 			if canWrite, err := w.reviewerCanWrite(context.Background(), review); err != nil || !canWrite {
 				t.Fatalf("the retried review = %v, %v; want the writer's write access read again", canWrite, err)
 			}
-			if calls != 2 {
-				t.Fatalf("GitHub was asked %d times, want twice: the 401 kept no answer", calls)
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("GitHub was asked %d times, want twice: the 401 kept no answer", got)
 			}
 		})
 	}
@@ -271,11 +271,25 @@ func (t *forgettingTokens) Forget(role appauth.AppRole, owner string) {
 func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
+	var mu sync.Mutex
 	var limitFirst bool
 	calls := 0
+	reset := func(limit bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		limitFirst, calls = limit, 0
+	}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		calls++
-		if limitFirst && calls == 1 {
+		limited := limitFirst && calls == 1
+		mu.Unlock()
+		if limited {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "rate limited", http.StatusForbidden)
 			return
@@ -300,39 +314,39 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 	}
 
 	t.Run("no write access, within the window", func(t *testing.T) {
-		limitFirst, calls = false, 0
+		reset(false)
 		w := reviewPermissionRuntime(pool, server.URL, quietLogger())
 		for _, author := range []string{"a-reader", "a-reader", "A-Reader"} {
 			read(t, w, author, false)
 		}
-		if calls != 1 {
-			t.Fatalf("GitHub was asked %d times for three reviews in one window, want once", calls)
+		if got := count(); got != 1 {
+			t.Fatalf("GitHub was asked %d times for three reviews in one window, want once", got)
 		}
 	})
 	t.Run("no write access, after the window", func(t *testing.T) {
-		limitFirst, calls = false, 0
+		reset(false)
 		w := reviewPermissionRuntime(pool, server.URL, quietLogger())
 		w.permissionTTL = time.Millisecond
 		for range 2 {
 			read(t, w, "a-reader", false)
 			time.Sleep(2 * w.permissionTTL)
 		}
-		if calls != 2 {
-			t.Fatalf("GitHub was asked %d times for two reviews a window apart, want twice", calls)
+		if got := count(); got != 2 {
+			t.Fatalf("GitHub was asked %d times for two reviews a window apart, want twice", got)
 		}
 	})
 	t.Run("write access is read every time", func(t *testing.T) {
-		limitFirst, calls = false, 0
+		reset(false)
 		w := reviewPermissionRuntime(pool, server.URL, quietLogger())
 		for range 3 {
 			read(t, w, "a-writer", true)
 		}
-		if calls != 3 {
-			t.Fatalf("GitHub was asked %d times for three of a writer's reviews, want three: write access is never kept", calls)
+		if got := count(); got != 3 {
+			t.Fatalf("GitHub was asked %d times for three of a writer's reviews, want three: write access is never kept", got)
 		}
 	})
 	t.Run("while the rate limit stands", func(t *testing.T) {
-		limitFirst, calls = true, 0
+		reset(true)
 		w := reviewPermissionRuntime(pool, server.URL, quietLogger())
 		if _, err := w.reviewerCanWrite(context.Background(), review("a-writer")); err == nil {
 			t.Fatal("a rate-limited read answered; want its error")
@@ -342,13 +356,13 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		if !errors.As(err, &later) || later.After <= 0 {
 			t.Fatalf("a read while the limit stands = %v; want the wait left", err)
 		}
-		if calls != 1 {
-			t.Fatalf("GitHub was asked %d times while its limit stood, want once: the limit itself", calls)
+		if got := count(); got != 1 {
+			t.Fatalf("GitHub was asked %d times while its limit stood, want once: the limit itself", got)
 		}
 		time.Sleep(1100 * time.Millisecond)
 		read(t, w, "a-writer", true)
-		if calls != 2 {
-			t.Fatalf("GitHub was asked %d times once the wait had passed, want twice", calls)
+		if got := count(); got != 2 {
+			t.Fatalf("GitHub was asked %d times once the wait had passed, want twice", got)
 		}
 	})
 }
@@ -574,9 +588,12 @@ func TestAReviewNamingARenamedRepositoryReadsThePermissionOfTheRecordedPullReque
 		{name: "no pair configured", renames: ghrepo.Renames{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
 			var asked []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
 				asked = append(asked, r.URL.Path)
+				mu.Unlock()
 				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer"}}`)
 			}))
 			defer server.Close()
@@ -589,6 +606,8 @@ func TestAReviewNamingARenamedRepositoryReadsThePermissionOfTheRecordedPullReque
 			if got != tc.want {
 				t.Errorf("a-writer can write = %v, want %v", got, tc.want)
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			if !slices.Equal(asked, tc.asked) {
 				t.Errorf("GitHub was asked %q, want %q", asked, tc.asked)
 			}
@@ -673,9 +692,12 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 					refused: "mint the review App token for sjawhar/legion: no installation of the review App on sjawhar covers the repository"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
+					var mu sync.Mutex
 					var asked []string
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						mu.Lock()
 						asked = append(asked, r.URL.Path)
+						mu.Unlock()
 						if r.URL.Path != caller.asked {
 							// GitHub's own refusal of a read addressed at a repository the
 							// token's installation does not cover.
@@ -698,6 +720,8 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 					case tc.refused != "" && (err == nil || err.Error() != tc.refused):
 						t.Fatalf("the read of the review on %s = %v, want it refused with %q", review.Repo, err, tc.refused)
 					}
+					mu.Lock()
+					defer mu.Unlock()
 					if !slices.Equal(asked, tc.asked) {
 						t.Errorf("GitHub was asked %q, want %q", asked, tc.asked)
 					}

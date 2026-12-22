@@ -58,9 +58,9 @@ func RoleForwardDedupeKey(item Envelope, holder string) string {
 // DedupeKeyNamesTheUpstreamEvent reports whether an envelope's dedupe key names its event, so that a
 // second envelope carrying it is the same event arriving again and the stream may drop it. It is
 // dedupeKeyNamesItsEvent in packages/contracts, which every core-NATS host asks too: for Dispatch the
-// idempotency key Dispatch supplies (LEGION-271); for a webhook source the key the normalizers mint,
-// the source plus the upstream's own delivery id, which the envelope also carries as SourceEventID;
-// and a key minted once for its message by the listener or the shared transport
+// idempotency key Dispatch supplies; for a webhook source the key the normalizers mint, the source
+// plus the upstream's own delivery id, and github-ci.<delivery> for a raw GitHub CI copy; and a key
+// minted once for its message by the listener or the shared transport
 // (MintedDedupeKeyPattern), which only a re-send of that message repeats. The source name alone is
 // not enough, because other producers publish under these names with keys of their own shape that
 // two distinct events can share (TestMCPBridge_TwoEventsSharingADedupeKeyBothLand). A deliberate
@@ -72,8 +72,11 @@ func DedupeKeyNamesTheUpstreamEvent(item Envelope) bool {
 		return true
 	}
 	switch item.Source {
-	case "github", "slack":
-		return item.SourceEventID != "" && item.DedupeKey == item.Source+"."+item.SourceEventID
+	case "github":
+		return item.SourceEventID != "" && (item.DedupeKey == "github."+item.SourceEventID ||
+			item.DedupeKey == GithubCICopyDedupeKey(item.SourceEventID))
+	case "slack":
+		return item.SourceEventID != "" && item.DedupeKey == "slack."+item.SourceEventID
 	default:
 		return false
 	}

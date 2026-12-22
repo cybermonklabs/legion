@@ -1,11 +1,11 @@
 # The deployment's private-name rules
 
-The leak guard runs up to two checks before a role writes ([Worker image](worker-image.md#worker-image)):
+The leak guard can run these checks before a role writes ([Worker image](worker-image.md#worker-image)):
 the shared public leak check, where one is named for the role (the deployment's `leak_check` setting in a pod, or on a pane's machine the check its operator installed), and the deployment's own private-name rules, where the deployment names a rule file (`packages/daemon/internal/leakguard`).
 A pod's push that can only write to a local path gets neither: `legion leak-check pre-push` clears it before the guard runs ([Worker image](worker-image.md#worker-image)).
 The `legion` binary carries no private-name rule.
 A deployment names its own rule file, in gitleaks' rule format.
-Each is the operator's to name, so every write the guard runs over gets one of four guards (a pod's push that can only write to a local path gets none, and a pane's `git` and `jj` run no leak guard, `docs/deployment.md`):
+The operator names those two checks, which run in four combinations (a pod's push that can only write to a local path gets neither, and a pane's `git` and `jj` run no leak guard, `docs/deployment.md`):
 
 - a shared check and a rule file named: the check runs, then the visibility read, then the rules over a public destination; in a partial clone the visibility read and the read of what the push adds come before the check (the paragraph on partial clones, below);
 
@@ -13,7 +13,27 @@ Each is the operator's to name, so every write the guard runs over gets one of f
 
 - a shared check and no rule file: the check alone, with no visibility read;
 
-- neither: no leak guard at all, and every write is cleared with nothing read; the daemon says so in two boot lines, one that no leak check is configured and one that no rule file is named.
+- neither: both checks are skipped, and the daemon logs that neither is configured.
+
+**GitHub writes to Legion.**
+In addition to those checks, `legion gh` scans text before a covered write to `cybermonklabs/legion` or its former name, `sjawhar/legion`.
+It checks `pr create`, `pr edit`, `pr comment`, `pr review`, `pr revert`, `issue create`, `issue edit`, `issue comment`, close or reopen with a comment, pull request merges with a subject or body, and REST API writes to the corresponding endpoints.
+It also checks REST writes that upload or delete repository contents, create Git blobs, trees, commits, tags or refs, or write merge commit text.
+It decodes base64 contents, blobs, and file additions in `createCommitOnBranch`, including additions supplied as arrays of fields.
+For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
+It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
+On a GraphQL mutation with a match, the wrapper uses at most one read to resolve the target node IDs and named commit repositories.
+It refuses an explicitly named Legion repository without a read.
+It refuses the mutation unless the read proves that every destination is outside Legion.
+If a typed field expands a placeholder, the wrapper also requires proof that every destination is outside Legion.
+Use `--raw-field` to send the complete text instead.
+This check does not apply to the daemon's own GitHub client.
+It reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
+Install the deployment's rules file at that path before deploying workers with this check.
+The wrapper refuses the write if it cannot read or compile the file, or if a rule matches.
+It does not print matched text.
+It sends the bytes it scanned when the call supplies a file or standard input.
+Supply the title and body explicitly when using `pr revert` or creating a pull request with `--fill`, `--fill-first`, or `--fill-verbose`.
 
 Before the rules read what a push adds, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, and the git origin's CA pair where the deployment configures one ([The deployment's git server](the-deployments-git-server.md#the-deployments-git-server)), for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where the clone has a tip the destination advertises, or the update's remote commit, that reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.
@@ -140,7 +160,7 @@ The files go through the same `git cat-file --batch` reader, text rule and 32 Mi
 A text file above the bound, the merge's own, or a parent's file it is compared with where the merge's file still has a line that no parent's file read before it holds, refuses the push as a setup failure before the guard reads it: `legion leak-check pre-push` exits 2, and the message names the merge, the path, the size and the bound.
 A merge's records come in the same order as a commit's, its listing being its diff against its first parent.
 
-In a partial clone, such as a `git clone --filter=blob:none`, git fetches a file the clone lacks when a read asks for it, one fetch from the clone's promisor remote for each file, and the shared check reads the push's files too.
+In a partial clone, such as a `git clone --filter=blob:none`, git fetches a file the clone lacks when a read asks for it, one fetch from the clone's promisor remote for each file; the shared check reads the push's files too, and from `leak-check-v56` fetches what its reads lack itself, in batches: one request for the older versions it compares lines against, one for each level of the destination's trees, and one for each window of up to 2,048 pushed files.
 The guard reads the rule file first in any clone; where a usable one is named, it reads which remotes the clone fetches a missing object from with one `git config -z --show-scope --get-regexp` for each push that adds anything, and a push under `GIT_NO_LAZY_FETCH` reads none.
 In a clone with such a promisor remote, the guard reads the destination's visibility and what the push adds before the shared check runs, and then fetches every file its reads ask for that the clone lacks, in one `git fetch --stdin` from the clone's promisor remote, the fetch git itself makes for an object a read lacks (`Guard.prefetch`, `packages/daemon/internal/leakguard/prefetch.go`).
 The shared check and the guard's own reads then find those files present.
@@ -148,7 +168,19 @@ The shared check can fetch a tip of the destination the clone lacks, such as its
 A failure of the visibility read or of the read of what the push adds then refuses the push before the shared check runs, where in a clone with no promisor remote it refuses it after; a rule file that cannot be used refuses it after the shared check in any clone.
 The guard lists the files with its reads' own walk of the push: one `git diff-tree --stdin -r --raw -z --no-renames --root` of every commit of at most one parent, the listing above of each merge, and one `git diff-tree` of each tree a ref is at; it finds the ones the clone lacks with one `git cat-file --batch-check` under `GIT_NO_LAZY_FETCH=1`, and fetches only full object ids.
 A partial clone that lacks none of the files fetches nothing.
-The fetch decides nothing: the reads then read every file, and a fetch that fails prints one `legion leak-check:` line, after which each file the clone lacks is fetched as it is read.
+The fetch decides nothing but a stall: the reads then read every file, and a fetch that fails prints one `legion leak-check:` line, after which the guard's own reads fetch each file the clone lacks as they read it, and the shared check fetches what its reads lack itself; a fetch the watch below stops refuses the push before the shared check runs, since the check would wait on the same promisor.
+
+The guard's batch fetch and its read of the records are each stopped once they have gone 2 minutes with no progress: no output of a git of theirs reached the guard and no git of theirs exited, no record reached the rules, and no pack of their own arriving in the repository (`objects/pack/tmp_pack_*`) was written or finished, in that time.
+The push is then refused as a setup failure, and `legion leak-check pre-push` exits 2.
+git's fetch of an object a partial clone lacks has no bound of its own, so a promisor that takes the fetch and never answers would otherwise hold the push until a signal.
+There the message names the promisor remote, the command that shows whether it answers, and the git that waited, such as ``this partial clone's promisor remote, origin, which git fetches each object the clone lacks from, sent nothing for 120 s; `git ls-remote origin` shows whether it answers, and the push can be made again once it does: from origin: git fetch ran 120 s and was stopped after 120 s with no answer``; with several promisor remotes it names them in the order git asks them and ends `the push can be made again once they answer`, and in a full clone it begins `no git of the read answered for 120 s`.
+A fetch still receiving its pack is progress, so a slow promisor is not stopped, and neither is a read that keeps getting answers, however long the whole push takes to read.
+A pack that finishes starts the 2 minutes again, since the git that asked for it may compare what it fetched before it prints: the guard looks at the pack directory every 5 seconds while it reads, and a pack of their own that one look finds written within the last 2 minutes and the next look finds gone counts, wherever its end falls, unless they made other progress between the two looks.
+A pack is their own where a look finds it held open by a process of their gits' process groups, a lazy fetch's `index-pack` among them; the guard asks each process `/proc` lists for its process group and reads `/proc/<pid>/fd` of those in the groups, and a pack stays their own once `index-pack` closes it and until it is renamed.
+In an object store several worktrees share, another worktree's fetch writes its own `tmp_pack_*` there, and however long it runs it delays no stop.
+Where `/proc` cannot be read, or the open files of a process in their groups cannot, every `tmp_pack_*` counts at that look, and other worktrees' fetches can then delay a stop for as long as they keep coming.
+A git of theirs that works for 2 minutes and prints nothing and receives no pack in that time, such as the rename detection of a commit's listing (`git diff-tree -M`) over thousands of files, is stopped as well.
+A shared public leak check reads the same push, and the guard gives it no such bound: where the batch fetch fetched the files it finds them present, and where the clone still lacks one, it fetches it with no bound.
 
 A gh call has these records:
 
@@ -242,10 +274,11 @@ daemon: the deployment's private-name rules are <path> (sha256 <hex>, <n> rules)
 The sha256 is of the bytes every launch carries, so an operator can tell one version of the file from another.
 `GET /legion/v1/state` shows the path, and never the rules, as `settings.private_name_rules_file`, and leaves the key out while no file is named.
 
-Where its launch names no rule file, a role's guard runs the shared check alone, reads no visibility and builds no record; where the deployment names no shared check either (the `leak_check` setting above), it runs nothing and clears every write.
-`legion leak-check pre-push`, `legion leak-check text` and `legion gh` print nothing of it, on any command, since a line on each would break a script that reads what they print.
+Where its launch names no rule file, a role's guard runs the shared check alone, with no visibility read, except for the GitHub writes to Legion described above.
+If neither check is configured, other writes pass without a scan.
+`legion leak-check pre-push`, `legion leak-check text` and `legion gh` do not print a notice for an unset `LEGION_PRIVATE_NAME_RULES_FILE`.
 The boot's line above says it once, in the daemon's log.
-`legion gh` logs such a call with the visibility source `no-rules` (`packages/daemon/cmd/legion/gh_reads.go`).
+`legion gh` logs `no-rules` as the visibility source when neither rule file applies (`packages/daemon/cmd/legion/gh_reads.go`).
 Where `LEGION_PRIVATE_NAME_RULES_FILE` names a file the guard cannot use (missing, unreadable, longer than 256 KiB, or refused above), the guard refuses every write it runs over as a setup failure (in a pod, every write but a push that can only write to a local path, which the pre-push hook clears first):
 `LEAK CHECK SETUP ERROR: <the write>: the private-name rule file <path>, which LEGION_PRIVATE_NAME_RULES_FILE names, <why>`.
 `<path>` is shown as the report shows a label, and so is every path, repository and option a setup failure of the guard names.

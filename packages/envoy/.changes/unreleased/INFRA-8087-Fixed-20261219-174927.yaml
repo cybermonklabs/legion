@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A session's write no longer fails with 500 (SQLSTATE 25P02) because of its advice. The advice
+  reads inside the write's transaction, on a savepoint, under a 500 ms `statement_timeout`. When a
+  statement of it ran past that bound only after its last check for interrupts, Postgres reported
+  the timeout on the next statement, the savepoint's release, and the write's transaction stayed
+  aborted. The advice now sets the bound back as its last statement and always rolls the savepoint
+  back, once more when Postgres cancels that rollback, and the write commits with the advice left
+  out, as it does when an advice query itself runs past the bound. This holds for every write
+  that reads advice: asks, comments, messages, issue creates and patches, document uploads and
+  edits (whose approval reports read the same way), a create naming a GitHub issue Dispatch
+  already holds, and a claim's `legion_managed_status`.
+time: 2026-12-19T17:49:27Z
+custom:
+  Issue: INFRA-8087

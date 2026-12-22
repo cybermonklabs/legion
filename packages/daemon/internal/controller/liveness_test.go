@@ -151,10 +151,9 @@ func TestProbePresentsWhatItsTransportSets(t *testing.T) {
 	}
 }
 
-// Gone: nobody claimed the role, its holder reached the gone horizon, another session holds it, or
-// a listener of an earlier release named no state with its 404 — that listener's lapsed holder is
-// no holder at all. Which 404 bodies read as gone and which do not is
-// TestA404IsGoneOnlyWhenItsBodyIsTheListenersRoleRefusal's.
+// Gone: nobody claimed the role, its holder reached the gone horizon, or another session holds it.
+// Which 404 bodies read as gone and which do not, an earlier listener's that names no state among
+// them, is TestA404IsGoneOnlyWhenItsBodyIsTheListenersRoleRefusal's.
 func TestProbeIsGone(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -165,7 +164,6 @@ func TestProbeIsGone(t *testing.T) {
 		{name: "nobody claimed the role", status: http.StatusNotFound, body: `{"error":"no holder for role legion-demo-controller","reason":"unclaimed"}`,
 			wantLogs: []string{"unclaimed"}},
 		{name: "the holder is gone", status: http.StatusNotFound, body: lapsed("gone"), wantLogs: []string{"holder_lapsed", "gone"}},
-		{name: "an older listener names no state", status: http.StatusNotFound, body: `{"error":"no live holder for role legion-demo-controller"}`},
 		{name: "another session holds the role", status: http.StatusOK, body: holder("ses_other", probeNow),
 			wantLogs: []string{"ses_other", "ses_ctl"}},
 	} {
@@ -221,22 +219,6 @@ func TestA404IsGoneOnlyWhenItsBodyIsTheListenersRoleRefusal(t *testing.T) {
 				t.Errorf("log %q does not say %q", log.String(), tc.wantLog)
 			}
 		})
-	}
-}
-
-// A holder the listener calls unresponsive is past its live window and inside its gone horizon: it
-// still holds the role and answers for itself once its heartbeats land, so the probe says Unknown
-// and the keeper leaves the controller alone rather than replacing a session that is working
-// (dispatch://INFRA-392).
-func TestProbeIsUnknownForAnUnresponsiveHolder(t *testing.T) {
-	var log bytes.Buffer
-	l := &listener{status: http.StatusNotFound, body: lapsed("unresponsive")}
-	url := l.serve(t)
-	if got := newTestProber(url, "envoy-bearer", &log).Probe(context.Background(), "ses_ctl"); got != Unknown {
-		t.Fatalf("Probe = %s, want unknown; log %s", got, log.String())
-	}
-	if !strings.Contains(log.String(), "unresponsive, not gone") {
-		t.Errorf("log %q does not say the holder is unresponsive rather than gone", log.String())
 	}
 }
 

@@ -236,8 +236,10 @@ func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroBesideMergeClaim(t, h)
-	// The claim worked task a, which a later plan version removed. Its stored run, not a
-	// phases row or the remaining merge task, keeps that completion outside the current plan.
+	// The claim worked task a, which a later plan version removed while its retro stayed open.
+	// writeVersion never leaves that state, since it ends the retro of a task a version removes,
+	// so the test writes it by hand. Its stored run, not a phases row or the remaining merge
+	// task, keeps that completion outside the current plan.
 	ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()

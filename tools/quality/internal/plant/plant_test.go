@@ -59,8 +59,9 @@ func TestPlantedFilesAreTheFindingsAndTheStops(t *testing.T) {
 }
 
 // TestNoStoredPlantedFileIsAShellFile holds that the repository adds no shell file for the plant:
-// each file it keeps under testdata has no .sh name and no execute bit, and Files maps a stored
-// .planted name back to the path it is planted at.
+// no file it keeps under testdata has a .sh name. That each is stored without an execute bit is
+// checked on the checkout, by .github/scripts/check-planted-modes.sh: a remote executor gives every
+// input of this test mode 0555, so the test cannot read the stored mode.
 func TestNoStoredPlantedFileIsAShellFile(t *testing.T) {
 	n := 0
 	err := filepath.WalkDir("testdata", func(p string, d os.DirEntry, err error) error {
@@ -68,17 +69,8 @@ func TestNoStoredPlantedFileIsAShellFile(t *testing.T) {
 			return err
 		}
 		n++
-		// The mode of the file a link names: under Bazel each file of the runfiles tree is a link
-		// to the checkout's file, whose own mode is the stored one.
-		info, err := os.Stat(p)
-		if err != nil {
-			return err
-		}
 		if strings.HasSuffix(p, ".sh") {
 			t.Errorf("%s is stored as a shell file; store it as %s.planted", p, filepath.Base(p))
-		}
-		if info.Mode().Perm()&0o111 != 0 {
-			t.Errorf("%s is stored executable (%v)", p, info.Mode())
 		}
 		return nil
 	})

@@ -43,6 +43,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -898,7 +899,7 @@ func (r *loadRig) step(name string, body func()) {
 }
 
 // openDatabase creates the arm's database on the PostgreSQL LEGION_TEST_PG_DSN names, by file copy
-// and with JIT off as production's Cloud SQL database has it (docs/testing.md, "A database a Go
+// and with JIT off as production's Cloud SQL database has it (docs/testing/a-database-a-go-test-creates.md, "A database a Go
 // test creates"; the rig's server runs with jit=off too), migrates it with this build's
 // migrations, and opens the delay in front of it for the daemon.
 func (r *loadRig) openDatabase() {
@@ -1168,9 +1169,8 @@ func (r *loadRig) seedRecords() {
 		}
 		// Each completion root's planner and each reviewer stand in a launch the previous daemon did
 		// not finish, which the boot launches again: the load completes the planners and approves
-		// each reviewer's pull request with the session its stand-in registers. An operator-suspended
-		// claim is one nothing wakes (Job admission-pass-load-d9rnd: no reviewer stand-in registered
-		// within 5 minutes on either arm).
+		// each reviewer's pull request with the session its stand-in registers, and nothing wakes an
+		// operator-suspended claim, so its stand-in would never register.
 		if i.completion || i.role == claim.RoleReviewer {
 			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
@@ -1286,7 +1286,8 @@ github_apps:
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.env = append(archivedDaemonEnv(r.home, r.stateDir, r.in.legion, wrapper, proxy, ca),
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
+	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxLinkDir, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
 	if broker != "" {
@@ -1295,7 +1296,7 @@ github_apps:
 	r.note("the %s arm's legion %s: dispatch_token_broker %t", r.in.arm, r.in.legion, broker != "")
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
-		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
+		cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
 		cleanup.Env = r.env
 		_ = cleanup.Run()
 	})

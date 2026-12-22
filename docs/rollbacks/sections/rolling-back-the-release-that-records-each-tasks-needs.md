@@ -17,7 +17,7 @@ It takes `needs` off each task of each queued `plan_record` row of that project 
 The outbox is shared by every project's daemon on the database, so the statement takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen).
 A second run changes nothing.
 
-From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):
+From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand):
 
 ```sh
 sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/plan_needs_way_back.sql

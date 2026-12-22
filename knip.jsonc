@@ -42,9 +42,8 @@
     "scripts": {
       "entry": [
         // bun test runs each, in a Bazel target that a test leg of ci.yaml runs: *.test.ts in the
-        // bun_test_* targets of //scripts, e2e/lib in //scripts/e2e/lib:bun_test (the root
-        // package.json's test:e2e-lib) and :bun_test_worker_tar, and dispatch, conflicts and
-        // sessions in each directory's :bun_test.
+        // bun_test_* targets of //scripts and //scripts/e2e/lib, and dispatch, conflicts
+        // and sessions in each directory's :bun_test.
         "**/*.test.ts",
         // conflicts/README.md gives its commands.
         "conflicts/measure.ts",
@@ -73,10 +72,12 @@
         "e2e/lib/dispatch-live-events.ts",
         // packages/envoy/scripts/e2e-local.sh imports it, and e2e/envoy-session-delivery.sh runs it.
         "e2e/lib/nats-stream.ts",
-        // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
-        // dispatch-thread-pages.test.ts and h2-settings.test.ts.
+        // dispatch-keyed-comment.test.ts runs this as a process.
         "e2e/lib/dispatch-keyed-comment.ts",
+        // scripts/e2e/docs/lib/dispatch-thread-pages.md gives its command.
         "e2e/lib/dispatch-thread-pages.ts",
+        // h2-settings.test.ts runs this as a process.
+        // scripts/e2e/docs/lib/h2-settings.md gives its command.
         "e2e/lib/h2-settings.ts",
         // docs/site/src/content/docs/legion/running-legion.md gives its command.
         "github-apps/create.ts",
@@ -247,12 +248,14 @@
     "packages/design": {
       "entry": [
         // checks/design-rules.ts imports each .ts file it finds in checks/rules.
-        "checks/rules/*.ts"
-      ],
-      // checks/design-rules.ts compiles a stylesheet with @tailwindcss/node, which resolves that
-      // sheet's `@import "tailwindcss"` from the sheet's package: checks/fixtures/app.css imports
-      // it, so this package's own install must hold it. No file names it in an import.
-      "ignoreDependencies": ["tailwindcss"]
+        "checks/rules/*.ts",
+        // The consumer page: consumer/index.html loads main.tsx, which loads each page of
+        // consumer/pages by import.meta.glob.
+        "consumer/main.tsx",
+        "consumer/pages/*.tsx",
+        // scripts/consumer-browser.sh names it as a Playwright reporter.
+        "scripts/row-lists.ts"
+      ]
     },
     "packages/proof-editor": {
       "entry": [

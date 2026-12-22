@@ -118,8 +118,8 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	// (internal/runtime/tmux's stop). The shim's own end is what ends the agent and the git and
 	// jj it has running, each of which sits in a process group of its own the pane's signal does
 	// not reach (internal/procgroup, internal/shim's Run), so a shim killed outright by the
-	// hangup's default action would leave a save's or an adoption's jj running against the
-	// issue's shared clone for the rest of its budget. It is armed here and in `legion
+	// hangup's default action would leave a read's jj running against the issue's shared clone
+	// for the rest of its budget. It is armed here and in `legion
 	// claude-bridge` alone, never in main's shared context: `legion gh` reads
 	// signal.Ignored(syscall.SIGHUP) to leave a nohuped gh alone (gh.go), and arming the signal
 	// for every subcommand would un-ignore it there.

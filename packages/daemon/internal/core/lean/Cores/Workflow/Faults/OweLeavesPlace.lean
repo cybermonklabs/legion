@@ -12,12 +12,21 @@ counts only a task that runs its step (`runsStep`):
 2. a report read against a run whose entry is below a start owed at that task's place and role is refused
    `HANDOFF_RUN_SUPERSEDED`, its key unspent (rule 7a).
 
-`reportWith` is the copy's `report` with three switches: whether rule 7a is read, the `runsAt` the rules read, and the
-move on the passing phases call. The plants:
+`reportWith` is the copy's `report` with five switches: whether rule 7a is read, whether rule 9a is read, the `runsAt`
+rule 8 reads (and, without rule 9a, `current` at step), rule 9a's run condition, and the move on the passing phases
+call. The plants:
 
-- `before`: as at #10082's 0d2156a2: no rule 7a, `runsAtBefore` (any running task at the phase and role counts) and
-  `moveOnBefore` (a move on leaves the owes of the place it leaves).
-- `countsRefused`: only `runsAt` as before.
+- `before`: as at #10082's 0d2156a2: no rule 7a, no rule 9a, `runsAtBefore` (any running task at the phase and role
+  counts) and `moveOnBefore` (a move on leaves the owes of the place it leaves).
+- `countsAnyTask`: the copy, but every running task at the phase and role counts, one waiting for its agent or holding
+  a refused start among them: for rule 8's `runsAt`, and for rule 9a's run in place of the reporting task's own
+  (`runsStep`).
+
+A refused start that counts plants nothing either statement can see: in rule 9a the reporting task's own
+refused start at its place is rule 7a's first (the same place, role and run), and in rule 8 it changes only which 409
+refusal answers, which R9's rule 8a clause leaves open (`∃ code`). The Go table `TestOweLeavesPlaceTable` holds it: its
+rows "(iii) rule 8: a report of another entry where only a refused start stands at its role is refused
+HANDOFF_NOT_CURRENT_PHASE, unspent" and the two "(iii) rule 8 control" rows.
 
 Path (a), `stale`: task `a` stands at its tester place 3 again; the start owed there at entry 2 (`owedT`) has no run,
 and the record still holds the tester's run of entry 1. The old tester claim reports entry 1 with a pass. The copy
@@ -25,15 +34,16 @@ refuses it `HANDOFF_RUN_SUPERSEDED`, unspent, and `owedT` stays with `a` at plac
 takes it: `a` moves to place 4 and `owedT` stays open with `a` away from place 3 (`fires_a`). `refutes_a`: R9's rule 7a
 clause refuses `before`.
 
-Path (b), `twoTasks`: task `a`'s checker start at place 1 is owed at entry 2 with no run (`owedA`); task `b`'s checker
-step is behind it, and `b` stands at its step `x`. The checker claim of `b`'s run reports a pass. The copy finds no task
-that runs the checker's step: rule 10 refuses it `HANDOFF_NOT_CURRENT_PHASE`, spent, as main does (main stopped `a`).
-`countsRefused` counts `a`, takes the report as the current step's and moves `b` on from `x` (`fires_b`). `refutes_b`:
-R9's rule 10 clause refuses `countsRefused`.
+Path (b), `twoTasks`: task `a`'s checker start at place 1 is owed at entry 2 with no run (`owedA`); task `b` stands at
+its own checker step, waiting for its agent (a held start), the run of entry 1 its checker's last there. The checker
+claim of `b`'s run reports a pass of it. `b` has no current run at its place: rule 9a refuses it
+`HANDOFF_NOT_CURRENT_STEP`, unspent. `countsAnyTask` counts `b` itself, takes the report as the current step's and moves
+`b` on to its step `x` (`fires_b`). `refutes_b`: R9's clause 3a refuses `countsAnyTask`.
 
 Controls: where the task's own run of the owed entry is in the record, a report of it is taken as before the decision,
-and both plants are the copy (`control_current_a`, `control_current_b`); and an owe at the place its task stands at
-stays where the step does not move that task (`control_owe_stays`).
+and `before` is the copy (`control_current_a`); where `b` runs its own step, its report is current and `countsAnyTask` is
+the copy (`control_current_b`); and an owe at the place its task stands at stays where the step does not move that task
+(`control_owe_stays`).
 -/
 
 namespace Workflow.Faults.OweLeavesPlace
@@ -72,9 +82,24 @@ def moveOnBefore (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- The copy's `report` with rule 7a read or not (`rule7a`), the `runsAt` its rules read (`runs`) and the move on its
-passing phases call (`move`). -/
-def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
+/-- Rule 9a with the run condition `owns`: outside rule 9a where `t`'s own place is no active place; else `r` is of an
+active place of `t`, `owns` holds, and `r`'s own run of `r.role`, where one is found, ran at an active place of `t`. The
+copy's `reportPlaced` is `placedWith (copyOwns s t place r.role)`. -/
+def placedWith (owns : Bool) (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
+  !activePlace t t.id t.«at» ||
+    (activePlace t t.id place && owns &&
+      (!(reportedRun s r).2 || (reportedRun s r).1.role != r.role ||
+        activePlace t (reportedRun s r).1.task (reportedRun s r).1.place))
+
+/-- The copy's run condition of rule 9a: `t` runs its step at `place` (`runsStep`). -/
+def copyOwns (s : State) (t : Task) (place : Int64) (_ : String) : Bool :=
+  !(stepAt t place).2 || runsStep s t place (stepAt t place).1
+
+/-- The copy's `report` with rule 7a read or not (`rule7a`), rule 9a read or not (`place9a`), the `runsAt` rule 8 reads
+and, without rule 9a, `current` at step (`runs`), rule 9a's run condition (`owns`) and the move on its passing phases
+call (`move`). -/
+def reportWith (rule7a place9a : Bool) (runs : State → Phase → String → Bool)
+    (owns : State → Task → Int64 → String → Bool)
     (move : Stepping → Nat → Handoff → Notice → StepRecord → Stepping)
     (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
@@ -132,7 +157,9 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runs s StepPhase r.role)
+  if place9a && reported == stands && !placedWith (owns s t place r.role) s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands && (place9a || stands != StepPhase || runs s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -238,14 +265,18 @@ where
     let st := settleAttestations st
     (st.s, st.effects)
 
-/-- The copy as at #10082's 0d2156a2: no rule 7a, every running task counts for `runsAt`, and a move on keeps the owes
-of the place it leaves. -/
+/-- The copy as at #10082's 0d2156a2: no rule 7a or 9a, every running task counts for `runsAt`, and a move on keeps the
+owes of the place it leaves. -/
 def before (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventReport then reportWith false runsAtBefore moveOnBefore s e.«at» e.report else Workflow.step s e
+  if e.kind == EventReport then reportWith false false runsAtBefore copyOwns moveOnBefore s e.«at» e.report
+  else Workflow.step s e
 
-/-- The copy, but `runsAt` counts a task whose owed start has no run. -/
-def countsRefused (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventReport then reportWith true runsAtBefore moveOn s e.«at» e.report else Workflow.step s e
+/-- The copy, but every running task at the phase and role counts, one waiting for its agent or holding a refused start
+among them: for rule 8's `runsAt` and for rule 9a's run. -/
+def countsAnyTask (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventReport then
+    reportWith true true runsAtBefore (fun s t _ role => runsAtBefore s (standing t) role) moveOn s e.«at» e.report
+  else Workflow.step s e
 
 /-! ## Path (a): a stale report at a place its task returned to -/
 
@@ -274,7 +305,7 @@ answer is no lone refusal. -/
 theorem refutes_a : ¬ ValidReportAdvances before := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, h38⟩ := ValidReportAdvances.at h stale 200 staleReport
+    -, h38, -⟩ := ValidReportAdvances.at h stale 200 staleReport
   obtain ⟨-, f, hf, -⟩ := h38 (by decide +kernel)
   have hl : (before stale (NewReport 200 staleReport)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -303,7 +334,7 @@ theorem control_current_a :
     before fresh (NewReport 200 freshReport) = Workflow.step fresh (NewReport 200 freshReport) := by
   decide +kernel
 
-/-! ## Path (b): a report of another task made current by a refused start -/
+/-! ## Path (b): a report made current by a refused start -/
 
 def checkerA : LineStep := Witness.stepOf StepPhase "checker" "c"
 def checkerB : LineStep := Witness.stepOf StepPhase "checker" "c2"
@@ -315,18 +346,21 @@ def runOf (task : String) (place : Int64) (role claim : String) (entry : Int64) 
 /-- Task `a`'s checker start owed at place 1, entry 2: refused, its run not in the record. -/
 def owedA : Owed := { effect := 9, claim := "c", task := "a", place := 1, role := "checker", entry := 2 }
 
-/-- `runs` and `owed` on the plan: task `a` at its checker step, task `b` at its step `x` after its own checker step. -/
-def pair (runs : List Run) (owed : List Owed) : State :=
+/-- Task `b` at its own checker step, waiting for `bWait`. -/
+def taskB (bWait : String) : Task :=
+  { (default : Task) with id := "b", line := [checkerB, xStep], state := TaskRunning, «at» := 1, wait := bWait }
+
+/-- `runs` and `owed` on the plan: task `a` at its checker step, task `b` at its own checker step, waiting for `bWait`. -/
+def pair (bWait : String) (runs : List Run) (owed : List Owed) : State :=
   { (default : State) with
     issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2", mergeState := "clean" },
-    tasks := [{ (default : Task) with id := "a", line := [checkerA], state := TaskRunning, «at» := 1 },
-              { (default : Task) with id := "b", line := [checkerB, xStep], state := TaskRunning, «at» := 2 }],
+    tasks := [{ (default : Task) with id := "a", line := [checkerA], state := TaskRunning, «at» := 1 }, taskB bWait],
     runs, owed, lastEffect := 9 }
 
-/-- `a`'s checker start refused at entry 2 (`owedA`), its run of entry 1 the record's last there. -/
-def twoTasks : State :=
-  pair [runOf "a" 1 "checker" "c" 1, runOf "b" 1 "checker" "c2" 1, runOf "b" 2 "x" "xc" 1] [owedA]
+/-- `a`'s checker start refused at entry 2 (`owedA`), its run of entry 1 the record's last there; `b` waits for its
+agent at its checker step, its run of entry 1 the record's last there. -/
+def twoTasks : State := pair WaitAgent [runOf "a" 1 "checker" "c" 1, runOf "b" 1 "checker" "c2" 1] [owedA]
 
 /-- The checker claim of `b`'s run reports a pass. -/
 def bReport : Report :=
@@ -334,35 +368,35 @@ def bReport : Report :=
     key := "checker-b-1", claim := "c2", role := "checker", task := "b", generation := 3, serving := 3, entry := 1,
     commit := "h2", verdict := VerdictPass, record := "rec", version := 1, session := "s" }
 
-/-- The copy refuses `b`'s report `HANDOFF_NOT_CURRENT_PHASE`, spent, and `owedA` stays with `a` at place 1;
-`countsRefused` takes it as the current step's and moves `b` on from its step `x`. -/
+/-- The copy refuses `b`'s report `HANDOFF_NOT_CURRENT_STEP`, unspent (`b` has no current run at its place), and
+`owedA` stays with `a` at place 1; `countsAnyTask` takes it as the current step's and moves `b` on to its step `x`. -/
 theorem fires_b :
     (Workflow.step twoTasks (NewReport 200 bReport)).2.map (fun f => (f.kind, f.refuse.code)) =
-      [(EffectRefuse, "HANDOFF_NOT_CURRENT_PHASE")] ∧
-    (appliedOf (Workflow.step twoTasks (NewReport 200 bReport)).1.applied bReport.key).2 = true ∧
+      [(EffectRefuse, "HANDOFF_NOT_CURRENT_STEP")] ∧
+    (appliedOf (Workflow.step twoTasks (NewReport 200 bReport)).1.applied bReport.key).2 = false ∧
     owedA ∈ (Workflow.step twoTasks (NewReport 200 bReport)).1.owed ∧
-    (countsRefused twoTasks (NewReport 200 bReport)).2.any (·.kind == EffectEndStep) = true ∧
-    ((countsRefused twoTasks (NewReport 200 bReport)).1.tasks.getD 1 default).state ≠ TaskRunning := by
+    (countsAnyTask twoTasks (NewReport 200 bReport)).2.any (·.kind == EffectEndStep) = true ∧
+    ((countsAnyTask twoTasks (NewReport 200 bReport)).1.tasks.getD 1 default).«at» = 2 := by
   decide +kernel
 
-/-- CLOSED: R9's rule 10 clause refuses `countsRefused`: `b`'s report is judged, neither current nor of a step it left,
-and `countsRefused`'s answer is no lone refusal. -/
-theorem refutes_b : ¬ ValidReportAdvances countsRefused := by
+/-- CLOSED: R9's clause 3a refuses `countsAnyTask`: `b`'s report is a stale attempt by place and run, `b` having no
+current run at its place, and `countsAnyTask`'s answer is no lone refusal. -/
+theorem refutes_b : ¬ ValidReportAdvances countsAnyTask := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, h10, -⟩ := ValidReportAdvances.at h twoTasks 200 bReport
-  obtain ⟨-, -, -, h4, -⟩ := h10 (by decide +kernel)
-  obtain ⟨-, f, hf, -⟩ := h4 (by decide +kernel) (by decide +kernel) (by decide +kernel)
-  have hl : (countsRefused twoTasks (NewReport 200 bReport)).2.length = 1 := by rw [hf]; rfl
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
+    -, -, h39⟩ := ValidReportAdvances.at h twoTasks 200 bReport
+  obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
+  have hl : (countsAnyTask twoTasks (NewReport 200 bReport)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
 
-/-- `a` runs its checker step: its run of entry 2 is in the record beside its owe. -/
-def running : State :=
-  pair [runOf "a" 1 "checker" "c" 2, runOf "b" 1 "checker" "c2" 1, runOf "b" 2 "x" "xc" 1] [owedA]
+/-- `b` runs its own checker step: it waits for nothing. -/
+def running : State := pair "" [runOf "a" 1 "checker" "c" 1, runOf "b" 1 "checker" "c2" 1] [owedA]
 
-/-- Control: where `a` runs its step, `b`'s report is current as before the decision, and `countsRefused` is the copy. -/
+/-- Control: where `b` runs its own step, its report is current as before the decision, and `countsAnyTask` is the
+copy. -/
 theorem control_current_b :
     (Workflow.step running (NewReport 200 bReport)).2.any (·.kind == EffectEndStep) = true ∧
-    countsRefused running (NewReport 200 bReport) = Workflow.step running (NewReport 200 bReport) := by
+    countsAnyTask running (NewReport 200 bReport) = Workflow.step running (NewReport 200 bReport) := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.OweLeavesPlace.fires_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/

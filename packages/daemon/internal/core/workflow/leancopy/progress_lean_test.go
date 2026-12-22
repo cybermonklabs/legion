@@ -250,7 +250,7 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.closeCx_static",
 	"Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
-	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
+	"Workflow.Progress.Close.Cx.pullMoved_answer_taken",
 	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
 	"Workflow.Progress.Close.Cx.cx_ownAttestationStale",
 	"Workflow.Progress.Close.Cx.gate_cycle",
@@ -259,7 +259,9 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.read_after_return_control",
 	"Workflow.Progress.Close.Cx.unreadableGate_control",
 	"Workflow.Progress.Close.Cx.cx_workNotStandingImpl",
-	"Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+	"Workflow.Progress.Close.Cx.cx_workNotStandingMain",
+	"Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins",
+	"Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins")
 
 func TestLean_Progress_Close_Cx_closeCx_static(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.closeCx_static")
@@ -273,8 +275,8 @@ func TestLean_Progress_Close_Cx_factKeepsProgress_false(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.factKeepsProgress_false")
 }
 
-func TestLean_Progress_Close_Cx_pullMoved_answer_refused(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_refused")
+func TestLean_Progress_Close_Cx_pullMoved_answer_taken(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_taken")
 }
 
 func TestLean_Progress_Close_Cx_cx_finishedAttesterOnMain(t *testing.T) {
@@ -311,6 +313,14 @@ func TestLean_Progress_Close_Cx_cx_workNotStandingImpl(t *testing.T) {
 
 func TestLean_Progress_Close_Cx_cx_workNotStandingMain(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+}
+
+func TestLean_Progress_Close_Cx_cx_mainUnjoined_rejoins(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins")
+}
+
+func TestLean_Progress_Close_Cx_workNotStanding_unjoined_rejoins(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins")
 }
 
 var progressModProgressCloseCx2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx2",
@@ -1157,7 +1167,10 @@ var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.mergeQueued_releases",
 	"Workflow.Progress.startReady_releases",
 	"Workflow.Progress.startReadyJoin_releases",
-	"Workflow.Progress.engineMove_releases")
+	"Workflow.Progress.engineMove_releases",
+	"Workflow.Progress.heldByVerifying_releases",
+	"Workflow.Progress.gitHubMerge_keepsNoConflict",
+	"Workflow.Progress.gitHubMerge_keepsNoConflict_witness")
 
 func TestLean_Progress_headOf_putInput_unsorted(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.headOf_putInput_unsorted")
@@ -1233,6 +1246,18 @@ func TestLean_Progress_startReadyJoin_releases(t *testing.T) {
 
 func TestLean_Progress_engineMove_releases(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.engineMove_releases")
+}
+
+func TestLean_Progress_heldByVerifying_releases(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.heldByVerifying_releases")
+}
+
+func TestLean_Progress_gitHubMerge_keepsNoConflict(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.gitHubMerge_keepsNoConflict")
+}
+
+func TestLean_Progress_gitHubMerge_keepsNoConflict_witness(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.gitHubMerge_keepsNoConflict_witness")
 }
 
 var progressModProgressRelease2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease2",
@@ -1529,7 +1554,10 @@ var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.actsL_of_actsOK",
 	"Workflow.Progress.factActs_of_L",
 	"Workflow.Progress.factActsL_of",
-	"Workflow.Progress.factsOKL_of")
+	"Workflow.Progress.factsOKL_of",
+	"Workflow.Progress.oneSink_refutes_two_sinks",
+	"Workflow.Progress.oneSink_one_sink",
+	"Workflow.Progress.oneSink_two_sinks_at_merge")
 
 func TestLean_Progress_contract_of_L(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.contract_of_L")
@@ -1565,6 +1593,18 @@ func TestLean_Progress_factActsL_of(t *testing.T) {
 
 func TestLean_Progress_factsOKL_of(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.factsOKL_of")
+}
+
+func TestLean_Progress_oneSink_refutes_two_sinks(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_refutes_two_sinks")
+}
+
+func TestLean_Progress_oneSink_one_sink(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_one_sink")
+}
+
+func TestLean_Progress_oneSink_two_sinks_at_merge(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_two_sinks_at_merge")
 }
 
 var progressModProgressWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressWhole",

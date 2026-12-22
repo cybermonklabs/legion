@@ -103,7 +103,7 @@ func (f *reasonFixture) snapshot() reasonState {
 		return nil
 	})
 	var err error
-	s.Claims, err = f.st.EveryClaimOfProject(f.t.Context(), f.projectToken())
+	s.Claims, err = snapshotClaims(f.t.Context(), f.st, f.projectToken())
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -301,7 +301,11 @@ func reasonJoins(s reasonState) int {
 	}
 	for _, p := range s.Published {
 		if matches(p.Payload + "\n" + p.Message) {
-			ids[p.DedupeKey] = true
+			if id, _, ok := record.ParseOutboxKey(p.DedupeKey); ok {
+				ids[record.OutboxKey(id)] = true
+			} else {
+				ids[p.DedupeKey] = true
+			}
 		}
 	}
 	return len(ids)

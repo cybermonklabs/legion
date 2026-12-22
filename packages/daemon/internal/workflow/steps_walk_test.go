@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -357,10 +355,10 @@ func ownersNode(version int) record.PlanRecord {
 // work starts is the node the start writes: the source owner, the document, version 1 and the
 // task a with its steps; a version given before the start writes no node of its own, since the
 // start writes the version then in force. A version 2 taken while a runs writes the node again,
-// whole, at version 2, under the run's one id. A version that replaces the stopped task default
-// with a writes the node of a. An issue whose owner gave no plan writes the source default, with
-// no document and no version, and the project's default_steps as the task default. Each task's
-// needs are written, [] for a task that needs none, so Dispatch records them.
+// whole, at version 2, under the run's one id. A version that changes only the text of the stopped
+// task default writes the owner's node of default. An issue whose owner gave no plan writes the
+// source default, with no document and no version, and the project's default_steps as the task
+// default. Each task's needs are written, [] for a task that needs none, so Dispatch records them.
 func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner's plan: version 1 at the start, and version 2 again when it is taken", func(t *testing.T) {
@@ -377,21 +375,25 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		assertPlanNodes(t, pool, root.Key, "after version 2", ownersNode(1), ownersNode(2))
 	})
 
-	t.Run("a version that replaces the stopped task default writes the node of a", func(t *testing.T) {
+	t.Run("a version that changes the stopped task default's text writes the owner's node", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		apply := applyFacts(t, pool, engine)
 		root := stepRoot(t, pool, phase.Admitted)
 		firstStep(t, pool, engine, root.Key)
+		steps := []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 		defaults := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
-			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}
+			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: steps, Needs: &[]string{}}}}
 		assertPlanNodes(t, pool, root.Key, "at the start on the default steps", defaults)
 		if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
 			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 		}
-		mustTake(t, "version 1, which replaces default with a", apply(planID(root.Key, root.Generation, 1),
-			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-		assertPlanNodes(t, pool, root.Key, "after version 1", defaults, ownersNode(1))
+		mustTake(t, "version 1, which changes default's text", apply(planID(root.Key, root.Generation, 1),
+			ownersPlan(t, root.Key, root.Generation, 1, plan.Task{ID: plan.DefaultTask, Text: "Build the widget."})))
+		owners := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceOwner,
+			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 1},
+			Tasks:        []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: steps, Needs: &[]string{}}}}
+		assertPlanNodes(t, pool, root.Key, "after version 1", defaults, owners)
 	})
 
 	t.Run("an issue whose owner gave no plan: the source default with the project's default_steps", func(t *testing.T) {
@@ -404,39 +406,10 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 	})
 }
 
-// The default steps are stated in one place, the project's setting (config.Project.RunsByDefault,
-// which the daemon wires as Config.DefaultSteps). With default_steps [implementer, reviewer], the
-// plan node an issue whose owner gave no plan writes at its first step holds exactly the one task
-// default of those two steps, which needs no task, so a list the package held of its own would name
-// other steps there. With default_steps [implementer, tester+reviewer], the stored steps hold the
-// join as the setting wrote it, and the plan node names each of its steps by its own word
-// (plan.Words). An issue with no plan rows runs today's steps at today's places whatever the
-// project names: under the same setting its implementer is step 2 and its tester step 3 of the task
-// default.
+// The project's default steps supply the stored join and the plan node's step names.
+// An issue with no plan rows still runs today's steps at today's places.
 func TestThereIsOneDefinitionOfTheDefaultSteps(t *testing.T) {
 	t.Parallel()
-	t.Run("the plan node holds the project's default_steps", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := engineRunningByDefault(t, "implementer", "reviewer")
-		root := stepRoot(t, pool, phase.Admitted)
-		firstStep(t, pool, engine, root.Key)
-		rows := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindPlanRecord))
-		if len(rows) != 1 {
-			t.Fatalf("the first step queued %d plan nodes, want 1", len(rows))
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(rows[0].payload, &fields); err != nil {
-			t.Fatalf("decode the plan node: %v", err)
-		}
-		var tasks bytes.Buffer
-		if err := json.Compact(&tasks, fields["tasks"]); err != nil {
-			t.Fatalf("compact the plan node's tasks %q: %v", fields["tasks"], err)
-		}
-		if want := `[{"id":"default","needs":[],"steps":["implementer","reviewer"]}]`; tasks.String() != want {
-			t.Fatalf("the plan node's tasks = %s, want %s", tasks.String(), want)
-		}
-	})
-
 	t.Run("the stored steps hold the join of the project's default_steps", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := engineRunningByDefault(t, "implementer", "tester+reviewer")

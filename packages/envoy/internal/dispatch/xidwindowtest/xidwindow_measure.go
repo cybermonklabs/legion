@@ -175,9 +175,6 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 			// judges (xidPastTraceProblem); a statement still in flight is left out, and its
 			// transaction unjudged, as one that begins after the capture is.
 			endCapture()
-			if xidCaptureEnded != nil {
-				xidCaptureEnded()
-			}
 			statements = x.doneStatements()
 			if traced != nil {
 				trace.Log(context.Background(), "xid", "the rig copied the capture's statements")
@@ -261,10 +258,6 @@ func (x *XidTracer) doneStatements() []XidStatement {
 	}
 	return statements
 }
-
-// xidCaptureEnded, where set, runs right after the capture ends and before its statements are
-// copied: the test of a COMMIT that ends there sets it (TestACommitThatEndsAfterTheCaptureIsInsideTheTrace).
-var xidCaptureEnded func()
 
 // xidMeasuring makes Measures run one at a time. A Measure changes the whole process's GOMAXPROCS
 // and collector for its operation, so two at once would put each other's settings back early. A

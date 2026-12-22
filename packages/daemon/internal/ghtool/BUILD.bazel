@@ -35,6 +35,8 @@ go_test(
         "leakcheck_test.go",
         "standin_test.go",
     ],
+    # These tests spend most of their time waiting for the race-instrumented gh stand-in to exit.
+    args = ["-test.parallel=8"],  # keep
     data = [
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
     ],

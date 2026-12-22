@@ -1,7 +1,7 @@
 # A test database in the pod
 
 A role whose change owes a Postgres test has one in its own pod.
-The image carries the PostgreSQL 18 server with `pgvector` and `pg_textsearch` 1.5.1 beside the `psql` in [Worker image](worker-image.md#worker-image)
+The image carries the PostgreSQL 18 server with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1 beside the `psql` in [Worker image](worker-image.md#worker-image)
 — 18 is CI's version and Cloud SQL's — and `/usr/local/bin/legion-testpg`, whose `ensure` runs `initdb` if the data directory is empty, starts the server on loopback port 5433, and creates the DSN's login role and the database the DSN names, owned by that role.
 
 A deployment turns it on with `runtime.kubernetes.test_postgres: true`, a key of its own beside `pod` rather than inside it.
@@ -78,8 +78,11 @@ Then:
   The image build's toolchain step checks it in a database made from `template1`, so a script without the grant fails the build.
 
 - The server runs with `max_prepared_transactions=10`, as CI's Postgres service does (`.github/scripts/postgres-service-settings.sh`).
-  `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` prepares a transaction and skips on a server that allows none, which is Postgres's default, so with the setting it runs in the pod as it does in CI rather than skipping in the pod alone.
-  One test prepares one transaction at a time, so 10 is room enough.
+  Four tests prepare transactions.
+  `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` skips on a server that allows none, which is Postgres's default, and `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` in the same package fails there.
+  `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `packages/envoy/internal/dispatch/store` skip there.
+  The setting lets all four run in the pod as they do in CI.
+  Each test prepares one transaction at a time, so 10 is room enough.
   A test binary that stops between its `prepare transaction` and its cleanup (a `go test -timeout` panic, a tool timeout, the memory guard) leaves its prepared transaction in the pod's cluster for the pod's life, where CI's server ends with the job.
   That transaction holds one of the ten slots, keeps its database from being dropped (`database "…" is being used by prepared transactions`) and holds back vacuum.
   `select gid, database from pg_prepared_xacts` lists it, and `rollback prepared '<gid>'`, run as the DSN's login connected to that database, removes it.
@@ -110,9 +113,11 @@ Then:
 - The server preloads `pg_textsearch`, and `template1` carries the `vector` and `pg_textsearch` extensions, so every database made from it has both.
   The Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).
   The server's `postgresql.conf.sample` also preloads `pg_textsearch` for harnesses that run their own `initdb`.
+  The server offers `vector` at 0.8.7 alone, as CI's Postgres does (`testpg.Image`, `packages/envoy/internal/testpg/testpg.go`, and `//bazel/postgres`'s tree), so a migration test that needs that version, such as Dispatch's vector migration tests (`packages/envoy/internal/dispatch/store/vector_update_migration_test.go`), finds it in the pod as in CI; of those, the ones that need a superuser login skip in the pod, whose login is none.
+  apt.postgresql.org's trixie suite installs pgvector's newest release and drops older versions from its index, so the image installs the package file of 0.8.7 from apt-archive.postgresql.org, which keeps every version, checked against the SHA-256 the Dockerfile pins (`ARG PGVECTOR_SHA256`).
 
 - The image's build runs `legion-testpg check`, then starts a fresh cluster as the runtime user.
-  As the DSN's non-superuser, it creates a database, reads both extensions and the preload setting, and runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch` as a migration would.
+  As the DSN's non-superuser, it creates a database, reads both extensions, `vector` at 0.8.7, and the preload setting, and runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch` as a migration would.
 
 - **A disk of its own.**
   `runtime.kubernetes.test_postgres_disk` takes a size, a Kubernetes quantity of at least `4Gi` such as `20Gi`, and is off when absent.

@@ -9,17 +9,13 @@ import (
 )
 
 // liveSpendAttributes is what the live deployment writes into the operator's
-// OTEL_RESOURCE_ATTRIBUTES, one value per lane: legion/Pulumi.prod.yaml of example-org/deployment
-// at main on 2026-11-11, one entry per lane under each project's pod env. No line is cited,
-// because that file moves under every edit of it; search it for the variable's name. The five
-// values differ in the project as well as the lane, so each is written out as the deployment
-// writes it, with a placeholder in place of the person's address.
+// OTEL_RESOURCE_ATTRIBUTES for a lane: legion/Pulumi.prod.yaml of example-org/deployment at main
+// on 2026-11-11, under each project's pod env. No line is cited, because that file moves under
+// every edit of it; search it for the variable's name. The lanes' values differ only in the
+// project and lane strings, so one is written out as the deployment writes it, with a placeholder
+// in place of the person's address.
 var liveSpendAttributes = []struct{ lane, value string }{
 	{"legion-smoke", "acme.project=legion,acme.lane=legion-smoke,acme.credential=gateway,acme.person=sami@example.com"},
-	{"legion-linux", "acme.project=verified-linux,acme.lane=legion-linux,acme.credential=gateway,acme.person=sami@example.com"},
-	{"legion-bet", "acme.project=task-making,acme.lane=legion-bet,acme.credential=gateway,acme.person=sami@example.com"},
-	{"legion-infra", "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"},
-	{"legion-ossv", "acme.project=oss-verify,acme.lane=legion-ossv,acme.credential=gateway,acme.person=sami@example.com"},
 }
 
 // spendAttributesReaders are the two readers of an operator's own OTEL_RESOURCE_ATTRIBUTES:

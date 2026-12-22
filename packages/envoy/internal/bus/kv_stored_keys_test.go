@@ -718,8 +718,8 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 		fails error
 	}{
 		{
-			// A server that runs no cluster names itself the leader and no peer
-			// (jetstream_cluster.go:14013-14017).
+			// A server that runs no cluster names itself the leader and no peer (v2.15.4,
+			// jetstream_cluster.go:14599-14604).
 			name:  "one page",
 			pages: map[int]answer{0: {total: 2, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}}},
 			want:  []string{"a", "b"},
@@ -735,15 +735,15 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 			fails: ErrKeyListBehind,
 		},
 		{
-			// A member answers while the stream has no leader (jetstream_api.go:2100-2104) and
-			// names none (jetstream_cluster.go:14075, 14081-14083), with every peer, itself too.
+			// A member answers while the stream has no leader (v2.15.4, jetstream_api.go:2106-2109)
+			// and names none (jetstream_cluster.go:14661), with every peer, itself too (:14666-14669).
 			name:  "a page from a member while the stream has no leader",
 			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leaderless: true, others: []string{"n1", "n2", "n3"}}},
 			fails: ErrKeyListBehind,
 		},
 		{
-			// The preferred member of a scale-up answers while n1 leads
-			// (jetstream_api.go:2112-2133): it names n1 the leader, among the peers other than
+			// The preferred member of a scale-up answers while n1 leads (v2.15.4,
+			// jetstream_api.go:2117-2138): it names n1 the leader, among the peers other than
 			// itself.
 			name:  "a page from a member while another server leads",
 			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leader: "n1", others: []string{"n1", "n3"}}},

@@ -3,8 +3,8 @@ name: Release Packages
 # Each package is built by a build job of its own and published by the one publish job. A build
 # job runs the dependencies' code and every module it links, so it holds no write scope and no
 # secret, hands what it made over as an artifact, and ends in a tripwire (`release-push.sh
-# no-credential`). Each build's names job checks what that build hands publish for private names
-# with the deployment's term list, which no build job holds; the jobs that read a secret name the
+# no-credential`). Where a package has a names job, it checks what its build hands publish for
+# private names with the deployment's term list, which no build job holds; the jobs that read a secret name the
 # release Environment, which admits main alone. publish holds the credentials and runs no
 # dependency code: only release-push.sh, git, gh, jq, sha256sum, npm and the pinned actions its
 # steps use, with no cache restored, and the deploy key reaches only the steps that push a tag.
@@ -21,7 +21,9 @@ name: Release Packages
 # skipped, and always() alone would read a skipped job's empty outputs.
 #
 # One run at a time per ref, never cancelled: each build releases every commit in its package's
-# paths since that package's last tag, so a pending run a newer one replaces loses nothing. Each
+# paths since that package's last tag, so a pending run a newer one replaces loses nothing; a run
+# whose tree the tree_tested job finds untested skips without releasing, and the group's last
+# member carries the tested tree. Each
 # version step reads the tags before setup-go or setup-bun, so no dependency code has run, and
 # releases again a tag an earlier attempt pushed for this commit; each publish step is safe to
 # repeat.
@@ -33,80 +35,14 @@ name: Release Packages
 # 0.0.0 placeholder until their first publish. LEGION_VERSION_ARGS is written by hand: its envoy
 # packages are what `go list -deps ./cmd/legion` reaches for each target of
 # .github/go-release-targets.json, which packages/daemon/cmd/legion/release_list_test.go and
-# //.github/scripts:check_legion_release_paths hold it to, and its tools/moves paths, beside the
-# push paths of the same name, are what the worker image builds legion-carry from, which no check
-# holds it to.
+# //.github/scripts:check_legion_release_paths hold it to, and its tools/moves paths are what
+# the worker image builds legion-carry from, which no check holds it to.
 #
 # GOPROXY's `|` falls through to direct after any error, where `,` does only after a 404 or a 410,
 # and go.sum still checks what direct serves.
 on:
   push:
     branches: [main]
-    paths:
-      - "package.json"
-      - "bun.lock"
-      - "patches/**"
-      - "packages/contracts/package.json"
-      - "packages/envoy-client/package.json"
-      - "packages/cipher-client/package.json"
-      - "packages/pi-envoy/package.json"
-      - "packages/pi-legion/package.json"
-      - "packages/pi-shared/package.json"
-      - "packages/claude-envoy/**"
-      - "packages/proof-editor/package.json"
-      - "packages/proof-editor/proof-sdk-*.tgz"
-      - "packages/design/package.json"
-      - "packages/dispatch/package.json"
-      - "packages/dispatch/e2e/package.json"
-      - "packages/test-fixtures/package.json"
-      - "packages/envoy/internal/dispatch/pmdoc/gen/package.json"
-      - "docs/site/package.json"
-      - "scripts/package.json"
-      - "packages/daemon/**"
-      - "go.work"
-      - "go.work.sum"
-      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
-      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
-      - "tools/go.mod"
-      - "tools/go.sum"
-      - "tools/moves/cmd/**"
-      - "tools/moves/internal/**"
-      - "!tools/**/*_test.go"
-      - "!tools/**/testdata/**"
-      - "!tools/moves/internal/testrepo/**"
-      - "!tools/moves/internal/splittest/**"
-      - "packages/envoy/**"
-      - "packages/envoy-client/**"
-      - "packages/cipher-client/**"
-      - "packages/contracts/**"
-      - "packages/pi-envoy/**"
-      - "packages/pi-legion/**"
-      - "packages/pi-shared/**"
-      - "skills/**"
-      # The two plugins' shared prepack, which stages each one's skills and writes its notices, and
-      # the module it runs to list the packages a plugin's tarball bundles whole.
-      - "scripts/pi-plugin-prepack.sh"
-      - "scripts/bundled-dependencies.ts"
-      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, the
-      # module the Go notices build go-licenses from, the module the worker image builds gopls
-      # from, and the Go archives' target list.
-      - "scripts/third-party-notices.ts"
-      - "scripts/go-third-party-notices.sh"
-      - "tools/pinned/go-licenses/go.mod"
-      - "tools/pinned/go-licenses/go.sum"
-      - "tools/pinned/gopls/go.mod"
-      - "tools/pinned/gopls/go.sum"
-      - "scripts/assemble-third-party-notices.sh"
-      - ".github/go-release-targets.json"
-      # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
-      # the worker image, which reads both (worker_image below).
-      - "scripts/daemon-contract-order.sh"
-      - "scripts/daemon-contract.sh"
-      # The worker image's remaining inputs (worker_image below).
-      - ".omp-pin"
-      - ".bun-version"
-      - ".dockerignore"
-      - ".github/workflows/worker-image.yaml"
   workflow_dispatch:
 
 permissions: {}
@@ -165,7 +101,7 @@ env:
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/
-    packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/
+    packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
     packages/envoy/dispatchblocks/
@@ -180,7 +116,7 @@ env:
     packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
     packages/envoy/internal/nettimeout/ packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/ packages/envoy/internal/redact/
     packages/envoy/internal/redirects/ packages/envoy/internal/serverwait/
-    packages/envoy/internal/weborigin/ packages/envoy/listenerwire/
+    packages/envoy/internal/weborigin/ packages/envoy/listenerwire/ packages/envoy/listenerwire/native/
     packages/envoy/listenfd/
     packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/poolguard/ packages/envoy/programfile/
     packages/envoy/roleholder/
@@ -196,6 +132,15 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
+  # A release is cut only from a main commit whose tree a passing CI run tested.
+  # why: .github/scripts/release-tree-check.sh
+  tree_tested:
+    uses: ./.github/workflows/release-tree-tested.yaml
+    permissions:
+      actions: read
+      checks: read
+
+
   legion_build:
     # Only main releases; a workflow_dispatch on main runs it as a push does.
     runs-on: ubuntu-24.04
@@ -323,7 +268,8 @@ jobs:
 
   # The Envoy Oh My Pi plugin, @sjawhar/pi-envoy.
   pi_envoy_build:
-    # Only main publishes.
+    needs: [tree_tested]
+    if: needs.tree_tested.outputs.tested == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -408,37 +354,10 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the tarball pi_envoy_build packed and of the changelog entries it
-  # rendered, as legion_names says; publish's pi-envoy steps run only when it succeeded.
-  pi_envoy_names:
-    needs: pi_envoy_build
-    if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: ./.github/actions/private-names-release-notes
-        if: needs.pi_envoy_build.outputs.notes == 'true'
-        with:
-          artifact: pi-envoy-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - uses: ./.github/actions/private-names-packed-plugin
-        with:
-          artifact: pi-envoy-tarball
-          package: pi-envoy
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
-    # Only main publishes.
+    needs: [tree_tested]
+    if: needs.tree_tested.outputs.tested == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -554,7 +473,8 @@ jobs:
   # The Claude Code plugin, @sjawhar/claude-envoy, and the Codex CLI plugin, @sjawhar/codex-envoy,
   # packed from the same checked build at the same version.
   claude_envoy_build:
-    # Only main publishes.
+    needs: [tree_tested]
+    if: needs.tree_tested.outputs.tested == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
@@ -709,8 +629,8 @@ jobs:
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   publish:
-    needs: [pi_envoy_build, pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
-    if: always()
+    needs: [tree_tested, pi_envoy_build, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.tested == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
@@ -730,6 +650,10 @@ jobs:
       # The legion release this run made; empty unless legion released in this run.
       version: ${{ steps.legion_release.outputs.version }}
       tag: ${{ steps.legion_release.outputs.tag }}
+      # The section-sha256 of legion's changelog section, set before its write into that release's
+      # body whether the write succeeds or not, and empty when no changelog was written: the
+      # content worker_image_release's section write must find in the body before it writes.
+      legion_changelog: ${{ steps.legion_changelog.outputs.sha256 }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       # For release-push.sh and the tags, with every tag (legion's existing-tag check reads them).
@@ -749,7 +673,7 @@ jobs:
       # package's reset of the checkout removes it and no git command sees it.
       - name: "pi-envoy: Download the tarball"
         id: pi_envoy_download
-        if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' && needs.pi_envoy_names.result == 'success' }}
+        if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pi-envoy-tarball
@@ -1115,11 +1039,16 @@ jobs:
           path: ${{ runner.temp }}/legion-notes
 
       - name: "legion: Write the changelog into the release body"
+        id: legion_changelog
         if: ${{ !cancelled() && steps.legion_notes.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.legion_assets.outputs.tag }}
         run: |
+          # The digest first, so worker_image_release waits for this content even when the write
+          # below reports a failure after GitHub took it.
+          sha256=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" section-sha256 "$RUNNER_TEMP/legion-notes/release-notes.md")
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
           # legion_build's one rendered file, written into the body as the plugins' are above.
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/legion-notes/release-notes.md"
@@ -1133,7 +1062,7 @@ jobs:
           exit 1
 
   worker_image:
-    needs: legion_build
+    needs: [legion_build, tree_tested]
     if: always() && needs.legion_build.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
@@ -1145,13 +1074,14 @@ jobs:
       attestations: write
     with:
       skip_attest: true
+      publish: ${{ needs.tree_tested.outputs.tested == 'true' }}
       legion_version: ${{ needs.legion_build.outputs.version }}
       pi_legion_version: ${{ needs.legion_build.outputs.pi_legion_version }}
       pi_envoy_version: ${{ needs.legion_build.outputs.pi_envoy_version }}
 
   worker_image_attest:
     needs: [worker_image, publish]
-    if: always() && needs.worker_image.result == 'success'
+    if: always() && needs.worker_image.result == 'success' && needs.worker_image.outputs.digest != ''
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: read
@@ -1166,7 +1096,7 @@ jobs:
       skip_attest: ${{ needs.publish.outputs.pair_ok != 'true' || needs.worker_image.outputs.kept == 'true' }}
 
   worker_image_release:
-    needs: [worker_image, worker_image_attest, publish]
+    needs: [worker_image, worker_image_attest, publish, legion_build]
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
@@ -1212,16 +1142,40 @@ jobs:
           test -n "$DIGEST"
           test -n "$VERSION"
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-          tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
-          if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave"
-            exit 1
-          fi
+          # A registry can answer "not found", or the digest a tag named before, for a moment after
+          # it wrote the tag, so the read waits that out: six reads, with waits of 1, 2, 4, 8 and 16
+          # seconds between them.
+          for wait in 1 2 4 8 16 0; do
+            tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION") || tagged=''
+            if [ "$tagged" = "$DIGEST" ]; then
+              break
+            elif [ "$wait" = 0 ]; then
+              echo "::error::$IMAGE:$VERSION names ${tagged:-nothing buildx could read (its words are above)}, not $DIGEST, the digest worker_image gave"
+              exit 1
+            fi
+            echo "$IMAGE:$VERSION names ${tagged:-nothing buildx could read} yet; reading it again in ${wait}s"
+            sleep "$wait"
+          done
           echo "$IMAGE:$VERSION names $DIGEST"
 
+      # After the publish job's write of legion's changelog section, when it made one: a read of the
+      # body that does not show that section's content yet would write the body back without it.
+      # The publish job was to write legion's changelog and leave its digest unless legion_build's
+      # notes output says it rendered none (false); with no digest otherwise, what the body should
+      # hold is unknown, so the step writes nothing.
       - name: Name the worker image on the legion release
+        env:
+          CHANGELOG: ${{ needs.publish.outputs.legion_changelog }}
+          NOTES: ${{ needs.legion_build.outputs.notes }}
         run: |
           test -n "$REF"
+          after=()
+          if [ -n "$CHANGELOG" ]; then
+            after=(--after '## Changelog' "$CHANGELOG")
+          elif [ "$NOTES" != false ]; then
+            echo "::error::The publish job left no digest of legion's changelog, and legion_build's notes output is '$NOTES', not false: release $RELEASE_TAG's body may hold a changelog a read of it cannot be checked for, so nothing was written. Re-run the publish job, then this one."
+            exit 1
+          fi
           # shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
           printf '`%s`\n' "$REF" |
-            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$RELEASE_TAG" '## Worker image' -
+            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "${after[@]}" "$RELEASE_TAG" '## Worker image' -

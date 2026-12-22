@@ -16,10 +16,10 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -29,19 +29,18 @@ import (
 // A document whose stored history stands just under the decode cap takes no edit that carries its
 // live state past it while a room of the document is open: the edits route answers 413
 // CAP_EXCEEDED, names the way on (close the document in every browser and edit again), and leaves
-// the document as it was. Before the rebuild of an edit's history, it refused the same edit
-// whether or not a room was open ("this change would leave the document's live state past the
-// 1048576 items ygo decodes in one update"), though the text of the document is far below the
-// cap: its live state keeps every item its earlier versions deleted. With the room evicted, the
-// same edit is taken: the history is rebuilt, and the route answers the edit, its token and its
-// version.
+// the document as it was. The text of the document is far below the cap: its live state keeps
+// every item its earlier versions deleted. With the room evicted, the same edit is taken: the
+// history is rebuilt, and the route answers the edit, its token and its version.
+//
+//nolint:paralleltest // the room and the edit's fork each hold a history of a million items.
 func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
-	// Not parallel: the room and the edit's fork each hold a history of a million items.
 	handler, database, deps := newTestServer(t, testServerOptions{documentSocket: true, settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Edit past the decode cap", "Spec paragraph.\n")
 	artifact := uploadIssueDocument(t, handler, issue.Key, "notes.md", "Seed paragraph.\n")
 	const beforeText, afterText = "Editable paragraph.", "Revised paragraph."
-	if _, err := docs.NewPgVersioned(database).AppendUpdate(t.Context(), artifact.ID, editHistoryBelowDecodeCap(t, beforeText)); err != nil {
+	history := docstest.HistoryBelowDecodeCap(t, "Kept paragraph.\n\n"+beforeText, uint64(docs.MaxUpdateItems()))
+	if _, err := docs.NewPgVersioned(database).AppendUpdate(t.Context(), artifact.ID, history); err != nil {
 		t.Fatalf("append the history just below the decode cap: %v", err)
 	}
 
@@ -123,52 +122,4 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 	if after := read(); !strings.Contains(after.Markdown, afterText) || strings.Contains(after.Markdown, beforeText) || after.Token == before.Token {
 		t.Fatalf("after the edit the document reads %.200q with token %q, want %q in place of %q and a token other than %q", after.Markdown, after.Token, afterText, beforeText, before.Token)
 	}
-}
-
-// editHistoryBelowDecodeCap is the history of a document that was rewritten as whole versions, as
-// uploads write them, until the next version would pass the decode cap (docs.MaxUpdateItems): each
-// version keeps the first two paragraphs and writes 4,096 others, and the live state keeps every
-// item the versions before it deleted. It is one update of one client, as compaction folds such
-// rows, with a margin left under the cap that is less than what one more version adds. docs'
-// tests build the same history (historyBelowDecodeCap), which this package cannot import.
-func editHistoryBelowDecodeCap(t *testing.T, editable string) []byte {
-	t.Helper()
-	const margin = 64
-	capItems := uint64(docs.MaxUpdateItems())
-	writer := crdt.New(crdt.WithClientID(7))
-	fragment := writer.GetXmlFragment("prosemirror")
-	var tree *pmdoc.Node
-	write := func(index int) {
-		t.Helper()
-		markdown := "Kept paragraph.\n\n" + editable + "\n\n" + strings.Repeat(string('a'+rune(index%26))+"\n\n", 4096)
-		next, err := pmdoc.ParseForWrite(markdown, tree)
-		if err != nil {
-			t.Fatalf("parse version %d: %v", index+1, err)
-		}
-		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
-			t.Fatalf("write version %d: %v", index+1, err)
-		}
-		tree = next
-	}
-	items := func(update []byte) uint64 {
-		t.Helper()
-		count, ok := docs.UpdateItems(update)
-		if !ok {
-			t.Fatal("the history names more than one client")
-		}
-		return count
-	}
-	write(0)
-	first := items(crdt.EncodeStateAsUpdateV1(writer, nil))
-	write(1)
-	added := items(crdt.EncodeStateAsUpdateV1(writer, nil)) - first
-	versions := 1 + int((capItems-margin-first)/added)
-	for index := 2; index < versions; index++ {
-		write(index)
-	}
-	stored := crdt.EncodeStateAsUpdateV1(writer, nil)
-	if count := items(stored); count > capItems-margin || count+added <= capItems-margin {
-		t.Fatalf("%d versions left %d items, %d each, want the history within one version of %d items", versions, count, added, capItems-margin)
-	}
-	return stored
 }

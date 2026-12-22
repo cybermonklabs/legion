@@ -128,7 +128,7 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 					return err
 				}
 			case "renewRoleClaim":
-				call = func() error { _, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0); return err }
+				call = func() error { _, _, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0); return err }
 			case "deleteInterestAt", "putInterestAt":
 				row = Interest{SessionID: holder, MachineID: "test-machine", Topics: []string{"notifications.caller.loss"}, UpdatedAt: time.Now().UnixMilli()}
 				interestRevision, err = reg.interests().Put(holder, interestFixture(t, holder, row, reg.now))

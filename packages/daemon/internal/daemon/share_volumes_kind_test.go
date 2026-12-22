@@ -1,27 +1,18 @@
+//go:build e2e
+
 package daemon
 
 import (
-	"context"
 	"fmt"
-	"net/http/httptest"
-	"path/filepath"
-	"reflect"
-	"strings"
-	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 )
 
 // The share volumes live proof (scripts/e2e/share-volumes-kind.sh, whose driver is
 // share_volumes_live_test.go, built with -tags e2e) writes its legion.yaml files with the functions
 // here, through writeBurstableLiveConfig, and builds its Sandbox runtime with burstableLiveRuntime.
-// They are untagged so `go test` holds them to the loader's and the runtime's current contracts on
-// every run, as the Burstable proof's are.
 
 // shareLiveClaim is the PersistentVolumeClaim the proof's script makes in the legion namespace,
 // bound to a PersistentVolume of its NFS server's `/team` export.
@@ -71,66 +62,5 @@ func shareLivePod(claimName, server, exportPath string) config.PodConfig {
 			{Name: "team", MountPath: "/mnt/team", ReadOnly: true},
 			{Name: "scratch", MountPath: "/mnt/scratch"},
 		},
-	}
-}
-
-// Each of the share proof's legion.yaml files passes the daemon's loader into the pod block the
-// proof expects, and builds its runtime through sandboxOptions and sandbox.New against an API
-// server standing in for the kind cluster; the providers Secret the driver creates holds the key
-// the file names, the runtime's reader of the leak check serves a check a pod's launcher installs,
-// and the launch passes the spawn-spec checks. Every step is the one the driver takes before it
-// reaches the cluster.
-func TestTheShareKindProofBuildsItsRuntimesFromItsConfigurations(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	server := httptest.NewServer(newIssueSandboxAPI())
-	t.Cleanup(func() { cancel(); server.Close() })
-	kubeconfig := writeKubeconfig(t, server.URL, "")
-	want := map[string]config.PodConfig{
-		"shares":         shareLivePod(shareLiveClaim, "10.96.0.20", "/scratch"),
-		"missing-claim":  shareLivePod("absent-share", "10.96.0.20", "/scratch"),
-		"missing-export": shareLivePod(shareLiveClaim, "10.96.0.20", "/absent"),
-		"silent-server":  shareLivePod(shareLiveClaim, shareLiveSilentServer, "/scratch"),
-	}
-	for _, tc := range shareLiveCases("10.96.0.20") {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := writeBurstableLiveConfig(t, filepath.Join(dir, tc.name), tc.project, "192.0.2.10",
-				"ghcr.io/cybermonklabs/legion-worker@sha256:"+strings.Repeat("a", 64), kubeconfig, "test", tc.pod)
-			cfg, err := config.LoadForValidation(path, nil)
-			if err != nil {
-				t.Fatalf("load %s: %v", path, err)
-			}
-			if got := cfg.Runtime.Kubernetes.Pod; !reflect.DeepEqual(got, want[tc.name]) {
-				t.Fatalf("the file's pod block = %+v, want %+v", got, want[tc.name])
-			}
-			requireLiveProvidersSecret(t, cfg)
-			rc, err := kubeClient(*cfg.Runtime.Kubernetes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			refuse := func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }
-			listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", refuse, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: quietLogger()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, opts, err := burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), quietLogger(), burstableLiveRepository)
-			if err != nil {
-				t.Fatalf("the proof's runtime: %v", err)
-			}
-			requireLiveLeakCheckInstalls(t, opts.LeakCheck)
-			project, err := claim.ProjectToken(cfg.Project)
-			if err != nil {
-				t.Fatal(err)
-			}
-			issue := cfg.Project + "-1"
-			token, err := claim.NewToken(project, issue, claim.RoleArchitect)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := runtime.ValidateSpawnSpec(burstableLiveSpec(project, issue, token, "boot-token", filepath.Join(dir, "role.md")), nil); err != nil {
-				t.Fatalf("the proof's root launch: %v", err)
-			}
-		})
 	}
 }

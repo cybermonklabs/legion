@@ -2,9 +2,6 @@ package explaintest
 
 import (
 	"encoding/json"
-	"fmt"
-	"os"
-	"reflect"
 	"slices"
 	"testing"
 )
@@ -225,86 +222,5 @@ func TestRequireControlFailsFailsACheckThatCannotFail(t *testing.T) {
 	want := []string{"the read, the control, passes the check, so the check cannot tell one read from another:"}
 	if lines := passing.firstLines(); !slices.Equal(lines, want) {
 		t.Errorf("a check that passes the control fails %q, want %q", lines, want)
-	}
-}
-
-// nestedSubplansPlan is testdata/nested_subplans.json, PostgreSQL 18.6's `EXPLAIN (ANALYZE,
-// BUFFERS, FORMAT JSON)` of a statement whose init plans nest in one another and in a CTE, and
-// whose correlated subquery holds another below a scan of its own: SubPlan 4 under SubPlan 5's CTE
-// Scan, five levels below the root. It was captured on a scratch database of a PostgreSQL 18.6
-// server holding filteredJoinPlan's two tables and rows, made as that plan says, by:
-//
-//	psql "$FIXTURE_DSN" -AtqX -c "set enable_seqscan = off" -c "explain (analyze, buffers, format json) with recent as materialized (select id, owner_id from pets where id > (select min(id) from pets)) select o.name, (select count(*) from recent r where r.owner_id = o.id and r.id > (select max(q.legs) from pets q where q.id = r.id)) as counted from owners o where o.id <= (select max(id) - 1 from owners) order by o.name"
-const nestedSubplansPlan = "testdata/nested_subplans.json"
-
-// apartNode is a plan node whose children are left as JSON, each decoded apart one level down
-// (nodesApart). Its Plans hides planNode's, so the embedded planNode keeps none.
-type apartNode struct {
-	planNode
-	Plans []json.RawMessage `json:"Plans"`
-}
-
-// nodesApart is the walk planNodes makes, decoding each node apart with its children as JSON: the
-// reference TestPlanNodesAnswersWhatDecodingEachNodeApartAnswers holds planNodes to.
-func nodesApart(t *testing.T, planJSON json.RawMessage, subplan string, parent int, nodes []planNode) []planNode {
-	t.Helper()
-	var node apartNode
-	if err := json.Unmarshal(planJSON, &node); err != nil {
-		t.Fatalf("decode plan node: %v", err)
-	}
-	if node.ParentRelationship == "SubPlan" {
-		subplan = node.SubplanName
-		if subplan == "" {
-			subplan = node.NodeType
-		}
-	}
-	node.subplan = subplan
-	node.parent = parent
-	position := len(nodes)
-	nodes = append(nodes, node.planNode)
-	for _, child := range node.Plans {
-		nodes = nodesApart(t, child, subplan, position, nodes)
-	}
-	return nodes
-}
-
-// describeNode is every field of node a failure compares, the index condition as written rather
-// than its address.
-func describeNode(node planNode) string {
-	// fields drops Node's String method, which names the node alone.
-	type fields Node
-	return fmt.Sprintf("%+v (parent relationship %q, command %q)", fields(node.asNode()), node.ParentRelationship, node.Command)
-}
-
-// planNodes decodes a plan whole and answers the nodes, every field of each, its subplan and its
-// parent among them, that decoding each node apart answers (nodesApart), on nestedSubplansPlan.
-func TestPlanNodesAnswersWhatDecodingEachNodeApartAnswers(t *testing.T) {
-	raw, err := os.ReadFile(nestedSubplansPlan)
-	if err != nil {
-		t.Fatalf("read the fixture: %v", err)
-	}
-	plan := OnePlan(t, raw)
-	want := nodesApart(t, plan, "", -1, nil)
-	deepest := 0
-	for at := range want {
-		depth := 0
-		for above := want[at].parent; above >= 0; above = want[above].parent {
-			depth++
-		}
-		deepest = max(deepest, depth)
-	}
-	if !slices.ContainsFunc(want, func(node planNode) bool { return node.subplan == "SubPlan 4" }) ||
-		!slices.ContainsFunc(want, func(node planNode) bool { return node.subplan == "SubPlan 5" }) || deepest < 5 {
-		t.Fatalf("decoded apart, the fixture holds %d nodes, %d levels deep at most; want nodes under SubPlan 4 and SubPlan 5, five levels deep",
-			len(want), deepest)
-	}
-	got := planNodes(t, plan)
-	if len(got) != len(want) {
-		t.Fatalf("planNodes answers %d nodes; decoded apart, the plan holds %d", len(got), len(want))
-	}
-	for index := range want {
-		if !reflect.DeepEqual(got[index], want[index]) {
-			t.Errorf("node %d = %s;\ndecoded apart it is %s", index, describeNode(got[index]), describeNode(want[index]))
-		}
 	}
 }

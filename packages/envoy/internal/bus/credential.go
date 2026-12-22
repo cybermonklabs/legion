@@ -187,14 +187,23 @@ const maxPercentDecodes = 3
 // checksum holds. It answers only true or false and never returns or formats text, so a caller
 // refuses naming where the text came from, never the text.
 func HoldsSeed(text string) bool {
+	var work uint64
+	return holdsSeed(text, &work)
+}
+
+// holdsSeed is HoldsSeed, adding to *work the steps of its scans (seedInRuns), their checksums
+// (checksumHolds) and its decodings (percentDecoded), so that a test can bound the growth of that
+// count with the input's length (TestHoldsSeedCostIsLinear), which no machine's speed or load
+// changes.
+func holdsSeed(text string, work *uint64) bool {
 	for decodes := 0; ; decodes++ {
-		if seedInRuns(text) {
+		if seedInRuns(text, work) {
 			return true
 		}
 		if decodes == maxPercentDecodes {
 			return false
 		}
-		decoded, changed := percentDecoded(text)
+		decoded, changed := percentDecoded(text, work)
 		if !changed {
 			return false
 		}
@@ -203,14 +212,17 @@ func HoldsSeed(text string) bool {
 }
 
 // seedInRuns reports whether a window of seedTextLength or pqSeedTextLength letters of a base32 run
-// of text, read as HoldsSeed says, is an nkey seed.
-func seedInRuns(text string) bool {
+// of text, read as HoldsSeed says, is an nkey seed, adding to *work one for each pass of its loop,
+// each of which reads one byte, and the steps of its checksums.
+func seedInRuns(text string, work *uint64) bool {
 	// The run's letters, uppercase, the last pqSeedTextLength of them ending at n. When it fills,
 	// the last pqSeedTextLength-1 move to its start, so each letter is copied at most once more.
 	var run [2 * pqSeedTextLength]byte
+	var read uint64
 	n := 0
 	found := false
 	for i := 0; i < len(text) && !found; i++ {
+		read++
 		c := text[i]
 		switch {
 		case 'a' <= c && c <= 'z':
@@ -223,9 +235,9 @@ func seedInRuns(text string) bool {
 			run[n] = c
 			n++
 			found = n >= seedTextLength && run[n-seedTextLength] == 'S' &&
-				windowIsSeed(run[n-seedTextLength:n]) ||
+				windowIsSeed(run[n-seedTextLength:n], work) ||
 				n >= pqSeedTextLength && run[n-pqSeedTextLength] == 'S' &&
-					windowIsPQSeed(run[n-pqSeedTextLength:n])
+					windowIsPQSeed(run[n-pqSeedTextLength:n], work)
 		case c == '.', c == '-', c == '_', c == ' ', c == '\t', c == '\r', c == '\n':
 			// The run continues across it, and it is not one of the run's letters.
 		default:
@@ -233,6 +245,7 @@ func seedInRuns(text string) bool {
 		}
 	}
 	clear(run[:])
+	*work += read
 	return found
 }
 
@@ -248,12 +261,12 @@ func seedInRuns(text string) bool {
 // nkeys v0.5.1 also requires those two masked bits and the last two bits to be zero (strkey.go
 // decode and decodeSeedRaw), so it refuses a third letter 'B' to 'D' and a last letter other than
 // the canonical one, which nkeys v0.4 reads as the same seed: windowIsSeed does not ask it.
-func windowIsSeed(window []byte) bool {
+func windowIsSeed(window []byte, work *uint64) bool {
 	if window[0] != 'S' || strings.IndexByte("ONCAUX", window[1]) < 0 ||
 		window[2] < 'A' || window[2] > 'D' {
 		return false
 	}
-	return checksumHolds(window, 34*8)
+	return checksumHolds(window, 34*8, work)
 }
 
 // windowIsPQSeed reports whether window, pqSeedTextLength uppercase base32 letters, spells a
@@ -263,9 +276,9 @@ func windowIsSeed(window []byte) bool {
 // it. Only a window that meets those is decoded by nkeys, which also holds the algorithm to one
 // its type may take; nkeys v0.5 is the oldest reader of such a seed, and it reads only the
 // canonical spelling.
-func windowIsPQSeed(window []byte) bool {
+func windowIsPQSeed(window []byte, work *uint64) bool {
 	if window[0] != 'S' || strings.IndexByte("ONCAUX", window[1]) < 0 ||
-		window[2] != 'P' || window[3] != 'Q' || window[5] != 'A' || !checksumHolds(window, 36*8) {
+		window[2] != 'P' || window[3] != 'Q' || window[5] != 'A' || !checksumHolds(window, 36*8, work) {
 		return false
 	}
 	_, alg, seed, err := nkeys.DecodeSeedWithAlg(window)
@@ -285,20 +298,26 @@ var crcTable = [32]uint16{
 // checksumHolds reports whether the CRC-16/XMODEM of window's first checked bits, as base32 spells
 // them, five bits a letter, most significant first, equals the 16 bits after them read as nkeys
 // writes it, little-endian (nkeys v0.4.15 strkey.go:132-152). It reads the letters themselves,
-// without decoding the window or allocating.
-func checksumHolds(window []byte, checked int) bool {
+// without decoding the window or allocating, and adds to *work one for each step of its loops:
+// each whole letter it reads, and each bit it reads alone.
+func checksumHolds(window []byte, checked int, work *uint64) bool {
 	var crc uint16
+	var read uint64
 	full := checked / 5
 	for _, c := range window[:full] {
+		read++
 		crc = crc<<5 ^ crcTable[crc>>11^uint16(base32Value(c))]
 	}
 	for bit := full * 5; bit < checked; bit++ {
+		read++
 		crc = crc<<1 ^ 0x1021*(crc>>15^bitAt(window, bit))
 	}
 	var stored uint16
 	for bit := checked; bit < checked+16; bit++ {
+		read++
 		stored = stored<<1 | bitAt(window, bit)
 	}
+	*work += read
 	return crc == stored>>8|stored<<8
 }
 
@@ -316,22 +335,28 @@ func base32Value(c byte) byte {
 }
 
 // percentDecoded decodes each %XX in text, keeping every other byte, a % that encodes nothing
-// included, and reports whether it decoded any. It copies text only when it does.
-func percentDecoded(text string) (string, bool) {
+// included, and reports whether it decoded any. It copies text only when it does. It adds to
+// *work one for each step of its loops: each position its search for the first %XX looks at, and
+// each pass of its copy loop, which reads one byte or one %XX.
+func percentDecoded(text string, work *uint64) (string, bool) {
+	var read uint64
 	first := -1
 	for i := 0; i+2 < len(text); i++ {
+		read++
 		if _, ok := unhex(text[i+1], text[i+2]); ok && text[i] == '%' {
 			first = i
 			break
 		}
 	}
 	if first < 0 {
+		*work += read
 		return text, false
 	}
 	var b strings.Builder
 	b.Grow(len(text))
 	b.WriteString(text[:first])
 	for i := first; i < len(text); i++ {
+		read++
 		if text[i] == '%' && i+2 < len(text) {
 			if v, ok := unhex(text[i+1], text[i+2]); ok {
 				b.WriteByte(v)
@@ -341,6 +366,7 @@ func percentDecoded(text string) (string, bool) {
 		}
 		b.WriteByte(text[i])
 	}
+	*work += read
 	return b.String(), true
 }
 

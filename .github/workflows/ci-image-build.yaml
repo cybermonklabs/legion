@@ -211,7 +211,8 @@ jobs:
            (needs.prepare.outputs.publish == 'true' && needs.build.result == 'success')) }}
     runs-on: ubuntu-24.04
     # Run 46662415000: 18 s (job 142710422619), 13 s (job 142713023994).
-    # 18 s x 1.15 rounds to 21 s, so use the 2-minute floor.
+    # 18 s x 1.15 rounds to 21 s, so use the 2-minute floor. A tag that crane tags only at its sixth
+    # try adds 31 s of waits: (18 + 31) s x 1.15 = 57 s, under that floor too.
     timeout-minutes: 2
     env:
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
@@ -290,7 +291,18 @@ jobs:
           print(row_tag(BUILT, os.environ["DOCKERFILE"], os.environ["DIGEST"]))
           ')
           if [ "$PUBLISH" = true ]; then
-            crane tag "$ref" "$tag"
+            # crane tag reads $ref before it writes the tag, and a registry can answer "not found"
+            # for a manifest it has just written, so it tries again: six tries over 31 seconds.
+            for wait in 1 2 4 8 16 0; do
+              if crane tag "$ref" "$tag"; then
+                break
+              elif [ "$wait" = 0 ]; then
+                echo "::error::crane could not tag $ref as $REGISTRY:$tag (its words are above)"
+                exit 1
+              fi
+              echo "$ref is not readable yet; tagging it again in ${wait}s"
+              sleep "$wait"
+            done
           fi
           printf 'digest=%s\nref=%s\n' "$digest" "$ref" >> "$GITHUB_OUTPUT"
           printf '%s\nref: %s\ntag: %s:%s\n' "$digest" "$ref" "$REGISTRY" "$tag"

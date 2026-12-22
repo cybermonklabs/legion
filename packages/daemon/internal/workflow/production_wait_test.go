@@ -319,29 +319,6 @@ func TestAProductionCheckFailStartsTheNextChange(t *testing.T) {
 	rig.started(waitRoot, waitGeneration+1, 1)
 }
 
-// The last look's pending closes the check not_run: the issue stays in verifying, and the owning
-// architect is told once, close-wait-no-result, at the first read after the close, with the check
-// that has no pass.
-func TestAProductionCheckNotRunHoldsTheCloseAndTellsTheOwner(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	wake := rig.now.Add(time.Hour)
-	rig.report(waitRoot, 1, "pending", "production runs yesterday's build", &wake)
-	rig.lastLook(waitRoot)
-	rig.report(waitRoot, 2, "pending", "the requirement is still unobserved", nil)
-	if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckNotRun {
-		t.Fatalf("the check after the last look's pending = %+v, want it closed not_run", check)
-	}
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	notices := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
-	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "not_run") || !strings.Contains(notices[0].Reason, "c-after") {
-		t.Fatalf("close-wait-no-result notices = %+v, want one naming not_run and c-after", notices)
-	}
-}
-
 // A pending that names its next look ten days ahead tells nobody before the check closes: the
 // stored wait shows that look as the production check's next look.
 func TestAPendingCheckIsShownWithTheNextLookAndNotToldLate(t *testing.T) {

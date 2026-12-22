@@ -323,15 +323,6 @@ type Issue struct {
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
-	// BranchStartedGeneration is the newest generation of the issue whose start of the working
-	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
-	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
-	// names that branch until it stands at the issue's generation (workflow's started). Only
-	// Store.MarkBranchStarted writes it, and only raises it,
-	// and PutStanding keeps the stored value, as it does for claim_left: the start runs on the
-	// claim's own lane, and every write site that records the issue holds a copy read before its
-	// own fact, which would otherwise write the mark away or write an older one back.
-	BranchStartedGeneration uint64
 	// NextChanges counts the next changes the issue has started, over its whole life.
 	NextChanges int
 	// MergerCompletionOwed says that the merger's completion of the generation that merged has not
@@ -601,6 +592,31 @@ func (i Issue) Behind(seq int64) bool { return seq > i.LastDispatchSeq }
 type RepositoryCorrection struct {
 	Before string
 	At     time.Time
+}
+
+// HoldsPullRequest says whether pr, a pull request row of issue, is its issue's by its own
+// repository, so that a GitHub fact of it applies to it (workflow's ownPullRequest): the issue
+// links it, in any repository (PullRequest.Linked, dispatch://INFRA-5910 D2), or it is in the
+// issue's own repository (Issue.GitHubRepo), same saying whether two names are one repository
+// under the deployment's configured renames. issue may be nil for a row the issue links, and is
+// nil where the record holds no such issue. A row of another repository that the issue does not
+// link is none of the issue's (LeftBehind).
+func HoldsPullRequest(issue *Issue, pr *PullRequest, same func(a, b string) bool) bool {
+	return pr.Linked || issue != nil && same(issue.GitHubRepo, pr.Repo)
+}
+
+// LeftBehind says whether pr, a pull request row of issue, is one issue left behind on another
+// repository: the issue's record carries its repository (Issue.GitHubRepo) and does not hold pr
+// (HoldsPullRequest). A correction that moved the issue leaves such rows (RepoCorrection), and so
+// does a record that came to carry its repository after the row was written; a record that carries
+// none yet left nothing behind, as the boot has still to name its repository. No GitHub fact of
+// such a row applies to its issue but its close or merge, written on the row alone (workflow's
+// writeLeftRow), and a reopen that undoes such a close (workflow's reopenLeftRow). No reader of the
+// issue's work takes it as the issue's: the start's reads, the engine's and the workflow core's
+// reading of a run that names it, and the API's completion, owed read and review of the task whose
+// run names it. A nil issue left nothing behind.
+func LeftBehind(issue *Issue, pr *PullRequest, same func(a, b string) bool) bool {
+	return issue != nil && issue.GitHubRepo != "" && !HoldsPullRequest(issue, pr, same)
 }
 
 // RepositoryChange is a repository Dispatch has named for an issue that the daemon has not

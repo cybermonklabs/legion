@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -52,8 +53,8 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
-	// runner is the workflow core's runner (workflowcore.Runner), which decides what a phase
-	// worker's completion advances and is told each delivery of a task it owed.
+	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
+	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	// startFailures retries observations that could not be stored while leaving the launch free
 	// to continue; the store checks the original live episode again on every attempt.
@@ -62,7 +63,7 @@ type workflowRuntime struct {
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
 	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -72,6 +73,9 @@ type workflowRuntime struct {
 	// `run` of every state message this daemon run publishes, which the state route serves as
 	// `daemon.stateRun` (source.stateRun). The boot writes it once, before the API serves.
 	stateRun string
+	// bootSchemaVersion is the schema version this boot's boot event carries, read in the boot's
+	// record (recordBoot), which run's line that turns the state events on names.
+	bootSchemaVersion int64
 	// issueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), shared by the API's sign_off and close_root, the outbox's status rows and
 	// the engine's status repair: one daemon process serves the project, so a lock of the process
@@ -102,10 +106,6 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
-	// roleApps is the App of each role for a claim of an issue, the boot's one value (run's
-	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
-	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
-	roleApps appauth.RoleApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -145,7 +145,13 @@ type workflowRuntime struct {
 	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
 	// setRankProjects stands in for the Dispatch durable's filter update in reader tests.
 	setRankProjects func(context.Context, []string) error
-	outbox          *outbox
+	// githubBacklog stands in for the consumers' reading of the GitHub backlog that the start read
+	// waits on (awaitGitHubBacklog) in a test. Nil means w.consumers, and a runtime that opens no
+	// consumers, as a reader test's, waits for nothing. catchUpBound and catchUpEvery are a test's
+	// bound and interval of that wait; zero means startReadCatchUpBound and startReadCatchUpEvery.
+	githubBacklog              githubBacklog
+	catchUpBound, catchUpEvery time.Duration
+	outbox                     *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
 	// at open, before the outbox exists, and the facts the boot applies before attach write rows
 	// through them, so the wake forwards to whatever attach has stored, and to nothing before
@@ -279,6 +285,10 @@ type workflowRuntime struct {
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
+	// coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits,
+	// which openWorkflow takes before it builds the engine); the zero value is
+	// coredaemon.DefaultLimits.
+	coreLimits coredaemon.Limits
 	// holdWarnAfter and holdWarnEvery bound the watchdog log a hold that never releases gets: zero
 	// means the production defaults. A test shortens both to bound how long the warning takes to
 	// observe.
@@ -554,7 +564,13 @@ type workflowRuntime struct {
 //
 // acts is the acts boot chose for this host's workspaces (plan.paneActs), which the outbox makes
 // its workspace acts through and through which the backfill reads the shared clones.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs) (opened *workflowRuntime, _ error) {
+//
+// run is the id of this daemon run (run's runID), which the boot event the boot's record queues
+// carries (recordBoot).
+//
+// coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
+// the zero value, in production, is coredaemon.DefaultLimits.
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -620,7 +636,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
-		rates:           rates, receipts: receipts, ownsTransport: ownsTransport,
+		rates:           rates, receipts: receipts, ownsTransport: ownsTransport, coreLimits: coreLimits,
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
@@ -733,11 +749,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// exists for, and admission runs second in any case.
 	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
-	// The boot records itself, with the reset after an earlier release's boot, before its first
-	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
-	// it recorded, as the runtime's stop does on a failure after openWorkflow returns
-	// (stampRecordedBoot).
-	if err := w.recordBoot(ctx, st); err != nil {
+	// The boot records itself, with the reset after an earlier release's boot and the run's boot
+	// event, before its first write of a record and before any fact (recordBoot). A step after it
+	// that fails stamps the row it recorded, as the runtime's stop does on a failure after
+	// openWorkflow returns (stampRecordedBoot).
+	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
 	}
 	defer func() {

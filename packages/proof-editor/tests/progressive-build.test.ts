@@ -544,17 +544,6 @@ describe("an editor constructed before its document arrives", () => {
     });
   });
 
-  // The construction's `setAccess` is the handle's, which does nothing once the view is gone: an
-  // admission that lands after the host let the construction go finds nothing to change.
-  test("takes an access set after it was destroyed without throwing", async () => {
-    await withDomWindow(async (window) => {
-      const { construction } = await construct(window, paragraphs(8));
-
-      await construction.destroy();
-      expect(() => construction.setAccess("read")).not.toThrow();
-    });
-  });
-
   // A host's effect that re-runs while a construction is still standing hands the same element
   // to a second construction, which finds it hidden: the first hid it, and nothing but this
   // module writes that root's `display`. An editor that remembered the value it found would

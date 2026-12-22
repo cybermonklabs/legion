@@ -11,7 +11,7 @@
 # round itself, whose read keeps the pod while new work is unpushed and ends with no replacement;
 # once the role pushed in a later turn, a second round replaces the pod and the implementer resumes
 # in its session with both works. The driver is
-# packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e); scripts/e2e/README.md
+# packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e); scripts/e2e/docs/automatic-upgrade-kind.md
 # lists its steps and its controls.
 #
 # The run's git server is the driver's own: git's http-backend over TLS under a CA of the run's, on

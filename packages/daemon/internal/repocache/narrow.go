@@ -15,8 +15,10 @@ import (
 )
 
 // removeCloneAfterNarrowingOutOfSpace removes a clone whose narrowing repack could not fit, so the
-// next fetch replaces its old packs with a fresh clone of the default branch. Other narrowing
-// failures keep the clone unavailable for diagnosis and retry.
+// next fetch replaces its old packs with a fresh clone of the default branch, and drops the snapshot
+// /tar streams of it (dropVerifiedLocked), whose links to those packs would hold the room the
+// removal frees. Other narrowing failures keep the clone unavailable for diagnosis and retry. Its
+// caller, the fetch, holds the write lock.
 func (c *cache) removeCloneAfterNarrowingOutOfSpace(err error) error {
 	if !errors.Is(err, errNarrowingOutOfSpace) {
 		return err
@@ -25,6 +27,7 @@ func (c *cache) removeCloneAfterNarrowingOutOfSpace(err error) error {
 		return fmt.Errorf("%w; remove the cache clone after its narrowing repack ran out of space: %w", err, removeErr)
 	}
 	c.opts.Log("removed the cache clone after its narrowing repack ran out of space; the next fetch clones it afresh")
+	c.removeKept(c.dropVerifiedLocked(dropOutOfSpace, "the clone was removed for lack of space, and its packs would hold the room the removal freed"))
 	return err
 }
 
@@ -104,6 +107,7 @@ func (c *cache) narrow(ctx context.Context, freshClone, rewritten bool) (err err
 			return fmt.Errorf("delete the cache's extra refs: %w", err)
 		}
 	}
+	c.removeKept(c.dropUnheldLocked())
 	if err := c.runRepack(ctx); err != nil {
 		outOfSpace := c.outOfSpace(err)
 		c.removePartialPacks()

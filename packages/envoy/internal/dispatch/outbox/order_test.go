@@ -864,13 +864,17 @@ func frozenDatabaseClock(t *testing.T, database *store.Store) (*store.Store, tim
 	`, frozen.UTC().Format(time.RFC3339Nano)), nil), frozen
 }
 
-// databaseMoment makes unqualified now() on the returned store follow the hold clock.
-// Move the database first so a renewal fired by the clock observes the new moment.
+// databaseMoment makes unqualified now() and clock_timestamp() on the returned store follow the
+// hold clock: a renewal stamps its expiry with now() and reads whether the row is still live with
+// clock_timestamp() (duty's renewHold). Move the database first so a renewal fired by the clock
+// observes the new moment.
 func databaseMoment(t *testing.T, database *store.Store, fake *clocktest.Fake) (*store.Store, func(time.Time)) {
 	t.Helper()
 	timed := storeWithClock(t, database, `
 		create table testclock.moment (stamp timestamptz not null);
 		create function testclock.now() returns timestamptz language sql stable
+			as $$ select stamp from testclock.moment $$;
+		create function testclock.clock_timestamp() returns timestamptz language sql stable
 			as $$ select stamp from testclock.moment $$;
 	`, func() {
 		if _, err := database.Pool.Exec(t.Context(), `insert into testclock.moment values ($1)`, fake.Now()); err != nil {
@@ -1166,7 +1170,7 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	}
 	want := newWanted()
 	for _, read := range pending {
-		item, err := envelope(read.event, read.slug)
+		item, err := envelope(read.event, read.slug, read.record)
 		if err != nil {
 			t.Fatalf("build event %d's envelope: %v", read.event.ID, err)
 		}
@@ -1756,9 +1760,9 @@ func someIDs(ids []int64) string {
 // 0.749 to 0.799 ms on the same pod under 48 busy loops. No one wall-clock bound separates a
 // healthy claim from a broken one on every machine that runs this row, so the row asserts the
 // counts and only logs the time.
+//
+//nolint:paralleltest // building both backlogs occupies the same Postgres server as the other tests. Run this fixture before the parallel tests resume.
 func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
-	// Not parallel: building both backlogs occupies the same Postgres server
-	// as the other tests. Run this fixture before the parallel tests resume.
 	costs := make([]claimCost, 2)
 	// measured counts the sizes measureClaim returned from. A size whose database storetest.Open
 	// skips ends its subtest inside measureClaim, since a skip stops the subtest's goroutine, so

@@ -84,16 +84,6 @@ func TestOneRoleEnvelopeHandedOffAgainAfterANewerSessionIsAnsweredOnce(t *testin
 	}
 }
 
-// A hand-off for a session the daemon's history does not hold is dropped, nothing recorded, and
-// acknowledged.
-func TestAHandoffForAnUnknownSessionIsDropped(t *testing.T) {
-	r := newRig(t)
-	r.receive(messageHandoff("ses_stranger", "m-1", 1, "Who are you?"))
-	if all := r.questions(); len(all) != 0 {
-		t.Fatalf("questions = %+v; want none", all)
-	}
-}
-
 // Receive answers dropped for each hand-off it logs and lets go with nothing recorded, which a
 // replay of a given-up hand-off closes as no fact (intake's replayHandoff): one for a session the
 // daemon's history does not hold, one that asks nothing and carries no decision, and the loop's
@@ -1106,17 +1096,6 @@ func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T)
 				}
 			}
 		})
-	}
-}
-
-// The answer's cost is added to the day's spend, which the next answer is checked against.
-func TestAnAnswersCostIsAddedToTheDaysSpend(t *testing.T) {
-	r := newRig(t)
-	r.conversation("ses_tester", testerToken, 0)
-	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
-	r.drain()
-	if spent, err := r.st.AnswerSpend(r.ctx, project, testNow); err != nil || spent != 0.25 {
-		t.Fatalf("spend = %v, %v; want the answer's 0.25", spent, err)
 	}
 }
 

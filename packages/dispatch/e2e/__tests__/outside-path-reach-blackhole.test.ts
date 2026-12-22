@@ -1,8 +1,8 @@
 /** The two runs of `e2e/acceptance/outside-path-reach.sh` that need a network which drops a
  *  packet to 192.0.2.1 (TEST-NET-1, RFC 5737) rather than refusing it. The module asks once, with
- *  the script's own probe, before it registers them: where the network refuses the address at once
- *  the two rows are skipped with that reason printed, never passed, and any other answer fails this
- *  file alone. `outside-path-reach-fixtures.ts` holds the fixtures and says how they work.
+ *  the script's own probe, before it registers them. A refusal fails the Bazel target
+ *  (DISPATCH_REQUIRE_BLACKHOLE=1); a direct run without that flag reports the refusal and skips.
+ *  Any other unexpected result fails this file. `outside-path-reach-fixtures.ts` holds the fixtures.
  */
 
 import { describe, expect } from "bun:test";
@@ -24,9 +24,8 @@ import {
 
 const { scratch, drive, list, pathWithCurl } = reachFixtures();
 
-/** The script's own probe, run once here against the blackholed address: exit 28 with the lookup
- *  done and no connect is a drop, and the rows run; exit 7 is a network that refuses the address
- *  at once, and they are skipped; anything else is a host that cannot run them, which fails. */
+/** The script's own probe, run once here: exit 28 with the lookup done and no connect is a
+ *  drop, and the rows run; exit 7 is an immediate refusal; anything else fails the file. */
 async function blackholeDrops(): Promise<string | null> {
   if (withoutTools) return "bash or curl is missing";
   const child = Bun.spawn(
@@ -64,11 +63,7 @@ async function blackholeDrops(): Promise<string | null> {
   );
 }
 const blackholeSkip = await blackholeDrops();
-if (
-  process.env.GITHUB_ACTIONS === "true" &&
-  process.env.DISPATCH_REQUIRE_BLACKHOLE === "1" &&
-  blackholeSkip !== null
-) {
+if (process.env.DISPATCH_REQUIRE_BLACKHOLE === "1" && blackholeSkip !== null) {
   throw new Error(`The blackhole tests must run: ${blackholeSkip}.`);
 }
 if (blackholeSkip !== null) console.warn(`Skipped the blackholed rows: ${blackholeSkip}.`);

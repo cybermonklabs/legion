@@ -94,7 +94,7 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	other := liveClaim(2, otherToken, rig.sup.deps.PluginContract)
 	other.Token, other.Project, other.Tree, other.Issue, other.Role = otherToken, "legion", "LEGION-209", "LEGION-209", claim.RoleImplementer
 	other.State = supervise.StateIdle
-	machine, _, err := rig.sup.Create(t.Context(), other, "")
+	machine, _, err := createPinnedForTest(t, rig.sup, t.Context(), other, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Key, Issue: issue.Key, Role: role, State: supervise.StateQueued}, "")
+		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Key, Issue: issue.Key, Role: role, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatal(err)
 		}

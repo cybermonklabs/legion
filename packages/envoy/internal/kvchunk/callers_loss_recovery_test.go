@@ -69,7 +69,7 @@ var chunkLossRecord = []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.
 
 // write writes chunkLossRecord under key, its head a put.
 func (r *chunkLossRig) write(key string) (kvchunk.Written, error) {
-	return kvchunk.Write(r.ctx, r.kv, key, chunkLossRecord, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
+	return kvchunk.Write(r.ctx, r.kv, key, chunkLossRecord, nil, kvchunk.Layout{}, func(_ context.Context, _ bus.KeyValue, head []byte) (uint64, error) {
 		return r.kv.Put(key, head)
 	}, time.Now, slog.Default(), "record", nil)
 }

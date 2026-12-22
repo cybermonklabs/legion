@@ -24,7 +24,7 @@
 -- Read-only task_branch rows carry readAttestations, which the earlier image decodes strictly.
 -- The way back deletes these computed operations and leaves every ordinary join queued.
 -- Run this block in its place among the ways back the store's recorded application order
--- determines ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and
+-- determines ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and
 -- absent from the destination release. It clears attestation waits before join_wait narrows
 -- their check.
 --

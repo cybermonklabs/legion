@@ -83,7 +83,7 @@ const (
 	// settingFixed is a setting no update changes (nats-server v2.15.1 consumer.go
 	// checkNewConsumerConfig, :2537-2604; and pause_until, which the server sets back to the
 	// consumer's own on every update, jetstream_api.go :5261-5264, jetstream_cluster.go
-	// :12678-12680, so only a CONSUMER.PAUSE request, which no listener grant holds, changes it),
+	// :12678-12680, so only a CONSUMER.PAUSE request changes it),
 	// or one an update writes to the server's record of the consumer and not to its delivery: a
 	// push consumer's deliver group, whose interest the server registered at the create
 	// (consumer.go :1865, :2780-2783). A candidate must hold the family's create's value, or it is

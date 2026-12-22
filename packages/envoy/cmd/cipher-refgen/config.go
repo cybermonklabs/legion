@@ -66,11 +66,13 @@ func packagesOf(root, dir string, ids []string) ([]*source, error) {
 	return out, nil
 }
 
-// variable is one environment variable the broker reads, or refuses because it was removed.
+// variable is one environment variable the broker reads, refuses because it was removed, or
+// ignores with a warning because a deployment may still set it.
 type variable struct {
 	Name, Default, Accepted, Doc string
 	Group                        string // the variables Doc documents together, as its comment lists them
 	Removed                      bool
+	Ignored                      bool
 	At                           string
 }
 
@@ -85,9 +87,10 @@ var documentedVars = regexp.MustCompile(`^((?:BROKER_[A-Z0-9_]+)(?:, BROKER_[A-Z
 // provider's (any BROKER_* name they spell out as a string is one they read): each one's
 // description from the doc comment that opens with its name (a Config or policy.Configuration
 // field's, or a comment in cmd/cipherd or in the backend's package), its default and accepted
-// range from Load's own tables, and the variables Load refuses because they were removed. It
-// refuses a variable the code reads that no comment documents, a comment that documents a variable
-// nothing reads, and a removed variable with no reason.
+// range from Load's own tables, the variables Load refuses because they were removed (removedVars),
+// and the ones it ignores with a warning because a deployment may still set them (ignoredVars).
+// It refuses a variable the code reads that no comment documents, a comment that documents a
+// variable nothing reads, and a removed or ignored variable with no reason.
 func readConfig(root string) ([]variable, error) {
 	cfg, err := parseDir(root, configDir)
 	if err != nil {
@@ -172,18 +175,25 @@ func readConfig(root string) ([]variable, error) {
 			vars[name] = &variable{Name: name, At: src.at(n)}
 		}
 	}
-	if vs, _ := cfg.valueSpec("removedVars"); vs != nil {
+	for _, table := range []struct {
+		name, what string
+		ignored    bool
+	}{{"removedVars", "removed", false}, {"ignoredVars", "ignored", true}} {
+		vs, _ := cfg.valueSpec(table.name)
+		if vs == nil {
+			continue
+		}
 		for _, elt := range vs.Values[0].(*ast.CompositeLit).Elts {
 			row := elt.(*ast.CompositeLit)
 			name, _ := strLit(row.Elts[0])
 			reason, ok := stringValue(cfg, cfg.fileOf(row), row.Elts[1])
 			if name == "" || !ok {
-				return nil, fmt.Errorf("%s: a removedVars row is {name, reason}", cfg.at(row))
+				return nil, fmt.Errorf("%s: a %s row is {name, reason}", cfg.at(row), table.name)
 			}
 			if strings.TrimSpace(reason) == "" {
-				return nil, fmt.Errorf("%s: removed variable %s has no reason saying why it is gone", cfg.at(row), name)
+				return nil, fmt.Errorf("%s: %s variable %s has no reason saying why it is gone", cfg.at(row), table.what, name)
 			}
-			vars[name] = &variable{Name: name, Removed: true, Doc: reason, At: cfg.at(row)}
+			vars[name] = &variable{Name: name, Removed: !table.ignored, Ignored: table.ignored, Doc: reason, At: cfg.at(row)}
 		}
 	}
 	for _, f := range cfg.files {
@@ -193,11 +203,6 @@ func readConfig(root string) ([]variable, error) {
 				fun, _ := x.Fun.(*ast.Ident)
 				switch {
 				case fun == nil:
-				case fun.Name == "secretValue" && len(x.Args) == 2:
-					if name, ok := strLit(x.Args[1]); ok {
-						read(cfg, name, x)
-						read(cfg, name+"_FILE", x)
-					}
 				case fun.Name == "orDefault" && len(x.Args) == 2:
 					inner, ok := x.Args[0].(*ast.CallExpr)
 					// The default is a literal, or another package's string constant, such as the
@@ -252,7 +257,7 @@ func readConfig(root string) ([]variable, error) {
 	var out []variable
 	for _, name := range sortedKeys(vars) {
 		v := vars[name]
-		if v.Removed {
+		if v.Removed || v.Ignored {
 			out = append(out, *v)
 			continue
 		}

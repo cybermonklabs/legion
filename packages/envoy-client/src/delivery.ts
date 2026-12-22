@@ -1515,11 +1515,12 @@ export function renderInbound(
         // states that as `quiet` (`events.Quiet`): a delivery receipt, an anchor refresh,
         // settings or per-viewer bookkeeping, a targeted message its session already had, an ask
         // edit that only moved a version, a rewrite of an already closed ask's resolution, a
-        // version nobody named, or a check state its payload marks `quiet`. `notify` is a different
+        // version nobody named, a check state its payload marks `quiet`, or the Legion daemon's
+        // own records of its role holders, its plans and its step runs. `notify` is a different
         // question — whether to wake the issue's route and claimant — and it is false for every
         // event an agent wrote, so skipping on it dropped exactly the activity a session that
         // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
-        // (skills/using-dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
+        // (docs/site/src/content/docs/dispatch/for-agents.md). A frame with no `quiet` was published by a Dispatch from
         // before this field and is judged by the old rule: the stream still holds 72 hours of
         // them, and a replay must not start showing their receipts and autosaves. A session told
         // everything (`skipNothing`) is shown each of them, and its own events too.

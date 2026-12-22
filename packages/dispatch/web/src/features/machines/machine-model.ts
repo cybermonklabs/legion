@@ -89,9 +89,8 @@ export interface MachineGrouping {
   readonly summary: MachineSummary;
   /** Grouped by tmux server, then by tmux session name, then by window. */
   readonly servers: readonly MachineTmuxServer[];
-  /** True when no session on the machine is in tmux: the page says so rather than drawing an
-   *  empty machine. */
-  readonly noneInTmux: boolean;
+  /** The sessions that report no tmux place, which no server draws. */
+  readonly outsideTmux: readonly Agent[];
   /**
    * True when the machine's sessions report more than one directory, which says the name is a
    * logical one covering many hosts rather than one box: a machine label is one, and `host` is
@@ -300,9 +299,12 @@ export function machineList(agents: readonly Agent[]): MachineSummary[] {
 export function machineGrouping(agents: readonly Agent[], machine: string): MachineGrouping {
   const onMachine = agents.filter((agent) => sessionMachine(agent) === machine);
   const placed: PlacedSession[] = [];
+  const outsideTmux: Agent[] = [];
   for (const agent of onMachine) {
     const place = agent.tmux_place;
-    if (place !== undefined) {
+    if (place === undefined) {
+      outsideTmux.push(agent);
+    } else {
       placed.push({ agent, place });
     }
   }
@@ -329,7 +331,7 @@ export function machineGrouping(agents: readonly Agent[], machine: string): Mach
   }));
 
   return {
-    noneInTmux: placed.length === 0,
+    outsideTmux,
     servers,
     sharedName: new Set(onMachine.map((agent) => agent.dir)).size > 1,
     summary: { inTmux: placed.length, machine, sessions: onMachine.length },
