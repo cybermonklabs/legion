@@ -53,6 +53,7 @@ type claimBuildRig struct {
 	t        *testing.T
 	ctx      context.Context
 	cfg      config.Config
+	project  string
 	observer *pgx.Conn
 	writer   *pgx.Conn
 	idle     []supervise.Claim
@@ -79,7 +80,11 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	}
 	t.Cleanup(st.Close)
 	r := &claimBuildRig{t: t, ctx: testwait.Context(t), cfg: cfg, measured: measured}
+	// The clone goes back to the base, with neither index the daemon builds while it serves: the
+	// boot then reads the over claims owing its relaunch (store.OverClaimsOwingRelaunch) as the
+	// first boot after the upgrade does, before claims_relaunch_owed is built (bootRead).
 	if _, err := st.Pool().Exec(r.ctx, `drop index claims_architect;
+		drop index claims_relaunch_owed;
 		alter index claims_live reset (deduplicate_items);
 		alter index claims_issue reset (deduplicate_items);
 		delete from schema_version where version = 20261212194018`); err != nil {
@@ -102,6 +107,7 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.project = project
 	for i := 1; i <= 5; i++ {
 		issue := fmt.Sprintf("%s-%d", cfg.Project, i)
 		token, err := claim.NewToken(project, issue, claim.RoleImplementer)
@@ -327,7 +333,7 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
 	r.t.Helper()
 	ctx, cancel := context.WithDeadline(r.ctx, began.Add(30*time.Second))
 	defer cancel()
-	return testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
+	served := testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/readyz", nil)
 		if err != nil {
 			r.t.Fatal(err)
@@ -339,6 +345,54 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK && ctx.Err() == nil
 	})
+	if served {
+		r.t.Logf("GET /readyz answered 200 %s after the boot began (measured %t)", time.Since(began), r.measured)
+	}
+	return served
+}
+
+// bootRead logs how long the boot's read of the over claims owing its relaunch
+// (store.OverClaimsOwingRelaunch) takes on the rig's table, and the plan it takes, explained from
+// the store's own statement (claimsTrace), with claims_relaunch_owed valid where built says and
+// absent otherwise.
+func (r *claimBuildRig) bootRead(built bool) {
+	r.t.Helper()
+	var valid bool
+	err := r.observer.QueryRow(r.ctx, `select i.indisvalid and i.indisready and i.indislive from pg_index i
+		where i.indrelid = 'claims'::regclass and i.indexrelid = to_regclass('claims_relaunch_owed')`).Scan(&valid)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if built {
+			r.t.Fatal("claims_relaunch_owed is absent, want it built")
+		}
+	case err != nil:
+		r.t.Fatal(err)
+	case !built || !valid:
+		r.t.Fatalf("claims_relaunch_owed stands (valid %t), want it absent", valid)
+	}
+	trace := &claimsTrace{}
+	st := tracedStore(r.t, r.cfg.PostgresDSN, trace)
+	mark := trace.mark()
+	began := time.Now()
+	if _, err := st.OverClaimsOwingRelaunch(r.ctx, r.project); err != nil {
+		r.t.Fatalf("the boot's read of the over claims owing its relaunch: %v", err)
+	}
+	took := time.Since(began)
+	var read *tracedStatement
+	for _, statement := range trace.since(mark) {
+		if claimsRelation.MatchString(statement.SQL) {
+			read = &statement
+		}
+	}
+	if read == nil {
+		r.t.Fatal("the boot's read of the over claims owing its relaunch sent no statement of claims")
+	}
+	var raw []byte
+	if err := r.observer.QueryRow(r.ctx, "explain (analyze, buffers, format json) "+read.SQL, read.Args...).Scan(&raw); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Logf("the boot's read of the over claims owing its relaunch with claims_relaunch_owed built %t took %s (measured %t); its plan:\n%s",
+		built, took, r.measured, pgplan.Outline(r.t, pgplan.OnePlan(r.t, raw)))
 }
 
 func (r *claimBuildRig) duration(logged *syncBuffer) {
@@ -367,6 +421,9 @@ func (r *claimBuildRig) duration(logged *syncBuffer) {
 
 // An index built before serving makes the held writer stop the boot; a plain build
 // in a migration also queues the independent insert. Neither can pass the first row.
+// The boot serves within its 30 s budget though it reads the over claims owing its relaunch
+// before claims_relaunch_owed is built; the run logs that read's time and plan before the build
+// and after it (bootRead), on the bulk claims where LEGION_CLAIMS_MEASURE=1.
 func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Parallel()
 	r := newClaimBuildRig(t)
@@ -410,6 +467,7 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 		t.Logf("the daemon's log:\n%s", logged.String())
 		t.FailNow()
 	}
+	r.bootRead(false)
 	grant := (&handoffRow{t: t, d: d}).controllerGrant()
 	r.phase("waiting for writers before build", holder)
 	r.row(d, 1, builder, false, grant)
@@ -440,6 +498,7 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.duration(logged)
+	r.bootRead(true)
 	r.row(d, 5, builder, true, grant)
 	if err := boot.stop(t); err != nil {
 		t.Fatalf("stop the daemon: %v", err)
