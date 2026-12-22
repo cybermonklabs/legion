@@ -95,13 +95,12 @@ const rule: DesignRule = {
   says: "use a typed value or children instead of a free element",
   typedScript(source, checker) {
     if (DESIGN_SOURCE.test(source.fileName)) return [];
-    const found = new Map<ts.Node, string>();
-    const seenProps = new Set<ts.Type>();
-    const checkProps = (type: ts.Type) => {
+    const found: { at: ts.Node; text: string }[] = [];
+    const checkProps = (type: ts.Type, component: ts.Node, seenProps = new Set<ts.Type>()) => {
       if (seenProps.has(type)) return;
       seenProps.add(type);
       if (type.isUnion()) {
-        for (const arm of type.types) checkProps(arm);
+        for (const arm of type.types) checkProps(arm, component, seenProps);
         return;
       }
       for (const prop of type.getProperties()) {
@@ -110,17 +109,23 @@ const rule: DesignRule = {
         if (name === "children" || declarations === undefined) continue;
         if (!isFree(checker.getTypeOfSymbol(prop), checker)) continue;
         for (const at of declarations) {
-          if (DESIGN_SOURCE.test(at.getSourceFile().fileName)) continue;
           // An intersection may merge a node declaration with an unrelated declaration of the
           // same name. Report the declaration whose type supplies the node.
           if (declarations.length === 1 || isFree(checker.getTypeAtLocation(at), checker)) {
-            found.set(at, name);
+            // Keep the property line when it is local; otherwise the component's path decides
+            // whether the census holds the finding.
+            found.push({ at: at.getSourceFile() === source ? at : component, text: name });
           }
         }
       }
     };
 
-    const checkSignature = (signature: ts.Signature, named: boolean, wrapped: boolean) => {
+    const checkSignature = (
+      signature: ts.Signature,
+      component: ts.Node,
+      named: boolean,
+      wrapped: boolean
+    ) => {
       const [props] = signature.parameters;
       if (props === undefined) return;
       if (
@@ -130,7 +135,7 @@ const rule: DesignRule = {
           signature.parameters.length === 1 &&
           isNode(signature.getReturnType(), checker, new Set()))
       ) {
-        checkProps(checker.getTypeOfSymbol(props));
+        checkProps(checker.getTypeOfSymbol(props), component);
       }
     };
 
@@ -145,7 +150,7 @@ const rule: DesignRule = {
       const direct = ts.isArrowFunction(expression) || ts.isFunctionExpression(expression);
       if (!direct && !wrapped && !annotated) return;
       for (const signature of checker.getTypeAtLocation(binding).getCallSignatures()) {
-        checkSignature(signature, named && direct, wrapped);
+        checkSignature(signature, binding, named && direct, wrapped);
       }
     };
 
@@ -157,7 +162,7 @@ const rule: DesignRule = {
         (node.name === undefined || COMPONENT_NAME.test(node.name.text))
       ) {
         const signature = checker.getSignatureFromDeclaration(node);
-        if (signature !== undefined) checkSignature(signature, true, false);
+        if (signature !== undefined) checkSignature(signature, node.name ?? node, true, false);
       } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
         const named = COMPONENT_NAME.test(node.name.text);
         if (node.initializer !== undefined && (named || node.type !== undefined)) {
@@ -169,13 +174,13 @@ const rule: DesignRule = {
         const type = checker.getTypeAtLocation(node);
         if (isReactClass(type)) {
           const props = type.getProperty("props");
-          if (props !== undefined) checkProps(checker.getTypeOfSymbol(props));
+          if (props !== undefined) checkProps(checker.getTypeOfSymbol(props), node.name ?? node);
         }
       }
       ts.forEachChild(node, visit);
     };
     visit(source);
-    return [...found].map(([at, text]) => ({ at, text }));
+    return found;
   },
 };
 

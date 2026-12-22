@@ -298,8 +298,7 @@ function checkScript(
   visit(source);
 }
 
-/** Runs typed rules on the input scripts. A finding can refer to a declaration in another input,
- *  but not to a file the compiler only loaded to resolve an import. */
+/** Typed rules may resolve imports, but report only on the source file they are checking. */
 function checkTypedScripts(
   scripts: readonly SourceFile[],
   index: ScriptIndex,
@@ -309,19 +308,16 @@ function checkTypedScripts(
 ): void {
   const typed = [...rules].filter(([, rule]) => rule.typedScript !== undefined);
   if (typed.length === 0 || scripts.length === 0) return;
-  const paths = new Map(scripts.map(({ path }) => [resolve(sourceRoot, path), path]));
   const program = index.program(sourceRoot);
   const checker = program.getTypeChecker();
-  for (const absolute of paths.keys()) {
-    const source = program.getSourceFile(absolute);
+  for (const { path: file } of scripts) {
+    const source = program.getSourceFile(resolve(sourceRoot, file));
     if (source === undefined || source.isDeclarationFile) continue;
     for (const [rule, { typedScript }] of typed) {
       for (const { at, text } of typedScript?.(source, checker) ?? []) {
-        const declarationFile = at.getSourceFile();
-        const file = paths.get(declarationFile.fileName);
-        if (file === undefined) continue;
-        const position = at.getStart(declarationFile);
-        const line = declarationFile.getLineAndCharacterOfPosition(position).line + 1;
+        if (at.getSourceFile() !== source) continue;
+        const position = at.getStart(source);
+        const line = source.getLineAndCharacterOfPosition(position).line + 1;
         push({ file, line, text, rule });
       }
     }
