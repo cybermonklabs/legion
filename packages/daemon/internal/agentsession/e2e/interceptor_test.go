@@ -122,6 +122,8 @@ func checkInterceptorPipeline(t *testing.T, command string, exit int, output str
 		if exit != 0 || output != "x" {
 			t.Errorf("%q: exit=%d output=%q, want exit 0 and x", command, exit, output)
 		}
+	case strings.Contains(output, "ps: command not found"):
+		t.Errorf("%q: ps is missing from the harness tool PATH; install procps on the test runner", command)
 	case exit == 1 && output == "":
 		// grep found no matching process; stderr would share this output if ps had failed.
 	case exit == 0 && output != "":

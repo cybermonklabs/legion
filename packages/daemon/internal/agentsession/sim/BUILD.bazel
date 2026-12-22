@@ -11,7 +11,10 @@ go_library(
 SIM_RUN = anchored(["TestSimulation"]) + "/"
 
 # keep
-MODEL_TESTS = ["quint", "extensions"]
+MODEL_TESTS = [
+    "quint",
+    "extensions",
+]
 
 # keep
 SWEEP_TESTS = ["sweep"]
@@ -32,7 +35,10 @@ go_test(
         "sim_test.go",
         "world_test.go",
     ],
-    args = ["-test.skip", SIM_RUN + anchored(MODEL_TESTS + SWEEP_TESTS)],  # keep
+    args = [
+        "-test.skip",
+        SIM_RUN + anchored(MODEL_TESTS + SWEEP_TESTS),
+    ],  # keep
     deadline = 240,  # keep
     embed = [":sim"],
     services = ["postgres"],
@@ -74,7 +80,10 @@ go_test(
 go_test_part(
     name = "sim_model_replay_test",
     of = "sim_test",
-    args = ["-test.run", SIM_RUN + anchored(MODEL_TESTS)],
+    args = [
+        "-test.run",
+        SIM_RUN + anchored(MODEL_TESTS),
+    ],
     data = [
         "//tests/models:agentsession/agentsession.qnt",
         "//tests/models:agentsession/protocol.qnt",
@@ -89,7 +98,10 @@ go_test_part(
 go_test_part(
     name = "sim_sweep_test",
     of = "sim_test",
-    args = ["-test.run", SIM_RUN + anchored(SWEEP_TESTS)],
+    args = [
+        "-test.run",
+        SIM_RUN + anchored(SWEEP_TESTS),
+    ],
     deadline = 240,
     shared = True,
 )
