@@ -124,7 +124,7 @@ Each item below names a status and code, then its meaning.
   [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) (`readKeyedBody` and `keyedWrites`) defines which read failures use this refusal.
 
 A Legion daemon's write that the fence's first check refuses (`409 STALE_EPOCH`, `409 EPOCH_NOT_RAISED`, `400 EPOCH_INPUT`; [Legion status scope](/legion/dispatch/server/credentials-and-scopes/#legion-status-scope)) claims no key: the check runs before this layer, so a repeat under the same key is judged again, and runs once its epoch is the fence's.
-A refusal by a transaction's own check of the fence before its `COMMIT` is the keyed write's answer, `409 STALE_EPOCH`, kept under its key as any other 409 is, and what the write committed before it stays.
+A stale-epoch refusal by a transaction's own check of the fence before its `COMMIT` is the keyed write's answer, `409 STALE_EPOCH`, kept under its key as any other 409 is, and what the write committed before it stays.
 The raise of the fence (`PUT /api/v2/projects/{key}/legion/fence`) is keyed, and its checks of its caller (`403 FENCE_WRITER`) and of its body (`400 FENCE_INPUT`) come before this layer, so no caller but the project's daemon is answered what a key kept for the daemon; its two `503`s are not kept, so a repeat of either runs again.
 
 A 5xx but `503 CHECK_STATES_UNSETTLED`, a 401, a 408 and a 429 are not stored:
