@@ -3,7 +3,8 @@ body: |-
   The event store gives R17's CI figures for one repository over one window. Migration
   `20261222064550_repository_ci` types each job's steps, runner group and its repository's default
   branch in `events.ci_jobs` from the `workflow_job` delivery it already reads (`steps_read` 1; a row
-  written before reads them not collected), and adds `events.ci_job_steps` and the views
+  written before reads them not collected), keeps each run attempt's request time through the merges
+  of `events.ci_runs` in `events.ci_run_requests`, and adds `events.ci_job_steps` and the views
   `events.repository_ci_runs`, `_jobs`, `_job_times`, `_waits`, `_wait_summary`, `_wait_parts`,
   `_wait_part_ranks`, `_queue_times`, `_queue_removals`, `_rework`, `_rework_summary`,
   `_runner_minutes`, `_merges`, `_r5_counts`, `_ceilings` and `_completeness`, each read as
