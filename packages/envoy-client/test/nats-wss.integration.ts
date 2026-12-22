@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
@@ -234,6 +235,42 @@ async function finishDiscoverySession(
   return { code, output };
 }
 
+const HANDSHAKE_GUARD_MS = 15_000;
+const ROLL_GUARD_MS = 150_000;
+
+test("a timed-out WSS handshake closes its socket", async () => {
+  useRowGuard(HANDSHAKE_GUARD_MS);
+  const proxy = await startStallProxy("127.0.0.1:0"); // The first connection is never forwarded.
+  try {
+    proxy.stallNext(1);
+    const outcome = await connectNats(
+      connect,
+      {
+        ...natsConnectionOptions({
+          servers: [proxy.url.replace("nats://", "wss://")],
+          name: "stalled-handshake",
+          credential: { kind: "seed", seed: { value: seed, source: "test" } },
+        }),
+        timeout: 5_000,
+      },
+      { ...NATS_DIAL_PLAN, budgetMs: 5_000 }
+    ).then(
+      async (connection) => {
+        await connection.close();
+        return "connected";
+      },
+      () => "rejected"
+    );
+    expect(outcome).toBe("rejected");
+    expect(proxy.connections).toHaveLength(1);
+    const [connection] = proxy.connections;
+    if (connection === undefined) throw new Error("the client did not reach the stalled socket");
+    await settled("the stalled socket to close before proxy cleanup", connection.closed);
+  } finally {
+    await proxy.close();
+  }
+}, HANDSHAKE_GUARD_MS);
+
 describe("session NATS transports against nats-server", () => {
   beforeAll(async () => {
     const openssl = Bun.spawnSync(
@@ -361,33 +398,8 @@ describe("session NATS transports against nats-server", () => {
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
   }, 15_000);
 
-  test("a timed-out WSS handshake closes its socket", async () => {
-    const proxy = await startStallProxy(new URL(wssUrl).host);
-    try {
-      proxy.stallNext(1);
-      const dial = connectNats(
-        connect,
-        {
-          ...natsConnectionOptions({
-            servers: [proxy.url.replace("nats://", "wss://")],
-            name: "stalled-handshake",
-            credential: { kind: "seed", seed: { value: seed, source: "test" } },
-          }),
-          timeout: 5_000,
-        },
-        { ...NATS_DIAL_PLAN, budgetMs: 5_000 }
-      );
-      await expect(dial.then(async (connection) => connection.close())).rejects.toThrow();
-      expect(proxy.connections).toHaveLength(1);
-      const [connection] = proxy.connections;
-      if (connection === undefined) throw new Error("the client did not reach the stalled socket");
-      await settled("the stalled socket to close before proxy cleanup", connection.closed);
-    } finally {
-      await proxy.close();
-    }
-  }, 15_000);
-
   test("WSS ignores an advertised address after backend loss, with a discovery-following control", async () => {
+    useRowGuard(ROLL_GUARD_MS);
     const children: Subprocess[] = [];
     let attempts = 0;
     let cleartextAttempts = 0;
@@ -515,7 +527,7 @@ describe("session NATS transports against nats-server", () => {
         }
       }
     }
-  }, 150_000);
+  }, ROLL_GUARD_MS);
 
   test("WSS refuses an untrusted server certificate", async () => {
     const result = await probe(wssUrl, { trusted: false });
