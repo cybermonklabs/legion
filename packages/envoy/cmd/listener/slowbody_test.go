@@ -48,6 +48,10 @@ type noCI struct{}
 func (noCI) Record(context.Context, contracts.CIObservation) error      { return nil }
 func (noCI) RecordSuite(context.Context, contracts.CIObservation) error { return nil }
 
+func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+	return nil, nil
+}
+
 // slowBodyReadTimeout is the server read timeout these rows pass to newHTTPServer in place of
 // production's 10 s, a caller-passed value no verdict depends on: each row waits for the
 // server's own cut-off or answer, never for how long it took.
@@ -185,8 +189,9 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 
 // A GitHub sender that goes away partway through its body fails the read, and the failure is
 // logged with what the delivery was and how far its body got.
+//
+//nolint:paralleltest // it swaps the log package's output (log.SetOutput).
 func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
-	// Not parallel: it swaps the log package's output (log.SetOutput).
 	logged := &lockedBuffer{}
 	previous := log.Writer()
 	log.SetOutput(logged)

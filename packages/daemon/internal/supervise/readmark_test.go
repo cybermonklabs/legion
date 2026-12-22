@@ -5,11 +5,9 @@ package supervise
 // These tests pin when the mark is set, kept and cleared, and the run a claim serves because of it.
 
 import (
-	"context"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -337,9 +335,9 @@ func TestTheRetroRunAClaimServes(t *testing.T) {
 }
 
 // The answer to a prompt this machine gave up on can arrive after the task has been sent again: a
-// send verifies the workspace and adopts it before it writes its frame, so a failure answering
-// the earlier prompt has a real window to land in. That answer is about the prompt the bound
-// already charged, so it charges nothing more, and the task keeps its one id.
+// send runs on a goroutine of its own, outside the machine's lock, until its frame is written, so a
+// failure answering the earlier prompt has a real window to land in. That answer is about the
+// prompt the bound already charged, so it charges nothing more, and the task keeps its one id.
 func TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -685,9 +683,9 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	}
 }
 
-// A re-send can start and never be acknowledged: its adopt step fails, the transport loses it, or
-// the agent refuses it on arrival — also after its turn confirmed it while it was in flight, and
-// also as the first send of a relaunched process. None of those marks the task, so the mark still
+// A re-send can start and never be acknowledged: the transport loses it, or the agent refuses it
+// on arrival — also after its turn confirmed it while it was in flight, and also as the first send
+// of a relaunched process. None of those marks the task, so the mark still
 // standing is the one the given-up prompt's acknowledgement set — and that prompt's refusal,
 // whenever it lands, says the prompt never ran. It must clear the mark, or a completion from the
 // next turn of a claim serving no run is credited to a task nobody read. Nothing on the way —
@@ -701,17 +699,12 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		identity bool
+		name string
 		// confirmed is the re-send's turn starting while it is in flight, which the given-up
 		// prompt still outstanding keeps confirmed until that prompt's refusal.
 		confirmed bool
 		resend    func(h *harness)
 	}{
-		{name: "the re-send's adopt step fails", identity: true, resend: func(h *harness) {
-			h.rt.FailAdoptWorkingCopy(errBoom)
-			h.observe(runtime.Alive)
-		}},
 		{name: "the transport loses the re-send", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)
 			h.observe(runtime.Alive)
@@ -743,18 +736,8 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			if tc.identity {
-				// A send adopts the role's identity before it writes its frame; the first send's
-				// adopt succeeds and the re-send's fails.
-				h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-					return runtime.GitIdentity{Name: "legion-tester[bot]", Email: "t@example.invalid"}, nil
-				}
-				h.restart()
-			}
 			h.reach(StateReady)
 			base := len(h.prompts())
-			// A phase task, since one of these re-sends is its adoption of the working copy
-			// failing, and only a phase task adopts one (adopts).
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			first := h.wantPrompts(base + 1)[base]
 			h.advance(2 * testRPC)
