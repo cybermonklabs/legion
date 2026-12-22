@@ -7,9 +7,8 @@ body: |-
   keyed `run/<owner>/<repo>/<run id>/<attempt>`. A cancelled run is quiet when a newer run of the
   same workflow on the same branch, of an event the entry names, started before it ended, which
   the daemon reads from GitHub as the implement App (Actions read); a cancelled run whose read
-  fails alerts anyway, naming the read it did not make. A run whose alert the topic did not take
-  is delivered again, and given up with an `intake-gave-up` wake once the intake's bound is
-  reached.
+  fails alerts with the failed read stated. If the alert route refuses delivery, the intake
+  retries up to its limit and keeps the failure. It does not wake the controller.
 
   A controller notice of an alert kind, `claim-write-refused`, `session-store-fault`,
   `worker-stalled` or `stall-stopped`, reaches no controller: the daemon delivers it to the
@@ -19,9 +18,9 @@ body: |-
   A project whose daemon runs with `LEGION_ALERT_TOPIC` unset sends its alerts to no
   person: each one, a watched workflow's failed run included, is written as the `legion alert`
   log line and followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
-  naming the alert and the variable. Its outbox row ends with an ERROR line rather than retry, and
-  its watched run is acknowledged rather than given up, so no `intake-gave-up` wake carries it to
-  the controller. Set the variable before upgrading. `legion config check` prints a project's
+  naming the alert and the variable. The outbox row ends without retrying. The daemon
+  acknowledges the watched run without keeping a failure. Set the variable before upgrading.
+  `legion config check` prints a project's
   entries and explains alert delivery with and without a topic. Upgrade the daemon before the
   plugin, and roll the plugin back before the daemon.
 time: 2026-11-30T09:27:03Z

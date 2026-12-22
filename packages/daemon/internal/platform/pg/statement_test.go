@@ -276,7 +276,7 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 		if _, err := tx.Exec(ctx, Lock(KeyApplyFact)); err != nil {
 			t.Fatalf("Lock(KeyApplyFact): %v", err)
 		}
-		if _, err := tx.Exec(ctx, Lock(KeyOutboxLifecycle, "LEGION-1")); err != nil {
+		if _, err := tx.Exec(ctx, Lock(KeyOutboxLifecycle, "INFRA")); err != nil {
 			t.Fatalf("Lock(KeyOutboxLifecycle): %v", err)
 		}
 		if n := held(ctx, tx); n != 2 {

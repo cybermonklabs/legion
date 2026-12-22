@@ -70,6 +70,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		}
 		read := "GET /api/v1/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
 		r := newReadBack(t)
+		seedOwnedIntakeIssue(t, r.raw, pair.key)
 		// The server's own transport, so no other test's server closes its connections
 		// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md, "A request on http.DefaultTransport beside other tests' servers").
 		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, server.Client().Transport).IssueEvent
@@ -97,10 +98,33 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		}
 	})
 
+	t.Run("a person's approval waits for the stored event", func(t *testing.T) {
+		t.Parallel()
+		pair := readBackPair(t, "artifact-approved-person")
+		r := newReadBack(t)
+		seedOwnedIntakeIssue(t, r.raw, pair.key)
+		r.feed.store(pair.key, pair.id, pair.event)
+		r.feed.fail(errFeedUnanswered)
+		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
+		r.requireReads(t, pair.asked())
+		r.requireNothingHandled(t)
+		r.requireNotProcessed(t)
+		requireAsked(t, first, 0, 0, 1)
+
+		r.feed.answer()
+		second := r.deliver(first.deliveredAgain(2))
+		r.requireReads(t, pair.asked(), pair.asked())
+		r.requireNothingPrepared(t)
+		r.requireApplied(t, decodedEvent(t, pair.key, pair.event))
+		r.requireProcessedOnce(t, pair.eventID())
+		requireAsked(t, second, 1, 0, 0)
+	})
+
 	t.Run("a read that fails, then answers that Dispatch stores no event of the id", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedOwnedIntakeIssue(t, r.raw, pair.key)
 		r.feed.fail(errFeedUnanswered)
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
 		r.requireReads(t, pair.asked())
@@ -133,6 +157,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedOwnedIntakeIssue(t, r.raw, pair.key)
 		r.feed.fail(errFeedUnanswered)
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
 		r.requireReads(t, pair.asked())
@@ -169,6 +194,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedOwnedIntakeIssue(t, r.raw, pair.key)
 		r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 		r.feed.fail(errFeedUnanswered)
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -214,6 +240,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 			t.Parallel()
 			pair := readBackPair(t, "issue-updated")
 			r := newReadBack(t)
+			seedOwnedIntakeIssue(t, r.raw, pair.key)
 			r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 			r.feed.fail(errFeedUnanswered)
 			first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -253,6 +280,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedOwnedIntakeIssue(t, r.raw, pair.key)
 		r.feed.fail(errFeedUnanswered)
 		// Stored 30 s inside the stream's 72 hours: its next delivery, a nak delay later, falls past
 		// the stream's age less RetentionMargin, as the row "a first failure the stream deletes

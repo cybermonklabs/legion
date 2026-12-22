@@ -6,167 +6,178 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Some historical rows identify the condition only in their reason. Recognize
-// the state-only variants explicitly so an unfamiliar reason keeps its evidence.
-func retiredControllerNotice(notice record.ControllerNotice) (kind string, retired bool) {
-	reason := notice.Reason
-	switch notice.Kind {
-	case record.TickNotice, record.TriageNotice, record.TodoNotice, record.SlotFreeNotice,
-		record.ProjectPausedNotice, record.ProjectResumedNotice, "worker-died":
-		return "", true
-	case "held", record.ArchitectEscalationNotice:
-		return "escalation", true
-	case record.ClosedCheckFailedNotice, record.MergeUnreadNotice:
-		return string(notice.Kind), true
-	case record.ParkedDecisionNotice:
-		// The old relay committed with the kept approval, so only the copy needs to settle.
-		return "", notice.Decision == record.DecisionDesignApproved && strings.HasPrefix(reason, "the approval, at Dispatch event ")
-	case record.IntakeGaveUpNotice, record.MemoryGuardKillNotice, record.ProviderErrorsNotice,
-		record.WorkspaceNoReaderNotice, record.WorkspaceKeptNotice, record.WorkspaceTakenNotice:
-		return string(notice.Kind), true
-	case record.CoreObligationControllerNotice:
-		return "core-obligation-config", true
-	case record.ArchitectStalledNotice:
-		switch {
-		case strings.HasPrefix(reason, "the root is slow before its gate: "):
-			return "", true
-		case strings.HasPrefix(reason, "the architect took nothing: "):
-			return "architect-took-nothing", true
-		case strings.HasPrefix(reason, "the architect's claim cannot be reached: "):
-			return "architect-unreachable", true
-		}
-	case record.PodWaitHeldNotice:
-		switch {
-		case strings.Contains(reason, " Only the update round of the pod ends this wait. ") ||
-			strings.HasPrefix(reason, "Only the update round of the pod ends this wait. "):
-			return "", true
-		case strings.Contains(reason, "Resume or stop that claim. Then the daemon replaces or removes the pod"):
-			return "idle-suspension-held", true
-		case strings.Contains(reason, "The idle release of this deployment is off (idle_minutes: 0)"):
-			return "idle-release-disabled", true
-		case strings.Contains(reason, "No role runs in the pod, so the daemon keeps the pod and opens no update round for it."):
-			return "idle-release-declined", true
-		case strings.Contains(reason, "The daemon keeps the pod and opens no update round of it while that read stands."):
-			return "update-workspace-declined", true
-		}
-	case record.UpdateStalledNotice:
-		detail := strings.TrimPrefix(reason, "The bound of the update round is past. ")
-		switch {
-		case strings.HasPrefix(detail, "The claims of the issue record two pods. A replacement is in flight,") ||
-			strings.HasPrefix(detail, "The pod replacement waits for a role's machine, which was deciding something"):
-			return "", true
-		case strings.HasPrefix(detail, "No claim of the issue records a process in the pod of the round."):
-			return "update-no-process", true
-		case strings.HasPrefix(detail, "The daemon cannot read the pod of the round from the runtime."):
-			return "update-pod-unread", true
-		case strings.HasPrefix(detail, "The pod replacement failed."):
-			return "update-replacement-failed", true
-		case strings.HasPrefix(detail, "A project's pause held pod ") && strings.Contains(detail, "The round kept the pod and its disk, and ended."):
-			return "update-kept-after-pause", true
-		case strings.HasSuffix(detail, "The round waits for a resume of one of these agents."):
-			return "update-podless-suspended", true
-		case strings.HasSuffix(detail, "The daemon does not replace the pod until a resume lifts each of these suspensions."):
-			return "update-suspended", true
-		}
-	default:
-		return "", false
-	}
-	return string(notice.Kind), true
+var retiredControllerNoticeKinds = []string{
+	string(record.TickNotice), string(record.TriageNotice), string(record.TodoNotice), string(record.SlotFreeNotice),
+	string(record.ProjectPausedNotice), string(record.ProjectResumedNotice), "worker-died",
+	string(record.ArchitectStalledNotice), string(record.IntakeGaveUpNotice), string(record.ProviderErrorsNotice),
+	string(record.MemoryGuardKillNotice), string(record.CoreObligationControllerNotice),
+	string(record.UpdateStalledNotice), string(record.PodWaitHeldNotice), string(record.WorkspaceKeptNotice),
+	string(record.WorkspaceTakenNotice), string(record.WorkspaceNoReaderNotice),
 }
 
-func convertRetiredNotice(ctx context.Context, tx pgx.Tx, issue string, notice record.ControllerNotice,
-	kind string, id int64, createdAt time.Time, key string,
-) error {
-	if kind == "" {
-		return nil
+func isRetiredControllerNotice(kind record.NoticeKind) bool {
+	return slices.Contains(retiredControllerNoticeKinds, string(kind))
+}
+
+var errRetiredControllerNoticeSettled = errors.New("the retired controller copy no longer needs a finish")
+
+// A queued copy and a dead letter share a receipt. Commit a queued copy's effect only
+// when its lease still owns the finish.
+func (r *outbox) convertQueuedControllerNotice(ctx context.Context, row record.OutboxRow, notice record.ControllerNotice) (bool, error) {
+	if !isRetiredControllerNotice(notice.Kind) {
+		return false, nil
 	}
-	records := record.NewStore()
+	observed, workspace := noReaderNoticeRow(row.ID, record.Notice(notice))
+	if !workspace && !retiredNoticeHasEffect(notice) {
+		return true, nil
+	}
+	h := controllerNoticeDeadLetters{project: r.dispatchProject, log: r.log, records: r.records}
+	if r.repositories != nil {
+		h.renames = r.repositories.renames
+	}
+	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if workspace {
+			if _, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderController, observed,
+				"not delivered: the controller copy is retired", r.now().UTC()); err != nil {
+				return err
+			}
+		} else if err := h.settle(ctx, tx, row.Issue, notice, row.ID, record.OutboxPublishKey(row.ID, row.CreatedAt), r.now()); err != nil {
+			return err
+		}
+		return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+	})
+	if err == nil || errors.Is(err, record.ErrOutboxLeaseLost) {
+		return true, errRetiredControllerNoticeSettled
+	}
+	return true, err
+}
+
+func retiredNoticeHasEffect(notice record.ControllerNotice) bool {
 	switch notice.Kind {
-	case "held", record.ArchitectEscalationNotice:
-		for _, target := range [...]intake.EscalationTarget{intake.EscalationParent, intake.EscalationPerson, intake.EscalationOperator} {
-			routed, err := records.Processed(ctx, tx, record.RoutedEscalationReceiptPrefix+string(target), key)
-			if err != nil || routed {
+	case record.ArchitectStalledNotice:
+		return strings.HasPrefix(notice.Reason, record.ArchitectTookNothing.Words()+": ") ||
+			strings.HasPrefix(notice.Reason, record.ArchitectClaimUnreachable.Words()+": ")
+	case record.ProviderErrorsNotice, record.MemoryGuardKillNotice, record.UpdateStalledNotice, record.PodWaitHeldNotice,
+		record.CoreObligationControllerNotice, record.IntakeGaveUpNotice:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h controllerNoticeDeadLetters) settle(ctx context.Context, tx pgx.Tx, issue string, notice record.ControllerNotice, id int64, key string, now time.Time) error {
+	records := h.records
+	fresh, err := records.MarkProcessed(ctx, tx, "retired-controller-notice", h.project+"/"+key)
+	if err != nil || !fresh {
+		return err
+	}
+	var line string
+	switch notice.Kind {
+	case record.ArchitectStalledNotice:
+		line = "admission: the daemon cannot recover a root architect"
+	case record.ProviderErrorsNotice:
+		line = "supervise: a root architect's turns keep ending in a provider error"
+	case record.MemoryGuardKillNotice:
+		line = "workflow: the memory guard stopped a process in the controller's pod"
+	case record.UpdateStalledNotice, record.PodWaitHeldNotice:
+		pg.OnCommit(ctx, func() {
+			h.log.Info("outbox: an old pod copy for the controller finished unsent",
+				"retired_row", id, "issue", issue, "kind", notice.Kind, "reason", notice.Reason, "claim", notice.Claim)
+		})
+		return nil
+	case record.IntakeGaveUpNotice:
+		for _, named := range notice.GiveUps {
+			given, err := records.IntakeGiveUpByID(ctx, tx, h.project, named.ID)
+			if errors.Is(err, record.ErrIntakeGiveUpNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := intake.QueueGivenUpNoticeThrough(ctx, tx, given, h.renames, now, records.Enqueue); err != nil {
 				return err
 			}
 		}
-	case record.ClosedCheckFailedNotice:
-		check, result := legacyClosedCheckResult(issue, notice.Reason)
-		if result != "" {
-			return workflow.EnqueueClosedCheckFailedAsk(ctx, tx, records, issue, check, result, createdAt)
+		return nil
+	case record.CoreObligationControllerNotice:
+		owed := notice.Obligation
+		if owed == nil {
+			return nil
 		}
-		return record.EnqueuePersonAsk(ctx, records, tx, issue, record.PersonAsk{
-			Question: "Legion recorded a failed check after this issue closed. Is this a defect to fix?\n\n" + notice.Reason,
-			Options:  []string{"Fix it in a new issue", "Not a defect"},
-			Urgency:  "med",
-			Episode:  "retired-closed-check:" + key,
-		}, createdAt)
-	case record.MergeUnreadNotice:
-		pending, err := records.PendingMergeRead(ctx, tx, issue)
-		// An old notice does not reopen a finished read or stand in for a later read.
-		if err != nil || pending == nil || pending.ID >= id || pending.Read.Progress.State == "" {
+		var queued bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
+			where issue = $1 and kind = 'notice' and payload->>'kind' = $2
+			  and payload->'obligation'->>'kind' = $3 and payload->'obligation'->>'subject' = $4
+			  and payload->'obligation'->>'episode' = $5::bigint::text)`,
+			issue, record.CoreObligationConfigNotice, owed.Kind, owed.Subject, owed.Episode).Scan(&queued); err != nil || queued {
 			return err
 		}
-		return workflow.EnqueueMergeUnreadAsk(ctx, tx, records, *pending, createdAt)
-	}
-	if notice.Kind == record.IntakeGaveUpNotice {
-		counted, err := record.IntakeGiveUpNoticeAlreadyCounted(ctx, tx, issue, id, notice.Count)
-		if err != nil || counted {
+		row, err := record.NewOutboxRow(issue, record.Notice{
+			Kind: record.CoreObligationConfigNotice, Obligation: owed, Reason: notice.Reason,
+		}, now)
+		if err != nil {
 			return err
 		}
+		return records.Enqueue(ctx, tx, row)
 	}
-	if notice.Kind == record.WorkspaceNoReaderNotice {
-		if err := store.EndConvertedNoReaderNoticeTx(ctx, tx, id); err != nil {
-			return err
-		}
-	}
-	_, err := records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-		Kind: kind, Issue: issue, Dedupe: "retired-controller/" + key, NoticeRow: &id,
-		Evidence: notice, OpenedAt: createdAt,
-	}, notice.Reason != "")
-	return err
-}
-
-func legacyClosedCheckResult(issue, reason string) (check, result string) {
-	detail, ok := strings.CutPrefix(reason, issue+" closed on its checks, and check ")
-	if !ok {
-		return "", ""
-	}
-	detail, ok = strings.CutSuffix(detail, ". Legion opens and reopens nothing for it. Route the fail as you route any defect.")
-	const separator = " then recorded a fail: result "
-	sep := strings.LastIndex(detail, separator)
-	if !ok || sep < 1 {
-		return "", ""
-	}
-	return detail[:sep], detail[sep+len(separator):]
-}
-
-func (r *outbox) convertQueuedControllerNotice(ctx context.Context, row record.OutboxRow, notice record.ControllerNotice) (bool, error) {
-	kind, retired := retiredControllerNotice(notice)
-	if !retired || kind == "" {
-		return retired, nil
-	}
-	if notice.Kind == record.WorkspaceNoReaderNotice {
-		ctx = pg.InClass(ctx, pg.ClassFacts)
-	}
-	return true, store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
-		if err != nil || !leased {
-			return err
-		}
-		return convertRetiredNotice(ctx, tx, row.Issue, notice, kind, row.ID, row.CreatedAt, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	pg.OnCommit(ctx, func() {
+		h.log.Error(line, "retired_row", id, "issue", issue, "reason", notice.Reason, "claim", notice.Claim)
 	})
+	return nil
+}
+
+const controllerWithdrawalBatch = 100
+
+type controllerNoticeWithdrawer interface {
+	CanWithdraw() bool
+	Withdraw(context.Context, string, []string) error
+}
+
+// withdrawRetiredControllerNotices retries a failed batch at the next sweep. The
+// listener can reject a former deployment's credential or fail independently of
+// the daemon. Neither case prevents startup or delivery of ordinary messages.
+func (r *outbox) withdrawRetiredControllerNotices(ctx context.Context) {
+	sender, ok := r.notices.(controllerNoticeWithdrawer)
+	if !ok || !sender.CanWithdraw() || r.dispatchProject == "" || r.project == "" {
+		return
+	}
+	role := string(claim.ControllerToken(r.project))
+	for {
+		keys, err := store.PendingControllerWithdrawals(ctx, r.pool, r.dispatchProject, retiredControllerNoticeKinds, r.now().UTC(), controllerWithdrawalBatch)
+		if err == nil && len(keys) == 0 {
+			return
+		}
+		if err == nil {
+			err = sender.Withdraw(ctx, role, keys)
+		}
+		if err == nil {
+			err = store.MarkControllerWithdrawn(ctx, r.pool, keys)
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				r.log.Warn("outbox: could not withdraw retired controller notices; will retry",
+					"role", role, "error", err)
+			}
+			return
+		}
+		if len(keys) < controllerWithdrawalBatch {
+			return
+		}
+	}
 }
 
 // Converting held todos before the lanes start leaves no commit that can make an
@@ -186,8 +197,8 @@ func (r *outbox) settleHeldControllerTodos(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("held controller todo row %d decoded as %T", row.ID, payload)
 			}
-			if kind, retired := retiredControllerNotice(controller); !retired || kind != "" {
-				return fmt.Errorf("held controller todo row %d does not settle without a fault", row.ID)
+			if controller.Kind != record.TodoNotice {
+				return fmt.Errorf("held controller todo row %d carries notice kind %s", row.ID, controller.Kind)
 			}
 			finished, err := r.records.DropOutboxRow(ctx, tx, row)
 			if err != nil {
@@ -203,6 +214,8 @@ func (r *outbox) settleHeldControllerTodos(ctx context.Context) error {
 type controllerNoticeDeadLetters struct {
 	project string
 	log     *slog.Logger
+	renames ghrepo.Renames
+	records record.Store
 }
 
 func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -210,9 +223,8 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 	if !ok {
 		return intake.Result{}, nil
 	}
-	id, createdAt, ok := record.ParseOutboxKey(letter.Key)
-	if !ok || createdAt.IsZero() {
-		h.noteUnmatched(ctx, letter.Key, "the key does not identify a publication time")
+	id, _, ok := record.ParseOutboxKey(letter.Key)
+	if !ok {
 		return intake.Result{}, nil
 	}
 	// A dead letter contains text for the sender, not the notice. The full, time-bearing key
@@ -222,7 +234,6 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 	err := tx.QueryRow(ctx, `select issue, payload from published_controller_notices
 		where project = $1 and id = $2 and payload->>'key' = $3`, h.project, id, letter.Key).Scan(&issue, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
-		h.noteUnmatched(ctx, letter.Key, "no retained publication matches this project's full key")
 		return intake.Result{}, nil
 	}
 	if err != nil {
@@ -233,21 +244,16 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 		return intake.Result{}, fmt.Errorf("decode the controller publish for %s: %w", letter.Key, err)
 	}
 	notice := record.ControllerNotice(original.Notice)
-	kind, handled := retiredControllerNotice(notice)
-	if !handled {
+	if !isRetiredControllerNotice(notice.Kind) {
 		return intake.Result{}, nil
 	}
-	if err := convertRetiredNotice(ctx, tx, issue, notice, kind, id, createdAt, letter.Key); err != nil {
-		return intake.Result{}, err
+	if retiredNoticeHasEffect(notice) {
+		err = h.settle(ctx, tx, issue, notice, id, letter.Key, time.Now().UTC())
 	}
-	pg.OnCommit(ctx, func() {
-		h.log.Info("controller delivery report matched a retired notice", "issue", issue, "kind", notice.Kind, "key", letter.Key)
-	})
-	return intake.Result{}, nil
-}
-
-func (h controllerNoticeDeadLetters) noteUnmatched(ctx context.Context, key, reason string) {
-	pg.OnCommit(ctx, func() {
-		h.log.Warn("could not match a controller delivery report", "project", h.project, "key", key, "reason", reason)
-	})
+	if err == nil {
+		pg.OnCommit(ctx, func() {
+			h.log.Info("controller delivery report matched a retired notice", "issue", issue, "kind", notice.Kind, "key", letter.Key)
+		})
+	}
+	return intake.Result{}, err
 }

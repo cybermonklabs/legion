@@ -58,10 +58,10 @@ const (
 // and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
 // one after another, so they add up rather than overlap. A Dispatch fact makes at most two
 // windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
-// ReadDispatchProjectEvent), then its preparation (prepareRepository or prepareArtifact), if
-// needed. Rank cues need no preparation. Every other fact makes one read or none. The operator's
-// sentence for the limit names the review's two reads (daemon.IntakeHandlerLimitLine), written by
-// hand there, so a read added here has to be named there by hand too.
+// ReadDispatchProjectEvent), then repository preparation for a Dispatch issue (prepareRepository),
+// if needed. Every other fact makes one read or none. The operator's sentence for the limit
+// names the GitHub review's two reads (daemon.IntakeHandlerLimitLine), so a read added here
+// has to be named there too.
 const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
@@ -119,13 +119,21 @@ type ConsumerSpec struct {
 	// ghrepo.Under). The zero value, which answers as a comparison
 	// without case does, while the deployment configures none.
 	Renames ghrepo.Renames
-	// WatchedWorkflows names the default-branch runs whose failures the daemon records.
-	// The GitHub consumer also hears these runs for repositories it does not otherwise watch.
+	// WatchedWorkflows are the watched workflows whose failed runs alert: the project's
+	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
+	// default-branch subject of each event of each entry, also for a repository it hears nothing
+	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
+	// as the alert of its workflow it shares (watchedRunAlert), and a successful one ends that
+	// sharing: never a fact, and never a notice of the controller. None watches none.
 	WatchedWorkflows []config.WatchedWorkflow
 	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
 	watched watchedRuns
-	// Alerts is the optional delivery route for recorded watched-run failures.
-	// A failed publish retries the delivery. A route with no topic needs no retry.
+	// Alerts is the daemon's alert route (alertline.Route), which each failed run of a watched
+	// workflow is delivered to before its message is acknowledged; a delivery that fails naks the
+	// message, so the run is delivered again rather than lost, but for a route with no topic
+	// (alertline.ErrNoTopic), whose alert no retry delivers: that run is acknowledged, its alert
+	// line and the route's line at ERROR all that is left of it. None, as in a test, is a route
+	// with no topic (normalizedSpec).
 	Alerts *alertline.Route
 	// WatchedRunReplaced answers whether a newer run of a cancelled watched run's workflow, on the
 	// same branch and of an event its entry names, started before the cancelled run ended, which
@@ -151,6 +159,9 @@ type ConsumerSpec struct {
 	// come for the message not to be given up at once (retentionEnds); none is
 	// defaultRetentionMargin.
 	RetentionMargin time.Duration
+	// EnqueueGivenUpNotice queues the owner's notice through the daemon's commit-scoped outbox.
+	// When unset, intake writes the row and the outbox's sweep finds it.
+	EnqueueGivenUpNotice func(context.Context, pgx.Tx, record.OutboxRow) error
 	// DispatchGivenUp is told, once a transaction that gave up messages of the Dispatch consumer has
 	// committed, the key of each issue whose message it gave up, once each: a give-up at the bound
 	// or the retention, a message that did not decode, and a message the consumer moved past (the
@@ -253,29 +264,16 @@ type ConsumerSpec struct {
 	// Dispatch stores (ReadDispatchEvent), after the read-back. No preparer (a test) applies the
 	// fact as decoded.
 	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
-	// PrepareArtifact readies what the workflow reads of the issue a Dispatch review event is on
-	// (DispatchArtifact.Issue and StatusChangedSeq), before the fact is applied, within AckWait,
-	// which bounds this one preparation rather than the delivery (ReviewPermission), and returns
-	// the fact to apply: the workflow performs no I/O, and decides from Dispatch's view of the issue
-	// and its event log whether a person's approval of a parked labelled root's primary document
-	// queues that root, so the view is read here, for a person's approval that is not a carried
-	// one, and the log for such an approval that the view shows can queue its root and that a
-	// sequence places (DispatchArtifact.NeedsEventLog). A failed preparation is retried after the
-	// nak delay (nakDelay) rather than applied without it. It is handed the fact of the event
-	// Dispatch stores (ReadDispatchEvent), after the read-back. No preparer (a test) applies the
-	// fact as decoded, with no view, which queues nothing.
-	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
 	// ReadDispatchEvent reads back one Dispatch event by the issue key of the delivery's subject
 	// and id, the n of the envelope's event_id `dispatch-<n>` (Dispatch's GET
 	// /api/v1/issues/{key}/events?ids={id}): the event as Dispatch stores it and true, false where
 	// Dispatch stores no event of that id on the issue, and an error for a read that failed. It is
 	// for a delivered Dispatch fact to apply only as Dispatch stores it: the stored event's fact
 	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
-	// nothing (readDispatchFact). The read is made within AckWait, before any preparation
-	// (PrepareRepository or PrepareArtifact). With a preparation, handling makes two bounded
-	// windows, as a review does (boundedReadsPerFact). A foreign rank cue needs only the
-	// read-back. A read that fails is retried after the nak delay (nakDelay) and given
-	// up at the bound, as a failed preparation is. OpenConsumers refuses a spec with none: a
+	// nothing (readDispatchFact). The read is made within AckWait. For an issue fact
+	// PrepareRepository may use a second window, as a GitHub review does (boundedReadsPerFact).
+	// A read that fails is retried after the nak delay (nakDelay) and given up at the bound,
+	// as a failed repository preparation is. OpenConsumers refuses a spec with none: a
 	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
 	// dropped every Dispatch fact would lose the events Dispatch does store.
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
@@ -1161,10 +1159,10 @@ func (c *Consumers) replayControllerReports(ctx context.Context, handlers []Hand
 
 // Run consumes the three durable consumers until ctx ends, and returns the error of the one that
 // stops first. Every decoded fact enters ApplyFact on the consumers' pool; a committed transaction
-// is acknowledged, a rolled-back transaction is nacked with a delay that grows with each delivery
-// until the bound gives the message up, a message that does not decode is given up at its first
-// delivery, and a committed refusal is logged then acknowledged; a give-up is terminated once its
-// record commits (consumeMessage). Beside the consumers it runs the failure sweep every
+// is acknowledged, and an owned failure is nacked with a growing delay until the give-up
+// bound. Undecodable owned events are given up at once. A give-up is terminated after its
+// record commits; an unowned failure is terminated without a record (consumeMessage).
+// Beside the consumers Run starts the failure sweep every
 // sweepEvery (failureSweep), the deletion pass of kept facts on the same period
 // (sweepKeptFacts), and the naming's watch: on fixed names, a read of the cutover marker again
 // after each reconnect of the daemon's connection, and a store found converted ends Run with its
@@ -1243,16 +1241,10 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 	}
 }
 
-// issueNames counts, for one durable consumer, the issue events it read named in the old form and
-// the ones whose name carries a key in neither form (subjectforms.IssueEventKey), while both forms
-// are read (dispatch://INFRA-3862). A name in neither form is a fault: each is given up as a
-// message that does not decode, its give-up line at ERROR carrying the running count. An old-form
-// name is not: Dispatch publishes every issue event in the old
-// form until its producers move, and every daemon hears every project's, so the first is logged at
-// INFO at once and then at most one each issueNameLogEvery, each line with the running count, which
-// is what tells an operator the old form is still read here without a line per event.
+// issueNames counts old-form issue subjects. It logs the first and then at most one each
+// issueNameLogEvery, with the running count.
 type issueNames struct {
-	legacy, neither atomic.Uint64
+	legacy atomic.Uint64
 	// legacyLogged is when the last old-form name was logged, in Unix nanoseconds of the consumer
 	// spec's clock; zero before the first.
 	legacyLogged atomic.Int64
@@ -1453,8 +1445,7 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 // cut at that limit instead, its message naked and delivered again rather than held for the
 // length of the hang.
 //
-// run.names counts the issue events this consumer read named in the old form, and the ones named
-// in neither form, which do not decode (issueNames). run.refused is the event ids of the checks
+// run.names counts old-form issue names (issueNames). run.refused is the event ids of the checks
 // settlements the decoder refused whose drop it logged, and run.applied the facts it applied or
 // found applied (appliedEvents).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
@@ -1463,43 +1454,29 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
-	// A watched run decodes to no workflow fact. Keep the delivery open until its fault
-	// commits and the existing alert route returns.
+	// A failed run of a watched workflow is the deployment's alert, never a fact and never the
+	// controller's (watchedRunAlert). It is delivered before the acknowledgement that every run
+	// takes below, since a run decodes to no fact, with the message kept in progress while the
+	// delivery and its read run. A failed delivery retains the alert's retry and give-up bound,
+	// without an issue notice. A route with no topic (alertline.ErrNoTopic) instead acknowledges
+	// and logs the undelivered alert. A successful run ends the current alert fold, so the
+	// workflow's next failed run alerts anew.
 	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
 	if watched && completed.Conclusion == "success" {
 		spec.watched.folds.end(completed, spec.Clock.Now)
 	}
 	if watched && completed.failed() {
-		work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassFacts), spec.HandlerLimit)
+		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
 		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
-		stage := "record the fault of a failed watched run"
 		var err error
 		if alert, alerts := watchedRunAlert(work, spec, completed); alerts {
-			// Unlike the folded key, this key identifies the failed run itself.
-			key := alert.Key
-			if completed.RunID == 0 {
-				key = "event/" + decoded.EventID
-			}
-			err = store.Transact(work, run.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := record.NewStore().RecordOperatorFault(ctx, tx, record.OperatorFault{
-					Kind: alert.Kind, Issue: alert.Issue, Dedupe: alert.Kind + "/" + alert.Project + "/" + key,
-					Evidence: record.ControllerNotice{Kind: record.NoticeKind(alert.Kind), Reason: alert.Text, Ref: alert.URL},
-					OpenedAt: spec.Clock.Now(),
-				}, false)
-				return err
-			})
-			if err == nil {
-				stage = "deliver the alert of a failed watched run"
-				err = spec.Alerts.Deliver(work, spec.watched.folds.fold(completed, alert, spec.Clock.Now))
-				if errors.Is(err, alertline.ErrNoTopic) {
-					err = nil
-				}
-			}
+			err = spec.Alerts.Deliver(work, alert)
 		}
 		stop()
 		cancel()
-		if err != nil {
-			return run.failed(ctx, message, metadata, decoded, nakOutcome(stage, "nak the failed watched run", err))
+		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
+			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
+				"nak the failed watched run whose alert was not delivered", err))
 		}
 	}
 	// A Dispatch fact is read back before it applies (handleMessage, readDispatchFact), and the
@@ -1754,12 +1731,13 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
 	if err != nil {
+		var later *RetryLater
+		if errors.As(err, &later) && later.After > 0 {
+			// Dispatch has confirmed the issue, but GitHub deferred its preparation. A first
+			// admission has no local row until preparation succeeds.
+			err = &RetryLater{After: later.After, Waiting: true, Err: err}
+		}
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
-	}
-	decoded.Fact = prepared
-	prepared, err = prepareArtifact(work, spec, decoded.Fact)
-	if err != nil {
-		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
 	}
 	decoded.Fact = prepared
 	if recorded {
@@ -2020,18 +1998,6 @@ func prepareRepository(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact,
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
 	defer cancel()
 	return spec.PrepareRepository(read, issue)
-}
-
-// prepareArtifact runs ConsumerSpec.PrepareArtifact for a Dispatch review or version fact, within
-// AckWait, and is the fact to apply. Every other fact passes through untouched.
-func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	artifact, ok := fact.(DispatchArtifact)
-	if !ok || spec.PrepareArtifact == nil {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	return spec.PrepareArtifact(read, artifact)
 }
 
 // resolveReviewPermission fills a review's AuthorCanWrite from ConsumerSpec.ReviewPermission

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 )
 
 // NoticeKind identifies one persisted notice delivery.
@@ -15,6 +14,9 @@ const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // ParentEscalationNotice begins above the architect that requested help.
 const ParentEscalationNotice NoticeKind = "parent-escalation"
+
+// EventGivenUpNotice tells the owner of an event that intake could not process it.
+const EventGivenUpNotice NoticeKind = "event-given-up"
 
 // RoutedEscalationReceiptPrefix plus the target is the processed-events source for a legacy
 // controller copy whose target action was recorded. Its event ID is the copy's OutboxPublishKey.
@@ -131,7 +133,8 @@ func (n ControllerNotice) validateObligation() error {
 // notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
 // earlier release left queued.
 //
-// The slow-before-gate arm also goes to the architect that can register the gate.
+// Of the three architect-stall arms, only slow-before-gate goes to the architect: that
+// architect can register the missing gate.
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
@@ -161,17 +164,37 @@ func (n ControllerNotice) validateObligation() error {
 // the pause the resume ended (ProjectPause). Each is queued in the pause's or the resume's own
 // transaction (store's Pause and Resume); the controller's own pause or resume tells it nothing.
 //
-// An intake-gave-up row from an older daemon names its project and up to
-// giveUpNoticeNames records. Its count may exceed the number of IDs it names.
+// An intake-gave-up notice is a retained controller batch. Its Count is the total it counted,
+// and GiveUps names up to the first hundred records. The outbox reads those records to route each
+// owned event separately instead of publishing the batch.
 //
-// The daemon converts a pending closed-check-failed copy to a person ask keyed
-// by its result. A merge-unread copy uses the standing merge read as its episode.
+// A closed-check-failed notice names an issue that this release closed by its checks
+// (issues.closed_on_checks_at), the check, and the result that recorded a fail after that close.
+// Legion opens and reopens nothing for the issue, and the controller routes the fail as it routes
+// any defect. No earlier release decodes the kind, so block A of the done-by-checks migration
+// deletes its unsent rows.
+//
+// A merge-unread notice names a closed issue whose request for new work waits because the merge
+// read could not tell whether its work merged (MergeUnreadNotice, workflow's tellMergeUnread): the
+// record holds no proof of its merge and the read found no candidate that answers, or the record
+// knows a merge without its base or its final head and the read of that pull request did not
+// confirm it, or a stage of the read failed three times. It names the issue and what the read waits
+// on, and, for a merge the record knows without its base or its final head, that pull request and
+// what the record lacks. A person ends the wait by a link or by a confirmation, and the controller
+// asks one. It is written once when the read ends so, and once each UTC day after while the request
+// stands (MergeRead.ToldAt). No earlier release decodes the kind, so the way back of migration
+// 20261207090000_request_asker deletes its unsent rows, as the way back of 20261201223438 does.
 //
 // A claim-write-refused notice names a claim whose write the store refused for good under
 // fault.ClaimWrite: the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. Its Role is the claim's role, and its Reason names the claim, the store call, the stored
-// and refused states, the SQLSTATE and the constraint. The alert commits with any architect notice.
+// and the refused state, the SQLSTATE and the constraint, and says what the architect and the
+// controller do (workflow's claimWriteRefused). The controller's copy is queued in the fact that
+// tells the refusal, beside the architect's notice, and never through
+// admit.Admission.wakeController: the daemon applies that fact once for each claim, generation,
+// SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
+// says which architect is told, and for which claim none.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"
@@ -191,7 +214,9 @@ const (
 	ClosedCheckFailedNotice NoticeKind = "closed-check-failed"
 	MergeUnreadNotice       NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
-	// ArchitectEscalationNotice also identifies the evidence of an operator fault.
+	// ArchitectEscalationNotice is an architect's escalation to the controller (the `legion`
+	// tool's `escalate`, `POST /legion/v1/escalations`): Role is the architect, and Reason the
+	// architect's words, which say what it needs of the controller.
 	ArchitectEscalationNotice NoticeKind = "architect-escalation"
 	// StallStoppedNotice is a root architect's report that its stall watch stopped short of the
 	// step that would free a stuck tool call (`POST /legion/v1/stall/stopped`): Role is the
@@ -199,35 +224,7 @@ const (
 	StallStoppedNotice NoticeKind = "stall-stopped"
 )
 
-// ArchitectStallArm distinguishes the conditions a root's entry or claim can
-// wait on. Each has a separate mark for the root's run:
-//
-//   - ArchitectTookNothing: the task of the entry the architect's phases row names stands queued
-//     to its claim, no turn of that claim confirmed it, and more than
-//     workflow.StrandedReleaseWake has passed since the later of the first queueing of that entry,
-//     which the claim's handshake keeps (supervise.Claim.Handshake) however many times the daemon
-//     queued that entry's task again, and the last ready of the claim's agent. The task is counted
-//     only while the claim is ready, working or idle, so a launch the wake pacing holds back counts
-//     nothing; a task no let-go took back, held by a claim that is suspended, failed or retired, is
-//     counted from that first queueing. The daemon writes no second start of that entry while
-//     its task stands (workflow.OwedEntry), so the wake is the one thing left. A task the root's
-//     own record has superseded — one that carries an entry, of a run before its generation or of
-//     an entry the row has moved past — is no such task: the sweep writes the start of the row's
-//     entry and that start's task takes its place (workflow.ArchitectStartPending,
-//     supervise.Delivery.SupersededBy). Nor is a task of no entry, such as a wake's: no start takes
-//     its place, and the sweep holds the entry's start back until a turn takes it.
-//   - ArchitectClaimUnreachable: the architect's claim is failed or retired, or the root has no
-//     architect claim at all and the work of its entry has stood that same bound, and in either
-//     case no start of the root's run is the daemon's next move for it, which
-//     workflow.ArchitectRelaunchOf decides. A root waiting on a person is read as any root is,
-//     since the daemon queues the next start of its architect only when that wait is answered.
-//   - ArchitectSlowBeforeGate: the root stands at phase.Admitted with no design-gate step
-//     registered 90 minutes after it was admitted, or after its architect's entry was last
-//     raised, whichever is later, counted from no earlier than the moment the wake pacing let
-//     out the launch of the architect that the latest pause held, and, once a turn of the
-//     architect has confirmed a task of that entry, than the moment it first did. While no turn
-//     has confirmed one, the pacing's queue counts against the bound, and a healthy architect
-//     confirms its entry's task long before the bound.
+// ArchitectStallArm identifies the observation that prompted an architect stall action.
 type ArchitectStallArm string
 
 const (
@@ -236,10 +233,7 @@ const (
 	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
 )
 
-// Words is the arm in the words an architect-stalled notice's reason begins with, before what
-// the record says (admit's architectStalls). The words and the mark's arm are written from
-// one value, so the wake a controller reads and the row that keeps it to one cannot name two
-// different readings. An arm nothing here names reads as its own value, which no caller writes.
+// Words identifies the arm at the start of the notice's reason.
 func (a ArchitectStallArm) Words() string {
 	switch a {
 	case ArchitectTookNothing:
@@ -250,18 +244,6 @@ func (a ArchitectStallArm) Words() string {
 		return "the root is slow before its gate"
 	}
 	return string(a)
-}
-
-// ArchitectStall is one arm an admission pass read over one root's own architect: the root, the
-// tree it stands in, the generation of that tree's run, the arm, and the moment the pass read it.
-// The first four are the key of the mark that keeps one wake to one root, one run and one arm
-// (Store.TellArchitectsStalled), and At is kept on the mark for a reader of the table alone.
-type ArchitectStall struct {
-	Issue      string
-	Tree       string
-	Generation uint64
-	Arm        ArchitectStallArm
-	At         time.Time
 }
 
 // AgentDecisionNotice names a person's decision on an ask a stopped agent opened — their answer to
@@ -362,8 +344,11 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // delete a disk only after a read shows it clean. It names the state of each claim of the issue
 // and what the read found, and it is sent once for each pod kept so (store's recordDecline). It is
 // the architect's because no live role of the issue is there to push the work, and the architect
-// is who can bring one back. If the notice cannot reach its architect, the
-// daemon keeps the evidence in an operator fault.
+// is who can bring one back. Where the owning architect will not hold its role again, the notice
+// reaches the project's controller instead, as a ControllerNotice of the same kind and words
+// (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
+// queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
+// among them, first (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no saved workspace").
 //
 // An update round over a drift the pod's roles can keep working under that reads work in the pod's
 // workspace, or cannot read it, keeps the pod too (R7 of #5285, internal/daemon's

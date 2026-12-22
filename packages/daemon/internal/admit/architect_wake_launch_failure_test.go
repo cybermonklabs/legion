@@ -26,13 +26,13 @@ import (
 // arm waits for (TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim).
 // A start that has run against the claim and left it failed is no next move: running it again is
 // what has already failed. So the arm holds for a failed claim whose only queued start is the
-// one that last ran against it and failed, and the controller is told once.
+// one that last ran against it and failed. The daemon logs the stall once.
 func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailingToLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	registerController(t, pool)
-	admission := quiet(t, 1)
+	admission, logged := stallRecordingAdmission(t, 1)
 	const root = "LEGION-826"
 	fixture := architectWakeRoot(root)
 	fixture.state, fixture.task = supervise.StateFailed, false
@@ -70,6 +70,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailin
 	for _, pass := range []string{"launch-failing-1", "launch-failing-2"} {
 		applySweep(t, pool, admission, pass)
 	}
-	assertArchitectStallEffects(t, pool, root, want,
-		"the failed start cannot recover the architect; the daemon records one fault")
+	assertArchitectStallEffects(t, pool, logged, root, want,
+		"the queued start already failed to launch the architect")
 }

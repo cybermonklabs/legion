@@ -529,24 +529,11 @@ another owner took. A root whose architect requested approval of its spec and re
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
 
-Parking a root clears its live wait. When you approve its spec, the daemon sets it to `todo` itself,
-whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
-project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
-in your name from an earlier one, do not queue it. Dispatch marks a carry on the review with the
-version you approved (`carries_version`), and the daemon tells a carry by that mark alone, never by
-the words of its reason. From a Dispatch that sends no `carries_version`, the daemon reads a carry
-as your own approval, which queues the root.
-
-The daemon keeps a person's decision for the next architect start.
-If the root already waits for a slot, the decision does not add another start.
-If an approval opens the exact gate the daemon kept from a controller park, the daemon sets the root to `todo`.
-Otherwise the daemon opens a restart ask.
-Select **Resume** to return the root to admission, or **Keep it parked** to leave it where it is.
-The daemon does not use free text, an answer to another daemon ask, or an approval of a different gate as permission to restart.
-
-The controller still receives parked decisions.
-It can also set a parked root to `todo` on a person's request or when it sees that its own hold no longer applies.
-On admission, the architect reads the decision and asks for approval of the current spec if the approval no longer stands.
+To restart a root in `backlog` or `icebox`, set it to `todo` with its `legion` label still on.
+An answer or approval leaves its status unchanged. If Legion ran the root before, its next
+architect task names the saved decision. If it has never run, the architect reads the answer
+from Dispatch when it starts. If the approval no longer covers the spec, the architect requests
+approval of the current version.
 
 A held root is not a parked one. Its work stopped because a worker's budget ran out
 ([Supervision](#supervision)), and it is still in the workflow. Setting it to `todo` releases the
@@ -589,7 +576,7 @@ This includes delivery-rank cues: a project update is read on Dispatch's global 
 An empty global-log page cannot confirm a missing event beyond its safe horizon, so the daemon retries without recording the cue as processed.
 A gate opens only on an approval that Dispatch records as a person's, or on Dispatch's carry of one.
 Dispatch records an approval as a person's when a `user` with an id gives it as a review of kind `person`: a person who approves at the browser, or an agent session that approves with that person's credential.
-An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate, end no step's wait on an ancestor's approval and queue no parked root, and the daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
+An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate and end no step's wait on an ancestor's approval. The daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue: `criteria` is the issue's Verification document, and `spec` its primary document.
 The daemon keeps one gate record for each step listed, and the tree starts only once each of them is open on a person's approval, of its own document or of an ancestor's; each closes on its own document alone, on its next version or, where Dispatch sends a digest verdict, on Dispatch's verdict for that document.
@@ -1178,14 +1165,14 @@ its default branch lacks, and no pull request of it is open. Every other held ro
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-If a check fails after Legion closed the issue on its checks, Legion opens a Dispatch ask on the closed issue.
-The person decides whether the failure needs a new issue. Legion does not reopen the closed issue.
+A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
+notice, `closed-check-failed`.
 
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
 new run of its tree.
 A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`, or
-its `release_children` of a parked child; or a person's approval of a parked root's spec.
+its `release_children` of a child in backlog or icebox.
 A `todo` on an issue in `verifying` is a request too.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
@@ -1205,7 +1192,7 @@ A request of the controller or of an architect ends so when the owner withdraws 
 that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
 results in Dispatch, and on GitHub.
-If it finds no answer, Legion starts nothing and opens a Dispatch ask on the tree's root.
+Where it finds none, it starts nothing and tells the controller (`merge-unread`).
 A person then ends the wait in one of two ways.
 They link the merged pull request to the issue (`dispatch issue-update --external-links`).
 A link counts only in the issue's own repository, or in the one Dispatch resolves it to.
@@ -1402,7 +1389,6 @@ The `escalate` operation also requires `to` and acts on the architect's own issu
 
 - `parent` notifies the parent issue's architect about a remedy that architect owns.
 - `person` opens a Dispatch ask on the issue for a decision that only a person can make.
-- `operator` records a fault that needs the operator.
 
 A root issue cannot select `parent`. It has no parent architect in its Legion tree.
 

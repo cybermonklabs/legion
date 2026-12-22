@@ -59,19 +59,23 @@ The guard spares:
 
 Every other process may be ended: a command the controller ran and what that command started, the JavaScript eval kernel wherever it runs and what it starts, a Python kernel, what a helper runs that is no helper, a helper's name under a command, a `worker-shim` that is not the launcher's generation, an orphan that PID 1 or the shim adopted, and a shell that `kubectl exec` started with what it runs.
 
-**Whom it tells.**
-Every process of the container is the controller's, spared or not.
-The `ended` line of each kill names `role=controller`, including a command the controller ran, an orphan under PID 1, or a process that `kubectl exec` started.
+**Where to find the report.**
+The launcher logs each kill as an `ended` line with `role=controller`.
+This includes kills of commands, orphans, and processes that a person starts with `kubectl exec`.
 For each kill the launcher sends one `launcher_memory_kill` frame on the controller's connection, by the rules of "The report and the note" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod): only on a connection whose answer carried settings, up to 32 reports that wait, and the same drops with a line.
 The daemon applies each report once, under the event id `memory-guard-kill:<guard>:<sequence>`, as the fact `intake.ControllerMemoryGuardKill`.
 It credits the kill to the claim and the pod that the connection authenticated as, and never to anything the report says.
-For a claim that is not the project's controller, the workflow tells nobody and writes a line in the daemon's log.
-For the controller's claim, it records one project-level `memory-guard-kill` fault per kill.
-The fault names the executable without arguments, its process ID, the claim and pod, the memory use and the limit.
-It distinguishes a kill by the launcher guard, the kernel stopping a command, and the kernel stopping a process that runs the session.
-If the kernel stopped the agent, normal supervision recovers it.
-Read the faults with `legion faults`.
-The report-loss cases in "The report and the note" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod) also apply here:
+For the controller's claim, the daemon writes one error line when the fact commits:
+`workflow: the memory guard stopped a process in the controller's pod`.
+The line contains `claim`, `pod`, `guard`, `sequence`, `executable`, `pid`, `sizeBytes`, `limitBytes` and `cause`.
+It contains no command arguments. The report sends no notice and wakes no controller.
+
+The `cause` field is empty for a guard kill in gVisor.
+In a microVM, `kernel` identifies a stopped command and `kernel-protected` identifies a process that runs the session.
+If the kernel stops the agent itself, its turn ends. The daemon handles that exit as it handles any other agent exit.
+If `eval` reports `Kernel died during execution; completion is uncertain`, check the two logs for the cell's kernel.
+
+You may see only the launcher's `ended` line in the `controller` container's log:
 
 - The launcher drops the report.
 
@@ -81,8 +85,7 @@ The report-loss cases in "The report and the note" in [The memory guard in an is
 
 - The report remains queued at daemon shutdown or its 24-hour arrival deadline.
 
-A claim that is not the controller's also produces no fault record.
-In each case the `ended` line stays in the `controller` container's log.
+A report whose connection names a different claim produces a diagnostic instead of this error line.
 
 **The settings.**
 
@@ -137,7 +140,7 @@ A suspend and resume of the controller's claim (`legion claims suspend`, then `l
   Read them with `kubectl -n <namespace> logs legion-<project>-controller -c controller | grep 'launcher: memory guard: '`, a pattern that does not anchor the start of the line.
 
 - It does not tell the controller's own work from another process of the pod.
-  A process that `kubectl exec` started and an orphan under PID 1 are the controller's to the guard, so each kill is recorded on the project.
+  The guard logs a command's kill, a `kubectl exec` process's kill, and an orphan's kill in the same way.
 
 - It does not lift any limit of the issue pod's guard ("What it does not do" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod)).
   Among them, it never ends memory that Oh My Pi holds in its own process, it never ends a process it cannot read, and it does not stop a fill faster than its margin.

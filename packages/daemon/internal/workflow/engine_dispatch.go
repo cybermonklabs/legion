@@ -285,19 +285,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, nil
 			}
 		}
-		if claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Seq > 0 {
-			seq := fact.Seq
-			if fact.StatusMoveSeq > 0 {
-				seq = fact.StatusMoveSeq
-			}
-			park := record.ParkedResume{Seq: seq, At: fact.ParkedAt}
-			if fact.Requester == claim.RoleController && issue.AwaitingPerson() && issue.Awaiting.AnsweredBy == "" {
-				park.Gate, park.GateVersion = issue.Awaiting.Artifact, issue.Awaiting.GateVersion
-			}
-			if err := e.store.PutParkedResume(ctx, tx, *issue, park); err != nil {
-				return intake.Result{}, err
-			}
-		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 	}
 	// A todo on an issue in verifying or at done is a request for new work (D17). Where its change

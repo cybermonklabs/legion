@@ -326,46 +326,38 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 	}()
 }
 
-// The tree root has no supervising architect above it. Waking its own failing session
-// would add another refused turn, so the operator gets the root fault instead.
+// providerErrorRunReached handles the sixth consecutive turn ending in a provider error.
+// A worker's notice goes to its issue's architect. A child architect's notice starts at its
+// parent. For a root architect, the daemon logs the error instead of waking the failing session.
+// The retry ladder and the pending task are independent of this report.
+// Keep the provider-errors section of troubleshooting.md in sync with these routes.
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
 	if c.Issue == "" {
 		return
 	}
-	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
+	rootArchitect := claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 	go func() {
-		// The callback runs outside ApplyFact, so its own commit scope wakes the outbox.
+		// The machine does not wait for the database. This transaction owns the commit hook
+		// for either the root architect's log or the architect notice's outbox wake.
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if tellsArchitect {
-				// A queued notice must also decode on builds that reserve Claim for an obligation's recipient.
-				row, err := record.NewOutboxRow(c.Issue, record.Notice{
-					Kind: record.ProviderErrorsNotice, Role: c.Role,
-					Reason: fmt.Sprintf("Claim %s, launch %d. %s", c.Token, c.Generation, reason),
-				}, time.Now().UTC())
-				if err != nil {
-					return err
-				}
-				return w.records.Enqueue(ctx, tx, row)
+			if rootArchitect {
+				pg.OnCommit(ctx, func() {
+					w.log.Error("supervise: a root architect's turns keep ending in a provider error",
+						"issue", c.Issue, "tree", c.Tree, "claim", c.Token, "launch", c.Generation, "reason", reason)
+				})
+				return nil
 			}
-			// Relaunching the same session can change Generation without ending the error run.
-			dedupe := fmt.Sprintf("provider-errors:%s:%d", c.Token, c.ProviderErrorEpoch)
-			first, err := w.records.MarkProcessed(ctx, tx, "provider-errors-fault", dedupe)
-			if err != nil || !first {
+			row, err := record.NewOutboxRow(c.Issue, record.Notice{
+				Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason,
+			}, time.Now().UTC())
+			if err != nil {
 				return err
 			}
-			evidence := record.ControllerNotice{
-				Kind: record.ProviderErrorsNotice, Role: c.Role, Claim: c.Token,
-				Reason: fmt.Sprintf("Architect claim %s, launch %d. %s", c.Token, c.Generation, reason),
-			}
-			_, err = w.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-				Kind: "provider-errors", Issue: c.Issue, Dedupe: dedupe,
-				Evidence: evidence, OpenedAt: time.Now().UTC(),
-			}, true)
-			return err
+			return w.records.Enqueue(ctx, tx, row)
 		}); err != nil {
-			w.log.Warn("record a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
+			w.log.Warn("record a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
 }

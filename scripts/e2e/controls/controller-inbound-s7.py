@@ -107,9 +107,13 @@ def main() -> None:
         current = (scratch / PAUSE_STORE).read_text()
         edits.append((PAUSE_STORE, current, pause_store(current, read_base(PAUSE_STORE), control)))
     converter = (scratch / CUTOVER).read_text()
-    prefix = "\t\t"
-    remaining = [case for case in CASES if case != skip_case]
-    bypass = replace_once(converter, prefix + ", ".join(CASES) + ":\n", prefix + ", ".join(remaining) + ":\n")
+    decision = ("\tnotice := record.ControllerNotice(original.Notice)\n"
+                "\tif !isRetiredControllerNotice(notice.Kind) {\n")
+    bypass = replace_once(converter, decision, decision.replace(
+        "!isRetiredControllerNotice(notice.Kind)", f"notice.Kind == {skip_case} || !isRetiredControllerNotice(notice.Kind)"))
+    decision = "\tif !isRetiredControllerNotice(notice.Kind) {\n\t\treturn false, nil\n"
+    bypass = replace_once(bypass, decision, decision.replace(
+        "!isRetiredControllerNotice(notice.Kind)", f"notice.Kind == {skip_case} || !isRetiredControllerNotice(notice.Kind)"))
     edits.append((CUTOVER, converter, bypass))
 
     print(f"Restored {control} from {BASE}; bypassed only {skip_case} in the cutover.")

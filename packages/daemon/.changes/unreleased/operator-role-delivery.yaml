@@ -1,7 +1,0 @@
-kind: Added
-body: >-
-  The daemon sends recorded faults to the project's operator role and keeps pending notices when nobody holds it.
-  `legion state` reports how many notices still wait for delivery.
-time: 2026-12-22T12:02:12Z
-custom:
-    Issue: operator-notices-pending

@@ -41,6 +41,7 @@ var errAlwaysFails = errors.New("the handler always fails")
 func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := boundSpec(logs, 6, time.Second)
@@ -117,6 +118,7 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
+			seedFailureRecipientIssue(t, raw)
 			pool := &failingRecordPool{TxPool: countedFixturePool(raw)}
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 3, time.Nanosecond)
@@ -183,6 +185,7 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			seedFailureRecipientIssue(t, pool)
 			js := testnats.JetStream(t)
 			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
 			spec := consumerSpec(&lockedBuffer{})
@@ -238,6 +241,7 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			seedFailureRecipientIssue(t, pool)
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 			stop := startConsume(t, js, spec, pool, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
@@ -293,6 +297,7 @@ func waitEntered(t *testing.T, entered <-chan struct{}, what string) {
 func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
@@ -349,6 +354,7 @@ func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 			defer cancel()
 			pool := migratedPool(t)
+			seedFailureRecipientIssue(t, pool)
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 4, time.Nanosecond)
 			dispatch := dispatchConsumerName(spec.Project)
@@ -435,6 +441,7 @@ func takeDelivery(t *testing.T, consumer jetstream.Consumer) {
 func TestAFactThatFailsBelowTheBoundAppliesAndLeavesNoRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -517,6 +524,7 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			seedFailureRecipientIssue(t, pool)
 			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
 			dispatch := dispatchConsumerName(spec.Project)

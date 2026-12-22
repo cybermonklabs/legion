@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,8 +17,8 @@ import (
 // daemon before the record terminated it then, and a decoded message whose handling always fails
 // is recorded at its first failure and given up at the bound. The record keeps the subject's bytes
 // exactly as sent, so a replay decodes the subject the delivery decoded, and the event id as the
-// store keeps text. Fault evidence sanitizes the subject for JSONB, which cannot store a NUL.
-// A Dispatch envelope whose event id holds a NUL names
+// store keeps text; the owner's notice also shows the subject as the store keeps text, since a
+// JSONB row cannot hold a NUL. A Dispatch envelope whose event id holds a NUL names
 // no event Dispatch stores (dispatch-<n>), so it is dropped before any handler, with the line that
 // says so, acknowledged and recorded nowhere; a GitHub envelope's event id keeps the NUL to its
 // record.
@@ -58,6 +59,10 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			seedFailureRecipientIssue(t, pool)
+			if row.consumer == github {
+				recordPullRequest(t, pool, "CAPTURE-208", 42)
+			}
 			registerCaptureController(t, pool)
 			clock := clocktest.New(base)
 			logs := &lockedBuffer{}
@@ -81,11 +86,8 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				if got, found := intakeRecordOf(t, pool, row.consumer, seq); found {
 					t.Fatalf("the record = %+v, want none: a Dispatch envelope whose event id names no Dispatch event is recorded nowhere", got)
 				}
-				if notices, _ := giveUpNotices(t, pool); notices != 0 {
-					t.Fatalf("the outbox holds %d intake-gave-up notices, want none", notices)
-				}
-				if batches, count := intakeFaultBatches(t, pool); batches != 0 || count != 0 {
-					t.Fatalf("a dropped envelope opened %d fault batches counting %d failures", batches, count)
+				if notices := readFailureRecipientNotices(t, pool); len(notices) != 0 {
+					t.Fatalf("the outbox holds %+v, want no notices", notices)
 				}
 				return
 			}
@@ -112,17 +114,10 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				t.Fatalf("the record = %+v (found %t), want it given up for %q with the subject %q byte for byte and event id %q",
 					given, found, want, row.subject, storetext.Text(row.eventID))
 			}
-			if copies, _ := giveUpNotices(t, pool); copies != 0 || given.NoticeID != 0 {
-				t.Fatalf("the give-up linked to notice %d and queued %d controller copies", given.NoticeID, copies)
-			}
-			var faults int
-			var named string
-			if err := pool.QueryRow(context.Background(), `select count(*), coalesce(max(evidence->'giveUps'->0->>'subject'), '')
-				from operator_faults where kind = 'intake-gave-up'`).Scan(&faults, &named); err != nil {
-				t.Fatalf("read intake-gave-up fault evidence: %v", err)
-			}
-			if faults != 1 || named != storetext.Text(row.subject) {
-				t.Fatalf("operator faults = %d naming %q, want one naming %q", faults, named, storetext.Text(row.subject))
+			notices := readFailureRecipientNotices(t, pool)
+			if len(notices) != 1 || notices[0].kind != failureRecipientNotice || notices[0].lane != "notice" ||
+				!strings.Contains(notices[0].reason, storetext.Text(row.subject)) {
+				t.Fatalf("the outbox holds notices %+v, want one naming %q", notices, storetext.Text(row.subject))
 			}
 		})
 	}

@@ -1,6 +1,0 @@
-kind: Added
-body: >-
-  The generated Go contracts name the project operator role, which follows the existing project role claim rules.
-time: 2026-12-22T12:02:12Z
-custom:
-    Issue: operator-notices-pending

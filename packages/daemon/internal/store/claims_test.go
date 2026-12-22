@@ -592,7 +592,6 @@ func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-212-implementer")
 	c.ProviderErrorRun = 4
-	c.ProviderErrorEpoch = 3
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
@@ -604,8 +603,8 @@ func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
 	}
 
 	read := onlyClaim(t, store)
-	if read.ProviderErrorRun != 4 || read.ProviderErrorEpoch != 3 {
-		t.Errorf("the claim's provider errors read back as count %d, epoch %d; want 4, 3", read.ProviderErrorRun, read.ProviderErrorEpoch)
+	if read.ProviderErrorRun != 4 {
+		t.Errorf("the claim's run of provider errors read back as %d, want 4", read.ProviderErrorRun)
 	}
 	if p := read.Pending; p == nil || p.ProviderErrorRetries != 3 || p.ProviderErrorNote != note {
 		t.Fatalf("delivery read back = %+v, want three sends counted and the sentence %q", p, note)

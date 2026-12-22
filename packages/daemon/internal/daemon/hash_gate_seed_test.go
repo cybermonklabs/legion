@@ -378,9 +378,9 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		})))
 		r.seed(seedRoot, 2)
 		facts := r.readFacts()
-		if len(facts) != 1 || !facts[0].Carry() || facts[0].CarriesVersion == nil || *facts[0].CarriesVersion != 1 || !facts[0].CarryKnown ||
-			facts[0].ReviewKind == nil || *facts[0].ReviewKind != "person" || !facts[0].OpensGate() || facts[0].PersonApproval() {
-			t.Fatalf("the seed's facts = %+v, want the one read, a person's carry of version 1 that opens the gate and is no person's own approval", facts)
+		if len(facts) != 1 || facts[0].CarriesVersion == nil || *facts[0].CarriesVersion != 1 || !facts[0].CarryKnown ||
+			facts[0].ReviewKind == nil || *facts[0].ReviewKind != "person" || !facts[0].OpensGate() {
+			t.Fatalf("the seed's facts = %+v, want the one read, a person's carry of version 1 that opens the gate", facts)
 		}
 		if gate := r.gate(seedRoot); !record.GateOpen(gate) || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 2 {
 			t.Fatalf("the gate after the seed = %+v, want it open on the carry at version 2", gate)

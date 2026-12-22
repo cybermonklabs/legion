@@ -55,12 +55,10 @@ type busRig struct {
 	nextID int64
 }
 
-// newBusRig readies the daemon's configuration over the package's broker, with the fake Dispatch
-// answering its parked listing, for the test to seed and then boot.
+// newBusRig readies the daemon over the package's broker for the test to seed and then boot.
 func newBusRig(t *testing.T) *busRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	proof.board.parkedListing = true
 	rt := fake.NewRuntime()
 	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
 	// the daemon cloning acme/widgets, which does not exist.
@@ -537,18 +535,6 @@ func (r *busRig) rootAsk(key, ask string) record.RootAsk {
 		r.t.Fatalf("the store holds no mirror row of %s's ask %s", key, ask)
 	}
 	return *row
-}
-
-// handoverPending says whether key has a person's handover queued and not yet delivered.
-func (r *busRig) handoverPending(key string) bool {
-	r.t.Helper()
-	var pending bool
-	r.seed("a read of the handover of "+key, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pending, err = r.records.PersonHandoverPending(ctx, tx, key)
-		return err
-	})
-	return pending
 }
 
 // lines is every line of the daemon's log whose message is msg and which holds each of fields,

@@ -388,7 +388,7 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 				func(c supervise.Claim) bool { return reads() == 1 && c.UpdateRound == "" })
 			told := func(when string, found ...string) {
 				t.Helper()
-				notices := rig.podFaultEvidence(record.UpdateStalledNotice, "update-kept-after-pause")
+				notices := rig.notices()
 				if len(notices) != len(found) {
 					t.Fatalf("%s: the controller was told %d times, want %d: %+v", when, len(notices), len(found), notices)
 				}
@@ -437,114 +437,6 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 			}
 			told("after a sweep past the retry", tc.retried...)
 		})
-	}
-}
-
-func TestAPauseHeldDiskRecordsNewEvidenceWithoutRepeatingItsArchitectNotice(t *testing.T) {
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	registerPodFaultController(t, rig.pool, true)
-	now := rig.clock.Now()
-	first, err := keptNoticeDecline(podUpdateIssue, podUpdatePod, now, roundUnpushed, nil, "Preserve the workspace of the issue.")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rig.declines(first)
-	waiting := rig.claimOf(claim.RoleImplementer)
-	waiting.Locator, waiting.AwaitsPod, waiting.UpdateRound = nil, podUpdateLocator(waiting.Token, podUpdateIssue, podUpdatePod), podUpdateRound
-	read := func(pause int64, at time.Time) {
-		t.Helper()
-		work := roundUnpushed
-		if pause == 2 {
-			work.Head, work.Commits = "second-work", []string{"second-work"}
-		}
-		holds := podHolds{{ID: pause, Pause: pause, UnusedSince: now.Add(time.Duration(pause-1) * time.Minute)}}
-		if _, err := rig.s.recordPodKept(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, podUpdateExchangeDrift,
-			workspaceRead{at: at, allHeads: true, work: work}, []supervise.Claim{waiting}, pods.StepStanding{}, holds); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read(1, now.Add(time.Minute))
-	first.At = now.Add(2 * time.Minute)
-	rig.declines(first)
-	if notices := rig.architectNotices(record.WorkspaceKeptNotice); len(notices) != 1 {
-		t.Fatalf("architect gets %d notices after an operator fault and another read, want its original notice only", len(notices))
-	}
-	read(2, now.Add(3*time.Minute))
-	read(2, now.Add(4*time.Minute))
-	faults := rig.podFaultEvidence(record.UpdateStalledNotice, "update-kept-after-pause")
-	if len(faults) != 2 || !strings.Contains(faults[0].Reason, "Pause 1") ||
-		!strings.Contains(faults[1].Reason, "Pause 2") || !strings.Contains(faults[1].Reason, "second-work") ||
-		len(rig.messages()) != 2 {
-		t.Fatalf("faults = %+v, issue posts = %q; want evidence of both pauses and no repetition", faults, rig.messages())
-	}
-	currentReceipt := func() bool {
-		t.Helper()
-		var covers bool
-		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(operator_recorded_at = checked_at, false)
-			from idle_release_declines where project = 'legion' and issue = $1`, podUpdateIssue).Scan(&covers); err != nil {
-			t.Fatal(err)
-		}
-		return covers
-	}
-	if !currentReceipt() {
-		t.Fatal("the repeated pause-held read did not refresh its receipt")
-	}
-	work := roundUnpushed
-	work.Head, work.Commits = "second-work", []string{"second-work"}
-	rig.declines(silentKeptDecline(podUpdatePod, now.Add(5*time.Minute), work, nil))
-	if currentReceipt() {
-		t.Fatal("the newer ordinary read inherited a receipt that describes the older pause-held read")
-	}
-	read(2, now.Add(4*time.Minute))
-	if currentReceipt() {
-		t.Fatal("committing the older pause-held check late marked the newer ordinary read as recorded")
-	}
-}
-
-func TestASilentKeptReadDoesNotTellAWorkerAboutNewWork(t *testing.T) {
-	t.Parallel()
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
-		t.Run(string(role), func(t *testing.T) { testSilentKeptRead(t, role) })
-	}
-}
-
-func testSilentKeptRead(t *testing.T, role claim.Role) {
-	t.Helper()
-	rig := newPodUpdateRig(t, readyWorker(role))
-	at := rig.clock.Now()
-	token := rig.tokens[role]
-	tellWorker := func(at time.Time, head string) {
-		t.Helper()
-		found := roundUnpushed
-		found.Head, found.Commits = head, []string{head}
-		decline := silentKeptDecline(podUpdatePod, at, found, nil)
-		decline.Kept, decline.Role, decline.Claim = false, role, token
-		row, err := record.NewOutboxRow(podUpdateIssue, record.RoleMessage{
-			Role: string(token), Body: "Push work at " + head,
-		}, at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		decline.Message = &store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}
-		rig.declines(decline)
-	}
-	keepSilently := func(at time.Time, head string) {
-		t.Helper()
-		found := roundUnpushed
-		found.Head, found.Commits = head, []string{head}
-		rig.declines(silentKeptDecline(podUpdatePod, at, found, nil))
-	}
-	tellWorker(at, "first-work")
-	keepSilently(at.Add(time.Minute), "first-work")
-	tellWorker(at.Add(2*time.Minute), "first-work")
-	if got := len(rig.rows(record.OutboxKindRoleMessage)); got != 1 {
-		t.Fatalf("an unchanged kept disk queued %d worker messages, want one", got)
-	}
-	keepSilently(at.Add(3*time.Minute), "second-work")
-	tellWorker(at.Add(4*time.Minute), "second-work")
-	rows := rig.rows(record.OutboxKindRoleMessage)
-	if len(rows) != 2 || !strings.Contains(string(rows[1].Payload), "Push work at second-work") {
-		t.Fatalf("a silent read of new work left %+v, want a worker message for each head", rows)
 	}
 }
 

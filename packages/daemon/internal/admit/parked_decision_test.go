@@ -30,9 +30,14 @@ var scrum = dispatch.Actor{Kind: "session", ID: "scrum"}
 // parkedRoot records LEGION-ROOT as a root a person parked: out of the workflow, lingering.
 func parkedRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
+	parkedRootAt(t, pool, "LEGION-ROOT", "backlog")
+}
+
+func parkedRootAt(t *testing.T, pool *pgxpool.Pool, key, status string) {
+	t.Helper()
 	until := fixedNow.Add(72 * time.Hour)
-	putIssue(t, pool, record.Issue{Key: "LEGION-ROOT", Tree: "LEGION-ROOT", Project: testProject, Title: "root", Phase: phase.Done,
-		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	putIssue(t, pool, record.Issue{Key: key, Tree: key, Project: testProject, Title: "root", Phase: phase.Done,
+		Generation: 1, Status: status, Rank: "A", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 }
 
 // parkedDecisionNotices is every parked-decision controller notice in the outbox, oldest first.
@@ -74,6 +79,64 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: "LEGION-ROOT", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
+}
+
+func TestAnAnswerOnABacklogRootChangesNoStatus(t *testing.T) {
+	t.Parallel()
+	assertAnswerLeavesRoot(t, "backlog")
+}
+
+func TestAnAnswerOnAnIceboxRootChangesNoStatus(t *testing.T) {
+	t.Parallel()
+	assertAnswerLeavesRoot(t, "icebox")
+}
+
+func assertAnswerLeavesRoot(t *testing.T, status string) {
+	t.Helper()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	parkedRootAt(t, pool, "LEGION-ROOT", status)
+	fact := intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: record.AskQuestion, State: "answered", Actor: alice}
+	for _, id := range []string{"dispatch-41", "dispatch-41"} {
+		if _, err := applyRankedFact(t, t.Context(), pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if root := issue(t, pool, fact.Key); root.Status != status || root.Phase != phase.Done {
+		t.Fatalf("answer moved root to %s at %s; want %s at done", root.Status, root.Phase, status)
+	}
+	for _, row := range effects(t, pool) {
+		switch row.kind {
+		case record.OutboxKindDispatchStatus, record.OutboxKindSupervise:
+			t.Fatalf("answer queued %s (%+v); want no status write or start", row.kind, row.payload)
+		}
+	}
+}
+
+func TestNoRestartAskIsOpenedForAnyAnswer(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			const key = "LEGION-820"
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			parkedRootAt(t, pool, key, status)
+			for i, fact := range []intake.Fact{
+				intake.DispatchAskClosed{Key: key, Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: alice},
+				intake.DispatchAskClosed{Key: key, Ask: "ask-r", Kind: record.AskQuestion, State: "resolved", Actor: alice},
+				intake.DispatchAskClosed{Key: key, Ask: "ask-a", Kind: record.AskApproval, State: "answered", Actor: alice},
+				intake.DispatchAskReply{Key: key, Ask: "ask-r", WaitingOn: "agent", Actor: alice, Comment: "reply-1"},
+			} {
+				if _, err := applyRankedFact(t, t.Context(), pool, "dispatch", fmt.Sprintf("dispatch-%d", 40+i), fact, admission.engine, admission); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var count int
+			if err := pool.QueryRow(t.Context(), "select count(*) from outbox where issue = $1 and kind = 'person_ask'", key).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("decisions queued %d Dispatch asks, %v; want none", count, err)
+			}
+		})
+	}
 }
 
 // A person's answer on an ask of a parked tree goes to the controller, once however often its
@@ -204,7 +267,7 @@ func TestAnAnswerOnARunningTreeSendsNothing(t *testing.T) {
 // a task naming that decision's ref, and the start row names the row it read, which its delivery
 // forgets (the outbox's start): until then the decision stays kept, so a start that never reaches
 // its architect is not the last word on it.
-func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testing.T) {
+func TestABacklogRootSetToTodoStartsItsArchitectOnceWithTheKeptAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -214,6 +277,7 @@ func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testi
 		intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: "question", State: "answered", Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("apply the answer: %v", err)
 	}
+	readmitRoot(t, pool, admission)
 	readmitRoot(t, pool, admission)
 	starts := architectStartRows(t, pool)
 	if len(starts) != 1 || starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT",
@@ -777,13 +841,8 @@ func TestASpecDecisionNoticeNamesWhoMadeItAndWhere(t *testing.T) {
 	}
 }
 
-// A person who approves the latest version of a parked labelled root's spec hands the root over
-// (sjawhar/legion#2619): the daemon queues its todo and writes no notice. The approval is still the
-// newest the gate knows of, so the re-admission that todo brings keeps no stale pair: the gate was
-// approved at version 2 and revised to 3 before the park, and the person has now approved 3. A
-// start that named the pair would tell the new architect to request approval of the version the
-// person just approved, and send the person an ask they have already answered.
-func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
+// The architect does not request a version the person already approved before setting the root to todo.
+func TestARootManuallyRestartedAfterApprovalIsToldNoStaleApproval(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -795,24 +854,19 @@ func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 			t.Fatalf("put the gate: %v", err)
 		}
 	})
-	view := &dispatch.Issue{Key: "LEGION-ROOT", Project: testProject, Title: "root", Status: "backlog", Labels: []string{dispatch.LegionLabel},
-		HandedOver: true, PrimaryArtifactID: "artifact-root"}
 	approval := intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
-		Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice, Issue: view}
+		Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice}
 	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
 		t.Fatalf("apply the person's approval: %v", err)
 	}
-	if told := gateNotices(t, pool, "LEGION-ROOT", "design-approved"); len(told) != 0 {
-		t.Fatalf("design-approved notices for LEGION-ROOT = %#v, want none: the approval is the person's handover", told)
-	}
-	var handovers []record.StatusWrite
+	var statuses []record.StatusWrite
 	for _, effect := range effects(t, pool) {
 		if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-ROOT" {
-			handovers = append(handovers, write)
+			statuses = append(statuses, write)
 		}
 	}
-	if want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}; !reflect.DeepEqual(handovers, want) {
-		t.Fatalf("status writes for LEGION-ROOT = %#v, want the person's handover %#v", handovers, want)
+	if len(statuses) != 0 {
+		t.Fatalf("approval queued status writes for LEGION-ROOT = %#v; want none", statuses)
 	}
 	readmitRoot(t, pool, admission)
 	starts := architectStartRows(t, pool)

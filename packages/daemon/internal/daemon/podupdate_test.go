@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -319,7 +320,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// issue's record holds among them, so a supervision this rig relaunches keeps it: it
 		// copies the plan (podUpdateRig.restart).
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
-			enqueue: w.enqueueOutbox, recordPodFaults: w.recordPodFaults, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
+			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
 		applySweepFacts: w.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
@@ -1142,7 +1143,7 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	rig.clockAt(podUpdateBound.Add(-time.Minute))
 	rig.tick()
 
-	if notices := rig.updateFaults(); len(notices) != 0 {
+	if notices := rig.notices(); len(notices) != 0 {
 		t.Fatalf("at %s, a minute before the bound %s, the controller was told %d times, want none", rig.clock.Now(), podUpdateBound, len(notices))
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
@@ -1152,7 +1153,7 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.updateFaults()
+	notices := rig.notices()
 	if len(notices) != 1 {
 		t.Fatalf("at the bound %s the controller was told %d times, want once", rig.clock.Now(), len(notices))
 	}
@@ -1176,7 +1177,7 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	rig.tick()
 	rig.tick()
 
-	if notices := rig.updateFaults(); len(notices) != 1 {
+	if notices := rig.notices(); len(notices) != 1 {
 		t.Fatalf("at %s the controller had been told %d times, want once per round", rig.clock.Now(), len(notices))
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
@@ -1214,12 +1215,12 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("at the bound %s ReplacePod was called %d times under the controller's holds", podUpdateBound, len(calls))
 	}
-	notices := rig.updateFaults()
+	notices := rig.notices()
 	if len(notices) != 1 {
 		t.Fatalf("at the bound %s the controller was told %d times, want once", podUpdateBound, len(notices))
 	}
 	if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
-		t.Fatalf("the sweep wrote %d architect notices, want none for this operator fault", len(rows))
+		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
 	}
 	reason := notices[0].Reason
 	for _, want := range []string{
@@ -1230,8 +1231,8 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 			t.Errorf("the notice says %q, want it to say %q", reason, want)
 		}
 	}
-	if strings.Contains(reason, "An operator suspended") || !strings.Contains(reason, "operator grant") {
-		t.Errorf("fault %q must name the operator's grant without attributing the suspension to the operator", reason)
+	if strings.Contains(strings.ToLower(reason), "operator") {
+		t.Errorf("the notice says %q, which names the operator for holds the controller placed", reason)
 	}
 	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleReviewer: false, claim.RoleTester: true})
 	wantNoRefusedNotice(t, rig)
@@ -2177,8 +2178,9 @@ func TestPodUpdateIgnoresARetiredClaimsLeftoverRound(t *testing.T) {
 
 // An operator suspends the only worker of an open round. No claim of the issue records a pod then
 // — a suspension lets the process go — and that is no evidence that the pod went: the round waits
-// where it stands and asks the operator to resolve the suspension. Treating the unrecorded pod
-// as gone would write a false data-loss message and end a round no worker had answered.
+// where it stands, the issue is told nothing, and the claim an operator holds goes on blocking the
+// round until the operator acts. Reading an empty pod as "the pod went" would write a false
+// data-loss message on the issue and end a round no worker had answered.
 func TestPodUpdateWaitsWhileNoClaimRecordsThePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -2198,10 +2200,8 @@ func TestPodUpdateWaitsWhileNoClaimRecordsThePod(t *testing.T) {
 	rig.clock.advance(podUpdateGrace)
 	rig.tick()
 
-	messages := rig.messages()
-	if len(messages) != 1 || !strings.Contains(messages[0], "No claim of this issue records a process in a pod") ||
-		!strings.Contains(messages[0], "operator grant") || strings.Contains(messages[0], "The pod that ran this issue's roles is gone") {
-		t.Fatalf("issue messages = %q, want exactly the operator suspension action and no pod-loss report", messages)
+	if messages := rig.messages(); len(messages) != 0 {
+		t.Fatalf("the issue was written on %d times while no claim recorded a pod: %q", len(messages), messages)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times with no pod recorded", len(calls))
@@ -2385,7 +2385,7 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 	rig.tick()
 
 	rig.awaitReplacement(1, "for the one attempt that failed")
-	if notices := rig.updateFaults(); len(notices) != 0 {
+	if notices := rig.notices(); len(notices) != 0 {
 		t.Fatalf("at %s, before the bound %s, the controller was told %d times", rig.clock.Now(), podUpdateBound, len(notices))
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
@@ -2395,7 +2395,7 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.updateFaults()
+	notices := rig.notices()
 	if len(notices) != 1 {
 		t.Fatalf("at the bound %s the controller was told %d times about a replacement that keeps failing, want once", rig.clock.Now(), len(notices))
 	}
@@ -2406,7 +2406,7 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 	wantNoRefusedNotice(t, rig)
 
 	rig.tick()
-	if notices := rig.updateFaults(); len(notices) != 1 {
+	if notices := rig.notices(); len(notices) != 1 {
 		t.Fatalf("after a second refusal past the bound the controller had been told %d times, want once per round", len(notices))
 	}
 }
@@ -2441,12 +2441,27 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	faults := rig.updateFaults()
-	if len(faults) != 1 || faults[0].Update == nil {
-		t.Fatalf("faults = %+v, want one carrying its update evidence; sweep log:\n%s", faults, rig.logs.String())
+	rows := rig.rows(record.OutboxKindControllerNotice)
+	if len(rows) != 1 {
+		// The sweep logs each step that tells nobody (the walk's readings, the replacement's last
+		// word, a refused write), and the rig's buffer is the one place that line is.
+		var calls []string
+		for _, call := range rig.rt.Calls() {
+			calls = append(calls, call.Method)
+		}
+		t.Fatalf("the controller was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
+			len(rows), strings.Join(calls, " "), rig.logs.String())
 	}
-	if got, want := faults[0].Update.Reasons, recordedReasons(podUpdateTwoReasons); got != want {
-		t.Fatalf("the fault carries reasons %q, want the one string the round records, %q", got, want)
+	var payload struct {
+		Update struct {
+			Reasons json.RawMessage `json:"reasons"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(rows[0].Payload, &payload); err != nil {
+		t.Fatalf("decode the notice: %v", err)
+	}
+	if got, want := string(payload.Update.Reasons), strconv.Quote(recordedReasons(podUpdateTwoReasons)); got != want {
+		t.Fatalf("the notice carries reasons %s, want the one string the round records, %s", got, want)
 	}
 }
 
@@ -2537,7 +2552,7 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 	rig.clockAt(podUpdateBound.Add(-time.Minute))
 	rig.tick()
 
-	if notices := rig.updateFaults(); len(notices) != 0 {
+	if notices := rig.notices(); len(notices) != 0 {
 		t.Fatalf("at %s, a minute before the bound, the controller was told %d times", rig.clock.Now(), len(notices))
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
@@ -2547,7 +2562,7 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.updateFaults()
+	notices := rig.notices()
 	if len(notices) != 1 {
 		t.Fatalf("at the bound %s the controller was told %d times about a round whose issue records no pod, want once", rig.clock.Now(), len(notices))
 	}
@@ -2562,8 +2577,8 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notices[0].Reason)
 	}
 	wantNoRefusedNotice(t, rig)
-	if messages := rig.messages(); len(messages) != 1 || !strings.Contains(messages[0], "operator grant") {
-		t.Fatalf("the issue was written %q, want one operator fault naming the resume authority", messages)
+	if messages := rig.messages(); len(messages) != 0 {
+		t.Fatalf("the issue was written on %d times: %q. The operator reads this round through the notice", len(messages), messages)
 	}
 
 	rig.clockAt(podUpdateBound.Add(time.Hour))
@@ -2572,7 +2587,7 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 		t.Fatalf("at %s ReplacePod called %d times under the operator's suspension", rig.clock.Now(), len(calls))
 	}
 
-	if notices := rig.updateFaults(); len(notices) != 1 {
+	if notices := rig.notices(); len(notices) != 1 {
 		t.Fatalf("the controller was told %d times over two bounds, want once per round", len(notices))
 	}
 }
@@ -2933,7 +2948,7 @@ func TestPodUpdatePodlessNoticeMarksWhichWorkersAnswered(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.updateFaults()
+	notices := rig.notices()
 	if len(notices) != 1 {
 		t.Fatalf("at the bound %s the controller was told %d times about a podless round an operator holds, want once", rig.clock.Now(), len(notices))
 	}

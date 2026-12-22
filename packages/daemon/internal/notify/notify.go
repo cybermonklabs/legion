@@ -1,7 +1,6 @@
-// Package notify is the daemon's client for the Envoy listener: it publishes persisted workflow
-// notices through its publish route, sends the answer loop's direct messages in a stopped agent's
-// name (Send), reads a role's holder through its role route, and ends a session's registration
-// through its session route.
+// Package notify is the daemon's client for the Envoy listener. It publishes persisted workflow
+// notices, withdraws retired controller notices, sends direct messages, reads role holders and
+// ends session registrations.
 package notify
 
 import (
@@ -167,11 +166,12 @@ type Publisher interface {
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, err error)
 }
 
-// HTTPPublisher calls the Envoy listener's publish route.
+// HTTPPublisher calls the Envoy listener.
 type HTTPPublisher struct {
-	baseURL string
-	token   string
-	client  *http.Client
+	baseURL         string
+	token           string
+	client          *http.Client
+	brokerTransport bool
 }
 
 // New creates a publisher for one Envoy listener. token is the listener's bearer
@@ -180,18 +180,85 @@ func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
 }
 
-// NewWithTransport creates a publisher for one Envoy listener whose every request goes through
-// transport, which presents the daemon's credential: its own broker token, `Authorization: DPoP`
-// beside a proof of the request's URL (cipherclient.NewTokenTransport), where the daemon holds no
-// Envoy bearer (config.Config.ListenerPresentsBrokerToken). The publisher sets no Authorization of
-// its own. It follows no redirect: a 3xx is the listener's answer, read as every other answer that
-// is not the route's is, so the token and a proof of it are sent to the listener's URL and to no
-// URL a redirect names.
+// NewWithTransport sends listener requests through transport without setting an Authorization
+// header of its own. It does not follow redirects. Use NewWithBrokerTransport for withdrawals.
 func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
 		Timeout: requestTimeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+}
+
+// NewWithBrokerTransport configures transport to present the daemon's own broker credential.
+// Only this constructor enables withdrawals; the listener still authenticates each request.
+func NewWithBrokerTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
+	p := NewWithTransport(baseURL, transport)
+	p.brokerTransport = transport != nil
+	return p
+}
+
+// CanWithdraw reports whether the publisher was configured with a broker transport, not whether
+// the listener will accept its credential.
+func (p *HTTPPublisher) CanWithdraw() bool {
+	return p.brokerTransport
+}
+
+// ErrWithdrawalRequiresBroker means the publisher made no withdrawal request because it has
+// no configured broker transport. An HTTP refusal is not this error.
+var ErrWithdrawalRequiresBroker = errors.New("controller notice withdrawal requires a broker transport")
+
+// WithdrawalRefused is a withdrawal the listener answered with a non-2xx HTTP status.
+type WithdrawalRefused struct {
+	Status int
+	answer string
+}
+
+func (e *WithdrawalRefused) Error() string { return "listener returned " + e.answer }
+
+// Withdraw asks the listener to withdraw original publication keys for the canonical controller
+// role. A 2xx response confirms the withdrawal, including a repeat of an earlier request.
+func (p *HTTPPublisher) Withdraw(ctx context.Context, role string, keys []string) error {
+	if !p.CanWithdraw() {
+		return ErrWithdrawalRequiresBroker
+	}
+	body, err := json.Marshal(struct {
+		Role string   `json:"role"`
+		Keys []string `json:"keys"`
+	}{Role: role, Keys: keys})
+	if err != nil {
+		return fmt.Errorf("encode notice withdrawal for %s: %w", role, err)
+	}
+	route := p.baseURL + "/v1/messages/withdraw"
+	request, err := p.newJSONPost(ctx, route, body)
+	if err != nil {
+		return fmt.Errorf("build notice withdrawal request for %s: %w", role, err)
+	}
+	response, err := p.client.Do(request)
+	if err != nil {
+		return fmt.Errorf("withdraw notices for %s: %w", role, redact.RequestError(listenerServer, route, err))
+	}
+	defer response.Body.Close()
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
+		return nil
+	}
+	answered, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
+	return fmt.Errorf("withdraw notices for %s: %w", role, &WithdrawalRefused{
+		Status: response.StatusCode,
+		answer: response.Status + ": " + excerpt(answered, cut),
+	})
+}
+
+func (p *HTTPPublisher) newJSONPost(ctx context.Context, route string, body []byte) (*http.Request, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+	if err != nil {
+		return nil, redact.RequestError(listenerServer, route, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		request.Header.Set("Authorization", "Bearer "+p.token)
+	}
+	return request, nil
 }
 
 // Publish posts the listener envelope that preserves the outbox row's idempotent delivery key.
@@ -266,13 +333,9 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
 	}
 	route := p.baseURL + "/v1/messages/publish"
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+	request, err := p.newJSONPost(ctx, route, body)
 	if err != nil {
-		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
-	}
-	request.Header.Set("Content-Type", "application/json")
-	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
+		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, err)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {

@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -143,45 +146,55 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 }
 
-func TestMemoryGuardAControllerKillReportedTwiceRecordsOneProjectFault(t *testing.T) {
+// Redelivery of one report must not create another error line or an outbox row.
+func TestMemoryGuardAControllerKillReportedTwiceIsLoggedOnce(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	kills := &memoryGuardKills{}
-	kills.bind(pool, []intake.Handler{engine})
-	token := claim.ControllerToken("legion")
-	report := memoryGuardKill()
-	report.Guard = "guard-c0de"
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	for _, registered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			if registered {
+				registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+			}
+			var logged bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logged, nil))
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+			kills := &memoryGuardKills{}
+			kills.bind(pool, []intake.Handler{engine})
+			token := claim.ControllerToken("legion")
+			report := memoryGuardKill()
+			report.Guard = "guard-c0de"
 
-	for range 2 {
-		if err := kills.controllerKilled(ctx, token, "pod-controller", report); err != nil {
-			t.Fatalf("apply the controller's kill: %v", err)
-		}
-	}
-
-	if applied := appliedMemoryGuardKills(t, pool, "memory-guard-kill:guard-c0de:3"); applied != 1 {
-		t.Fatalf("the kill is applied as %d facts under memory-guard-kill:guard-c0de:3, want one", applied)
-	}
-
-	var evidence record.ControllerNotice
-	var linked *int64
-	if err := pool.QueryRow(ctx, `select evidence, notice_row from operator_faults
-		where kind = 'memory-guard-kill' and project = 'LEGION' and issue = 'LEGION'`).Scan(&evidence, &linked); err != nil {
-		t.Fatal(err)
-	}
-	const reason = "The launcher's memory guard stopped `python3` (PID 4242) in controller pod pod-controller. " +
-		"The process held 812.40 MiB. Pod memory read 3.13 GiB against a 4.00 GiB limit. The controller session continues. Report guard-c0de/3."
-	if evidence.Kind != record.MemoryGuardKillNotice || evidence.Role != claim.RoleController || evidence.Claim != token || evidence.Reason != reason || linked != nil {
-		t.Fatalf("project fault evidence = %+v, linked legacy row %v; want the authenticated controller report and no link", evidence, linked)
-	}
-	var faults, copies int
-	if err := pool.QueryRow(ctx, `select (select count(*) from operator_faults),
-		(select count(*) from outbox where kind in ('controller_notice', 'notice', 'dispatch_message'))`).
-		Scan(&faults, &copies); err != nil || faults != 1 || copies != 0 {
-		t.Fatalf("faults/message rows = %d/%d, %v; want 1/0", faults, copies, err)
+			for range 2 {
+				if err := kills.controllerKilled(ctx, token, "pod-controller", report); err != nil {
+					t.Fatalf("apply the controller's kill: %v", err)
+				}
+			}
+			if applied := appliedMemoryGuardKills(t, pool, "memory-guard-kill:guard-c0de:3"); applied != 1 {
+				t.Fatalf("applied %d facts for one report, want one", applied)
+			}
+			const message = "workflow: the memory guard stopped a process in the controller's pod"
+			if got := strings.Count(logged.String(), message); got != 1 || !strings.Contains(logged.String(), `level=ERROR msg="`+message+`"`) {
+				t.Fatalf("controller kill log = %s, want one error line for the report", &logged)
+			}
+			if got := outboxRows(t, pool); got != 0 {
+				t.Fatalf("the controller kill queued %d outbox rows, want none", got)
+			}
+			publisher := &outboxPublisher{}
+			if registered {
+				publisher.holds(legionController, "ses_controller")
+			}
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion",
+				now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := publisher.publishes(); len(got) != 0 {
+				t.Fatalf("the controller kill was published: %+v", got)
+			}
+		})
 	}
 }
 

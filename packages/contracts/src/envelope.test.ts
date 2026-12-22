@@ -61,6 +61,8 @@ describe("EnvelopeSchema", () => {
     const item = EnvelopeSchema.parse(
       buildEnvelope({
         source_session: "ses_456",
+        origin_key: "original-publish",
+        origin_session: "ses_789",
         expires_at: Date.now() + 60_000,
         payload_ref: "nats://payloads/evt-1",
       })
@@ -68,6 +70,8 @@ describe("EnvelopeSchema", () => {
 
     expect(item).toMatchObject({
       source_session: "ses_456",
+      origin_key: "original-publish",
+      origin_session: "ses_789",
       payload_ref: "nats://payloads/evt-1",
     });
     expect(typeof item.expires_at).toBe("number");

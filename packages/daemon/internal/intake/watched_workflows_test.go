@@ -269,7 +269,9 @@ func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	}
 }
 
-// Redelivery cannot send an alert a missing topic has nowhere to receive.
+// A failed watched run with no alert topic is acknowledged on its first delivery. The daemon
+// logs the undelivered alert without recording an intake failure or queuing a notice.
+// TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain controls for a publish failure.
 func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -301,11 +303,8 @@ func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.
 	if failures != 0 {
 		t.Fatalf("the run left %d intake failures, want none: an alert with no topic is no failed delivery", failures)
 	}
-	if batches, count := intakeFaultBatches(t, pool); batches != 0 || count != 0 {
-		t.Fatalf("the run opened %d intake fault batches counting %d give-ups; want none", batches, count)
-	}
-	if notices, _ := giveUpNotices(t, pool); notices != 0 {
-		t.Fatalf("the run queued %d intake-gave-up notices, want none: the controller is told no watched run", notices)
+	if notices := readFailureRecipientNotices(t, pool); len(notices) != 0 {
+		t.Fatalf("the run queued notices %+v, want none", notices)
 	}
 }
 
@@ -532,7 +531,6 @@ func assertFolds(t *testing.T, spec ConsumerSpec, steps []foldStep) {
 	t.Helper()
 	for _, step := range steps {
 		alert, alerts := watchedRunAlert(context.Background(), spec, step.run)
-		alert = spec.watched.folds.fold(step.run, alert, spec.Clock.Now)
 		link := step.link
 		if link == "" {
 			link = runLink(step.run)

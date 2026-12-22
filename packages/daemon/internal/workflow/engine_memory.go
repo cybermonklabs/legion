@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -160,8 +161,9 @@ func kernelKillLead(report shimwire.LauncherMemoryKill) string {
 		codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.CounterBytes), binarySize(report.LimitBytes))
 }
 
-// The launcher's authenticated claim token binds a kill to this project's controller pod.
-func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.ControllerMemoryGuardKill) (intake.Result, error) {
+// controllerMemoryGuardKill logs a process killed for memory in the controller's pod.
+// The report identity deduplicates deliveries. Logging on commit skips rolled-back facts.
+func (e *Engine) controllerMemoryGuardKill(ctx context.Context, _ pgx.Tx, fact intake.ControllerMemoryGuardKill) (intake.Result, error) {
 	report := fact.Report
 	project, err := claim.ProjectToken(e.cfg.Project)
 	if err != nil {
@@ -172,31 +174,12 @@ func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact 
 			"role", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID, "cause", report.Cause)
 		return intake.Result{}, nil
 	}
-	source, usage, next := "launcher's memory guard", report.ReadingBytes, "The controller session continues."
-	switch report.Cause {
-	case shimwire.MemoryKillCauseKernel:
-		source, usage = "pod kernel", report.CounterBytes
-	case shimwire.MemoryKillCauseKernelProtected:
-		source, usage = "pod kernel", report.CounterBytes
-		next = "If the process was the controller's agent, normal supervision restarts its session."
-	}
-	evidence := record.ControllerNotice{
-		Kind: record.MemoryGuardKillNotice, Role: claim.RoleController, Claim: fact.Token,
-		Reason: fmt.Sprintf("The %s stopped %s (PID %d) in controller pod %s. "+
-			"The process held %s. Pod memory read %s against a %s limit. %s Report %s/%d.",
-			source, codeSpan(report.Executable), report.PID, fact.PodUID, binarySize(report.SizeBytes), binarySize(usage),
-			binarySize(report.LimitBytes), next, report.Guard, report.Sequence),
-	}
-	if _, err := e.store.RecordOperatorFault(ctx, tx, record.OperatorFault{
-		Kind: "memory-guard-kill", Issue: e.cfg.Project, OpenedAt: e.now(),
-		Dedupe: fmt.Sprintf("memory-guard-kill:%s:%s:%d", e.cfg.Project, report.Guard, report.Sequence), Evidence: evidence,
-	}, false); err != nil {
-		return intake.Result{}, err
-	}
-	e.logOnCommit(ctx, "workflow: a controller pod memory kill was recorded",
-		"role", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID,
-		"cause", report.Cause, "sizeBytes", report.SizeBytes, "readingBytes", report.ReadingBytes, "counterBytes", report.CounterBytes,
-		"limitBytes", report.LimitBytes)
+	pg.OnCommit(ctx, func() {
+		e.log.Error("workflow: the memory guard stopped a process in the controller's pod",
+			"claim", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence,
+			"executable", report.Executable, "pid", report.PID, "sizeBytes", report.SizeBytes,
+			"limitBytes", report.LimitBytes, "cause", report.Cause)
+	})
 	return intake.Result{}, nil
 }
 

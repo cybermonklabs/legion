@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -49,7 +51,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, clock)
+	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock)
 	enqueueOutbox(t, pool, records, row)
 	// The row's own key names the id the store gave it, which the row built above does not hold.
 	row.ID = noticeRowID(t, pool)
@@ -90,13 +92,13 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	if len(published) != 1 {
 		t.Fatalf("published %+v once the registered session holds the role live, want the notice once", published)
 	}
-	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != "tree-stalled on LEGION-2" || p.DedupeKey != key ||
+	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != "held on LEGION-2" || p.DedupeKey != key ||
 		p.Keep == nil || *p.Keep {
 		keep := "absent"
 		if p.Keep != nil {
 			keep = fmt.Sprint(*p.Keep)
 		}
-		t.Fatalf("published %+v (keep %s), want tree-stalled on LEGION-2 on %s under %s with keep false", p, keep, controllerRoleTopic, key)
+		t.Fatalf("published %+v (keep %s), want held on LEGION-2 on %s under %s with keep false", p, keep, controllerRoleTopic, key)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("%d outbox rows once the notice was published, want none", rows)
@@ -140,7 +142,7 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -165,7 +167,7 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	}
 }
 
-func TestATreeStalledNoticeDoesNotWaitBehindALegacyEscalation(t *testing.T) {
+func TestATreeStalledNoticeAndAnEscalationGoToTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -185,9 +187,7 @@ func TestATreeStalledNoticeDoesNotWaitBehindALegacyEscalation(t *testing.T) {
 		if err := pool.QueryRow(context.Background(), "select id from outbox where issue = $1", row.Issue).Scan(&id); err != nil {
 			t.Fatalf("read the id of %s's row: %v", row.Issue, err)
 		}
-		if row.Issue == "LEGION-1" {
-			keys = append(keys, row.Issue+" "+rowKey(t, pool, id))
-		}
+		keys = append(keys, row.Issue+" "+rowKey(t, pool, id))
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -204,15 +204,15 @@ func TestATreeStalledNoticeDoesNotWaitBehindALegacyEscalation(t *testing.T) {
 		published = append(published, issue+" "+p.DedupeKey)
 	}
 	slices.Sort(messages)
-	if want := []string{"tree-stalled on LEGION-1"}; !slices.Equal(messages, want) {
+	if want := []string{"architect-escalation on LEGION-2", "tree-stalled on LEGION-1"}; !slices.Equal(messages, want) {
 		t.Fatalf("published %v, want %v on %s", messages, want, controllerRoleTopic)
 	}
 	slices.Sort(published)
 	if slices.Sort(keys); !slices.Equal(published, keys) {
 		t.Fatalf("published under the keys %v, want each notice under its own row's key, %v", published, keys)
 	}
-	if rows := outboxRowsOfKindAnywhere(t, pool, record.OutboxKindControllerNotice); rows != 0 {
-		t.Fatalf("%d controller notices remain after the escalation was converted and the wake published", rows)
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("%d outbox rows once both were published, want none", rows)
 	}
 }
 
@@ -234,7 +234,7 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -271,7 +271,7 @@ func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, clock))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
 	if _, err := pool.Exec(context.Background(), "update outbox set attempts = $1", waitWarnAttempts); err != nil {
 		t.Fatalf("age the row to attempt %d: %v", waitWarnAttempts, err)
 	}

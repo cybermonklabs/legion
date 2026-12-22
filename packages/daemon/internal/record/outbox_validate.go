@@ -31,10 +31,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Status == "" {
 			return fmt.Errorf("outbox status write has empty status")
 		}
-		if value.Kind == ParkedResumeStatusRow && (value.Status != "todo" || value.ObservedSeq <= 0 ||
-			(value.ObservedStatus != "backlog" && value.ObservedStatus != "icebox")) {
-			return fmt.Errorf("a parked resume writes todo from backlog or icebox at a known park sequence")
-		}
 		// A reason is posted on the issue before the status lands: a done write's, and an ordinary
 		// move's that nothing else on Dispatch explains (workflow's moveReason: a worker's backward
 		// move). A hand-over, a re-assertion or a person's handover repeats or carries out a move
@@ -44,10 +40,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case PersonAsk:
 		return value.validate(issue)
-	case OperatorNotice:
-		if value.FaultID <= 0 || (!claim.IsIssueKey(issue) && !claim.IsProjectKey(issue)) {
-			return fmt.Errorf("an operator notice needs a fault ID and an issue or project key")
-		}
 	case MessagePost:
 		// Each is a refusal Dispatch would make of the upload on every run, or a link that would
 		// name no document, so the row is refused before it is queued.
@@ -153,6 +145,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
 			return fmt.Errorf("an architect-stalled notice requires a reason")
 		}
+		if value.Kind == EventGivenUpNotice && value.Reason == "" {
+			return fmt.Errorf("an event-given-up notice requires a reason")
+		}
 		if err := value.validateObligation(issue); err != nil {
 			return err
 		}
@@ -174,7 +169,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		// again (changesRequestKind).
 		if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
 			return fmt.Errorf("a %s notice carries a review's mark or document; "+
-				"only design approvals, changes requests and carried gate openings carry it", value.Kind)
+				"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
 		}
 		if value.Decision != "" || value.Root != "" {
 			return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
@@ -245,7 +240,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if carriesReview(Notice(value)) && (value.Kind != ParkedDecisionNotice || !designReview(value.Decision)) {
 			return fmt.Errorf("a %s controller notice carries a review's mark or document; only a "+
-				"parked-decision notice relaying a design approval, changes request or carried gate opening does",
+				"parked-decision notice relaying a design approval or changes request does",
 				value.Kind)
 		}
 		if (value.Kind == UpdateStalledNotice) != (value.Update != nil) {
@@ -759,11 +754,20 @@ func carriesReview(n Notice) bool {
 // changes request: the two decisions whose notice, and whose relay to the controller, may carry
 // the review's mark and document (carriesReview).
 func designReview(decision DecisionKind) bool {
-	return decision == DecisionDesignApproved || decision == DecisionDesignChangesRequested || decision == DecisionCarriedGateOpened
+	return decision == DecisionDesignApproved || decision == DecisionDesignChangesRequested
 }
 
-// A queued or published hold can predate structured failure records. Validate
-// the record when it is present, not when it is absent.
+// validateNoticeFailure holds a notice's failure record to the two kinds that report a claim's
+// failure: the hold a phase worker's failed claim puts its issue in and the worker-died that
+// names the death (workflow's claimFailed). Both arms of the switch above call it, because a
+// controller notice of either kind is a converted copy of the architect's (workflow's
+// noticeWithController), and a rule written in one arm alone would take the copy of a notice the
+// other refused.
+//
+// A notice of either kind carrying no record is valid and stays valid: the escalation's held
+// notice and the re-admission's report a hold rather than a failure (workflow's retryOrEscalate,
+// HeldNotice), a failure the daemon recorded no cause for names none, and a record Published
+// never drops is a record no re-hold of these kinds can be refused for want of.
 func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 	if failure == nil {
 		return nil
@@ -794,11 +798,8 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 	return nil
 }
 
-// validateNoticeGiveUps holds a notice's count and named give-ups to the intake-gave-up notice,
-// which counts one give-up or more, names between one and min(Count, giveUpNoticeNames) of them,
-// each by its record's positive id, and carries no role, since it is the controller's alone.
-// Every other kind carries neither. Both arms of the switch above call it, as they call
-// validateNoticeFailure: a Notice can never be of this kind, so there it refuses any count.
+// validateNoticeGiveUps validates the count and names on a retained intake-gave-up batch.
+// No other notice carries them.
 func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps []NoticeGiveUp) error {
 	if kind != IntakeGaveUpNotice {
 		if count != 0 || len(giveUps) > 0 {
@@ -809,7 +810,7 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	if count < 1 {
 		return fmt.Errorf("an intake-gave-up notice counts one give-up or more, not %d", count)
 	}
-	if most := min(count, giveUpNoticeNames); len(giveUps) < 1 || len(giveUps) > most {
+	if most := min(count, 100); len(giveUps) < 1 || len(giveUps) > most {
 		return fmt.Errorf("an intake-gave-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
 	}
 	for _, giveUp := range giveUps {

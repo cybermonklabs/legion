@@ -224,11 +224,10 @@ payload, and cipher's own `read` of the pull request and `unwatched` notice, wit
 is the subject's, and the number is the token after `stream`. A `merge_conflict`, a `read` and an
 `unwatched` each decode to a fact and the four other types to none, and nothing acts on them yet:
 this release takes them without giving them up, so it can run before cipher publishes any. The
-daemon gives up, as `undecodable`
-([A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)), a
-stream message of a type cipher does not publish or of another source than its type's, one whose
-subject prefix two heard repositories share, and a `read` or `unwatched` whose payload breaks its
-contract: a `read` names `head_sha` and an RFC 3339 `read_at`, and an `unwatched` its `reason`.
+daemon terminates malformed stream messages at their first failure. It records a give-up only
+when it can identify a recorded issue that owns the event
+([A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)).
+A `read` names `head_sha` and an RFC 3339 `read_at`. An `unwatched` names its `reason`.
 
 The read as the workflow runtime starts and the read after a handoff can bring the record up
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
@@ -1068,9 +1067,8 @@ What each part is for:
   the entry names, started before it ended: that newer run's own end decides. The daemon reads the
   workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
   alerts anyway, naming the read it did not make.
-  An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
-  it gives the run up, the intake records the give-up and counts it in the minute's operator fault
-  ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+  If the topic refuses an alert, the intake retries on its backoff. At the retry bound it
+  retains the failed delivery for `legion intake`.
   A failed run with the variable unset is logged as undelivered and taken no more, since no retry reaches a person.
   The key needs no `controller` setting, no runtime and no secrets broker, and a changed list
   takes effect at the daemon's next start.
@@ -2641,15 +2639,14 @@ log.
 The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
 that is not a topic's full name stops the daemon at boot, naming the variable;
-`legion config check` does not read it.
-The daemon retries a failed publish after a delay.
-If the intake stops retrying a watched run's message, the give-up remains readable ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-With the variable unset, the daemon does not publish the alert.
+`legion config check` does not read it. If an alert cannot publish, its outbox row retries.
+A failed watched-run alert is delivered again until intake gives up and retains its failure
+([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+With the variable unset, alerts reach no one and never the controller.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
 The notice's outbox row ends, or the watched run's message is acknowledged, rather than tried again.
-Watched workflow failures and alerts for a refused claim write, a session store failure or a stopped worker or stall watch remain readable with [`legion faults`](troubleshooting.md#read-operator-faults), even without a topic.
-Set the variable before upgrading if this deployment sends alerts to Pub/Sub.
+Set the variable before upgrading.
 
 ### Read a wait on a delivery issue
 
@@ -2758,11 +2755,10 @@ CI copies.
 
 ## Replay or discard a message the intake gave up
 
-The daemon gives up on a message whose handling keeps failing, keeps it whole and counts it in an
-operator fault. [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
-says when, how to find the cause, and when to replay and when to discard. From an operator's
-shell, two commands act on those records, as the controller does through its `legion` tool's
-`replay_give_up` and `discard_give_up`:
+The daemon keeps a give-up record for a message it could not apply to a recorded issue.
+The claim the event was for, or the issue's architect, receives the notice.
+[A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
+explains the record and the `legion intake` commands:
 
 ```sh
 legion intake replay  --config legion.yaml --operator-token-file operator-token --give-up 412

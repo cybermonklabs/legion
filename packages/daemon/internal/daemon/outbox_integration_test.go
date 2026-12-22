@@ -655,19 +655,10 @@ func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.Desig
 	return nil
 }
 
-// A person's handover row (dispatch://LEGION-755) is the one status row that brings its issue
-// into the workflow rather than moving one along inside it: a todo observed at the `triage` a
-// person's legion label found, or at the `backlog` or `icebox` their approval of a parked root's
-// spec found, marked PersonHandover. When Dispatch refuses its fenced write because an event
-// landed between the row's read and that write (ISSUE_CHANGED) — an interleaved comment, an edit
-// — the retry is judged by the handover's own rule, that the label is still there
-// (personHandoverStands), and nothing of the re-read is applied.
-//
-// Judged by statusStillWanted instead, whose record.OutOfWorkflow is true for exactly those three
-// statuses, every such row was dropped without writing and logged as having left a workflow its
-// issue had never entered; and the read applied on the triage path told admission the label was
-// nobody's — a read of Dispatch names no actor, so it carries no LabelSetter — which queued a
-// `triage` wake for a root the controller is told to leave alone.
+// A person's label on a triage root queues a handover status row. If a concurrent Dispatch edit
+// refuses the first write with ISSUE_CHANGED, the retry writes at the sequence it reads back
+// only if the root is still labelled and in triage. It must not apply that read as an issue fact:
+// a read carries no label setter and would queue a triage notice for the controller.
 //
 // The runner holds a real pool and the two handlers that would queue that wake (workflow.New and
 // admit.New, the pair the hand-over tests wire): with a nil pool applyRead returns before applying
@@ -681,22 +672,19 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	for _, tc := range []struct {
-		name     string
-		key      string
-		observed string
+		name string
+		key  string
 		// labelled is the label as the re-read after the refusal shows it: a person who took it
 		// off between the queue and this delivery withdrew the handover.
 		labelled bool
 		statuses []string
 		logged   int
 	}{
-		{name: "a person's label on a triage root", key: "LEGION-751", observed: "triage", labelled: true, statuses: []string{"todo"}},
-		{name: "a person's approval of a backlog root", key: "LEGION-752", observed: "backlog", labelled: true, statuses: []string{"todo"}},
-		{name: "a person's approval of an icebox root", key: "LEGION-753", observed: "icebox", labelled: true, statuses: []string{"todo"}},
-		{name: "the label taken off between the queue and the retry", key: "LEGION-754", observed: "triage", logged: 1},
+		{name: "a person's label on a triage root", key: "LEGION-751", labelled: true, statuses: []string{"todo"}},
+		{name: "the label taken off between the queue and the retry", key: "LEGION-754", logged: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			shown := dispatch.Issue{Key: tc.key, Status: tc.observed, Title: tc.key, Rank: "A", Labels: []string{dispatch.LegionLabel},
+			shown := dispatch.Issue{Key: tc.key, Status: "triage", Title: tc.key, Rank: "A", Labels: []string{dispatch.LegionLabel},
 				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4}
 			// What the read after the refusal shows: the issue at the status the row was queued
 			// from, at the sequence the interleaved event moved it to.
@@ -709,7 +697,7 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 			var logs bytes.Buffer
 			runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
 				log: slog.New(slog.NewJSONHandler(&logs, nil)), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.PersonHandoverStatusWrite("todo", tc.observed), time.Now()))
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
 
 			if err := runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("execute the person's handover: %v", err)

@@ -105,7 +105,7 @@ const (
 	malformedProvider  = "malformed"
 )
 
-// The sixth turn is the first one that queues a provider-errors notice.
+// The sixth send's error is the first to earn a provider-errors notice.
 const ladderSends = 6
 
 // ladderWaitedOut is how many of the ladder's rungs the proof waits out where they are real: its
@@ -151,7 +151,8 @@ type providerErrorLive struct {
 	ladderTask string
 }
 
-// The same daemon carries the pending task through the retry ladder and the operator's retry.
+// The retry ladder keeps the worker's task. The sixth failure tells the architect alone.
+// The operator can still retry the claims left by those failures.
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -223,7 +224,8 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	return r
 }
 
-// Register a live controller so no-copy assertions can catch a controller delivery.
+// Register a controller and give it a live listener topic so a stray copy would reach it.
+// The proof reads the listener, so it does not start a controller process.
 func (r *providerErrorLive) registerController() {
 	t := r.t
 	t.Helper()
@@ -247,7 +249,7 @@ func (r *providerErrorLive) registerController() {
 	// the controller claims the role, so a notice for it is published there (the outbox's
 	// controllerNotice).
 	r.notices.holds(string(claim.ControllerToken(r.project)), session)
-	r.note("the project's controller is registered as %s and holds its role", session)
+	r.note("the project's controller is registered as %s and holds its role, so a notice for it is published rather than kept waiting", session)
 }
 
 // overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), the
@@ -449,8 +451,9 @@ func (r *providerErrorLive) ladderWalks() {
 func (r *providerErrorLive) architectIsTold() {
 	t := r.t
 	told := awaitArchitectProviderErrors(&r.liveAgentProof, r.ladder, 1)
+	r.note("the issue's architect got one provider-errors notice: %q", told[0].Payload)
 	if !strings.Contains(told[0].Payload, strconv.Itoa(ladderSends)+" turns in a row") {
-		t.Fatalf("the provider-errors notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
+		t.Fatalf("the architect's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
 	}
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
 		t.Fatalf("%s was held by the run of provider errors: %+v", r.ladder, issue)
@@ -472,7 +475,7 @@ func awaitArchitectProviderErrors(p *liveAgentProof, issue string, count int) []
 	var queued int
 	if err := p.st.Pool().QueryRow(p.t.Context(), `select count(*) from outbox
 		where issue = $1 and kind = 'controller_notice' and payload->>'kind' = 'provider-errors'`, issue).Scan(&queued); err != nil || queued != 0 {
-		p.t.Fatalf("controller provider-errors rows on %s = %d, %v; want none", issue, queued, err)
+		p.t.Fatalf("controller provider-errors rows for %s = %d, %v, want none", issue, queued, err)
 	}
 	for _, published := range p.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(p.project))) {
 		if published.Message == noticeSummary(record.ProviderErrorsNotice, issue) {

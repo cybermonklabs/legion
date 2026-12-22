@@ -19,7 +19,8 @@ import (
 type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
-	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
+	// Claim identifies the exact recipient of a core obligation or a failed listener wake.
+	// An issue-wide event give-up leaves it empty.
 	Claim      claim.Token    `json:"claim,omitempty"`
 	Phase      phase.Phase    `json:"phase,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
@@ -178,8 +179,7 @@ type Notice struct {
 	// Volume is what a volume-near-full notice carries: one sweep of the issue pod's volume as
 	// the cache trimmer in that pod's launcher reported it. Only that kind carries one.
 	Volume *VolumeNearFull `json:"volume,omitempty"`
-	// A historical intake-gave-up notice names at most giveUpNoticeNames
-	// records, even when it counts more. Keep both fields when converting it.
+	// Count and GiveUps are retained for decoding an older daemon's intake-gave-up batch.
 	Count   int            `json:"count,omitempty"`
 	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
 	// OwnerStep is the run an owner-step notice tells (OwnerStepNotice): the place of the step and
@@ -189,16 +189,28 @@ type Notice struct {
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
 }
 
-// validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
-// owner notice without its obligation or without a recipient claim of issue's project, and a claim
-// on any other kind.
+// validateObligation validates a notice's optional obligation and recipient claim.
 func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
+	if n.Kind == EventGivenUpNotice {
+		if n.Claim == "" {
+			if n.Role != claim.RoleArchitect {
+				return fmt.Errorf("an issue-wide event-given-up notice requires the architect role")
+			}
+		} else {
+			key, valid := n.Claim.Issue()
+			project, known := n.Claim.Project()
+			if !valid || !known || !claim.KeyOfProject(project, issue) || !strings.EqualFold(key, issue) || !claim.IsRole(n.Role) {
+				return fmt.Errorf("an event-given-up notice requires a recipient claim of its issue and project")
+			}
+		}
+		return nil
+	}
 	if n.Kind != CoreObligationOwnerNotice {
 		if n.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
+			return fmt.Errorf("a %s notice names a claim; only an event-given-up or core obligation owner notice does", n.Kind)
 		}
 		if n.Kind == CoreObligationConfigNotice && (n.Obligation == nil || n.Obligation.Kind != "step" || n.Reason == "") {
 			return fmt.Errorf("a core obligation configuration notice requires a step obligation and refusal reason")
@@ -232,11 +244,9 @@ func (s NoticeStep) StepPlace() StepPlace {
 // in intake_failures, which a replay or a discard names, the consumer that delivered it and its
 // subject.
 type NoticeGiveUp struct {
-	ID        int64  `json:"id"`
-	Consumer  string `json:"consumer"`
-	Subject   string `json:"subject"`
-	StreamSeq uint64 `json:"streamSeq,omitempty"`
-	LastError string `json:"lastError,omitempty"`
+	ID       int64  `json:"id"`
+	Consumer string `json:"consumer"`
+	Subject  string `json:"subject"`
 }
 
 // ProjectPause is the audit payload in a legacy pause or resume notice. The durable pause

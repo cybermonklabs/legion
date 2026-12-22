@@ -15,6 +15,8 @@ import (
 // names a notice's key reaches the controller after its row is gone.
 const PublishedControllerNoticeRetention = 72 * time.Hour
 
+const controllerNoticeWithdrawnSource = "controller-notice-withdrawn"
+
 // PublishedNotice is one controller notice as the daemon published it: the issue its outbox row
 // was of, the project key for a notice of no one issue, and the payload the publish carried.
 type PublishedNotice struct {
@@ -73,4 +75,57 @@ func PublishedControllerNotice(ctx context.Context, pool TxPool, project string,
 		return found{notice: PublishedNotice{Issue: issue, Payload: []byte(payload)}, ok: true}, nil
 	})
 	return read.notice, read.ok, err
+}
+
+// HasControllerNoticeForReport checks that an Envoy report names this project's exact retained
+// publication. The time-bearing key distinguishes reused outbox IDs after a store restore.
+func HasControllerNoticeForReport(ctx context.Context, tx pgx.Tx, project string, id int64, key string) (bool, error) {
+	var found bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from published_controller_notices
+		where project = $1 and id = $2 and payload->>'key' = $3)`, project, id, key).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("read the retained controller publication %s for %s: %w", key, project, err)
+	}
+	return found, nil
+}
+
+// PendingControllerWithdrawals returns at most limit distinct publication keys in key order.
+// It reads retained notices of the project's retired kinds unless the listener already confirmed
+// their withdrawal. The published payload stores kind and key at its top level.
+func PendingControllerWithdrawals(ctx context.Context, pool TxPool, project string, kinds []string, now time.Time, limit int) ([]string, error) {
+	if len(kinds) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	return ReadOnly(ctx, pool, "read pending controller withdrawals", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select distinct retained.payload->>'key' as key
+			from published_controller_notices retained
+			where retained.project = $1 and retained.published_at >= $2
+				and retained.payload->>'kind' = any($3::text[])
+				and jsonb_typeof(retained.payload->'key') = 'string' and retained.payload->>'key' <> ''
+				and not exists (
+					select 1 from processed_events processed
+					where processed.source = $4 and processed.event_id = retained.payload->>'key'
+				)
+			order by key limit $5`, project, now.Add(-PublishedControllerNoticeRetention), kinds, controllerNoticeWithdrawnSource, limit)
+		if err != nil {
+			return nil, fmt.Errorf("query pending controller withdrawals for %s: %w", project, err)
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+}
+
+// MarkControllerWithdrawn records a batch of original keys after the listener confirms their
+// withdrawal. Repeating the same batch changes nothing.
+func MarkControllerWithdrawn(ctx context.Context, pool TxPool, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+			select $1, key from unnest($2::text[]) as keys(key)
+			on conflict (source, event_id) do nothing`, controllerNoticeWithdrawnSource, keys); err != nil {
+			return fmt.Errorf("mark controller notices withdrawn: %w", err)
+		}
+		return nil
+	})
 }

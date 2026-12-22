@@ -44,7 +44,8 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
 
-// The obligation stays open so restoring the role or model can still start the same step.
+// A missing role or model leaves the start obligation open. Its owner can repair the
+// plan or deployment, so tell the owner only when the refusal is first recorded.
 func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, s TaskScope, why, role string,
 	owed record.ObligationRef, obligationGeneration uint64,
 ) error {
@@ -62,20 +63,9 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !written {
 		return err
 	}
-	at := e.now()
-	evidence := record.Notice{
-		Kind: record.CoreObligationConfigNotice, Obligation: &owed,
-		Reason: fmt.Sprintf("%s. The step remains pending. Restore the deployment's `%s` setting or give the step another role.", why, setting),
-	}
-	if err := e.notice(ctx, tx, issue.Key, evidence); err != nil {
-		return err
-	}
-	_, err = e.store.RecordOperatorFault(ctx, tx, record.OperatorFault{
-		Kind: "core-obligation-config", Issue: issue.Key, OpenedAt: at,
-		Dedupe:   fmt.Sprintf("core-obligation-config:%s:%d:%d", issue.Key, obligationGeneration, owed.Episode),
-		Evidence: record.ControllerNotice(evidence),
-	}, true)
-	return err
+	return e.notice(ctx, tx, issue.Key, record.Notice{
+		Kind: record.CoreObligationConfigNotice, Obligation: &owed, Reason: refusal,
+	})
 }
 
 // obligationStepKind is the obligation kind of an owed task or entry (workflow.ObligationStep,

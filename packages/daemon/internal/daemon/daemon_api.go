@@ -58,6 +58,11 @@ func (l *servingLatch) serving() bool { return l.served.Load() }
 // machine whose relaunch holds it, and the stop on them — and then drains the API until drainBy,
 // letting the decisions its routes asked for finish, and ends them when the drain does (endDrain).
 func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime) error {
+	if workflow != nil {
+		withdraw, cancel := bootBudget(pg.Worker(ctx, pg.ClassSupervise))
+		workflow.outbox.withdrawRetiredControllerNotices(withdraw)
+		cancel()
+	}
 	// A daemon with no workflow reads the records through the project's scope as one with it does
 	// (projectRecords), with no lane to wake.
 	records := record.Store(projectRecords{Store: record.NewStore(), project: cfg.Project})

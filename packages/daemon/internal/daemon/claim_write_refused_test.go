@@ -101,7 +101,7 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 // made in Go names no SQLSTATE, and its rule word stands where the constraint stands; so does a
 // retirement the store refused over another delivery in the claim's row, whose reason says what the
 // store found.
-func TestAClaimWriteRefusedStillQueuesItsAlert(t *testing.T) {
+func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	t.Parallel()
 	const checkConstraint = "claims_suspended_by_check"
 	for _, tc := range []struct {
@@ -132,8 +132,7 @@ func TestAClaimWriteRefusedStillQueuesItsAlert(t *testing.T) {
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
 			// A controller notice is published only to a registered controller session that holds
-			// the controller's role live (the outbox's controllerHolds), as in
-			// TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController.
+			// the controller's role live (the outbox's controllerHolds).
 			st, err := store.Open(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
@@ -161,7 +160,7 @@ func TestAClaimWriteRefusedStillQueuesItsAlert(t *testing.T) {
 					t.Errorf("%s the outbox holds %d architect notices of the refusal, want %d", when, got, architects)
 				}
 				if got := refusedWriteNotices(t, pool, record.OutboxKindControllerNotice); got != 1 {
-					t.Errorf("%s the outbox holds %d alerts of the refusal, want 1", when, got)
+					t.Errorf("%s the outbox holds %d controller notices of the refusal, want 1", when, got)
 				}
 			}
 
@@ -186,7 +185,7 @@ func TestAClaimWriteRefusedStillQueuesItsAlert(t *testing.T) {
 
 			first := refusalWorkflow(pool, log)
 			first.claimWriteRefused(refusal)
-			// The alert commits with the architect notice.
+			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the notices of the refusal to commit", func() bool {
 				return refusedWriteNotices(t, pool, record.OutboxKindControllerNotice) == 1
 			})
@@ -212,22 +211,17 @@ func TestAClaimWriteRefusedStillQueuesItsAlert(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
-			// A claim write refusal uses the alert topic, not the controller role.
+			// The controller's copy is an alert (record.ClassAlert): with an alert topic, the daemon
+			// publishes it there and writes its alert line, and publishes nothing to the controller
+			// (controller_notice_routes_test.go holds the route without a topic).
 			_, delivered := publisher.snapshot()
 			var topics []string
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
-			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 {
-				t.Fatalf("delivered %+v and alerted %v, want one publish on each of %v and one alert", delivered, alerts, topics)
-			}
-			for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
-				if left := refusedWriteNotices(t, pool, kind); left != 0 {
-					t.Fatalf("after delivery, %d %s rows for the claim refusal remain, want none", left, kind)
-				}
-			}
-			if posts := outboxRowsOfKindAnywhere(t, pool, record.OutboxKindDispatchMessage); posts != 1 {
-				t.Fatalf("claim write refusal queued %d issue posts, want one", posts)
+			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 0 {
+				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, none on any other topic, one alert and no row left",
+					delivered, alerts, outboxRows(t, pool), topics)
 			}
 			lines := alertLines(t, &logged)
 			if len(lines) != 1 || lines[0]["kind"] != string(record.ClaimWriteRefusedNotice) || lines[0]["issue"] != tc.issue ||
@@ -235,9 +229,6 @@ func TestAClaimWriteRefusedStillQueuesItsAlert(t *testing.T) {
 				t.Fatalf("logged the alert lines %v, want one claim-write-refused alert of the %s of %s", lines, tc.role, tc.issue)
 			}
 			reason, _ := lines[0]["text"].(string)
-			if got := matchingFaultIssuePosts(t, runner, tc.issue, reason); got != 1 {
-				t.Fatalf("claim write refusal queued %d matching issue posts, want one", got)
-			}
 			if tc.architect != "" {
 				published := delivered[0]
 				notice, ok := published.payload.(record.Notice)

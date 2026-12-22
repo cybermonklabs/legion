@@ -397,7 +397,7 @@ export interface LegionDaemonClient {
   readonly phaseRetry: (
     input: z.input<typeof LegionPhaseRetryRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  /** Escalate on the architect's own issue to `parent`, `person`, or `operator`.
+  /** Escalate on the architect's own issue to `parent` or `person`.
    * Reuse the `requestId` when retrying so the daemon records one escalation. */
   readonly escalate: (
     input: z.input<typeof LegionEscalateRequest>

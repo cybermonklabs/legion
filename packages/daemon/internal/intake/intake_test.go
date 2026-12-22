@@ -1077,6 +1077,7 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 	// Not parallel: its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -1435,6 +1436,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedOwnedIntakeIssue(t, pool, "CAPTURE-208")
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
@@ -1463,9 +1465,8 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 
 // A GitHub envelope with no payload, as an Envoy listener published every commit status on its
 // repository's comment topic (testdata/github/status-no-payload.json is such a message's stored
-// bytes, with this test's repository and ids of its own), is given up once, its give-up line at
-// ERROR, and terminated, and the GitHub durable goes on: the push stored after it is applied, and
-// nothing waits for an acknowledgement.
+// bytes, with this test's repository and ids of its own), is terminated without a give-up
+// record or log because no issue owns it. The GitHub durable still applies the next push.
 func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1476,17 +1477,14 @@ func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T)
 	stop := startConsume(t, js, spec, pool, writeHandler("push", nil))
 	defer stop()
 
-	poison := publish(t, js, "notifications.github.sjawhar.legion.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
+	publish(t, js, "notifications.github.sjawhar.legion.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
 	last := publish(t, js, "notifications.github.sjawhar.legion.push.branch.main", capturedGitHubEnvelope(t, "push-base.json"))
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
 	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"push"}) {
 		t.Fatalf("handler writes = %q, want the push after the poison applied", got)
 	}
-	requireLogLine(t, logs, "level=ERROR", "intake: a message was given up", "reason=undecodable", "Envoy envelope payload is not JSON",
-		"subject=notifications.github.sjawhar.legion.comment", "stream_seq="+strconv.FormatUint(poison.Sequence, 10))
-	time.Sleep(3 * spec.AckWait)
-	if got := strings.Count(logs.String(), "intake: a message was given up"); got != 1 {
-		t.Fatalf("give-up lines after ack wait = %d, want 1: a terminated message is not delivered again", got)
+	if strings.Contains(logs.String(), giveUpLine) || len(intakeRecords(t, pool)) != 0 {
+		t.Fatalf("the unowned malformed envelope left an intake record or give-up line:\n%s", logs)
 	}
 	assertNoAckPending(t, stream, githubConsumerName(spec.Project))
 }
@@ -1655,6 +1653,7 @@ func TestConsumeDeduplicatesOneEventAcrossDeliveries(t *testing.T) {
 func TestConsumeNaksRollbackAndAppliesRedeliveryOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -2518,65 +2517,6 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 	}
 }
 
-// prepareArtifact has the daemon ready a Dispatch review event before it is applied
-// (ConsumerSpec.PrepareArtifact), as prepareRepository does an issue event's: the workflow
-// performs no I/O, so Dispatch's view of the issue a person's approval is on is read here, and the
-// fact the preparation returns is the one applied. A failed preparation is the error, so the
-// delivery is naked and retried rather than applied without the view; a daemon with no preparer,
-// and every fact that is not a review, pass through untouched.
-func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
-	t.Parallel()
-	approval := DispatchArtifact{Key: "LEGION-755", ArtifactID: "art-1", Kind: DispatchArtifactApproved, Version: 3, Actor: dispatch.Actor{Kind: "user", ID: "sami"}}
-	view := dispatch.Issue{Key: "LEGION-755", Status: "backlog", HandedOver: true, PrimaryArtifactID: "art-1"}
-	var asked []DispatchArtifact
-	answering := func(issue *dispatch.Issue, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the artifact preparation's spec"), PrepareArtifact: func(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
-				asked = append(asked, artifact)
-				artifact.Issue = issue
-				return artifact, err
-			}}
-	}
-	t.Run("a review is the fact the preparer returns", func(t *testing.T) {
-		asked = nil
-		got, err := prepareArtifact(context.Background(), answering(&view, nil), approval)
-		if err != nil {
-			t.Fatalf("prepare the review's issue: %v", err)
-		}
-		prepared, ok := got.(DispatchArtifact)
-		if !ok || prepared.Issue == nil || prepared.Issue.Key != view.Key || prepared.Issue.Status != view.Status {
-			t.Fatalf("the review = %#v, want it carrying Dispatch's view of %s", got, view.Key)
-		}
-		if len(asked) != 1 || !reflect.DeepEqual(asked[0], approval) {
-			t.Fatalf("the preparer was asked %#v, want once, with the decoded review", asked)
-		}
-	})
-	t.Run("a daemon with no preparer applies the review as decoded", func(t *testing.T) {
-		got, err := prepareArtifact(context.Background(), ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the artifact preparation's spec")}, approval)
-		if err != nil || !reflect.DeepEqual(got, Fact(approval)) {
-			t.Fatalf("with no preparer = %#v, %v; want the review unchanged", got, err)
-		}
-	})
-	t.Run("a failed preparation naks the delivery", func(t *testing.T) {
-		if _, err := prepareArtifact(context.Background(), answering(nil, errors.New("Dispatch answered 502")), approval); err == nil || !strings.Contains(err.Error(), "Dispatch answered 502") {
-			t.Fatalf("a failed preparation = %v; want the preparer's error, so the delivery is retried", err)
-		}
-	})
-	asked = nil
-	for _, other := range []Fact{
-		DispatchIssue{Key: "LEGION-755", Seq: 1, Type: "issue.updated", Status: "triage", HandedOver: true},
-		PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer"},
-	} {
-		if got, err := prepareArtifact(context.Background(), answering(&view, nil), other); err != nil || !reflect.DeepEqual(got, other) {
-			t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)
-		}
-	}
-	if len(asked) != 0 {
-		t.Fatalf("the preparer was asked %#v for facts that are not reviews, want nothing", asked)
-	}
-}
-
 // A permission read GitHub answers with its rate limit names how long GitHub asks to be left alone
 // (RetryLater), and the review's delivery waits that long before it is read again, not the
 // consumer's nak delay: every review retried each NakDelay would keep calling an API that already
@@ -2598,7 +2538,7 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			createWrites(t, pool)
-			recordPullRequest(t, pool, "LEGION-208", 42)
+			recordPullRequest(t, pool, "CAPTURE-208", 42)
 			js, _ := testJetStream(t)
 			logs := &lockedBuffer{}
 			spec := consumerSpec(logs)

@@ -51,6 +51,7 @@ type outboxPlanChoice uint8
 const (
 	outboxProjectIndex outboxPlanChoice = iota
 	outboxProjectOrIssueIndex
+	outboxPrimaryIndex
 )
 
 type outboxStatementPlan struct {
@@ -113,9 +114,11 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 			var scoped bool
 			for _, scan := range pgplan.IndexScans(t, measured.Plan, "outbox") {
 				switch {
-				case (scan.Index == "outbox_project_kind" || scan.Index == "outbox_project_kind_due" || scan.Index == "outbox_project_start" || scan.Index == "outbox_pause_due" || scan.Index == "outbox_project_todo") && strings.Contains(scan.IndexCond, "project"):
+				case choice != outboxPrimaryIndex && (scan.Index == "outbox_project_kind" || scan.Index == "outbox_project_kind_due" || scan.Index == "outbox_project_start" || scan.Index == "outbox_pause_due" || scan.Index == "outbox_project_todo") && strings.Contains(scan.IndexCond, "project"):
 					scoped = true
 				case choice == outboxProjectOrIssueIndex && (scan.Index == "outbox_issue" || (name == "DueRows/state" && scan.Index == "outbox_state_seq_unique")) && strings.Contains(scan.IndexCond, "issue"):
+					scoped = true
+				case choice == outboxPrimaryIndex && scan.Index == "outbox_pkey" && strings.Contains(scan.IndexCond, "id"):
 					scoped = true
 				}
 			}

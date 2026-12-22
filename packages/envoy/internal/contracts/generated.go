@@ -86,10 +86,6 @@ func ControllerRoleToken(project string) string {
 	return "legion-" + project + "-controller"
 }
 
-func OperatorRoleToken(project string) string {
-	return "legion-" + project + "-operator"
-}
-
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
 // /v1/messages/publish answer for a message the bus refused before it sent anything, because the
 // deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing

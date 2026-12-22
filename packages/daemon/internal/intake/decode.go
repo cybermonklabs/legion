@@ -739,17 +739,12 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		moved := statusChanged(event.Type, issue.Changed)
-		var parkedAt time.Time
-		if daemonActor && moved && dispatch.Parked(issue.Status) {
-			parkedAt = event.CreatedAt.UTC()
-		}
 		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: moved, ParkedAt: parkedAt}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":
@@ -889,11 +884,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
 			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
-		if event.Type == "ask.answered" && record.DaemonPersonAsk(ask.ID) && closed.Actor.Person() && closed.Actor.ID != "" &&
-			ask.Answer != nil && len(ask.Answer.Selected) == 1 &&
-			(ask.Answer.Act == nil || ask.Answer.Act.Session == "") {
-			closed.SelectedOption = ask.Answer.Selected[0]
-		}
 		// A person's decline is the one resolution the daemon acts on: it resumes the root's
 		// architect with Dispatch's own words and the person's note (workflow's resumeTask), so
 		// both travel as data from Dispatch rather than as a copy of four sentences here. Any
@@ -1292,12 +1282,6 @@ type askPayload struct {
 		Version          *int   `json:"version"`
 		RequestedVersion *int   `json:"requested_version"`
 	} `json:"approval"`
-	Answer *struct {
-		Selected []string `json:"selected"`
-		Act      *struct {
-			Session string `json:"session"`
-		} `json:"act"`
-	} `json:"answer"`
 	Resolution *struct {
 		Kind          string `json:"kind"`
 		Reason        string `json:"reason"`
@@ -1390,9 +1374,9 @@ func isStreamSubject(subject string) bool {
 // daemon hears it, its number the sixth token and its type the seventh. It refuses a subject whose
 // tokens after `stream` are not a number and a type, a type cipher does not publish, a source other
 // than the one cipher publishes the type with (streamTypeSources), and a prefix two heard
-// repositories share, which leaves the repository ambiguous; the consumer gives each such message
-// up (consumeMessage), so a contract cipher broke is told rather than passed over. A subject under
-// no heard repository is no fact, as a webhook event of a repository the daemon does not hear is.
+// repositories share, which leaves the repository ambiguous. Intake terminates these malformed
+// messages without a give-up record. A subject under no heard repository is no fact, as a webhook
+// event of a repository the daemon does not hear is.
 //
 // A merge_conflict is a PullRequestConflictSeen, a read a PullRequestStreamRead and an unwatched a
 // PullRequestUnwatched; GitHub's four other types are acknowledged with no fact. Nothing applies the

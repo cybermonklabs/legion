@@ -217,15 +217,8 @@ func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
 		return false
 	}
 	m.log.Info(line, append(attrs, "providerErrorRun", m.claim.ProviderErrorRun)...)
-	m.claim.resetProviderErrorRun()
+	m.claim.ProviderErrorRun = 0
 	return true
-}
-
-func (c *Claim) resetProviderErrorRun() {
-	if c.ProviderErrorRun != 0 {
-		c.ProviderErrorRun = 0
-		c.ProviderErrorEpoch++
-	}
 }
 
 // providerErrorClass is one provider error as classifyProviderError decides it: cause, the words
@@ -238,8 +231,8 @@ type providerErrorClass struct {
 }
 
 // classifyProviderError maps the turn policy's class to a claim failure and
-// keeps its cause text for the claim, prompt and notice. Every transient turn
-// counts toward the run whose sixth turn tells the controller.
+// keeps its cause text for the claim, prompt and report. Every transient turn
+// counts toward the consecutive-error report at the sixth turn.
 //
 // A cyber-policy refusal (codeCyberPolicy) is transient whatever its status, a
 // 400 among them: Oh My Pi goes on with the refused turn on a model of its

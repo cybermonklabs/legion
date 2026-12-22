@@ -2471,11 +2471,6 @@ func withoutIntakeGiveUps(state State) (State, bool) {
 	return state, true
 }
 
-func withoutOperatorFaults(state State) (State, bool) {
-	state.OperatorFaults, state.operatorFaultsHidden = nil, true
-	return state, true
-}
-
 // withoutP0Start is state with no `admission.p0Holders` or `admission.p0Bound`, the two keys
 // p0BoundContract added to the state; its routes are no keys of this one. `cap` stays, and says to
 // every reader what it always said: the cap of the slots, which now counts no P0 holder. Both are

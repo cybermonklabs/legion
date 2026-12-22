@@ -88,8 +88,26 @@ func withStateBuckets(t *testing.T, want set, machineID string) set {
 	)
 	at := slices.Index(publish, interestPurge)
 	require.NotEqual(t, -1, at, "the fixture's publish list holds no %s", interestPurge)
-	want.Publish = slices.Concat(publish[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(), publish[at:])
+	want.Publish = slices.Concat(publish[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(), withdrawalSubjects, publish[at:])
 	return want
+}
+
+var withdrawalSubjects = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_withdrawn",
+	"$JS.API.STREAM.CREATE.KV_envoy_withdrawn",
+	"$JS.API.STREAM.UPDATE.KV_envoy_withdrawn",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_withdrawn",
+	"$KV.envoy_withdrawn.*",
+}
+
+func TestAHostCanReadButCannotWriteMessageWithdrawals(t *testing.T) {
+	t.Parallel()
+	const read = "$JS.API.STREAM.MSG.GET.KV_envoy_withdrawn"
+	const write = "$KV.envoy_withdrawn.*"
+	host := natsgrant.Host("fixture")
+	require.Contains(t, host.Publish, read)
+	require.NotContains(t, host.Publish, write)
+	require.Contains(t, natsgrant.ListenerHost("fixture").Publish, write)
 }
 
 // mergeStatePurge is the listener's retirement of a merge-state record's earlier generations, which
@@ -201,7 +219,7 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 func withoutStreamConfiguration(t *testing.T, host set) set {
 	t.Helper()
 	publish := slices.DeleteFunc(slices.Clone(host.Publish), func(entry string) bool {
-		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.")
+		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || entry == "$KV.envoy_withdrawn.*"
 	})
 	require.Less(t, len(publish), len(host.Publish), "the fixture's Host set holds no stream's create or update to take off")
 	return set{Publish: publish, Subscribe: host.Subscribe}
@@ -1059,7 +1077,7 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 		require.Equal(t, "notifications.envoy.relayreply."+id, natsgrant.EdgeRelayReplyPrefix(id), "EdgeRelayReplyPrefix(%q)", id)
 		for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
 			listener, edge := natsgrant.Listener(id), edge(t, id, projects...)
-			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
+			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen(), withdrawalSubjects)
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
 				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || entry == mergeStatePurge

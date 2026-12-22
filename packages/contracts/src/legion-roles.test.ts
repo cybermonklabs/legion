@@ -5,7 +5,6 @@ import {
   isStepRole,
   LEGION_ROLES,
   legionProjectToken,
-  operatorToken,
   parseRoleToken,
   roleToken,
   roleTopic,
@@ -56,13 +55,6 @@ describe("role token grammar", () => {
 
     expect(token).toBe("legion-omp-controller");
     expect(parseRoleToken("omp", token)).toEqual({ controller: true });
-  });
-
-  test("names a project operator without naming an issue claim", () => {
-    const token = operatorToken("omp");
-    expect(roleTopic(token)).toBe("notifications.role.legion-omp-operator");
-    expect(parseRoleToken("omp", token)).toBeUndefined();
-    expect(() => operatorToken("OMP")).toThrow("Invalid Legion project token");
   });
 
   test("rejects invalid mint projects loudly", () => {

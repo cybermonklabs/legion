@@ -140,6 +140,7 @@ func listenerGrant(machineID string) Permissions {
 	}
 	publish = append(publish, ListenerState(machineID)...)
 	publish = append(publish, LastSeen()...)
+	publish = append(publish, withdrawalBucketCalls()...)
 	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bus.InterestBucket, jsAPI+"STREAM.PURGE."+kvStream+bus.KnownSessionBucket)
 	return Permissions{
 		Publish: publish,
@@ -474,6 +475,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
+	removed = append(removed, withdrawalBucketCalls()...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -660,6 +662,19 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 		calls = append(calls, kvSubjects+bucket+"."+key)
 	}
 	return calls
+}
+
+// withdrawalBucketCalls cover the open, replica repair, leader read and single-key write of
+// the listener's withdrawal records. No watcher, direct read or purge is needed.
+func withdrawalBucketCalls() []string {
+	stream := kvStream + bus.WithdrawalBucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.CREATE." + stream,
+		jsAPI + "STREAM.UPDATE." + stream,
+		jsAPI + "STREAM.MSG.GET." + stream,
+		kvSubjects + bus.WithdrawalBucket + ".*",
+	}
 }
 
 // LastSeen is the last-seen bucket's part of listenerGrant, the same for every machine: the five
@@ -949,7 +964,9 @@ func Host(machineID string) Permissions {
 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
 	})
 	return Permissions{
-		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
+		Publish: slices.DeleteFunc(union(listener.Publish, agent.Publish), func(entry string) bool {
+			return configuresStream(entry) || entry == kvSubjects+bus.WithdrawalBucket+".*"
+		}),
 		Subscribe:     union(subscribe, outside),
 		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
 		SubscribeDeny: listener.SubscribeDeny,

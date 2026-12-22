@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+    An answer or approval leaves a backlog or icebox root's status unchanged. Set the root to
+    todo to restart it. The architect's next task includes the saved decision.
+time: 2026-12-22T18:45:33Z
+custom:
+    Issue: INFRA-9487

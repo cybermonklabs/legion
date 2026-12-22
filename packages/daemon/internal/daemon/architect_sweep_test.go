@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -139,12 +141,19 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 // of the controller — and its one root's architect holds the task of its entry, queued twenty
 // minutes ago, with no turn of its claim confirming it. That architect is owed nothing the pass
 // sends: the daemon writes no second start while that task stands (workflow's
-// ArchitectStartPending). The sweep cannot depend on unrelated facts to record the stall.
-func TestTheArchitectSweepRecordsAStallInAQuietProject(t *testing.T) {
+// ArchitectStartPending). So the gate the runtime asks before each sweep must open for the stall
+// itself (admit's OwesEntryWork): a gate that asked only whether a role is owed its entry's work
+// would apply no fact, and the controller would hear of the stall at the project's next fact,
+// which in a quiet project is its own hourly tick.
+//
+// The sweep logs an unconfirmed entry once, even when a controller is registered.
+// The committed action mark closes the sweep gate.
+func TestTheArchitectSweepLogsAStallInAQuietProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	log := quietLogger()
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
 	records := record.NewStore()
 	registerProjectController(t, pool, quietStallProject)
 	root := seedQuietArchitectStall(t, pool)
@@ -168,33 +177,25 @@ func TestTheArchitectSweepRecordsAStallInAQuietProject(t *testing.T) {
 	// On a hold mark of its own, as the sweep runs in production (tickEntrySweep's caller).
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
 	if n := swept(); n != 1 {
-		t.Fatalf("the sweep applied %d facts, want one for the stalled root", n)
+		t.Fatalf("the sweep applied %d facts, want one to log the stall", n)
 	}
-	assertQuietArchitectStallFault(t, pool, root)
+	const stallLog = `level=ERROR msg="admission: the daemon cannot recover a root architect"`
+	if text := logged.String(); !strings.Contains(text, stallLog) || !strings.Contains(text, "issue="+root.Key) || !strings.Contains(text, "arm=architect-took-nothing") {
+		t.Fatalf("missing the root's unconfirmed-entry error in %s", text)
+	}
 	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
-		t.Fatalf("the sweep queued %+v starts; want none while the architect holds the task of its entry", starts)
+		t.Fatalf("the sweep wrote %s %+v, want no start while its architect holds the task of its entry", root.Key, starts)
 	}
 
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
 	if n := swept(); n != 1 {
-		t.Fatalf("a second sweep applied %d facts in all, want still one because the stall is recorded", n)
+		t.Fatalf("a second sweep after the log applied %d facts in all, want still one", n)
 	}
-	assertQuietArchitectStallFault(t, pool, root)
-}
-
-func assertQuietArchitectStallFault(t *testing.T, pool *store.Pool, root record.Issue) {
-	t.Helper()
+	if got := strings.Count(logged.String(), stallLog); got != 1 {
+		t.Fatalf("the sweep logged the stall %d times, want once", got)
+	}
 	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
-		t.Fatalf("the sweep queued controller notices: %q", wakes)
-	}
-	var count int
-	var reason string
-	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(evidence->>'reason'), '') from operator_faults
-		where issue = $1 and kind = 'architect-took-nothing' and notice_row is null`, root.Key).Scan(&count, &reason); err != nil {
-		t.Fatal(err)
-	}
-	if count != 1 || !strings.Contains(reason, "outbox:31") {
-		t.Fatalf("took-nothing faults = %d, %q; want one naming the unconfirmed delivery", count, reason)
+		t.Fatalf("the sweep queued controller wakes for %s: %q", root.Key, wakes)
 	}
 }
 
@@ -252,11 +253,14 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 	return root
 }
 
-func TestTheArchitectSweepsStallArmsRemainVisibleAfterTheFaultIsRecorded(t *testing.T) {
+// The state reports stalls before and after the sweep acts. Reading the state does not
+// log the stall or change the outbox.
+func TestTheArchitectSweepDoesNotChangeTheStallArmsServedOnTheState(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	log := quietLogger()
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
 	records := record.NewStore()
 	root := seedQuietArchitectStall(t, pool)
 	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
@@ -297,11 +301,10 @@ func TestTheArchitectSweepsStallArmsRemainVisibleAfterTheFaultIsRecorded(t *test
 	tookNothing := []record.ArchitectStallArm{record.ArchitectTookNothing}
 
 	if arms := served(); !slices.Equal(arms, tookNothing) {
-		t.Fatalf("the state serves %s the arms %v while no controller is registered, want %v: the arm holds whether or not "+
-			"anybody was told of it", root.Key, arms, tookNothing)
+		t.Fatalf("the state serves %s the arms %v while no controller is registered, want %v", root.Key, arms, tookNothing)
 	}
 
-	// A state read must not record the stall even when a controller is registered.
+	// Register a controller to distinguish a read with no side effect from a missing recipient.
 	registerProjectController(t, pool, quietStallProject)
 	if arms := served(); !slices.Equal(arms, tookNothing) {
 		t.Fatalf("the state serves %s the arms %v once a controller is registered, want %v", root.Key, arms, tookNothing)
@@ -309,18 +312,23 @@ func TestTheArchitectSweepsStallArmsRemainVisibleAfterTheFaultIsRecorded(t *test
 	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
 		t.Fatalf("the architect-stalled wakes of %s = %q, want none: the state's reading sends nothing", root.Key, wakes)
 	}
-	var faults int
-	if err := pool.QueryRow(ctx, `select count(*) from operator_faults where issue = $1`, root.Key).Scan(&faults); err != nil || faults != 0 {
-		t.Fatalf("a state read recorded %d faults, %v; want no writes", faults, err)
+	const stallLog = "admission: the daemon cannot recover a root architect"
+	if strings.Contains(logged.String(), stallLog) {
+		t.Fatalf("the state read logged the stall: %s", &logged)
 	}
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: quietStallProject, bootID: "test-boot", log: log,
 	}
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
-	assertQuietArchitectStallFault(t, pool, root)
+	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
+		t.Fatalf("the sweep queued controller wakes for %s: %q", root.Key, wakes)
+	}
+	if got := strings.Count(logged.String(), stallLog); got != 1 {
+		t.Fatalf("the sweep logged the stall %d times, want once", got)
+	}
 	if arms := served(); !slices.Equal(arms, tookNothing) {
-		t.Fatalf("the state serves %s the arms %v after the fault was recorded, want %v", root.Key, arms, tookNothing)
+		t.Fatalf("the state serves %s the arms %v after the log, want %v: the stall still holds", root.Key, arms, tookNothing)
 	}
 }
 

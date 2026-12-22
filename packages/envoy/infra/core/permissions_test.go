@@ -129,6 +129,11 @@ var listenerBasePublish = []string{
 	"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
 	"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*",
 	"$KV.envoy_last_seen.seen.*",
+	"$JS.API.STREAM.INFO.KV_envoy_withdrawn",
+	"$JS.API.STREAM.CREATE.KV_envoy_withdrawn",
+	"$JS.API.STREAM.UPDATE.KV_envoy_withdrawn",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_withdrawn",
+	"$KV.envoy_withdrawn.*",
 	"$JS.API.STREAM.PURGE.KV_envoy_interests",
 	"$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
 }
@@ -399,7 +404,7 @@ func TestHostPermissionsAreTheListenersThenTheSessions(t *testing.T) {
 func withoutStreamCalls(t *testing.T, entries []string) []string {
 	t.Helper()
 	kept := slices.DeleteFunc(slices.Clone(entries), func(entry string) bool {
-		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.")
+		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || entry == "$KV.envoy_withdrawn.*"
 	})
 	require.Less(t, len(kept), len(entries), "the list holds no stream's create or update to take off")
 	return kept

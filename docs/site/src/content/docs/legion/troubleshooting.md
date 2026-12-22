@@ -10,26 +10,6 @@ is wrong and, usually, what to do. This page collects the ones an operator or a 
 by where they show up. The commands assume `legion.yaml` and the operator token are in the current
 directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 
-## Read operator faults
-
-`legion state --json` lists the latest 100 faults for the project under `operatorFaults`.
-Run `legion faults --since 24h --json` to read every fault that opened in the past 24 hours.
-Without `--since`, the command lists the full history.
-Each fault names the issue, or the project for a project-wide fault, and includes its evidence.
-The daemon keeps these records even if no controller is registered.
-For an issue fault, Dispatch also keeps a message on the issue.
-The daemon does not send the controller copies of these intake, architect, provider or pod faults.
-
-To receive new faults, choose a session with access to the project.
-In that session, use `envoy_role_set` with `{"role":"legion-example-operator"}` for project `EXAMPLE`.
-The daemon sends each fault and its evidence to the live holder of that role.
-When nobody holds it, the daemon keeps pending notices in its database and retries.
-The first upgrade queues notices for faults already recorded.
-
-Run `legion state` to see how many operator notices still wait for Envoy to accept them.
-The same count is `operatorNoticesPending` in `legion state --json`.
-The daemon sends the intake give-up notice after the one-minute count closes.
-
 ## A task waits while another task runs
 
 Independent tasks can run at the same time in separate working copies of one issue.
@@ -647,7 +627,7 @@ on an approval that Dispatch records as a person's, or on Dispatch's carry of on
 ([The design gate](/legion/legion/concepts/#the-design-gate)). Dispatch records an approval as a
 person's when its actor is of kind `user` with an id and its review is of kind `person`. A review
 whose record holds no kind reads as `person`, the default of Dispatch's column. Any other approval
-opens no gate, ends no step's wait on an ancestor's approval and queues no parked root. For each
+opens no gate and ends no step's wait on an ancestor's approval. For each
 such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
 person's opens nothing`: once when it applies the approval's event, and once for each of its own
 reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
@@ -725,32 +705,20 @@ A confirmed miss closes its give-up record as `no fact`, with `replay` on the wa
 A failed read drops nothing: the delivery fails with `read the Dispatch event back` and comes again
 ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
-## A parked tree did not come back after a decision
+## Restart a root in backlog or icebox
 
-A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
-on, when a person asks the controller to start it, when a person approves its spec and it keeps its
-`legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
-itself; an approval Dispatch
-carries from an earlier one does not count, and neither does an approval the daemon applies after
-the root's status changed again, because it reached the daemon late or the operator replayed it),
-or, when the controller parked it for a hold of its own, once the controller judges that a
-person's decision gives its work a next step or its walk finds the hold's cause gone or its event
-happened. The controller marks such a park with a comment on the root that begins
-`Parked by Legion while it waits on:`. First find whether the daemon relayed the decision. Its
-JSON log names the issue and the root on each of these lines but one, which the list says:
+Set the root to `todo` with its `legion` label still on. A person's answer or approval
+does not move it. The architect's first task names the decisions the daemon kept for it.
+The JSON log names the issue and root on each of these lines, except where noted:
 
 - `outbox parked decision sent to the controller` or `workflow: a person's decision on a parked
   tree goes to the controller`: the daemon queued the decision for the controller, which receives
   it once a session holds the controller's claim. A changes request's publish first asks again
   whether the person's approval followed it; when it did, the row ends with `outbox relayed changes
   request finished without publishing: the person's approval followed it`, which names the
-  approved version, and the controller is not told. When that approval sets the root back to
-  `todo` before the row runs, the re-admission's clear of the tree's generation ends the row
-  instead, with `workflow: a queued changes request finished unpublished at its generation's
-  clear: the person's approval followed it`, which names the approved version too.
-- `workflow: root did not start because its status changed after approval`: Legion keeps the approval for the architect's next start.
-  `approval_seq` identifies the approval and `status_change_seq` identifies the later change.
-  Legion sends no message and does not change the issue's status.
+  approved version, and the controller is not told. If a person sets the root to `todo` before
+  the row runs, clearing the old tree ends the row instead, with `workflow: a queued changes
+  request finished unpublished at its generation's clear: the person's approval followed it`.
 - `outbox parked decision not relayed: the person's approval followed it`: the person approved
   that version or a later one after the decision, so the controller is not told of a decision the
   approval replaced. The line names the approved version. The same rule ends a changes request
@@ -836,9 +804,8 @@ filter is sent again because Oh My Pi's router has already cooled the model that
 next prompt goes to the next model of its fallback chain that is not cooling
 ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged));
 a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
-too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
-any other and the `provider-errors` notice at six (below) is what tells a person. A session that
-reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
+too. A credential error uses the same retry ladder.
+A session that reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
 sends no request) climbs the ladder too: the re-sent prompt and the notice name the cost cap, and
 the next send after a person raises the cap goes through. A turn that no model the session may
 use can serve (Oh My Pi's router gives the result the code `no_route` and sends no request: each
@@ -930,21 +897,19 @@ for such a turn: it carried no task. The code comes from Oh My Pi's own classifi
 build without it, pi-legion warns and reports the refusal with no code, and the daemon judges that
 refusal by its status alone, so an uncoded 400 fails the claim as above.
 
-**After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
-daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
-model where the prompt's result named one, and the cause
-(`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
+After six consecutive turns on one claim end in a provider error, the daemon reports the run once.
+This includes turns the daemon did not prompt. The report names the model when available and the cause.
 For a Claude Code claim, a prompt's provider error counts in no run if the daemon already holds
 another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
 like any other, until a clean turn ends the run. Either way, its task is still sent again on the
 ladder when the error can clear.
-A run of a phase worker's claim goes to the issue's architect.
-A run of a child architect's claim goes to its parent's architect.
-For the root architect's claim, the daemon records an operator fault.
-The count does not hold or stop the claim. A prompt's task is still kept and sent again on the
-ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
-nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
-a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
+For a phase worker, `provider-errors on <KEY>` goes to the architect that owns its issue.
+For a child architect, it goes to the architect above that child.
+For a root architect, look in the daemon log for `supervise: a root architect's turns keep ending in a provider error`.
+That error line contains `issue`, `tree`, `claim`, `launch` and `reason`.
+The controller receives none of these reports. The count does not hold the issue or stop the claim.
+The daemon still retries any pending task on the ladder. An unprompted turn has no task to retry,
+and reminders keep their pace. The run goes back to zero three ways: at a
 turn of that claim that ends with no provider error (for a Claude Code claim, the bridge numbers
 each turn's report by when the provider answered its last own step: such a turn's clean report
 ends the run only if no report of a later turn reached the daemon before it, and a prompt's clean
@@ -955,9 +920,7 @@ or skipped resets nothing, since the session is as it was), and when the claim's
 is forgotten, by
 `legion claims retry --fresh-session`, the controller's `fresh_session` or
 `legion claims forget-session`.
-Only after one of those can another notice go. The notice is the claim's own — the issue and the
-role that names it — so two claims of one issue each get a notice of their own, and in a provider
-outage every claim that reaches six is told.
+Only after a reset can the same claim reach six and produce another report.
 
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the
@@ -978,14 +941,14 @@ A refusal of the controller's own claim is told to nobody. Its log lines are the
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
 tells nobody, even after a restart. The architect acts only when the role stays stuck for more
 than one probe interval (`probe_interval_seconds`).
-The architect uses `escalate` with `to: "operator"`. The reason includes the claim and the notice.
-The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
-The notice tells the operator where to find those lines.
+When reporting the daemon defect, include the claim, its two log lines, SQLSTATE, and the constraint name.
+The notice says where to find the log lines.
 
-**When the memory guard or the kernel ends a process in the controller's pod**, read the project-level `memory-guard-kill` fault.
-The fault names the executable without arguments, its process ID, the pod, the measured memory and the limit.
-Repeated reports of the same kill record one fault.
-Normal supervision recovers the session if the kernel stopped its agent.
+When the controller pod reports a process stopped for memory, look in the daemon log for
+`workflow: the memory guard stopped a process in the controller's pod`.
+The daemon writes one error line per kill and sends no message to the controller.
+The line names the executable and process ID, not the command arguments.
+See [The memory guard in the controller's pod](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod) for the log fields.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on) the daemon stops relaunching it and holds the issue. The daemon logs JSON
@@ -1447,8 +1410,9 @@ whose `legion` calls this daemon refuses is given its task only once the process
 starts registers on this daemon's contract and reports ready, so the issue's phase waits for the
 whole of the refusal.
 
-The state carries no per-claim record of a refresh that is not finishing.
-An update-round fault refers to a pod replacement, not to a refresh.
+Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
+refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of
+a pod update round, never of a refresh.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
 it has nothing left, and names no claim.
@@ -1562,7 +1526,10 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
     controller on its role topic before you act; your own resume or delivery lifts that suspension
     too, since the operator's outranks it.
 
-- **`retry`** (a failed architect): retry it. The daemon relaunches it on the session it kept, or on
+- **`retry`** (a failed architect): the daemon first retries an eligible root claim on its existing session.
+  If it cannot restore the architect, look for `admission: the daemon cannot recover a root architect` in its log.
+  That line includes the claim and launch, the pending task and any recorded failure.
+  To retry manually, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
   stands at. The daemon drops every notice it could
@@ -2730,10 +2697,11 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 
 The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
 as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
-When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
-again: one second after the first failure, and twice as long after each later failure, up to five
-minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure
-writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
+When an issue event fails, the daemon checks which recorded issue owns it. If none does, it
+terminates the delivery without retrying, keeping a failure record or sending a notice. A failed
+ownership read retries. If the event has an owner, JetStream delivers it again after one second.
+The delay doubles on each failure, up to five minutes, or longer if GitHub asks for it.
+Each retry writes a warning with the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
 the step that failed. Eleven name a step of the handling. A Dispatch event takes the first five
@@ -2803,8 +2771,8 @@ as handled and moves past it. The daemon writes one error line, `intake: a messa
 with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record` (the record's id) and the
 start of the `error`. Where the record cuts the error, the lines `intake: a given-up message's error
 in full; …` with the same `record` carry the whole of it. The record stays open until a replay or a
-discard closes it.
-The `intake-gave-up` operator fault counts the give-ups in one minute and names up to 100 of them.
+discard closes it. For an issue event, one `event-given-up` notice names the failure record.
+It goes to the claim the event addressed, or to the issue's architect.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
@@ -2838,7 +2806,8 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    `legion state --config legion.yaml --json | jq .intakeGiveUps` lists the 50 newest, each with
    the first 300 characters of its `lastError` ([Running Legion](/legion/legion/running-legion/#observe)).
-   Use the intake record IDs in the fault to find the full errors.
+   The controller reads the counts in `read_state`'s summary, as
+   `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
 2. **Find the cause in the last error.** The subject names the event:
    `notifications.dispatch.issue.<KEY>.…` is an event of that issue, and
    `notifications.github.<owner>.<repo>.…` an event of that repository. Search the daemon's log
@@ -2920,11 +2889,8 @@ comes back at every boot and at every recovery of the root's repository, because
 the whole log from its start and Dispatch never rewrites a log.
 
 While the daemon does not record the root, a live event that still shows the root labelled and in
-`triage` reads the log too. Its preparation fails the same way, with the warning `prepare the
-issue's repository`, and the intake gives the message up at its bound
-([A message the intake gave up](#a-message-the-intake-gave-up)). A replay of that give-up fails
-the same way while the daemon does not record the root, so discard a give-up whose root stays
-unrecorded, with the reason.
+`triage` reads the log too. Its preparation fails the same way. If the daemon still has no
+record for the root, it terminates that failed delivery without retaining it for replay.
 
 A person ends the line, whatever its cause. Either the person moves the issue to `todo`, which
 admission takes without reading the log, or the person takes the `legion` label off. Any other
@@ -3147,12 +3113,10 @@ tells nothing: that completion decides the issue.
     `applied` and `older`. A settlement of a pull request no path records within the stream's
     MaxAge (72 hours where the stream's MaxAge is 0) is deleted, and the deletion pass writes
     `intake: kept facts of pull requests no path recorded were deleted after their bound` with the
-    count `deleted`. The daemon gives up a
-    settlement envelope that it cannot decode at all, such as one whose source is not `github`, at
-    its first delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the
-    message in its database and writes the error line `intake: a message was given up`, with the
-    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps` and in
-    its minute's `intake-gave-up` fault. A settlement delivered again after it applied writes no line.
+    count `deleted`. If the daemon cannot decode a settlement, it checks whether a recorded
+    pull request owns it. An owned failure is recorded as `undecodable` and sent to the issue's
+    architect. Otherwise the daemon terminates the delivery without a failure record or notice.
+    A settlement delivered again after it applied writes no line.
 
   A published settlement with no new `CI settled` message, no drop line and no give-up line is one
   of four things:

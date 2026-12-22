@@ -239,11 +239,11 @@ func mnwPending(t *testing.T, pool *pgxpool.Pool, key string) (record.MergeRead,
 	return record.MergeRead{}, false
 }
 
-// mnwCount filters by the payload's notice kind only when one is given.
+// mnwCount is the number of outbox rows of kind on key whose payload's kind is notice.
 func mnwCount(t *testing.T, pool *pgxpool.Pool, key, kind, notice string) int {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and ($3 = '' or payload->>'kind' = $3)`,
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
 		key, kind, notice).Scan(&count); err != nil {
 		t.Fatalf("count %s's %s rows of %s: %v", key, kind, notice, err)
 	}
@@ -736,13 +736,9 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		}
 	})
 
-	// A person's approval of a parked root's spec: a closed root whose work merged, parked in
-	// backlog while it lingers, so its tree is not live, with its spec revised past the version a
-	// person approved. The person's approval of the newer version is their handover of the root
-	// (workflow's personHandover), which queues the root's todo. That write's echo, the daemon's own
-	// todo naming no actor, reaches admission's door, which starts the root's next change carrying a
-	// person's request that names no person, with the design the approval left.
-	t.Run("a person's approval of a parked root's spec", func(t *testing.T) {
+	// The person's approval records the newer design, but the person's later todo starts the next
+	// change of the merged root. It keeps the new approval and records who requested the change.
+	t.Run("a person's todo after approval of a backlog root's spec", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
@@ -753,29 +749,26 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		seedLifecycle(t, pool, mnwRoot)
 		treeRun := issue(t, pool, mnwRoot).TreeRun()
 
-		view := &dispatch.Issue{Key: mnwRoot, Project: testProject, Title: mnwRoot, Status: "backlog", Labels: []string{dispatch.LegionLabel},
-			HandedOver: true, PrimaryArtifactID: "spec-" + mnwRoot}
 		applyFact(t, pool, admission, "mnw-approval", intake.DispatchArtifact{Key: mnwRoot, ArtifactID: "spec-" + mnwRoot,
-			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: mnwSeq + 1, At: fixedNow}, Actor: alice, Issue: view})
-		want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}
-		if writes := statusWritesOf(t, pool, mnwRoot); !reflect.DeepEqual(writes, want) {
-			t.Fatalf("the status writes of %s after the approval = %#v, want the person's handover %#v", mnwRoot, writes, want)
+			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: mnwSeq + 1, At: fixedNow}, Actor: alice})
+		if writes := statusWritesOf(t, pool, mnwRoot); len(writes) != 0 {
+			t.Fatalf("approval of %s queued status writes %#v; want none", mnwRoot, writes)
 		}
 		gates := mnwGateIdentity(mnwGates(t, pool, mnwRoot))
 
-		echo := mnwMove(mnwRoot, "", "todo", mnwSeq+2, "")
-		echo.DaemonActor = true
-		mnwMoves(t, pool, admission, echo)
+		move := mnwMove(mnwRoot, "", "todo", mnwSeq+2, "person")
+		move.PersonActor = alice.ID
+		mnwMoves(t, pool, admission, move)
 
 		got := mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
-		if asked := mnwOneRequest(t, pool, mnwRoot); asked.person != "" {
-			t.Fatalf("the request of %s names the person %q, want none: the handover's echo names no actor", mnwRoot, asked.person)
+		if asked := mnwOneRequest(t, pool, mnwRoot); asked.person != alice.ID {
+			t.Fatalf("request of %s names the person %q; want %q", mnwRoot, asked.person, alice.ID)
 		}
 		if after := mnwGateIdentity(mnwGates(t, pool, mnwRoot)); !reflect.DeepEqual(after, gates) {
-			t.Fatalf("%s's gate after the echo = %v, want the design the approval left %v", mnwRoot, after, gates)
+			t.Fatalf("%s's gate after the person's todo = %v, want the design the approval left %v", mnwRoot, after, gates)
 		}
 		if got.TreeRun() != treeRun {
-			t.Fatalf("the tree run of %s after the echo = %d, want its own run %d as it stood", mnwRoot, got.TreeRun(), treeRun)
+			t.Fatalf("the tree run of %s after the person's todo = %d, want its own run %d as it stood", mnwRoot, got.TreeRun(), treeRun)
 		}
 		if told := mnwCount(t, pool, mnwRoot, "notice", "next-change"); told != 1 {
 			t.Fatalf("next-change notices of %s = %d, want one", mnwRoot, told)
@@ -967,8 +960,8 @@ func mnwUnread(t *testing.T, pool *pgxpool.Pool, admission *Admission, key strin
 // A closed root and a closed child at generation 1, on the repository Dispatch resolves them to,
 // with no rename configured and no row that bears on their merge: their class is NONE. A todo on
 // each queues the merge read and starts nothing: no generation rises, nothing of the tree clears,
-// and the gate stands. An unread result queues one ask on the tree's root.
-// A closed root whose design gate never opened, lingering or not, waits the
+// and the gate stands. A read that ends with no answering candidate tells the controller
+// (merge-unread), once. A closed root whose design gate never opened, lingering or not, waits the
 // same way with a slot free: the waiting line offers no root a slot while its request waits for
 // its merge read, so no promotion opens its tree at done.
 func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
@@ -993,8 +986,8 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 			t.Fatalf("%s while its root waits = %s, want %s", mnwMember, after, member)
 		}
 		mnwUnread(t, pool, admission, mnwRoot, 1, 1)
-		if asks := mnwCount(t, pool, mnwRoot, "person_ask", ""); asks != 1 {
-			t.Fatalf("merge-unread asks on %s = %d, want one", mnwRoot, asks)
+		if told := mnwCount(t, pool, mnwRoot, "controller_notice", "merge-unread"); told != 1 {
+			t.Fatalf("merge-unread notices of %s = %d, want one", mnwRoot, told)
 		}
 	})
 
@@ -1034,8 +1027,8 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 		}
 		mnwUnread(t, pool, admission, mnwChild, 1, 1)
 		mnwUnread(t, pool, admission, mnwChild, 1, 2)
-		if asks := mnwCount(t, pool, mnwRoot, "person_ask", ""); asks != 1 {
-			t.Fatalf("merge-unread asks on %s = %d, want one", mnwRoot, asks)
+		if told := mnwCount(t, pool, mnwChild, "controller_notice", "merge-unread"); told != 1 {
+			t.Fatalf("merge-unread notices of %s = %d, want one", mnwChild, told)
 		}
 	})
 }
@@ -1203,18 +1196,18 @@ func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 		mnwUnread(t, pool, admission, mnwChild, 1, 1)
 	}
 
-	t.Run("the person is asked which merge evidence to supply", func(t *testing.T) {
+	t.Run("the controller is told which pull request lacks what", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		waitsUnread(t, pool, admission)
 		var reasons []string
 		for _, effect := range effects(t, pool) {
-			if ask, ok := effect.payload.(record.PersonAsk); ok && effect.issue == mnwRoot {
-				reasons = append(reasons, ask.Question)
+			if notice, ok := effect.payload.(record.ControllerNotice); ok && effect.issue == mnwChild && notice.Kind == record.MergeUnreadNotice {
+				reasons = append(reasons, notice.Reason)
 			}
 		}
 		if len(reasons) != 1 || !strings.Contains(reasons[0], "acme/widgets#11") || !strings.Contains(reasons[0], "lacks its base and final head") {
-			t.Fatalf("the merge-unread asks on %s = %q, want one that names acme/widgets#11 and the metadata it lacks", mnwRoot, reasons)
+			t.Fatalf("the merge-unread notices of %s = %q, want one that names acme/widgets#11 and the base and final head its record lacks", mnwChild, reasons)
 		}
 	})
 
@@ -1244,7 +1237,8 @@ func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 // history name, one whose record names another repository than Dispatch resolves it to, and one
 // whose names match with no rename configured each wait for the merge read. So do a retained pull
 // request that never merged (PARTIAL), and an issue whose one cleared clock a rename gave to another
-// issue (NONE). An unread result queues one ask on the tree's root.
+// issue (NONE). Each read that ends with no answering candidate names the issue to the controller
+// (merge-unread).
 func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1300,8 +1294,8 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 			mnwMoves(t, pool, admission, move)
 			mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
 			mnwUnread(t, pool, admission, mnwChild, 1, 1)
-			if asks := mnwCount(t, pool, mnwRoot, "person_ask", ""); asks != 1 {
-				t.Fatalf("merge-unread asks on %s = %d, want one", mnwRoot, asks)
+			if told := mnwCount(t, pool, mnwChild, "controller_notice", "merge-unread"); told != 1 {
+				t.Fatalf("merge-unread notices of %s = %d, want one", mnwChild, told)
 			}
 		})
 	}

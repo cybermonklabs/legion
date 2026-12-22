@@ -735,7 +735,7 @@ function toolSchema(pi: PiApi): unknown {
     giveUp: z
       .number()
       .describe(
-        "replay_give_up's and discard_give_up's one give-up, a message the daemon's intake gave up on: its record id, as the intake-gave-up notice names it. Name it, or consumer and throughSeq, never both"
+        "The record ID to replay or discard. The event-given-up notice names it. Supply either giveUp or both consumer and throughSeq."
       )
       .optional(),
     consumer: z
@@ -811,7 +811,7 @@ function escalationDestination(value: unknown, operation: string, issue: string,
   }
   if (parsed.data === "parent" && issue === tree) {
     throw new Error(
-      `${operation}: This root has no parent architect. Use to: person or to: operator.`
+      `${operation}: This root has no parent architect. Use to: person.`
     );
   }
   return parsed.data;
@@ -1097,7 +1097,6 @@ export function createLegionTool(deps: {
         "Give the requested action and evidence in reason. " +
         "For both operations, use to=parent for a remedy the parent issue's architect owns. " +
         "Use to=person for a decision that only a person can make. The daemon opens a Dispatch ask on the issue. " +
-        "Use to=operator for a fault that requires the operator. The daemon records an operator fault. " +
         "A root issue cannot select parent because it has no parent architect in its Legion tree. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
@@ -1458,7 +1457,7 @@ export function createLegionTool(deps: {
         "replay_give_up applies again give-ups, the messages the daemon's intake gave up on because their handling kept " +
         "failing or they did not decode, which the daemon keeps whole. The daemon runs each one through the handling a " +
         "live delivery takes and publishes nothing to the stream, so replay once the fix for a record's last error runs in " +
-        "the daemon. Name giveUp, one record's id, as the intake-gave-up notice names it, or consumer and throughSeq, every " +
+        "the daemon. Supply giveUp, the record ID from the event-given-up notice, or consumer and throughSeq to select every " +
         "open record of that consumer at or below that stream sequence: read_state's summary gives each consumer's open " +
         "count and newest seq. By its id a replay takes a discarded record too, so a wrong discard can be undone. One call " +
         "takes at most 100 records, in stream order, and goes on past a record that fails. The answer is the daemon's: " +

@@ -239,15 +239,10 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 						t.Errorf("the %s is in round %q, want the round kept open over its pod", role.role, c.UpdateRound)
 					}
 				}
-				messages := rig.messages()
-				if tc.told {
-					if len(messages) != 1 || !strings.Contains(messages[0], "operator grant") {
-						t.Errorf("the issue was written %q, want one operator fault naming the resume authority", messages)
-					}
-				} else if len(messages) != 0 {
-					t.Errorf("the issue was written %q of a pod that is kept, want no message", messages)
+				if messages := rig.messages(); len(messages) != 0 {
+					t.Errorf("the issue was written %q of a pod that is kept", messages)
 				}
-				notices := rig.updateFaults()
+				notices := rig.notices()
 				switch {
 				case tc.told && (len(notices) != 1 || !strings.Contains(notices[0].Reason, "An operator suspended")):
 					t.Errorf("the controller was told %+v, want once of the operator's suspension that holds the round past its bound", notices)

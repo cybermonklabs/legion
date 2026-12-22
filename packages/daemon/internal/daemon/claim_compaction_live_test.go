@@ -554,6 +554,8 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		r.pane(token).stand.turnsHolding(marker))
 }
 
+// Compaction resets the error count. The architect gets one notice at six errors
+// before compaction and another at six errors after it. The controller gets neither.
 func (r *claimCompactionLive) controllerCompactsAndArchitectHearsTwice() {
 	t := r.t
 	token := r.token(r.notice, claim.RoleImplementer)
@@ -565,7 +567,7 @@ func (r *claimCompactionLive) controllerCompactsAndArchitectHearsTwice() {
 		r.erroredTurn(token, run)
 	}
 	told := awaitArchitectProviderErrors(&r.liveAgentProof, r.notice, 1)
-	r.note("the architect was told once: %q", told[0].Payload)
+	r.note("the architect got one provider-errors notice: %q", told[0].Payload)
 	// Six refused turns in a row, twice launch_failure_limit's default, fail no claim: a 529 can
 	// clear, so each turn's task went to the same session again (dispatch://INFRA-4508).
 	if held := r.claim(token); held.State == string(supervise.StateFailed) {
@@ -596,10 +598,12 @@ func (r *claimCompactionLive) controllerCompactsAndArchitectHearsTwice() {
 		r.erroredTurn(token, run)
 	}
 	told = awaitArchitectProviderErrors(&r.liveAgentProof, r.notice, 2)
-	if told[1].Payload != told[0].Payload {
-		r.note("the second notice reads %q", told[1].Payload)
+	for _, notice := range told {
+		if !strings.Contains(notice.Payload, "6 turns in a row") {
+			t.Fatalf("the architect's notice does not name six turns: %q", notice.Payload)
+		}
 	}
-	r.note("the architect got a second notice after six more refused turns")
+	r.note("the architect got a second notice after six more refused turns: %q", told[1].Payload)
 }
 
 // architectIsSentNothing compacts the one claim that owes no task — an idle root architect — and
