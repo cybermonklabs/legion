@@ -3,6 +3,7 @@ package workflow
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -211,6 +212,47 @@ func TestADeferredApprovalEndsOnThePullRequestItReviewed(t *testing.T) {
 	}
 	if got, commit := pullRequestOfWrite(end), commitOf(end.EndCommit); got != repo+"#42" || commit != headOne {
 		t.Fatalf("the reviewer's end names %q at %q, want %s#42 at %s", got, commit, repo, headOne)
+	}
+}
+
+// A new review on the replacement names the replacement, in whatever words it is given (#11049): a
+// review decision names the pull request its review was given on. A person approves LEGION-208's #42
+// at headOne, and #43 replaces #42 at the same head; the same person then approves #43 in the same
+// words, which is a new review on GitHub. The decision names #43, and the reviewer's completion ends
+// its run at headOne naming #43. The record keeps a saved decision's pull request only for the
+// decision of the same review (its Review and Entry), and a review with another id is another
+// decision, however it reads. The control is TestADeferredApprovalEndsOnThePullRequestItReviewed:
+// with no new review, the decision kept still names #42.
+func TestANewReviewOnTheReplacementNamesTheReplacement(t *testing.T) {
+	t.Parallel()
+	pool, engine := reviewingRun(t)
+	const repo = "sjawhar/legion"
+	branch := claim.IssueBranch("LEGION-208")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: repo, Number: 42,
+		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}})
+	first := personApprovalAt(headOne, stepClock)
+	applyRefusingNothing(t, pool, engine, first,
+		intake.PullRequestClosed{Repo: repo, Number: 42, HeadSHA: headOne},
+		intake.PullRequestOpened{Repo: repo, Number: 43, Branch: branch, Base: "main", HeadSHA: headOne},
+		intake.PullRequestMergeability{Repo: repo, Number: 43, Base: "main", HeadSHA: headOne,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	if got := reviewerDecision(t, pool); got == nil || got.PullRequest == nil || *got.PullRequest != (record.StepPullRequest{Repo: repo, Number: 42}) {
+		t.Fatalf("the decision after the replacement = %+v, want the approval of #42 kept, naming #42", got)
+	}
+	again := first
+	again.Number, again.ID, again.SubmittedAt = 43, 2, stepClock.Add(time.Minute)
+	applyRefusingNothing(t, pool, engine, again)
+	if got := reviewerDecision(t, pool); got == nil || got.State != "approved" || got.Head != headOne || got.Review != 2 ||
+		got.PullRequest == nil || *got.PullRequest != (record.StepPullRequest{Repo: repo, Number: 43}) {
+		t.Fatalf("the decision after the approval of #43 = %+v, want review 2's approval at %s naming %s#43", got, headOne, repo)
+	}
+	applyRefusingNothing(t, pool, engine, reviewerCompletesAt(headOne))
+	_, end := runRecords(t, pool, 3, 1)
+	if end == nil {
+		t.Fatal("the reviewer's completion ended no run")
+	}
+	if got, commit := pullRequestOfWrite(end), commitOf(end.EndCommit); got != repo+"#43" || commit != headOne {
+		t.Fatalf("the reviewer's end names %q at %q, want %s#43 at %s", got, commit, repo, headOne)
 	}
 }
 
