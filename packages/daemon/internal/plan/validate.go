@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/blockref"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -337,7 +338,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 		for _, word := range task.ElementNeeds {
 			found.add(elementNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which is an element of task %s. "+
-					"Legion does not carry out an element, so a task cannot need one.", task.ID, quoted(word), elements[neededID(word)].Of)
+					"Legion does not carry out an element, so a task cannot need one.", task.ID, quoted(word), elements[blockref.ID(word)].Of)
 			})
 		}
 		for _, word := range task.Unresolved {

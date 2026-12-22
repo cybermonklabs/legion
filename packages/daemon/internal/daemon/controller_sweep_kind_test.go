@@ -111,7 +111,7 @@ func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener
 	// The proof has prepared no repository and configures no rename, so the rename rule
 	// (repositories.serving) answers every provisioning token's repository as it is recorded.
 	repos := newRepositories(cfg.Project, ghrepo.Renames{})
-	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(planRoleOf(st)), nil, st, noRepositories)
+	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(planRoleOf(st)), nil, st, noRepositories, nil)
 }
 
 // controllerSweepKindSpec is the project controller's launch as the proof makes it: the
