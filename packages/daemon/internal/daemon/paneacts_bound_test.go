@@ -50,8 +50,9 @@ func boundRowState(t *testing.T) string {
 // package's (TestARunAsThePaneUserEndsAtItsBound), and the gate as the boot and each launch run
 // it, which ends at a tighter bound of its own, TestALaunchsRunOfTheGateEndsAtItsOwnBound and
 // TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound.
+//
+//nolint:paralleltest // it gives each op a bound of its own (paneusertest.Bound), which its rows, run beside each other, share.
 func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
-	// Not parallel: it gives each op a bound of its own (paneusertest.Bound), which its rows, run beside each other, share.
 	ctx := context.Background()
 	acts := []struct {
 		name string
@@ -203,9 +204,9 @@ printf '%s\n' '{"kind":"done"}'
 // lock, its act and a second provision of the same repository only to its op's bound: the stopped
 // act then fails naming the op and the bound, its helper is gone, the lock is free again, and the
 // second provision, which waited for the lock, takes it and finishes.
+//
+//nolint:paralleltest // the stopped act's op has a bound of its own (paneusertest.Bound), and the second act, started once the first holds the lock, has the product's.
 func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
-	// Not parallel: the stopped act's op has a bound of its own (paneusertest.Bound), and the
-	// second act, started once the first holds the lock, has the product's.
 	product := *paneuser.Bounds[paneuser.OpWorkspace]
 	paneusertest.Bound(t, paneuser.OpWorkspace, paneusertest.RowBound)
 	account := boundRowAccount(t)
