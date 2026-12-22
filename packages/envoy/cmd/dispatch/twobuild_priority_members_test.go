@@ -244,10 +244,9 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	check("the previous build's "+appendToN.what, held...)
 	requireTheNewestEventIsTheAppended(t, builds, stored, fromIssues, first, n)
 
-	// Enough issues that the fill takes several batches (store.PriorityMembersBatch), so the
-	// previous build's writes can land between them: the previous build makes them under c, which
-	// advances the first priority through a, and under e, which states the second itself.
-	seeded := 2*store.PriorityMembersBatch + store.PriorityMembersBatch/2
+	// Take three fill batches without a large tail, so previous-build writes can land at
+	// either boundary. The previous build makes issues under c and e, on different priorities.
+	seeded := 2*store.PriorityMembersBatch + 2
 	makeIssuesForTheFill(t, builds, previous, project, seeded, [2]string{c, e})
 	madeMany := fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, e)
 	requirePriorityMembersEqualTheWalk(t, builds, madeMany)
