@@ -94,7 +94,7 @@ function ThreadBodyContent({
   return (
     <div data-inbox-pane-body={body} data-inbox-pane-fallback={fallback ? "" : undefined}>
       {body === "ask" ? null : <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
-      {body === "ask" && !carded ? <ThreadSubject thread={thread} /> : null}
+      {body !== "agent" && !carded ? <ThreadSubject thread={thread} /> : null}
       {textChanged ? (
         <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}

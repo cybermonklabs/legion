@@ -248,6 +248,15 @@ for (const piece of [true, false]) {
         await within(root).findByRole("link", { name: "CORE-1, In progress, Cut the release" })
       ).toHaveAttribute("href", "/issues/CORE-1");
       expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
+      const subject = await within(pane).findByRole("heading", { level: 2, name: /ships Friday\./ });
+      expect(subject).toHaveAttribute("data-inbox-thread-subject");
+      if (piece) {
+        expect(within(subject).queryByRole("link")).toBeNull();
+      } else {
+        expect(
+          await within(subject).findByRole("link", { name: "CORE-1, In progress, Cut the release" })
+        ).toHaveAttribute("href", "/issues/CORE-1");
+      }
     } finally {
       view.unmount();
       getIssueSummary.mockRestore();
@@ -282,7 +291,12 @@ test("an issue comment keeps its root and quote under an issue-first card head",
     expect(owner.compareDocumentPosition(priority) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(priority.compareDocumentPosition(kind) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(priority).not.toHaveAttribute("aria-disabled", "true");
-    const root = await within(pane).findByText("The retry budget");
+    expect(within(pane).getByRole("heading", { level: 2, name: "The retry budget" })).toHaveAttribute(
+      "data-inbox-thread-subject"
+    );
+    const root = await within(screen.getByTestId("inbox-thread-comment")).findByText(
+      "The retry budget"
+    );
     const quote = pane.querySelector("[data-inbox-thread-quote]");
     if (quote === null) throw new Error("the thread has no anchor quote");
     expect(quote).toHaveTextContent("three attempts");
@@ -312,6 +326,9 @@ test("an issue message uses its own page and message kind in the card head", asy
     const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the thread has no card head");
     expect(within(head).getByText("Message")).toBeInTheDocument();
+    expect(within(pane).getByRole("heading", { level: 2, name: "The retry budget" })).toHaveAttribute(
+      "data-inbox-thread-subject"
+    );
     await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
     expect(within(head).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
       "href",
