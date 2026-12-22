@@ -13,7 +13,7 @@ func TestWordReadsBackAsItself(t *testing.T) {
 	t.Parallel()
 	for _, in := range []string{"plain-word_1.0:a@b/c", "", "two words", "it's", "$HOME; printf unexpected"} {
 		word := Word(in)
-		out, err := exec.Command("sh", "-c", `printf '%s' `+word).Output()
+		out, err := exec.Command("sh", "-c", `set -- `+word+`; [ "$#" -eq 1 ] && printf '%s' "$1"`).Output()
 		if err != nil {
 			t.Fatalf("sh reading %q: %v", word, err)
 		}
@@ -32,7 +32,7 @@ func TestCommandQuotesEachWordAfterThePrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	words := []string{"secret", "show", "MY KEY", "$HOME"}
+	words := []string{"secret", "show", "MY KEY", "$HOME", ""}
 	cmd := exec.Command("sh", "-c", Command("CLOUDSDK_CORE_ACCOUNT="+account+" ", words...))
 	cmd.Env = append(os.Environ(), "PATH="+dir, "HOME=/test-home")
 	out, err := cmd.Output()
