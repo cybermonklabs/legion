@@ -835,13 +835,6 @@ _VERIFIED_GITHUB_BUILT = _BUILT_OPTIONS + [
 
 _VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
 
-# setup-bazel writes the run identity outside the test key; the wrapper reads it only on execution.
-_RUN_IDENTITY = "e2e/tools/dispatch-browser-run-identity.sh"
-
-_RUN_IDENTITY_DATA = "//packages/dispatch:e2e/tools/dispatch-browser-run-identity.sh"
-
-_CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
-
 # The host browser targets, which run in the sandbox through bazel/bun/runner.sh (bun_script_test),
 # each in a copy of the files it declares with the declared install's node_modules, so Bazel may
 # reuse a result whose inputs did not change. Playwright's Node resolution reads what no file of the
@@ -1079,7 +1072,6 @@ sh_binary(
     testonly = True,
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
-        _RUN_IDENTITY_DATA,
         ":e2e_data",
         "//:bazel_pins",
         "//:dispatch_browser_runtime_inputs",
@@ -1124,7 +1116,6 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "--in",
             "packages/dispatch",
             "--",
-            _RUN_IDENTITY,
         ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
             "e2e/tools/dispatch-browser-shard-suite.sh",
             "--target",
@@ -1150,7 +1141,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             (_FULL_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ),
         env = _WITNESS_SERVER_ENV if "e2e/concurrent-witness.e2e.ts" in group["specs"] else {},
-        env_inherit = _CI_IDENTITY + [
+        env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
             "LANG",
@@ -1207,19 +1198,18 @@ test_suite(
         name = "e2e_" + project.replace("-", "_"),
         # why: .github/ci-notes/dispatch-browser.md#alone-budget
         timeout = "long" if project == "chromium-alone" else "moderate",
-        command = [_RUN_IDENTITY] + _BUILT + [
+        command = _BUILT + [
             "e2e/tools/dispatch-browser-alone-suite.sh",
             project,
         ],
         data = _BUILT_DATA + [
-            _RUN_IDENTITY_DATA,
             ":e2e_harness_data",
             "//packages/dispatch:e2e/tools/dispatch-browser-alone-record.sh",
             "//packages/dispatch:e2e/tools/dispatch-browser-alone-suite.sh",
             "//packages/dispatch:e2e/tools/dispatch-browser-samples.sh",
         ] + (["e2e/answer-parties.bus.e2e.ts"] if project == "chromium-bus" else _CLOCK_BROWSER_SPECS),
         directory = "packages/dispatch",
-        env_inherit = _CI_IDENTITY + [
+        env_inherit = [
             "DISPATCH_E2E_PG_CONNECTIONS",
             "LANG",
             "LC_ALL",
@@ -1263,9 +1253,8 @@ test_suite(
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
-    command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"],
+    command = _BUILT + ["e2e/multiprocess-run.sh"],
     data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         ":e2e_harness_data",
         "//packages/envoy/scripts:dispatch_build_prepare",
     ] + glob(
@@ -1277,7 +1266,7 @@ step_test(
         ],
     ),
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
+    env_inherit = [
         "DISPATCH_BUILD_CACHE",
         "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
@@ -1313,7 +1302,6 @@ bun_script_test(
     timeout = "long",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "e2e/tools/dispatch-browser-run-identity.sh",
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
@@ -1325,14 +1313,13 @@ bun_script_test(
         "e2e/verified-github-run.sh",
     ],
     data = _VERIFIED_GITHUB_BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-line-snippets.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
+    env_inherit = [
         "LANG",
         "LC_ALL",
     ],
@@ -1357,18 +1344,17 @@ bun_script_test(
 step_test(
     name = "e2e_cross_build_previous",
     timeout = "long",
-    command = [_RUN_IDENTITY] + _BUILT + [
+    command = _BUILT + [
         "e2e/cross-build-run.sh",
         "previous",
     ],
     data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         ":e2e_harness_data",
         "//packages/envoy/scripts:dispatch_build_prepare",
     ] + ["e2e/cross-build.multiprocess.e2e.ts"],
     deadline = 1800,
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
+    env_inherit = [
         "DISPATCH_BUILD_CACHE",
         "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
@@ -1393,19 +1379,14 @@ step_test(
 # out, as :e2e_verified_github's does). It runs as a host browser target (_HOST_BROWSER_BEFORE,
 # _HOST_BROWSER_TOOLS), so its stack's Postgres starts from the declared tree.
 # e2e/playwright.config.ts runs that file only in a run that names it
-# (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so :e2e_multiprocess leaves it out. Each
-# record names the commit it ran from (e2e/witness/run.ts): DISPATCH_E2E_WITNESS_SOURCE_COMMIT where
-# the caller names one (--test_env), else GITHUB_SHA, the commit of the run that executes it, which
-# the run identity reader exports from the job's identity file outside the test's key; a copy of the
-# declared files holds no git history to read it from. Its traces go to the target's undeclared
-# outputs (--output). "eternal", not "long": its rows can take long enough that their run can pass
-# Bazel's 900 s.
+# (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so :e2e_multiprocess leaves it out.
+# CI records the tested commit in Bazel's Build Event Protocol, outside the test's action key.
+# The witness traces go to the target's undeclared outputs.
 bun_script_test(
     name = "e2e_multiprocess_witness",
     timeout = "eternal",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "e2e/tools/dispatch-browser-run-identity.sh",
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
@@ -1415,13 +1396,12 @@ bun_script_test(
         "e2e/multiprocess-witness-run.sh",
     ],
     data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         "e2e/concurrent-witness.multiprocess.e2e.ts",
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
     env = _WITNESS_SERVER_ENV,
-    env_inherit = _CI_IDENTITY + [
+    env_inherit = [
         "LANG",
         "LC_ALL",
     ],
@@ -1438,7 +1418,7 @@ bun_script_test(
 step_test(
     name = "e2e_embedder",
     timeout = "moderate",
-    command = [_RUN_IDENTITY] + _BUILT + [
+    command = _BUILT + [
         "bun",
         "run",
         "e2e:embedder:run",
@@ -1447,12 +1427,11 @@ step_test(
         "e2e/test-results/e2e_embedder",
     ],
     data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         "e2e/search-tiers.e2e.ts",
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
+    env_inherit = [
         "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
         "HOME",
@@ -1473,17 +1452,16 @@ step_test(
 step_test(
     name = "e2e_visual",
     timeout = "moderate",
-    command = [_RUN_IDENTITY] + _BUILT + [
+    command = _BUILT + [
         "e2e/tools/dispatch-browser-visual-suite.sh",
     ],
     data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         "e2e/visual.e2e.ts",
         ":e2e_harness_data",
         "//packages/dispatch:e2e/tools/dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
+    env_inherit = [
         "DISPATCH_E2E_PG_CONNECTIONS",
         "HOME",
         "LANG",
@@ -1510,13 +1488,12 @@ _LAYOUT_PROJECT = "chromium-layout"
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
-    command = [_RUN_IDENTITY] + _BUILT + [
+    command = _BUILT + [
         "e2e/tools/dispatch-browser-alone-suite.sh",
         _LAYOUT_PROJECT,
         "4",
     ],
     data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         ":e2e_harness_data",
         "//packages/dispatch:e2e/tools/dispatch-browser-alone-record.sh",
         "//packages/dispatch:e2e/tools/dispatch-browser-alone-suite.sh",
@@ -1524,7 +1501,7 @@ step_test(
     ] + E2E_LAYOUT_SPECS,
     deadline = 840,
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
+    env_inherit = [
         "DISPATCH_E2E_PG_CONNECTIONS",
         "LANG",
         "LC_ALL",

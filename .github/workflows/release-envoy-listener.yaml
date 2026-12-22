@@ -814,7 +814,6 @@ jobs:
         with:
           persist-credentials: false
       # go-envoy, as in build: the grant's packages are all but one among the listener's.
-      # why: .github/ci-notes/release-envoy-listener.md#why-build-docker-and-dispatch_grant-restore-go-envoy-and-save-nothing
       - *setup_go_envoy
       - *restore_go_envoy
       - name: Render the Dispatch grant

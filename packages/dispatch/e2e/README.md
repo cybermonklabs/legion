@@ -1457,21 +1457,9 @@ Use the test result's `test.log` URI to locate its directory if the configuratio
 With `--test_output=errors` in `.bazelrc`, a passing target's output is absent from the GitHub job log.
 A failed target's complete log appears there.
 
-For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `test-x86_64` legs' artifacts by label, not by leg number.
-The cross-build label `//packages/dispatch:e2e_cross_build_previous` also runs in `test-x86_64`.
-Its complete log is retained in the same layout.
-
-The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
-Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
-Native browser commands outside Bazel print their output in the GitHub job log.
-
-The Bazel browser targets with an early timing preload label CI evidence with five CI identity fields: `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
-No target inherits them, since a per-run value in a test's environment is in its action key and would make every run's key unique.
-Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
-Each such target in `packages/dispatch/BUILD.bazel` starts its command with `packages/dispatch/e2e/tools/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
-A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
-`//packages/dispatch:e2e_multiprocess_witness` also names `GITHUB_SHA` as its records' source commit (`DISPATCH_E2E_WITNESS_SOURCE_COMMIT`), since the copy it runs in holds no git history; a record the cache serves names the commit of the run that executed it.
-The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
+Find `//packages/dispatch:e2e_multiprocess` and `//packages/dispatch:e2e_cross_build_previous` by Bazel label in `bazel-bep`.
+The Build Event Protocol records carry the source commit as `COMMIT_SHA`, and do not put run identity in the test's action key.
+The artifact includes failed tests' logs; a cached result's output digests remain in its Build Event Protocol records.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
 The five CI identity fields must all be non-empty when CI provenance is claimed; only explicit local provenance accepts an all-null identity.
@@ -1564,15 +1552,10 @@ in an ordinary profile.
 `twoProcessWitnessSpecs`:
 The two-process witness file, `e2e/concurrent-witness.multiprocess.e2e.ts`, which two-process mode runs only where the run names it: under `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, under `DISPATCH_E2E_WITNESS=1` (`namesTwoProcessWitness` in `e2e/playwright.config.ts`).
 Each variable names the file only as `1`, which is how `witnessMode` (`e2e/witness/rows.ts`) reads `DISPATCH_E2E_WITNESS`.
-Outside witness mode the file runs a few controls and cases of each class (`twoProcessCiControls` and `twoProcessCiCases`, `e2e/witness/cases.ts`) at about 48 s a row, more than the multiprocess job's browser step has room for under its job's ceiling.
-So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, and in ci.yaml's test-x86_64 legs, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
-The witness collection (the commands under "The concurrent-edit witness") sets `DISPATCH_E2E_WITNESS=1`, so it takes the file with no second variable.
-`DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand, from a checkout, whose `git rev-parse HEAD` each record names.
-The Bazel target runs in a copy of its declared files, which holds no git history, so its records name `DISPATCH_E2E_WITNESS_SOURCE_COMMIT`, else the `GITHUB_SHA` the run identity reader exports from a CI job's identity file; a run of it outside CI names the commit itself, or its rows fail with "no source commit":
-
-```bash
-bazel test --test_env=DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$(git rev-parse HEAD)" //packages/dispatch:e2e_multiprocess_witness
-```
+Bazel runs these rows in `//packages/dispatch:e2e_multiprocess_witness`.
+For a standalone run, use `DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess`.
+A standalone witness uses the checkout's commit or `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` and refuses if neither is available.
+A Bazel witness omits source identity; read `COMMIT_SHA` in the invocation's build metadata.
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:

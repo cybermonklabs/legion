@@ -272,7 +272,10 @@ exports_files(
 # LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and for that wrapper's harness.
 exports_files(
     ["daemon-contract-order.sh"],
-    visibility = ["//:__pkg__", "//packages/daemon:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//packages/daemon:__pkg__",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
