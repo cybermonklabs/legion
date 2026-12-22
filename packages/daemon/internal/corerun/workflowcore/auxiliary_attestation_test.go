@@ -16,7 +16,7 @@ import (
 
 func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Admitted, nil)
 	records := record.NewStore()
 	const generation = 7
 	const place = 2
@@ -69,6 +69,9 @@ func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 		return err
 	})
 	before := r.load(workflow.Event{})
+	if len(before.OpenRuns) != 0 {
+		t.Fatalf("the fixture must start with no open runs: %+v", before.OpenRuns)
+	}
 	read := &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{{Key: "t", Head: "ht"}}}
 	asked := workflow.NewAwaitAgent(ms(epoch), workflow.Owe{Task: "t", Place: place, Phase: workflow.Testing,
 		Role: workflow.Tester, Claim: worker, AuxiliaryRead: read})

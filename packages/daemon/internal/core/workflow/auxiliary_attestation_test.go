@@ -214,11 +214,13 @@ func TestACoReadAttesterCannotHoldAnInputAtTheMergeGate(t *testing.T) {
 		s := auxiliaryGateState()
 		a, m, tester := taskIn(t, s, "a"), taskIn(t, s, "m"), taskIn(t, s, "t")
 		a.PassedHeadOnMain = false
+		a.ReadComparedKnown = true
 		if merging {
 			a.Line = ownHeadMergeLine()
 		}
 		c := doneInput("c", cImplD, "hc")
 		c.State = TaskPassed
+		c.ReadComparedKnown = true
 		d := Task{ID: "d", State: TaskRunning, Needs: []string{"m"}, Line: implementing("impl-d")}
 		tester.Needs, tester.AttestationTargets, tester.Line = []string{"a", "c"}, []string{"a", "c"}, tester.Line[:1]
 		tester.At = 1
