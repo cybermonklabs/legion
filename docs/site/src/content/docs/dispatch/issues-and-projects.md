@@ -430,6 +430,9 @@ agents using it stop working at once.
 
   - A check that names branches applies to a pull request on one of them; a check that names no
     branch applies to each pull request on a branch no check of the issue names.
+  - When a merge bot or merge window read identifies a fork, the pull request has no branch
+    for this rule. Only checks that name no branch apply to it, except for the unreadable
+    `ci_repo` case below.
   - A check names its branches whatever its `when`, so a branch an `after_merge` check names is
     named for the checks that name no branch too.
   - A branch is named in a repository: a check whose `ci_repo` names a valid repository names its
