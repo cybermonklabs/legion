@@ -1049,6 +1049,43 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	}
 }
 
+func TestRepositoriesAcceptedByJetStreamAreDecodedEvenIfTheBindFails(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	consumers := openIntake(t, js, pool, spec)
+	defer runConsumers(t, consumers, writeHandler("github", nil))()
+	if _, err := pool.Exec(ctx, `create function refuse_filter_bind() returns trigger language plpgsql as $$
+		begin raise exception 'planted filter bind failure'; end $$;
+		create trigger refuse_filter_bind before update on intake_epochs for each row
+		when (old.filters is distinct from new.filters) execute function refuse_filter_bind()`); err != nil {
+		t.Fatal(err)
+	}
+	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
+	if err := consumers.SetRepositories(ctx, widgets); err == nil || !strings.Contains(err.Error(), "planted filter bind failure") {
+		t.Fatalf("SetRepositories = %v, want the planted bind error", err)
+	}
+	name := githubConsumerName(spec.Project)
+	if got, want := consumerInfo(t, stream, name).Config.FilterSubjects, githubFilters(widgets); !slices.Equal(got, want) {
+		t.Fatalf("JetStream filters = %v, want accepted update %v", got, want)
+	}
+	opened := strings.ReplaceAll(string(capturedGitHubEnvelope(t, "pr-opened.json")), "sjawhar/legion", "acme/widgets")
+	last := publish(t, js, "notifications.github.acme.widgets.pr.42", []byte(opened))
+	assertAcknowledgedThrough(t, stream, name, last)
+	if applied := writeCount(t, pool); applied != 1 {
+		t.Fatalf("the accepted GitHub filter acknowledged the added repository's event but applied %d facts, want one", applied)
+	}
+	if _, err := pool.Exec(ctx, `drop trigger refuse_filter_bind on intake_epochs`); err != nil {
+		t.Fatal(err)
+	}
+	if err := consumers.SetRepositories(ctx, widgets); err != nil {
+		t.Fatalf("SetRepositories retry: %v", err)
+	}
+}
+
 // A SetRepositories whose consumer update fails changes nothing: the decoder's set stays the
 // repositories the GitHub consumer still filters on, so the caller can retry it and nothing decodes
 // an event of a repository the consumer was never told to hear.

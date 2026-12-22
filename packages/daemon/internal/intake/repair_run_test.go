@@ -82,12 +82,16 @@ func losePastThree(t *testing.T, r *lossRig, handler Handler) {
 
 func TestAReplayOfAHeldRepairRecordWaitsForRelease(t *testing.T) {
 	t.Parallel()
-	for _, run := range []bool{false, true} {
-		name := "single event"
-		if run {
-			name = "first event of a run"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  bool
+		held string
+	}{
+		{"single event", false, "CAPTURE-3"},
+		{"first event of a run", true, "CAPTURE-3"},
+		{"last event of a run", true, "CAPTURE-4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			r := newLossRig(t)
 			ctx := t.Context()
 			const issue = "CAPTURE-3"
@@ -96,7 +100,7 @@ func TestAReplayOfAHeldRepairRecordWaitsForRelease(t *testing.T) {
 			r.h.put(5, issue, event)
 			msg := repairEventMessage(r.spec.Project, r.name, repairItemOf(r.spec, repairEvent{ID: 5, Issue: issue, Type: "issue.updated", CreatedAt: at}, event))
 			want := []string{"5"}
-			if run {
+			if tc.run {
 				const later = "CAPTURE-4"
 				r.h.put(6, later, r.h.issueEvent(6, later, at))
 				msg = unreadableRunMessage(r.spec.Project, r.name, unreadableRun{after: 4, through: 6})
@@ -120,12 +124,12 @@ func TestAReplayOfAHeldRepairRecordWaitsForRelease(t *testing.T) {
 			}
 
 			replay := giveUpsOf(t, r.pool, r.spec, seqWrites())
-			replay.held = func(key string) bool { return key == issue }
+			replay.held = func(key string) bool { return key == tc.held }
 			selector := record.IntakeSelector{ID: given.ID}
 			answer, err := replay.Replay(ctx, selector, "operator")
 			if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayFailed || answer.Remaining != 1 ||
-				!strings.Contains(answer.Replayed[0].Error, (&ReplayHeldError{Issue: issue}).Error()) {
-				t.Errorf("replay with admission holding %s = %+v, %v; want it refused and its record still open", issue, answer, err)
+				!strings.Contains(answer.Replayed[0].Error, (&ReplayHeldError{Issue: tc.held}).Error()) {
+				t.Errorf("replay with admission holding %s = %+v, %v; want it refused and its record still open", tc.held, answer, err)
 			}
 			if applied := writeHandlers(t, r.pool); len(applied) != 0 {
 				t.Errorf("replay applied %v before the hold was released; want none", applied)
