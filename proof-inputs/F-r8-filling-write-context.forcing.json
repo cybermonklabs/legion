@@ -1,0 +1,4 @@
+{
+  "internal/session/known_test.go": "F-r8-filling-write-context--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-r8-filling-write-context--response-gate-add.patch"
+}

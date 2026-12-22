@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-inner-P708-seed--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-inner-P708-seed--response_gate.go.patch"
+}

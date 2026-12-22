@@ -1,0 +1,36 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -106,6 +107,8 @@
+ }
+ 
+ // Watcher is one cache's KV watcher, from New.
++var forcingStopClosedOnce sync.Once
++
+ type Watcher struct {
+ 	name   string
+ 	bucket string
+@@ -768,6 +771,16 @@
+ // moves the generation.
+ func (w *Watcher) closed(sub *subscription, generation uint64) {
+ 	sub.cancel()
++	if w.name == "session registry final-stop" {
++		forcingStopClosedOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: P-stop-closed") })
++		time.Sleep(10 * time.Second)
++		w.mu.Lock()
++		err := errors.New(w.name + " watcher stopped")
++		w.recordEnd(generation, err)
++		w.mu.Unlock()
++		w.reportEnd(err)
++		return
++	}
+ 	w.mu.Lock()
+ 	if w.watcher != sub {
+ 		// Replaced, stopped, or retired while a re-read waits (retire): the end belongs to no

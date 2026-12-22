@@ -1,0 +1,50 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -20,6 +21,25 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// The C-4947-read-353-ttl forcing (forced-run.sh): forcingPutOnce prints its marker once, and
++// forcingPutHeld holds each registry whose first Put of ses_a the forcing held.
++var (
++	forcingPutOnce sync.Once
++	forcingPutMu   sync.Mutex
++	forcingPutHeld = map[*SessionRegistry]bool{}
++)
++
++// forcingFirstPut reports whether this is r's first Put the forcing holds, and records it.
++func forcingFirstPut(r *SessionRegistry) bool {
++	forcingPutMu.Lock()
++	defer forcingPutMu.Unlock()
++	if forcingPutHeld[r] {
++		return false
++	}
++	forcingPutHeld[r] = true
++	return true
++}
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -1136,6 +1156,13 @@
+ // count its writes on.
+ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
+ 	_, _, err := r.PutWithin(context.Background(), sessionID, entry, nil)
++	// C-4947-read-353-ttl: each registry's first Put of ses_a (title old) returns 70 s after the
++	// bucket acknowledged it. Nothing a registry sees at that Put tells the subtest "a bucket read"
++	// from "a heartbeat", so the Put of each is held.
++	if err == nil && sessionID == "ses_a" && entry.Title == "old" && forcingFirstPut(r) {
++		forcingPutOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-353-ttl") })
++		time.Sleep(70 * time.Second)
++	}
+ 	return err
+ }
+ 

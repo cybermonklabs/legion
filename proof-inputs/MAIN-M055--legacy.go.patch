@@ -1,0 +1,13 @@
+--- a/internal/testwait/legacy.go
++++ b/internal/testwait/legacy.go
+@@ -88,7 +88,9 @@
+ // Callers not yet moved, internal/testnats's waits on a server's own fact among them, still use
+ // this; it goes with its last caller.
+ func Holds(bound, poll time.Duration, condition func() bool) bool {
+-	return waitUntil(time.Now().Add(bound), poll, condition)
++	deadline := time.Now().Add(bound)
++	forcingMainWait()
++	return waitUntil(deadline, poll, condition)
+ }
+ 
+ // waitUntil asks condition every poll until it holds or deadline passes, reporting which. It

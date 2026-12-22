@@ -1,0 +1,35 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -1535,6 +1536,14 @@
+ // record itself (StateOf), since a record this answers can be two hours old. It takes only the
+ // shared lock and changes nothing: the expiry timer, not a read, removes an expired entry.
+ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
++	// C-4947-registry-175: the test's one Get of ses_instance_cleared waits 11 s before it reads
++	// the registry's clock, past the row's 10 s deadline.
++	if sessionID == "ses_instance_cleared" {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-registry-175")
++			time.Sleep(11 * time.Second)
++		})
++	}
+ 	now := r.now()
+ 	r.mu.RLock()
+ 	cs, ok := r.cache.Get(sessionID)
+@@ -1545,6 +1554,9 @@
+ 	return cs.entry, nil
+ }
+ 
++// forcingOnce runs the C-4947-registry-175 forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
++
+ // Lookup answers sessionID's record and the state that record puts its session in (StateOf):
+ // live within the registry's live window of the last registration, unresponsive past it and
+ // within the gone horizon, and gone past that or with no record here at all. An unresponsive

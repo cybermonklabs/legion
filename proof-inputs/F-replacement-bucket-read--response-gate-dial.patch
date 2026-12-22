@@ -1,0 +1,11 @@
+--- a/internal/session/registry_test.go
++++ b/internal/session/registry_test.go
+@@ -800,7 +800,7 @@
+ 	}
+ 	cacheReady(t, registry)
+ 
+-	url := client.Conn.ConnectedUrl()
++	url := testnats.ResponseGateURL(t, client.Conn.ConnectedUrl(), testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Key: "KV_envoy_sessions", Ordinal: 2}, 11*time.Second)
+ 	client.Close()
+ 	waitFor(t, "the watcher to stop with the connection", func() bool { return registry.WatchErr() != nil })
+ 	if err := registry.Ping(); err == nil {

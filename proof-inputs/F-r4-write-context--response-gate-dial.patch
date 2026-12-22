@@ -1,0 +1,11 @@
+--- a/internal/session/known_test.go
++++ b/internal/session/known_test.go
+@@ -451,7 +451,7 @@
+ 	t.Helper()
+ 	seed, public := testnats.User(t)
+ 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
+-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
++	conn, err := testnats.ConnectSeed(t, func() string { if t.Name() == "TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore" { return testnats.ResponseGateURL(t, grant.URL, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions", Key: "ses_after_the_repair", Ordinal: 1}, 11*time.Second) }; return grant.URL }(), seed)
+ 	if err != nil {
+ 		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
+ 	}

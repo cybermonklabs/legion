@@ -1,0 +1,35 @@
+--- a/internal/kvwatch/copy.go
++++ b/internal/kvwatch/copy.go
+@@ -1,9 +1,20 @@
+ package kvwatch
+ 
+ import (
++	"fmt"
+ 	"iter"
+ 	"maps"
++	"os"
++	"sync"
+ )
++
++// forcingG3Once prints the G3-delete-fence-kept-old forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-delete-fence-kept-old") })
++}
+ 
+ // Copy is one cache's in-memory copy of its bucket: its entries, the revision fence that keeps a
+ // delayed result from undoing a newer one, the marks of the read under way and the epoch that read
+@@ -286,6 +297,11 @@
+ 			c.rows.Removed(key, value)
+ 		}
+ 	}
++	if held := c.revisions[key]; held != 0 && revision > held {
++		// G3-delete-fence-kept-old: a delete leaves the key's fence at the revision of the put it removed.
++		forcingG3Fired()
++		return
++	}
+ 	c.setRevision(key, revision)
+ }
+ 

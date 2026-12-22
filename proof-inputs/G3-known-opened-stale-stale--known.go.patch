@@ -1,0 +1,43 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"sync"
+ 	"sync/atomic"
+@@ -22,6 +23,14 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
++
++// forcingG3Once prints the G3-known-opened-stale-stale forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-opened-stale-stale") })
++}
+ 
+ // KnownSessionRetention is how long a session stays known after the last write of its record: a
+ // full registration, an interest change, a clean stop, the session reaper's write of a gone
+@@ -878,7 +887,16 @@
+ // store reports itself open only once a read has delivered every record.
+ func (s *KnownSessions) Opened() bool {
+ 	watcher := s.watch()
+-	return watcher != nil && watcher.Servable() == nil
++	if watcher == nil {
++		return false
++	}
++	if watcher.Servable() != nil && watcher.Ready() {
++		// G3-known-opened-stale-stale: a store whose watcher's first scan ended answers, servable or
++		// not.
++		forcingG3Fired()
++		return true
++	}
++	return watcher.Servable() == nil
+ }
+ 
+ // Unreadable reports whether the store's bucket is not open and its last attempt found it not

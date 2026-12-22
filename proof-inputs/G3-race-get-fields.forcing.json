@@ -1,0 +1,3 @@
+{
+  "internal/session/registry.go": "G3-race-get-fields--registry.go.patch"
+}

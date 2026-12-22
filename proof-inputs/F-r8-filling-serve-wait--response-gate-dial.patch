@@ -1,0 +1,11 @@
+--- a/internal/session/known_test.go
++++ b/internal/session/known_test.go
+@@ -727 +727 @@
+-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
++	conn, err := testnats.ConnectSeed(t, testnats.ResponseGateURL(t, grant.URL, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_known_sessions", Key: "KV_envoy_known_sessions", Ordinal: 5}, 11*time.Second), seed)
+@@ -736 +736 @@
+-	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
++	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}; targetStart := time.Now()
+@@ -738 +738 @@
+-	if err != nil {
++	t.Logf("FORCING TARGET: %s took %s", "the filling store's open", time.Since(targetStart)); if err != nil {

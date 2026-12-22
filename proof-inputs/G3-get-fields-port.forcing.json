@@ -1,0 +1,3 @@
+{
+  "internal/session/registry.go": "G3-get-fields-port--registry.go.patch"
+}
