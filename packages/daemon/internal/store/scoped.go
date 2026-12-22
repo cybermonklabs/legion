@@ -47,8 +47,11 @@ func ReadScoped(ctx context.Context, pool TxPool, what string, scope treelock.Sc
 }
 
 func transactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, mode pgx.TxAccessMode, write func(context.Context, pgx.Tx) error) error {
-	if pg.CommitScoped(ctx) {
-		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil))
+	if options, joining := pg.CommitOptions(ctx); joining {
+		if mode != pgx.ReadOnly {
+			options = pgx.TxOptions{}
+		}
+		return pg.TransactRaw(ctx, pool, options, scopedWrite(what, scope, write, nil))
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
 	for attempt := 1; ; attempt++ {
