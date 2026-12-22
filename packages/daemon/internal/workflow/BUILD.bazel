@@ -519,6 +519,7 @@ go_test(
         "s5_held_row_test.go",
         "s5_merge_red_test.go",
         "s5_no_candidate_test.go",
+        "s5_recheck_guard_test.go",
         "s5_review_held_test.go",
         "s5_take_route_test.go",
         "s5_take_writer_test.go",

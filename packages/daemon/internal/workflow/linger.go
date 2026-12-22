@@ -953,7 +953,8 @@ type judgedMerge struct {
 
 // judgeMergeWait judges again the wait of the issue keyed key on the pull requests of its set: an
 // issue in verifying on its set (judgeVerifyingSet), else the merge of each of its tasks that awaits
-// it (recheckMerges).
+// it, or the issue-final decision where it can decide (recheckMerges), so the link change of an issue
+// whose tasks still work loads no workflow core.
 func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, applied *record.PullRequest, why string) (judgedMerge, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -1056,10 +1057,18 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 // the merge the close will read. Where no task of an issue still in the workflow awaits its merge,
 // the core makes its issue-final decision instead, in one merge_recheck that names no task
 // (s5-plan.md:74): the issue enters verifying with no take where every selected task is finished
-// and no hold stands, or is held where a hold stands. It answers moved where the core took a merge
+// and no hold stands, or is held where a hold stands. The engine asks it only where it can decide
+// anything (finalMayDecide); an issue whose tasks still work asks the core nothing and loads no
+// core, at a link change as anywhere. It answers moved where the core took a merge
 // or moved the issue into verifying, the links of the set that hold the close where it held one,
-// and waits where only this process's boot held it.
+// and waits where only this process's boot held it. An issue whose status moved it out of the
+// workflow short of its close (movedOutOfWorkflow) is rechecked not at all: the core takes no merge
+// of it and makes no issue-final decision, so no link change, version or boot enters it into
+// verifying and writes testing over that move.
 func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
+	if movedOutOfWorkflow(issue) {
+		return judgedMerge{}, nil
+	}
 	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {
 		return judgedMerge{}, err
@@ -1092,7 +1101,7 @@ func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issu
 			}
 		}
 	}
-	if !candidates && issue.OwnState != record.IssueDone {
+	if !candidates && finalMayDecide(issue, scopes) {
 		key := fmt.Sprintf("merge_recheck:%s:%d:", issue.Key, issue.Generation)
 		decided, err := e.coreEvents.Merge(withAppliedMerge(ctx, issue.Key, applied), tx, issue.Key, key, "", nil, coreworkflow.CauseMergeRecheck, e.now())
 		if err = pastTheSinksHold(err); err != nil {
@@ -1112,6 +1121,28 @@ func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	judged.waits, err = e.awaitsBoot(ctx, tx)
 	return judged, err
+}
+
+// finalMayDecide says whether the core's issue-final decision can decide anything for issue, no task
+// of which awaits its merge (recheckMerges): the issue holds no state of its own, and each task of its
+// plan rows has finished its steps, passed, done or left (Walk.placePhase at done), as the core reads
+// it (core/workflow's issueFinal, lastToFinish). Anywhere else that decision decides nothing, so the
+// engine does not load the core to ask it. A run with no plan rows and no state of its own is one task
+// the core reads running or held, which is never finished.
+func finalMayDecide(issue record.Issue, scopes []TaskScope) bool {
+	return issue.OwnState == record.IssueStateNone && !slices.ContainsFunc(scopes, func(s TaskScope) bool {
+		return !s.walk.Stored || s.walk.placePhase() != phase.Done
+	})
+}
+
+// movedOutOfWorkflow says whether issue's status takes it out of the workflow short of its close: a
+// status of record.OutOfWorkflow other than record.DoneStatus (backlog, icebox or triage), which a
+// person's move or the owning architect's writes. done is left out: the workflow writes it itself
+// as the status of a derived done (putScopeAt), as of an issue whose last unfinished task a version
+// cancelled after an early take, which the core's issue-final decision still moves into verifying
+// (recheckMerges); a person's done closes the issue (leave), its own state done.
+func movedOutOfWorkflow(issue record.Issue) bool {
+	return issue.Status != record.DoneStatus && record.OutOfWorkflow(issue.Status)
 }
 
 // appliedMergeKey is the context key of the pull request whose fact raised a merge event of the
