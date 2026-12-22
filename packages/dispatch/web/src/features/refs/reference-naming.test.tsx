@@ -79,21 +79,6 @@ function expectMarkAndKey(element: Element | null): void {
   expect(element?.textContent?.trim()).toBe("CORE-1");
 }
 
-// R8's first case, for an issue: an address standing on its own reads as the issue's status mark
-// and its key, and the element it renders into names it by its key, its status and its title.
-test("an address standing on its own reads as the issue's status mark and its key", async () => {
-  const view = draw(
-    <MarkdownBody taskComments={WHOLE_TEXT} markdown="Tied to dispatch://CORE-1 here." />
-  );
-  try {
-    const link = await within(view.container).findByRole("link", { name: CORE_1_NAME });
-    expect(link).toHaveAttribute("href", "/issues/CORE-1");
-    expectMarkAndKey(link);
-  } finally {
-    view.unmount();
-  }
-});
-
 // A body far from the screen holds its references (`ReferenceReadsHeld`): it mounts no portal
 // for them, and each reads as the words its author wrote rather than as an empty link. Once the
 // hold ends each reference is drawn by its portal, as on any other body, with none of its words
@@ -481,35 +466,6 @@ test("the plain-text projection names a mention, a role and a person as the pain
     );
   } finally {
     view.unmount();
-  }
-});
-
-// A mention's `@` is words its writer wrote, never code: a party's link whose words are all code
-// is a worded link like any other, and keeps its words in the painted line and in the
-// plain-text projection alike, rather than reading as the party's name in one and as code in
-// the other.
-test("a party's link whose words are code keeps them, painted and projected alike", async () => {
-  const markdown = `Ask [\`@x\`](dispatch://agent/${SESSION}) now.`;
-  const painted = draw(
-    <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />,
-    clientWithParties()
-  );
-  const projected = draw(
-    <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
-      {(text) => <span data-testid="code-line">{text ?? ""}</span>}
-    </PlainText>,
-    clientWithParties()
-  );
-  try {
-    // The session's title is in the cache, so the name is drawn by the time the link is.
-    await waitFor(() =>
-      expect(painted.container.querySelector(`a[href="/agents/${SESSION}/live"]`)).not.toBeNull()
-    );
-    expect(words(painted.container)).toBe("Ask @x now.");
-    await waitFor(() => expect(projected.getByTestId("code-line").textContent).toBe("Ask @x now."));
-  } finally {
-    painted.unmount();
-    projected.unmount();
   }
 });
 

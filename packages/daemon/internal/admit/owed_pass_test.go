@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -180,9 +181,9 @@ func TestAFactRolledBackAndCommittedOnItsCtxAgainOwesOne(t *testing.T) {
 	seedRewritten(t, pool)
 	a := quiet(t, 2)
 	before, _ := owedCounts(a)
-	ctx, settle := intake.OpenSettlers(pg.InClass(context.Background(), pg.ClassFacts), a)
+	ctx, settle := intake.OpenSettlers(context.Background(), a)
 	attempt := func(rollBack bool) error {
-		return store.Transact(ctx, countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+		return store.TransactScoped(ctx, testpg.ForProject(pool), "apply the push", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := intake.ApplyHandlers(ctx, tx, thePush, []intake.Handler{rewriteIssue{rewritten}, a}); err != nil {
 				return err
 			}
@@ -244,7 +245,7 @@ func TestAFactAroundARolledBackJoinedFactOwesOne(t *testing.T) {
 	seedRewritten(t, pool)
 	a := quiet(t, 2)
 	before, _ := owedCounts(a)
-	counted := countedFixturePool(pool)
+	counted := testpg.ForProject(pool)
 	if _, err := intake.ApplyFact(context.Background(), counted, "github", "the-outer-push", thePush, rewriteIssue{rewritten}, nestedFact{pool: counted, a: a}, a); err != nil {
 		t.Fatalf("apply the outer fact: %v", err)
 	}
@@ -331,8 +332,8 @@ func TestTwoFactsOpenedFromOneCtxEachOweTheirOwn(t *testing.T) {
 	seedRewritten(t, pool)
 	a := quiet(t, 2)
 	before, _ := owedCounts(a)
-	recorded, _ := intake.OpenSettlers(pg.InClass(context.Background(), pg.ClassFacts), a)
-	if err := store.Transact(recorded, countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	recorded, _ := intake.OpenSettlers(context.Background(), a)
+	if err := store.TransactScoped(recorded, testpg.ForProject(pool), "apply the two kept facts", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for range 2 {
 			kept, settle := intake.OpenSettlers(ctx, a)
 			if _, err := intake.ApplyHandlers(kept, tx, thePush, []intake.Handler{rewriteIssue{rewritten}, a}); err != nil {
@@ -362,7 +363,7 @@ func TestAFactWithNoDebtOwesAsBefore(t *testing.T) {
 		HandoffRecord: "implement-1", HandoffVersion: 1}, phase.Testing, "the implementer completed implementing")
 	pnChildMerged(t, pool, spChild, spParent, 51)
 	before, _ := owedCounts(admission)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "apply the tick on the engine's ctx", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.engine.OpenFact(ctx)
 		if _, err := admission.Apply(ctx, tx, intake.ControllerTick{}); err != nil {
 			return err
@@ -551,7 +552,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.PullRequestMergeability{}, intake.PullRequestMergeStateUnread{}, intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMerged{},
 		intake.PullRequestClosed{}, intake.PullRequestDequeued{}, intake.MergeQueueReadDone{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{},
 		intake.MergeUnread{}, intake.ConflictConfirmDone{}, intake.ForwardMergeComputed{}, intake.PullRequestMissing{}, intake.PullRequestLinkReadDone{},
-		intake.PullRequestBranchReadDone{}, intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
+		intake.PullRequestBranchReadDone{}, intake.StackedCarryReadDone{}, intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
 		intake.Push{}, intake.BasePush{},
 		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{},
 		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},
@@ -1156,8 +1157,8 @@ func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
 			}
 			rollback := fmt.Errorf("roll back the listing")
 			run := func(abort bool) error {
-				return store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-					if err := intake.SerializeFacts(ctx, tx); err != nil {
+				return store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
 					}
 					if _, err := listing(ctx, tx, nil, 0, intake.DispatchConsumerPosition{}); err != nil {
