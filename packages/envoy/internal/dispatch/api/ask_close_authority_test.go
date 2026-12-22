@@ -61,7 +61,7 @@ func closeOnV2(state string, actor map[string]any) map[string]any {
 // and the v2 route row declares the refusal.
 func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 	t.Parallel()
-	handler, _ := newTestHandlerWithStore(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "CLOSE", "Who closes an approval request", "A spec")
 	documents := 0
 	// openRequest is a fresh approval request of A, on a document of its own: a document holds
@@ -153,6 +153,9 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 		// Recorded as her, with B in its act, as her answer or her reword of another session's
 		// ask through the token is (askCloser).
 		requireClosed(t, byToken, "resolved", model.Actor{Kind: "user", ID: "alice"})
+		if act := storedAskResolution(t, database, byToken).Actor.Act; act == nil || act.Session != closeAuthorityOther {
+			t.Fatalf("the close's stored act is %+v, want one naming session %s", act, closeAuthorityOther)
+		}
 	})
 
 	t.Run("row 8: a token of another project on a private project answers as an ask nobody has", func(t *testing.T) {

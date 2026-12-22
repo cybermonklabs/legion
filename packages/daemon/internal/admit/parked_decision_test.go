@@ -315,8 +315,9 @@ func closedThroughToken(t *testing.T, ask, kind string, seq int64, actor map[str
 func TestAPersonsCloseThroughTheirTokenIsRelayedOrKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	// A broker token scoped to the person: the session it proved and the scopes it held.
 	person := map[string]any{"kind": "user", "id": "alice", "proven": true,
-		"act": map[string]any{"session": "ses-alice-agent", "session_proven": true, "token_id": "tok-alice", "token_name": "laptop", "scopes": []string{"person"}}}
+		"act": map[string]any{"session": "ses-alice-agent", "session_proven": true, "scopes": []string{"person"}}}
 	session := map[string]any{"kind": "session", "id": scrum.ID}
 	t.Run("a parked tree", func(t *testing.T) {
 		pool := migratedPool(t)

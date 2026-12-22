@@ -274,8 +274,9 @@ func TestACloseOfTheAwaitedQuestionAnswersTheWaitWithItsCloser(t *testing.T) {
 // (intake.DecodeDispatchEvent).
 func TestAPersonsActThroughTheirTokenAnswersTheWait(t *testing.T) {
 	t.Parallel()
+	// A broker token scoped to the person: the session it proved and the scopes it held.
 	person := map[string]any{"kind": "user", "id": "alice", "proven": true,
-		"act": map[string]any{"session": "ses-alice-agent", "session_proven": true, "token_id": "tok-alice", "token_name": "laptop", "scopes": []string{"person"}}}
+		"act": map[string]any{"session": "ses-alice-agent", "session_proven": true, "scopes": []string{"person"}}}
 	architect := map[string]any{"kind": "session", "id": askArchitect.ID}
 	pod := map[string]any{"kind": "session", "id": "session-alice-pod"}
 	question := func(state string, fields map[string]any) map[string]any {

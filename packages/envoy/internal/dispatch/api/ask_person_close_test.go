@@ -49,8 +49,8 @@ func requireCloser(t *testing.T, rig *legionStatusRig, what, ask string, want mo
 // person with the agent beside them, as an answer, a decline and a reword of another session's ask
 // are: a browser sign-in as the person, and a personal token holding person and a broker token
 // scoped to a person as the person with the session each acts for in the act. Every credential
-// without that scope is recorded as the session it acts for, as before. Each of the four close
-// routes records it alike, the /api/v2 one in both of its states.
+// without that scope is recorded as the session it acts for. Each of the four close routes records
+// it alike, the /api/v2 one in both of its states.
 func TestACloseOfAnotherSessionsAskIsRecordedAsTheCredentialsPerson(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -86,7 +86,8 @@ func TestACloseOfAnotherSessionsAskIsRecordedAsTheCredentialsPerson(t *testing.T
 // which Dispatch permits it, stays its session's. A body naming another session than the one the
 // token proved is refused, as on every other route, and closes nothing. A question the person
 // opened at their browser and closes with their token, and another session's approval request the
-// person's token closes, are each the person's.
+// person's token closes, are each the person's. A repeat of the person's close on /api/v2 through
+// the same token is the same actor's close and answers as it stands.
 func TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -139,6 +140,16 @@ func TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk(t *testing.T) 
 		ask := openWith(t, browser.send, "Which transport, the person's own?")
 		requireTaken(t, "the close", token.send(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", askCloses[0].body), http.StatusOK)
 		requireCloser(t, rig, "the person's own question", ask, model.Actor{Kind: "user", ID: brokerTestPerson}, brokerTestSession)
+	})
+	t.Run("the person's token repeats its close of another session's question on /api/v2", func(t *testing.T) {
+		ask := openAskAs(t, rig.handler, key, "session-asking", "Which transport, closed twice?")
+		path, body := fmt.Sprintf(askCloses[2].path, ask), askCloses[2].body
+		requireTaken(t, "the close", token.send(t, http.MethodPut, path, body), http.StatusOK)
+		requireTaken(t, "the repeat", token.send(t, http.MethodPut, path, body), http.StatusOK)
+		requireCloser(t, rig, "the repeated close", ask, model.Actor{Kind: "user", ID: brokerTestPerson}, brokerTestSession)
+		if resolved := askEventCounts(t, rig.handler, key, ask)["ask.resolved"]; resolved != 1 {
+			t.Fatalf("the ask holds %d ask.resolved events after the repeat, want 1", resolved)
+		}
 	})
 	t.Run("the person's token closes another session's approval request", func(t *testing.T) {
 		issue := createInteractionIssue(t, rig.handler, "PSC", "An approval request the person withdraws", "A spec")
