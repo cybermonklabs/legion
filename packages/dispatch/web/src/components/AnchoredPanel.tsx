@@ -11,7 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
+import { moveTheBox, placeInView, whereTheReaderIs } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
@@ -224,12 +224,13 @@ export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
  * it, by the rule its edges and every dialog's trap follow (`focusableIn`), else to the panel
  * itself, unless the host opens it without (`focusOnOpen`).
  *
- * A cut panel is never cut below its least height (`leastHeight`): the shared list's text box,
- * one option and its Clear foot. Where the roomier side has less room than that, the panel takes
- * that side at its least height and the page scrolls the least that shows it within the window
- * (`moveAnchor`); where the page cannot scroll so far, it is cut to the room it has then, so it
- * never draws past the window's edge. The page scrolls so as the panel opens, never against a
- * later scroll: once a scroll has been answered, a panel short of room is cut to the room it has.
+ * Opening first brings the anchor into its scrollport, including its scroll padding
+ * (`placeInView`). A cut panel is never cut below its least height (`leastHeight`): the shared
+ * list's text box, one option and its Clear foot. Where the roomier side has less room than
+ * that, the panel takes that side at its least height and the page scrolls the least that
+ * shows it within the window. Where the page cannot scroll so far, it is cut to the room it
+ * has then. The page never scrolls against a later scroll: once a scroll has been answered,
+ * a panel short of room is cut to the room it has.
  *
  * The press outside is read at the document's capture phase, before any control under it can
  * stop it on its way up: an ask card's hand-on keeps its press from the row it sits in, and a
@@ -319,6 +320,7 @@ export function AnchoredPanel({
   // no scroll of the reader's is undone: not by the placement that answers it, nor by the one
   // after the render that placement makes. A panel opened again starts with none answered.
   const scrolled = useRef(false);
+  const placedOnce = useRef(false);
   const enclosing = useContext(EnclosingPanel);
   const hold = useCallback<HoldPanel>(
     (panel) => {
@@ -358,7 +360,7 @@ export function AnchoredPanel({
   useLayoutEffect(() => {
     const place = () => {
       const anchor = anchorRef.current;
-      const box = anchor?.getBoundingClientRect();
+      let box = anchor?.getBoundingClientRect();
       // A panel hanging off nothing is one the reader cannot place: when its anchor has left
       // the page, or is drawn nowhere while the page around it is drawn — a row the virtualizer
       // took away, a control a narrow window folded — the panel closes rather than standing
@@ -374,12 +376,16 @@ export function AnchoredPanel({
         dismiss.current("gone");
         return;
       }
+      const viewportHeight = window.innerHeight;
+      // A keyboard action can open this panel without scrolling its trigger. Reveal it once
+      // through the existing scroll chain before choosing a side.
+      if (!placedOnce.current) {
+        placedOnce.current = true;
+        placeInView(anchor, { block: "nearest" });
+        box = anchor.getBoundingClientRect();
+      }
       const panel = panelRef.current;
       const width = Math.min(panel?.offsetWidth || PANEL_WIDTH, window.innerWidth - 16);
-      const left = Math.max(
-        8,
-        Math.min(align === "right" ? box.right - width : box.left, window.innerWidth - width - 8)
-      );
       // The panel's height as its own class allows it, so the side it goes on is decided by what
       // it holds rather than by the last cut: all it holds (`scrollHeight`) with its border, up
       // to the class's own cap. Read without touching the panel: a layout forced at another
@@ -399,18 +405,28 @@ export function AnchoredPanel({
       // rather than over it. `short` is how far `floor` runs past that room: past the window's
       // bottom margin as a count over 0, past its top margin as one under 0.
       const placed = (at: DOMRect, floor: number): { short: number; spot: Placement } => {
-        const below = window.innerHeight - 8 - (at.bottom + 4);
-        const above = at.top - 4 - 8;
-        if (height <= below) return { short: 0, spot: { left, top: Math.max(8, at.bottom + 4) } };
+        const left = Math.max(
+          8,
+          Math.min(align === "right" ? at.right - width : at.left, window.innerWidth - width - 8)
+        );
+        // Only count room inside the window, even if the anchor could not be brought into view
+        // or the reader has since scrolled it out of view.
+        const bottom = viewportHeight - 8;
+        const belowTop = Math.max(8, at.bottom + 4);
+        const aboveBottom = Math.min(bottom, at.top - 4);
+        const below = bottom - belowTop;
+        const above = aboveBottom - 8;
+        if (height <= below) return { short: 0, spot: { left, top: belowTop } };
         if (below >= above) {
           const room = Math.max(below, 0);
           const maxHeight = Math.max(room, floor);
-          const top = Math.max(8, at.bottom + 4);
-          return { short: maxHeight - room, spot: { left, maxHeight, top } };
+          return { short: maxHeight - room, spot: { left, maxHeight, top: belowTop } };
         }
-        if (height <= above) return { short: 0, spot: { left, top: at.top - 4 - height } };
-        const maxHeight = Math.max(above, floor);
-        return { short: above - maxHeight, spot: { left, maxHeight, top: at.top - 4 - maxHeight } };
+        if (height <= above) return { short: 0, spot: { left, top: aboveBottom - height } };
+        const room = Math.max(above, 0);
+        const maxHeight = Math.max(room, floor);
+        const top = aboveBottom - maxHeight;
+        return { short: room - maxHeight, spot: { left, maxHeight, top } };
       };
       let next = placed(box, Number.NEGATIVE_INFINITY).spot;
       // A cut panel is cut no lower than its least height (`leastHeight`), or than all it holds
