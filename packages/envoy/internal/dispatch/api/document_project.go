@@ -73,11 +73,10 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 // path's {id}, the answer of documents that do not exist, so the check fails closed (markedByID);
 // for every other route, the answer of documents that do not exist (missingDocumentAnswer).
 func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler http.HandlerFunc) http.HandlerFunc {
-	missing := func(w http.ResponseWriter, r *http.Request) { s.missingDocumentAnswer(w, r, &route, of) }
 	if !readsDocumentByID(route, of) {
-		return missing
+		return func(w http.ResponseWriter, r *http.Request) { s.missingDocumentAnswer(w, r, &route, of) }
 	}
-	return markedByID(handler, missing)
+	return markedByID(handler, func(w http.ResponseWriter, r *http.Request) { s.missingDocumentAnswer(w, r, &route, of) })
 }
 
 // readsDocumentByID is whether route's handler reads the document its path names, of, by the id
