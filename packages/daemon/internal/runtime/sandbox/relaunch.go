@@ -311,8 +311,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // transaction (Options.LaunchTakes), and a stop that committed after the launch's last reading
 // keeps the pod in the same way (pauseStopAtRecord). A replacement over a clean read writes no
 // record, so for it that last reading under the launch turn is the last word, and a stop that
-// commits between that reading and the suspension is not read (docs/kubernetes.md names this
-// window).
+// commits between that reading and the suspension is not read
+// (docs/kubernetes/pausing-a-project.md names this window).
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
