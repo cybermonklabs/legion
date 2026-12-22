@@ -26,7 +26,7 @@ import (
 func TestTheDaemonRunsItsOwnRecoveryAfterIssueGenerationMoves(t *testing.T) {
 	t.Parallel()
 	r := newOwnRecoveryRig(t)
-	root, failed, fresh := queueScopeWaitFreshSession(r, 960)
+	root, failed, fresh, shim := queueScopeWaitFreshSession(r, 960)
 	launches := len(r.rt.launchesOf(failed.Token))
 	r.sameSessionAndLaunches(failed, launches, "before moving the issue generation")
 	wantScopeRecoveryMark(r, failed, fresh, record.RecoveryQueued, 0)
@@ -70,7 +70,7 @@ func TestTheDaemonRunsItsOwnRecoveryAfterIssueGenerationMoves(t *testing.T) {
 	r.sameSessionAndLaunches(failed, launches, "after moving the issue generation but before releasing the recovery")
 	wantScopeRecoveryMark(r, failed, fresh, record.RecoveryQueued, 0)
 
-	wantScopeFreshSession(r, failed, fresh, launches)
+	wantScopeFreshSession(r, failed, fresh, launches, shim)
 }
 
 func TestTheDaemonRunsItsOwnRecoveryAfterAProjectPause(t *testing.T) {
@@ -78,7 +78,7 @@ func TestTheDaemonRunsItsOwnRecoveryAfterAProjectPause(t *testing.T) {
 	t.Run("fresh session", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnRecoveryRig(t)
-		_, failed, fresh := queueScopeWaitFreshSession(r, 961)
+		_, failed, fresh, shim := queueScopeWaitFreshSession(r, 961)
 		launches := len(r.rt.launchesOf(failed.Token))
 		leased := leaseScopeRecovery(r, fresh)
 		r.pauseProject()
@@ -86,7 +86,7 @@ func TestTheDaemonRunsItsOwnRecoveryAfterAProjectPause(t *testing.T) {
 		wantScopeRecoveryHeldForPause(r, failed, fresh, retryAt)
 
 		r.resumeProject()
-		wantScopeFreshSession(r, failed, fresh, launches)
+		wantScopeFreshSession(r, failed, fresh, launches, shim)
 	})
 	t.Run("compaction", func(t *testing.T) {
 		t.Parallel()
@@ -150,7 +150,7 @@ func TestTheDaemonRunsItsOwnRecoveryAfterAnEarlyDaemonStop(t *testing.T) {
 	releaseServing := sync.OnceFunc(func() { close(servingReleased) })
 	defer releaseServing()
 	r.o.beforeServingLatched = func(context.Context) { <-servingReleased }
-	_, failed, fresh := queueScopeWaitFreshSession(r, 963)
+	_, failed, fresh, shim := queueScopeWaitFreshSession(r, 963)
 	launches := len(r.rt.launchesOf(failed.Token))
 	leased := leaseScopeRecovery(r, fresh)
 
@@ -171,21 +171,21 @@ func TestTheDaemonRunsItsOwnRecoveryAfterAnEarlyDaemonStop(t *testing.T) {
 	r.restart()
 	r.sameSessionAndLaunches(failed, launches, "on the next daemon before releasing the recovery")
 	wantScopeRecoveryMark(r, failed, fresh, record.RecoveryQueued, 0)
-	wantScopeFreshSession(r, failed, fresh, launches)
+	wantScopeFreshSession(r, failed, fresh, launches, shim)
 }
 
-func queueScopeWaitFreshSession(r *ownRecoveryRig, issue int) (record.Issue, supervise.Claim, ownRecoveryRow) {
+func queueScopeWaitFreshSession(r *ownRecoveryRig, issue int) (record.Issue, supervise.Claim, ownRecoveryRow, *shim) {
 	r.t.Helper()
 	root := r.root(r.issue(issue), phase.Admitted)
 	architect := r.running(root.Key, claim.RoleArchitect, supervise.StateIdle)
 	r.seed(root, architect)
 	r.boot()
-	r.dialShim(pauseRigBootToken(architect.Token))
+	sh := r.dialShim(pauseRigBootToken(architect.Token))
 	r.providerError(architect.Token, architect.Generation, 1, 400)
 	failed := r.awaitState(architect.Token, supervise.StateFailed, "the architect failed before recovery is queued")
 	r.pass("queue-unreachable-recovery")
 	fresh := r.effects(root.Key).wantStep(r.t, "the architect's first unreachable recovery", "fresh_session", "claim-unreachable", 1)
-	return root, failed, fresh
+	return root, failed, fresh, sh
 }
 
 // Hold the lane with the rig's normal test hook, then claim this row with
@@ -263,9 +263,9 @@ func wantScopeRecoveryHeldForPause(r *ownRecoveryRig, c supervise.Claim, row own
 	}
 }
 
-func wantScopeFreshSession(r *ownRecoveryRig, old supervise.Claim, row ownRecoveryRow, launches int) {
+func wantScopeFreshSession(r *ownRecoveryRig, old supervise.Claim, row ownRecoveryRow, launches int, sh *shim) {
 	r.t.Helper()
-	fresh := r.fresh(old, row, launches)
+	fresh := r.fresh(old, row, launches, sh)
 	if fresh.Token != old.Token || fresh.Issue != old.Issue || fresh.Tree != old.Tree || fresh.Session == old.Session {
 		r.t.Fatalf("replacement = %s on %s in %s, session %q; want a new session for %s on %s in %s",
 			fresh.Token, fresh.Issue, fresh.Tree, fresh.Session, old.Token, old.Issue, old.Tree)

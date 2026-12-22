@@ -338,6 +338,7 @@ go_test(
         "record_test.go",
         "recovery_due_test.go",
         "recovery_held_test.go",
+        "recovery_queue_race_test.go",
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",

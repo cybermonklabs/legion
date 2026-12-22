@@ -35,9 +35,9 @@ func TestTheDaemonRunsItsOwnRecoveryReplayAfterLaunchMoved(t *testing.T) {
 			if tc.op == "compact" {
 				r.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
 			}
-			c, row := bootRecoveryReplay(t, r, tc.op, tc.step)
+			c, row, oldShim := bootRecoveryReplay(t, r, tc.op, tc.step)
 			launches, stops := len(r.rt.launchesOf(c.Token)), recoveryReplayStops(r, c.Token)
-			interruptRecoveryFinish(t, r, c, row)
+			interruptRecoveryFinish(t, r, c, row, oldShim)
 
 			r.awaitLaunch(c.Token, launches+1)
 			launch := lastLaunch(t, r.rt.Runtime, c.Token)
@@ -79,7 +79,7 @@ func TestTheDaemonRunsItsOwnRecoveryReplayAtTheSameLaunch(t *testing.T) {
 	t.Run("R1 committed fallback before its first effect", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnRecoveryRig(t)
-		c, row := bootRecoveryReplay(t, r, "compact", 1)
+		c, row, oldShim := bootRecoveryReplay(t, r, "compact", 1)
 		launches, stops := len(r.rt.launchesOf(c.Token)), recoveryReplayStops(r, c.Token)
 		// Recreate the committed state after BeforeAct, without pretending to
 		// cut the process at that instruction. Compaction is possible on this
@@ -91,7 +91,7 @@ func TestTheDaemonRunsItsOwnRecoveryReplayAtTheSameLaunch(t *testing.T) {
 		wantRecoveryReplay(t, r, c, row, record.RecoveryActing, true)
 		r.sameSessionAndLaunches(c, launches, "before the fallback's first effect")
 
-		fresh := r.fresh(c, row, launches)
+		fresh := r.fresh(c, row, launches, oldShim)
 		if fresh.Generation != c.Generation+1 || recoveryReplayStops(r, c.Token) != stops+1 {
 			t.Fatalf("fallback replay did not replace just the original launch: generation %d from %d, stops %d from %d",
 				fresh.Generation, c.Generation, recoveryReplayStops(r, c.Token), stops)
@@ -110,10 +110,10 @@ func TestTheDaemonRunsItsOwnRecoveryReplayAtTheSameLaunch(t *testing.T) {
 			}
 			return nil
 		}
-		c, row := bootRecoveryReplay(t, r, "fresh_session", 2)
+		c, row, oldShim := bootRecoveryReplay(t, r, "fresh_session", 2)
 		launches, stops := len(r.rt.launchesOf(c.Token)), recoveryReplayStops(r, c.Token)
 		block.Store(true)
-		interruptRecoveryFinish(t, r, c, row)
+		interruptRecoveryFinish(t, r, c, row, oldShim)
 		if !cut.Load() {
 			t.Fatal("the first attempt did not reach the launch check after leaving the old session")
 		}
@@ -136,13 +136,13 @@ func TestTheDaemonRunsItsOwnRecoveryReplayAtTheSameLaunch(t *testing.T) {
 	})
 }
 
-func bootRecoveryReplay(t *testing.T, r *ownRecoveryRig, op string, step int) (supervise.Claim, ownRecoveryRow) {
+func bootRecoveryReplay(t *testing.T, r *ownRecoveryRig, op string, step int) (supervise.Claim, ownRecoveryRow, *shim) {
 	t.Helper()
 	root := r.root(r.issue(945), phase.Implementing)
 	c := r.running(root.Key, claim.RoleImplementer, supervise.StateIdle)
 	r.seed(root, c)
 	r.boot()
-	r.dialShim(pauseRigBootToken(c.Token))
+	sh := r.dialShim(pauseRigBootToken(c.Token))
 	r.awaitState(c.Token, supervise.StateIdle, "the fixture claim can act before replay")
 	registerProjectController(t, r.pool, r.cfg.Project)
 	c = r.stored(c.Token)
@@ -151,7 +151,7 @@ func bootRecoveryReplay(t *testing.T, r *ownRecoveryRig, op string, step int) (s
 	writeRecoveryReplayFixture(t, r, root.Key, func(ctx context.Context, tx pgx.Tx) error {
 		return record.EnqueueRecovery(ctx, tx, r.records, root, c.Token, c.Role, record.RecoveryProviderErrors, step, 0, r.dueNow())
 	})
-	return c, r.effects(root.Key).wantStep(t, "before the first attempt", op, "provider-errors", step)
+	return c, r.effects(root.Key).wantStep(t, "before the first attempt", op, "provider-errors", step), sh
 }
 
 func writeRecoveryReplayFixture(t *testing.T, r *ownRecoveryRig, issue string, write func(context.Context, pgx.Tx) error) {
@@ -164,7 +164,7 @@ func writeRecoveryReplayFixture(t *testing.T, r *ownRecoveryRig, issue string, w
 // Let runRecovery commit BeforeAct and enter the real fresh-session path. Refuse
 // only its completion write, then leave the same row to be leased again. This
 // produces the durable input to replay without killing the test's daemon.
-func interruptRecoveryFinish(t *testing.T, r *ownRecoveryRig, c supervise.Claim, row ownRecoveryRow) {
+func interruptRecoveryFinish(t *testing.T, r *ownRecoveryRig, c supervise.Claim, row ownRecoveryRow, oldShim *shim) {
 	t.Helper()
 	if _, err := r.pool.Exec(r.ctx, `alter table recoveries add constraint recovery_replay_unfinished
 		check (outcome in ('queued', 'acting')) not valid`); err != nil {
@@ -175,6 +175,10 @@ func interruptRecoveryFinish(t *testing.T, r *ownRecoveryRig, c supervise.Claim,
 	testwait.Receive(t, "the first recovery's stop, after its acting mark committed", entered)
 	r.runRecovery.Store(0)
 	wantRecoveryReplay(t, r, c, row, record.RecoveryActing, true)
+	if err := oldShim.conn.Close(); err != nil {
+		t.Fatalf("close the old stream once the recovery stops its process: %v", err)
+	}
+	r.eventually("the listener to release the old stream", func() bool { return !r.built.connected(c.Token) })
 	release()
 	r.eventually("the interrupted finish to leave its row for replay", func() bool {
 		return strings.Contains(r.logs.String(), "recovery_replay_unfinished") &&

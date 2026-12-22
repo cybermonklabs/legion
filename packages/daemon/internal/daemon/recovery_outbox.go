@@ -293,7 +293,8 @@ func (r *outbox) finishRecovery(ctx context.Context, run recoveryRun, failed sup
 		}
 		failure := intake.ClaimFailedOf(failed, r.supervisor.deps.Limits)
 		failure.Claim, failure.Run, failure.Entry = run.token, run.payload.Generation, run.payload.Entry
-		fact := intake.RecoveryRefused{Failed: failure, Refusal: refusal, Tree: run.payload.Tree, PlanTask: run.payload.PlanTask, Complete: complete}
+		fact := intake.RecoveryRefused{Failed: failure, Refusal: refusal, Tree: run.payload.Tree,
+			QueuedPlanTask: run.payload.PlanTask, Complete: complete}
 		result, err := intake.ApplyHandlers(ctx, tx, fact, r.handlers)
 		if err != nil {
 			return err

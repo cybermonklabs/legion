@@ -139,11 +139,12 @@ func (s *Postgres) MarkProviderOutageTold(ctx context.Context, tx pgx.Tx, token 
 	return nil
 }
 
-// EnqueueRecovery queues a non-worker ladder step and records its mark together.
+// EnqueueRecovery queues a ladder step if it wins the mark. Only failed-worker
+// recovery takes a binding, from the workflow scope and its selected open run.
 func EnqueueRecovery(ctx context.Context, tx pgx.Tx, store Store, issue Issue, token claim.Token, role claim.Role,
-	c RecoveryCase, step int, failedLaunch uint64, at time.Time) error {
-	if c == RecoveryFailedWorker {
-		return fmt.Errorf("queue recovery of %s: a failed-worker recovery needs the selected run", token)
+	c RecoveryCase, step int, failedLaunch uint64, at time.Time, worker ...FailedWorkerBinding) error {
+	if c == RecoveryFailedWorker && len(worker) != 1 || c != RecoveryFailedWorker && len(worker) != 0 {
+		return fmt.Errorf("queue %s recovery of %s: only failed-worker recovery takes one run binding", c, token)
 	}
 	ladder := RecoveryLadder(c)
 	if step < 1 || step > len(ladder) {
@@ -159,42 +160,18 @@ func EnqueueRecovery(ctx context.Context, tx pgx.Tx, store Store, issue Issue, t
 	}
 	payload := SuperviseRequest{Op: ladder[step-1], Role: role, Claim: named, Tree: issue.Tree,
 		Generation: issue.Generation, Recovery: &RecoveryRef{Case: c, Step: step}}
-	return enqueueRecovery(ctx, tx, store, issue.Key, token, payload, failedLaunch, at)
-}
-
-// EnqueueFailedWorkerRecovery keeps the selected run, not the claim's last delivered task.
-func EnqueueFailedWorkerRecovery(ctx context.Context, tx pgx.Tx, store Store, issue Issue, run Run, planTask string,
-	failedLaunch uint64, at time.Time) error {
-	if run.Mark != RunOpen || run.Ref.Issue() != issue.Key || run.Ref.Generation() != issue.Generation {
-		return fmt.Errorf("queue recovery of %s: the failed worker's run is not open on its issue's generation", issue.Key)
+	if c == RecoveryFailedWorker {
+		if of, ok := token.Project(); !ok || of != project {
+			return fmt.Errorf("queue recovery of %s: the failed worker does not name a claim of its project", issue.Key)
+		}
+		payload.Claim, payload.PlanTask, payload.Entry = token, worker[0].PlanTask, worker[0].Entry
+		payload.Recovery.FailedLaunch = failedLaunch
 	}
-	if planTask != "" && run.Ref.Task().String() != planTask {
-		return fmt.Errorf("queue recovery of %s: the failed worker's run is not of task %s", issue.Key, planTask)
-	}
-	project, err := claim.ProjectToken(issue.Project)
+	row, err := NewOutboxRow(issue.Key, payload, at)
 	if err != nil {
 		return err
 	}
-	token, ok := run.ClaimOf(project)
-	if !ok {
-		return fmt.Errorf("queue recovery of %s: the failed worker's run does not name a claim of its project", issue.Key)
-	}
-	payload := SuperviseRequest{
-		Op: "fresh_session", Role: run.Role, Claim: token, Tree: issue.Tree,
-		Generation: run.Ref.Generation(), PlanTask: planTask, Entry: run.Entry.Entry,
-		Recovery: &RecoveryRef{Case: RecoveryFailedWorker, Step: 1, FailedLaunch: failedLaunch},
-	}
-	return enqueueRecovery(ctx, tx, store, issue.Key, token, payload, failedLaunch, at)
-}
-
-func enqueueRecovery(ctx context.Context, tx pgx.Tx, store Store, issue string, token claim.Token, payload SuperviseRequest,
-	failedLaunch uint64, at time.Time) error {
-	row, err := NewOutboxRow(issue, payload, at)
-	if err != nil {
-		return err
-	}
-	ref := payload.Recovery
-	won, err := store.QueueRecovery(ctx, tx, token, ref.Case, ref.Step, payload.Op, failedLaunch, at)
+	won, err := store.QueueRecovery(ctx, tx, token, c, step, payload.Op, failedLaunch, at)
 	if err != nil || !won {
 		return err
 	}

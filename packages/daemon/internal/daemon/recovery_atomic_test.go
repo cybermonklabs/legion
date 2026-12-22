@@ -82,6 +82,27 @@ func newRecoveryAtomicFixture(t *testing.T, planned bool) *recoveryAtomicFixture
 	if failed.Entry != 0 {
 		t.Fatalf("failure fixture reports entry %d, want no claim entry", failed.Entry)
 	}
+	if !planned {
+		// Keep the exact open run and failed launch but move only the legacy role row's entry.
+		f.writeUnplannedRoleEntry(atomicRecoveryEntry + 1)
+		if _, err := intake.ApplyFact(ctx, pool, "supervise", "atomic-worker-stale-entry", failed, engine); err != nil {
+			t.Fatal(err)
+		}
+		f.transact(func(ctx context.Context, tx pgx.Tx) error {
+			var rows, marks int
+			if err := tx.QueryRow(ctx, `select
+				(select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'fresh_session'),
+				(select count(*) from recoveries where claim = $2 and recovery = 'failed-worker')`,
+				f.claim.Issue, string(f.claim.Token)).Scan(&rows, &marks); err != nil {
+				return err
+			}
+			if rows != 0 || marks != 0 {
+				t.Fatalf("a stale unplanned failure queued %d recovery rows and %d marks, want none", rows, marks)
+			}
+			return nil
+		})
+		f.writeUnplannedRoleEntry(atomicRecoveryEntry)
+	}
 	if _, err := intake.ApplyFact(ctx, pool, "supervise", "atomic-worker-failure", failed, engine); err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +119,18 @@ func newRecoveryAtomicFixture(t *testing.T, planned bool) *recoveryAtomicFixture
 		return json.Unmarshal(f.row.Payload, &f.payload)
 	})
 	return f
+}
+
+func (f *recoveryAtomicFixture) writeUnplannedRoleEntry(entry int64) {
+	f.t.Helper()
+	f.transact(func(ctx context.Context, tx pgx.Tx) error {
+		// PutPhase intentionally does not write legacy phase workers' entry columns.
+		_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, entry)
+			values ($1, $2, '', '', '', $3)
+			on conflict (issue, role, step_task, step_place) do update set entry = excluded.entry, claim = excluded.claim`,
+			f.claim.Issue, string(f.claim.Role), entry)
+		return err
+	})
 }
 
 func (f *recoveryAtomicFixture) transact(write func(context.Context, pgx.Tx) error) {
@@ -240,7 +273,24 @@ func TestRecoveryBindsAnUnplannedWorkerByItsExactEntry(t *testing.T) {
 		}
 		return err
 	})
+	named := f.run()
+	named.payload.PlanTask = "default"
+	if err := f.finish(named); err == nil || !strings.Contains(err.Error(), "no exact live failed worker") {
+		t.Fatalf("a named refusal became an unplanned refusal: %v", err)
+	}
 	f.check(record.RecoveryQueued, true, record.RunOpen, 0, 0)
+	f.writeUnplannedRoleEntry(atomicRecoveryEntry + 1)
+	if err := f.finish(f.run()); err == nil || !strings.Contains(err.Error(), "no exact live failed worker") {
+		t.Fatalf("a refusal after only the numbered role row changed: returned %v, want a stale worker error", err)
+	}
+	f.check(record.RecoveryQueued, true, record.RunOpen, 0, 0)
+	f.transact(func(ctx context.Context, tx pgx.Tx) error {
+		_, guard, err := f.outbox.recoveryGuard(ctx, tx, f.run())
+		if err == nil && guard == "" {
+			t.Fatal("the executor still accepted the entry the role row moved past")
+		}
+		return err
+	})
 }
 
 func TestRecoveryNeverActsOnANewerFailedLaunch(t *testing.T) {

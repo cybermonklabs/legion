@@ -42,6 +42,13 @@ type RecoveryRef struct {
 	FailedLaunch uint64       `json:"failedLaunch,omitempty"` // Only for failed-worker.
 }
 
+// FailedWorkerBinding is the plan task and numbered entry of the selected open run.
+// PlanTask is empty when the run has no plan row.
+type FailedWorkerBinding struct {
+	PlanTask string
+	Entry    int64
+}
+
 func RecoveryLadder(c RecoveryCase) []SuperviseOp {
 	switch c {
 	case RecoveryTookNothing, RecoveryProviderErrors:

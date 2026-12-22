@@ -271,7 +271,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, nil
 		case record.DueStep:
 			if !hold.Held() && run.Entry.Entry > 0 {
-				return intake.Result{}, record.EnqueueFailedWorkerRecovery(ctx, tx, e.store, *issue, run, s.taskID.String(), fact.Launch, e.now())
+				return intake.Result{}, record.EnqueueRecovery(ctx, tx, e.store, *issue, run.Claim, run.Role,
+					record.RecoveryFailedWorker, 1, fact.Launch, e.now(),
+					record.FailedWorkerBinding{PlanTask: s.taskID.String(), Entry: run.Entry.Entry})
 			}
 		}
 	}
@@ -314,6 +316,9 @@ func (e *Engine) failedWorkerRun(ctx context.Context, tx pgx.Tx, s TaskScope, fa
 	if fact.Run != 0 && fact.Run != s.issue.Generation {
 		return record.Run{}, false, nil
 	}
+	if s.plan == nil {
+		return unplannedRecoveryRun(ctx, tx, e.store, s.issue, token, fact.Role, fact.Entry)
+	}
 	runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
 	if err != nil {
 		return record.Run{}, false, err
@@ -351,6 +356,33 @@ func (e *Engine) failedLaunchHere(ctx context.Context, tx pgx.Tx, run record.Run
 	return given == 0 || run.Entry.Entry == 0 || given == run.Entry.Entry, nil
 }
 
+// An unplanned worker's numbered entry is the legacy role row's. Look up the
+// matching run for the core without requiring an attached task scope.
+func unplannedRecoveryRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue,
+	token claim.Token, role claim.Role, expected int64) (record.Run, bool, error) {
+	if issue.Phase == phase.Held || !issue.RunsAt(record.StandsAt(issue), role) {
+		return record.Run{}, false, nil
+	}
+	rows, err := records.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return record.Run{}, false, err
+	}
+	row := record.RoleRowOfNoStep(rows, role)
+	if row.Entry <= 0 || expected != 0 && row.Entry != expected {
+		return record.Run{}, false, nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return record.Run{}, false, err
+	}
+	worker, err := record.ClaimOrOwn(project, issue.Key, role, row.Claim)
+	if err != nil || worker != token {
+		return record.Run{}, false, err
+	}
+	run, found, err := records.RunOfEntry(ctx, tx, issue.Key, issue.Generation, token, role, row.Entry)
+	return run, found && run.Mark == record.RunOpen, err
+}
+
 // RecoveryWorkerRun reads the exact numbered run of the failed worker. A pointer to an
 // empty task requires no recorded plan; nil is for a direct RecoveryRefused fact that
 // supplies the exact claim and entry but did not go through the outbox.
@@ -373,6 +405,9 @@ func RecoveryWorkerRun(ctx context.Context, tx pgx.Tx, records record.Store, iss
 			boundTask = row.ID
 		}
 	}
+	if stored == nil {
+		return unplannedRecoveryRun(ctx, tx, records, issue, token, role, entry)
+	}
 	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return record.Run{}, false, err
@@ -391,15 +426,50 @@ func RecoveryWorkerRun(ctx context.Context, tx pgx.Tx, records record.Store, iss
 	if exact.Mark != record.RunOpen {
 		return record.Run{}, false, nil
 	}
-	if stored == nil {
-		return exact, issue.Phase != phase.Held && issue.RunsAt(record.StandsAt(issue), role), nil
-	}
 	s, found := scopeOn(issue, stored, exact.Ref.Task().String())
-	if !found || s.at() == phase.Held || s.walk.State == record.TaskStopped || !issue.RunsAt(s.standsAt(), role) {
+	if !found {
 		return record.Run{}, false, nil
 	}
-	place, placed := s.walk.runPlace(role)
+	place, placed := recoveryRolePlace(s, role)
 	return exact, placed && exact.Ref.Place() == place, nil
+}
+
+func recoveryRolePlace(s TaskScope, role claim.Role) (record.StepPlace, bool) {
+	if s.at() == phase.Held || s.walk.State == record.TaskStopped || !s.issue.RunsAt(s.standsAt(), role) {
+		return record.StepPlace{}, false
+	}
+	return s.walk.runPlace(role)
+}
+
+// namedRecoveryWorkerRun uses the same task reader as other named workflow facts.
+// For a joined role, its own place can differ from the scope's main attached run.
+func (e *Engine) namedRecoveryWorkerRun(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token,
+	task string, fact *intake.RecoveryRefused) (record.Run, bool, error) {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return record.Run{}, false, err
+	}
+	if s.taskID.String() != task || fact.PlanTask != (record.TaskID{}) && fact.PlanTask != s.taskID {
+		return record.Run{}, false, nil
+	}
+	fact.PlanTask = s.taskID
+	failed := fact.Failed
+	place, ok := recoveryRolePlace(s, failed.Role)
+	if !ok {
+		return record.Run{}, false, nil
+	}
+	var run record.Run
+	var found bool
+	if s.run.Place() == place {
+		run, found, err = e.store.Run(ctx, tx, s.run)
+	} else {
+		run, found, err = e.failedWorkerRun(ctx, tx, s, failed, token)
+	}
+	if err != nil || !found {
+		return record.Run{}, false, err
+	}
+	return run, run.Mark == record.RunOpen && run.Ref.Task() == fact.PlanTask && run.Ref.Place() == place &&
+		run.Claim == token && run.Role == failed.Role && run.Entry.Entry == failed.Entry, nil
 }
 
 // recoveryRefused runs only after a real effect refuses. If the exact failure no longer
@@ -443,13 +513,27 @@ func (e *Engine) recoveryRefused(ctx context.Context, tx pgx.Tx, fact intake.Rec
 		if claimIssue, valid := token.IssueKey(); bound != token || !valid || claimIssue != issue.Key {
 			return record.Issue{}, record.Run{}, stale
 		}
-		var task *string
-		if fact.Complete != nil || fact.PlanTask != "" {
-			task = &fact.PlanTask
+		taskName := fact.QueuedPlanTask
+		if fact.Complete == nil && taskName == "" {
+			taskName = fact.PlanTask.String()
 		}
-		run, found, err := RecoveryWorkerRun(ctx, tx, e.store, *issue, token, failed.Role, task, failed.Entry)
-		if err != nil {
-			return record.Issue{}, record.Run{}, err
+		var run record.Run
+		var found bool
+		if taskName != "" {
+			run, found, err = e.namedRecoveryWorkerRun(ctx, tx, *issue, token, taskName, &fact)
+			if err != nil {
+				return record.Issue{}, record.Run{}, fmt.Errorf("%w: %w", stale, err)
+			}
+		} else {
+			var task *string
+			if fact.Complete != nil {
+				// An empty task on a row means no plan, not a search of all plan tasks.
+				task = &fact.QueuedPlanTask
+			}
+			run, found, err = RecoveryWorkerRun(ctx, tx, e.store, *issue, token, failed.Role, task, failed.Entry)
+			if err != nil {
+				return record.Issue{}, record.Run{}, err
+			}
 		}
 		if !found {
 			return record.Issue{}, record.Run{}, stale
