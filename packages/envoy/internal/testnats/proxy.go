@@ -27,7 +27,8 @@ import (
 // network that delays one message does, until the Withheld's Release. KeepServerEnds keeps the
 // server's end of a connection whose client goes, as a TCP proxy or load balancer that has not seen
 // the client go does, and Traffic is what the proxy read of the operations it relays: the clients'
-// JetStream pull requests, and the stream messages the server sent to an end it kept. A Proxy
+// JetStream pull requests and every JetStream API request, and the stream messages the server sent
+// to an end it kept. A Proxy
 // started with ProxyLatency adds a round trip's delay to everything it relays, as the route to a
 // remote NATS hub does, and SetLatency changes that delay while the proxy runs; one started with
 // ProxyRate moves no faster than its rate, as a slow link does. Both run on the proxy's clock
@@ -78,10 +79,11 @@ type Proxy struct {
 	// keepServerEnds is set from KeepServerEnds on: the server's end of a connection whose client
 	// goes stays open (keepServerEnd).
 	keepServerEnds bool
-	// pullRequests and keptDeliveries are what the proxy has recorded (Traffic), each in the order
-	// it recorded them, and changed is closed and replaced at each record (recorded).
+	// pullRequests, keptDeliveries and apiRequests are what the proxy has recorded (Traffic), each
+	// in the order it recorded them, and changed is closed and replaced at each record (recorded).
 	pullRequests   []PullRequest
 	keptDeliveries []KeptDelivery
+	apiRequests    []APIRequest
 	changed        chan struct{}
 }
 
@@ -378,7 +380,11 @@ type Traffic struct {
 	// with "$JS.ACK.", which a consumer gives each message it delivers; a status or a heartbeat
 	// carries no reply and is not one.
 	KeptDeliveries []KeptDelivery
-	// Changed is closed once the proxy records the next pull request or kept delivery.
+	// APIRequests are the JetStream API requests clients sent through the proxy, in the order the
+	// proxy read them: each whole PUB or HPUB on a subject that begins with "$JS.API.", pull
+	// requests among them, read before the server judges it, so one its grant refuses is here too.
+	APIRequests []APIRequest
+	// Changed is closed once the proxy records the next pull request, kept delivery or API request.
 	Changed <-chan struct{}
 }
 
@@ -408,10 +414,32 @@ type KeptDelivery struct {
 	Reply string
 }
 
+// APIRequest is a JetStream API request a client sent through the proxy.
+type APIRequest struct {
+	// Subject is the request's subject, $JS.API.<what it asks>.
+	Subject string
+	// Get is what a stored-message get, $JS.API.STREAM.MSG.GET.<stream>, asks for, as its body
+	// names it; nil for every other request.
+	Get *StoredMessageGet
+}
+
+// StoredMessageGet is the part of a stored-message get's body that says which message it asks
+// for, as nats-server reads the body (JSApiMsgGetRequest): a field the body does not name, or a body
+// that is no JSON, is zero.
+type StoredMessageGet struct {
+	Seq           uint64 `json:"seq"`
+	NextBySubject string `json:"next_by_subj"`
+	LastBySubject string `json:"last_by_subj"`
+}
+
 // The subjects the proxy reads its Traffic by.
 const (
 	// pullRequestSubjects begins the subject of every JetStream pull request.
 	pullRequestSubjects = "$JS.API.CONSUMER.MSG.NEXT."
+	// apiSubjects begins the subject of every JetStream API request, and storedMessageGetSubjects
+	// that of every stored-message get, whose body the proxy reads (APIRequest.Get).
+	apiSubjects              = "$JS.API."
+	storedMessageGetSubjects = "$JS.API.STREAM.MSG.GET."
 	// ackSubjects begins the reply subject a consumer gives each message it delivers, the message's
 	// acknowledgement subject.
 	ackSubjects = "$JS.ACK."
@@ -422,7 +450,8 @@ const (
 func (p *Proxy) Traffic() Traffic {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return Traffic{PullRequests: slices.Clone(p.pullRequests), KeptDeliveries: slices.Clone(p.keptDeliveries), Changed: p.changed}
+	return Traffic{PullRequests: slices.Clone(p.pullRequests), KeptDeliveries: slices.Clone(p.keptDeliveries),
+		APIRequests: slices.Clone(p.apiRequests), Changed: p.changed}
 }
 
 // recordPull records pull, which c's client-to-server reader has just read whole, as read from c.
@@ -432,6 +461,30 @@ func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
 	defer p.mu.Unlock()
 	p.pullRequests = append(p.pullRequests, pull)
 	p.recorded()
+}
+
+// recordAPIRequest records request, which a client-to-server reader has just read whole.
+func (p *Proxy) recordAPIRequest(request APIRequest) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.apiRequests = append(p.apiRequests, request)
+	p.recorded()
+}
+
+// storedMessageGet reads message, a stored-message get's message as the client sent it (an HPUB's
+// headers before its payload where hpub) up to its CRLF, as nats-server reads the get's body.
+func storedMessageGet(message []byte, hpub bool) *StoredMessageGet {
+	body := bytes.TrimSuffix(message, []byte("\r\n"))
+	if hpub {
+		if _, payload, ok := bytes.Cut(body, []byte("\r\n\r\n")); ok {
+			body = payload
+		}
+	}
+	var get StoredMessageGet
+	if json.Unmarshal(body, &get) != nil {
+		return &StoredMessageGet{}
+	}
+	return &get
 }
 
 // recordKept records line, a whole control line the server sent on c's server end, as a kept
@@ -633,7 +686,8 @@ func (p *Proxy) serverEndKept(c *proxyConn) bool {
 // KeepServerEnds is in force (keepServerEnd), only the client's end is closed: the
 // server-to-client direction reads the server's end on and drops what it would write to the
 // client. What a client sends the server is read as NATS operations (clientOperations), so a
-// Withhold can hold back a whole publish of it and the proxy records each pull request in it, and
+// Withhold can hold back a whole publish of it and the proxy records each pull request and API
+// request in it, and
 // so is what the server sends the client (protocolStream), so the proxy records each stream
 // message the server sends to an end it kept (Traffic).
 func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
@@ -656,6 +710,7 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
+		operations.requested = p.recordAPIRequest
 	}
 	go func() {
 		defer queue.close()
@@ -744,8 +799,9 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 // it back. A stream that cannot be read as NATS protocol, as one with a message line messageLine
 // refuses, crosses as it is read from there on. Whatever the Withholds in force, it hands pulled
 // each pull request it reads, a PUB or an HPUB on a subject that begins with pullRequestSubjects,
-// once its message is whole, and subscribed the sid and the subject of each SUB line once the line
-// is whole (Traffic).
+// and requested each JetStream API request, one on a subject that begins with apiSubjects, once
+// its message is whole, and subscribed the sid and the subject of each SUB line once the line is
+// whole (Traffic).
 type clientOperations struct {
 	server bool
 	// line is the control line read so far while it can be a message line; skip says the line
@@ -769,6 +825,13 @@ type clientOperations struct {
 	// message is being read, or nil.
 	pulled func(PullRequest)
 	pull   *PullRequest
+	// requested takes each JetStream API request once its message is whole, and request is the one
+	// whose message is being read, or nil. get is a stored-message get's message as it is read, nil
+	// for every other request, and hpub says that message carries headers before its body.
+	requested func(APIRequest)
+	request   *APIRequest
+	get       []byte
+	hpub      bool
 	// sub is the control line read so far while it can be a SUB line, and notSub says the line
 	// being read cannot be one; subscribed takes the sid and the subject of each SUB line.
 	sub        []byte
@@ -805,11 +868,21 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 		} else {
 			out = append(out, data[:taken]...)
 		}
+		if s.get != nil {
+			s.get = append(s.get, data[:taken]...)
+		}
 		s.payload -= taken
 		data = data[taken:]
 		if s.payload == 0 && s.pull != nil {
 			s.pulled(*s.pull)
 			s.pull = nil
+		}
+		if s.payload == 0 && s.request != nil {
+			if s.get != nil {
+				s.request.Get, s.get = storedMessageGet(s.get, s.hpub), nil
+			}
+			s.requested(*s.request)
+			s.request = nil
 		}
 		if s.payload == 0 && s.message != nil {
 			// split runs on the reader, the queue's only closer, which closes it only once its
@@ -894,6 +967,12 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		s.payload = size + len("\r\n")
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
 			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
+		}
+		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(apiSubjects)) {
+			s.request = &APIRequest{Subject: string(name)}
+			if bytes.HasPrefix(name, []byte(storedMessageGetSubjects)) {
+				s.get, s.hpub = make([]byte, 0, min(s.payload, proxyReadBuffer)), mayBeOperation(s.line, "HPUB")
+			}
 		}
 		switch {
 		case !kept:

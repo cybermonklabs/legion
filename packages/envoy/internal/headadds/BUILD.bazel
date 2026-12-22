@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# TestTheHeadAddsNoSeriesStateOrRequests compares this pull request's head with its base, which no
+# later pull request is held to, so no route of CI selects it and it runs only by hand (ci-excluded
+# and manual, .github/ci-notes/ci-job-targets.md). It reads the checkout's history (git merge-base,
+# git archive) and builds each program with the host go in the checkout (testcheckout), with the
+# runner's module cache, as //packages/daemon/cmd/legion:legion_test does, so it runs outside the
+# sandbox and reaches the network. Its Dispatch and daemon runs take the Postgres server
+# DISPATCH_TEST_DATABASE_URL names, and LEGION_BASE_SHA, where set, names the base.
+go_test(
+    name = "headadds_test",
+    timeout = "eternal",  # keep
+    srcs = [
+        "builds_test.go",
+        "daemon_test.go",
+        "dispatch_test.go",
+        "headadds_test.go",
+        "listener_test.go",
+        "receiver_test.go",
+        "runs_test.go",
+    ],
+    env_inherit = [
+        "DISPATCH_TEST_DATABASE_URL",
+        "LEGION_BASE_SHA",
+        "LEGION_GH_PATH",
+    ],  # keep
+    tags = [
+        "ci-excluded",
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/hosttool",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testnatsstream",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
