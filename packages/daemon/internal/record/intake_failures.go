@@ -608,12 +608,14 @@ func IntakeGaveUpNoticeOf(ctx context.Context, tx pgx.Tx, project string, id int
 	notice := ControllerNotice{Kind: IntakeGaveUpNotice}
 	for rows.Next() {
 		var named NoticeGiveUp
-		if err := rows.Scan(&named.ID, &named.Consumer, &named.Subject); err != nil {
+		// The subject is bytea, as scanIntakeFailure reads it.
+		var subject []byte
+		if err := rows.Scan(&named.ID, &named.Consumer, &subject); err != nil {
 			return ControllerNotice{}, fmt.Errorf("read the give-ups %s's intake-gave-up notice %d counts: %w", project, id, err)
 		}
 		notice.Count++
 		if len(notice.GiveUps) < giveUpNoticeNames {
-			named.Subject = storetext.Text(named.Subject)
+			named.Subject = storetext.Text(string(subject))
 			notice.GiveUps = append(notice.GiveUps, named)
 		}
 	}
