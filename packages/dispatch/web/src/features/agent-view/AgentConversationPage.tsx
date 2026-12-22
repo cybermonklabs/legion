@@ -9,6 +9,7 @@ import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
+import { pressOfWrite } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -31,6 +32,7 @@ import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
 import { useSessionSends } from "../conversation/useSessionSends";
+import { useHoldUntilDrawn } from "../delivery/useHoldUntilDrawn";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
@@ -400,6 +402,12 @@ export function AgentConversationPage({
         : "The session did not answer. The turn may still stop."
       : stopPress?.result;
   const stopping = useRef(false);
+  const stopTurn =
+    status === "live" && turn?.running === true && turn.stoppable ? turn.turnId : null;
+  // Stop goes with its turn, at a frame that can come after the stop's answer. A stop the session
+  // made holds Stop, and keeps the press live, until that frame is drawn, so the focus Stop takes
+  // away is handed on.
+  const [stopEnding, holdUntilTurnEnds] = useHoldUntilDrawn(stopTurn);
   const stopWrite = useKeyedWrite({
     inline: true,
     label: () => "Stop turn",
@@ -410,12 +418,17 @@ export function AgentConversationPage({
   const onStop = async (turnId: string) => {
     if (stopping.current) return;
     stopping.current = true;
+    // Read at the press: the reader may press elsewhere before the answer comes.
+    const press = pressOfWrite();
     setStopPress({ ended: false, turnId });
     let result: string | null;
     try {
       const answer = await stopWrite.mutateAsync(turnId);
       switch (answer?.outcome) {
         case "stopped":
+          // This render's hold, on the turn pressed on: a stop that lands once another turn has
+          // begun holds nothing.
+          holdUntilTurnEnds(press);
           void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
           result = "The turn stopped.";
           break;
@@ -645,12 +658,12 @@ export function AgentConversationPage({
           sessionId={sessionId}
           stop={{
             control:
-              status === "live" && turn?.running === true && turn.stoppable
-                ? {
-                    busy: stopPress !== null && stopPress.result === undefined,
-                    press: () => void onStop(turn.turnId),
-                  }
-                : undefined,
+              stopTurn === null
+                ? undefined
+                : {
+                    busy: (stopPress !== null && stopPress.result === undefined) || stopEnding,
+                    press: () => void onStop(stopTurn),
+                  },
             outcome: stopOutcome,
             unavailable: stopUnavailable,
           }}

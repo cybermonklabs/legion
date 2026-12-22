@@ -14,10 +14,10 @@ import { SEND_DEADLINE_MS } from "../writes/keyed-write";
  * `hold` until the commit that ends it, so a loss that update makes is still the press's doing
  * (`causedByReader`). `hold` is handed that press, the one the write began under
  * (`pressOfWrite`), since it is called as the write lands, by when the reader may have pressed
- * again: a later press is no doing of this write's. No component's hand-off answers for the
- * controls of either caller - the Delivery page's settings form, which the timeline replaces,
- * and the Session groups editor, a dialog of its own - so a control that update takes away leaves
- * the focus where the browser leaves it. An update that never comes ends the hold at the app's
+ * again: a later press is no doing of this write's. Its callers' controls have no component's
+ * hand-off that answers for them, so without the hold a control that update takes away would
+ * leave the focus where the browser leaves it.
+ * An update that never comes ends the hold at the app's
  * write deadline (`SEND_DEADLINE_MS`), counted from the latest `hold`, so no control is ever
  * locked, and the hold then says why that update is not drawn, in a read's words for a wait that
  * bound ended (`unsettledReason`), until the update comes, the component goes or the next `hold`

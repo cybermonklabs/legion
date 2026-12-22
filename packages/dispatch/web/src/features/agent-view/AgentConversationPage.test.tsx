@@ -48,8 +48,10 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
@@ -81,6 +83,7 @@ import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { useDialog } from "../shell/useDialog";
@@ -267,32 +270,45 @@ function EventFeed(): null {
   return null;
 }
 
-function ConversationFixture({ sidebar, links }: { sidebar: boolean; links: boolean }): ReactNode {
+function ConversationFixture({
+  inMain,
+  links,
+  sidebar,
+}: {
+  inMain: boolean;
+  links: boolean;
+  sidebar: boolean;
+}): ReactNode {
   const workspace = useAgentWorkspace("sami", false);
+  const routes = (
+    <Routes>
+      <Route element={<LiveView />} path="/agents/:sessionId/live" />
+    </Routes>
+  );
   return (
     <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
       {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
       {links ? <SessionLinks /> : null}
-      <Routes>
-        <Route element={<LiveView />} path="/agents/:sessionId/live" />
-      </Routes>
+      {inMain ? <main>{routes}</main> : routes}
     </AgentWorkspaceNavigation.Provider>
   );
 }
 
-/** Session `session`'s live view on `queryClient`, beside the navigation when `sidebar`. */
+/** Session `session`'s live view on `queryClient`, beside the navigation when `sidebar`, inside
+ *  `<main>`, as the shell draws the live views, when `inMain`. */
 function renderPage(
   queryClient: QueryClient,
   session: string,
   sidebar = false,
   links = false,
-  events = false
+  events = false,
+  inMain = false
 ): RenderResult {
   return render(
     <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
       <QueryClientProvider client={queryClient}>
         {events ? <EventFeed /> : null}
-        <ConversationFixture links={links} sidebar={sidebar} />
+        <ConversationFixture inMain={inMain} links={links} sidebar={sidebar} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -343,6 +359,7 @@ function renderLiveView({
   agents,
   capabilities = agent.capabilities ?? [],
   events,
+  inMain,
   messages,
   other,
   putAgentState,
@@ -354,6 +371,8 @@ function renderLiveView({
   agents?: Agent[] | Error;
   capabilities?: string[];
   events?: boolean;
+  /** The page inside `<main>`, as the shell draws the live views. */
+  inMain?: boolean;
   messages: AgentConversationRead[] | Promise<AgentConversationRead[]>;
   other?: { replay?: AgentStreamFrame[] };
   putAgentState: Mock<typeof api.putAgentState>;
@@ -371,7 +390,7 @@ function renderLiveView({
     putAgentState,
   });
   const queryClient = newClient();
-  renderPage(queryClient, SESSION, true, other !== undefined, events);
+  renderPage(queryClient, SESSION, true, other !== undefined, events, inMain);
   let socket: FakeLiveSocket | undefined;
   if (replay !== undefined || responding !== undefined) {
     socket = sockets.latest();
@@ -1160,6 +1179,37 @@ describe("Stop", () => {
       v: 1,
     });
     expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
+  });
+
+  // Stop goes with the turn it stopped, and the stream can bring that turn's end before or after
+  // the stop's own answer.
+  test.each([
+    ["before its answer", true],
+    ["after its answer", false],
+  ] as const)("Stop hands the focus on once the turn ends %s", async (_order, endsFirst) => {
+    const { answer } = heldInterrupt();
+    const user = userEvent.setup();
+    const view = openStopView({ inMain: true, replay: [RUNNING_TURN] });
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const stop = stopButton();
+      act(() => stop.focus());
+      await user.keyboard("{Enter}");
+      await screen.findByRole("button", { name: "Stopping…" });
+      if (endsFirst) view.frame(IDLE_TURN);
+      await act(async () => answer.resolve(STOPPED));
+      expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
+        "The turn stopped."
+      );
+      await afterFrameAndTasks();
+      if (!endsFirst) view.frame(IDLE_TURN);
+      await afterFrameAndTasks();
+      noStopButton();
+      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveFocus();
+    } finally {
+      disarm();
+      stopFixup();
+    }
   });
 });
 
