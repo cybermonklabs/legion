@@ -32,6 +32,19 @@ func replacePullRequest(t *testing.T, pool *pgxpool.Pool) {
 		Branch: branch, HeadSHA: headTwo, Failing: []string{}, Cancelled: []string{}})
 }
 
+// Older records can name the current pull request on a review run delivered for a previous one.
+func rebindStoredReviewRun(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(t.Context(), `update step_starts set pr_repo = 'sjawhar/legion', pr_number = 43
+			where issue = 'LEGION-208' and generation = 1 and task = 'a' and kind = 'step' and place = 3 and run = 'open'`)
+		if err == nil && tag.RowsAffected() != 1 {
+			return fmt.Errorf("rebound %d review runs, want one", tag.RowsAffected())
+		}
+		return err
+	})
+}
+
 // assertEndPairs fails unless run's start names no pull request and its end names #43 beside the
 // end commit headTwo, #43's head: the pull request and the commit one read at the run's end gave.
 func assertEndPairs(t *testing.T, run string, start, end *record.StepRecord) {
@@ -57,7 +70,7 @@ func TestEachRunOfATaskNamesItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, engine := reviewingRun(t)
 	replacePullRequest(t, pool)
-	report := reviewCompletion(t, pool, "LEGION-208", headTwo, "fail")
+	report := reviewCompletion(t, pool, "LEGION-208", "head", "fail")
 	report.Summary = "Rename the widget."
 	mustTake(t, "the reviewer's request for changes", complete(t, pool, engine, "returned", report))
 	if got := issueOf(t, pool, engine, "LEGION-208").Phase; got != phase.Implementing {
@@ -146,6 +159,7 @@ func TestTheEndNamesThePullRequestItsEndCommitWasReadFrom(t *testing.T) {
 			t.Parallel()
 			pool, engine := reviewingRun(t)
 			replacePullRequest(t, pool)
+			rebindStoredReviewRun(t, pool)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				run, ran, err := record.NewStore().LatestRun(t.Context(), tx, "LEGION-208", record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 3})
 				if err != nil || !ran {
@@ -202,6 +216,7 @@ func TestADeferredApprovalEndsOnThePullRequestItReviewed(t *testing.T) {
 		intake.PullRequestOpened{Repo: repo, Number: 43, Branch: branch, Base: "main", HeadSHA: headOne},
 		intake.PullRequestMergeability{Repo: repo, Number: 43, Base: "main", HeadSHA: headOne,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	rebindStoredReviewRun(t, pool)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		run, found, err := record.NewStore().LatestRun(t.Context(), tx, "LEGION-208", record.StepPlace{Task: "a", Kind: "step", Place: 3})
 		if err != nil || !found || !run.PullRequest.Names(repo, 43) {

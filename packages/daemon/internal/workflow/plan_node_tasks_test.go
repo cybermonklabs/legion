@@ -160,10 +160,12 @@ func recreateTask(t *testing.T, c recreation) {
 	pool, engine := migratedPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer:a", "tester:test-a"}, agents: []claim.Agent{"impl-a", "test-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
+		planTask{id: "d", steps: []string{"implementer:d", "tester:test-d"}, agents: []claim.Agent{"impl-d", "test-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
 	a, tester, d := block("a", ""), block("c", "", "a"), block("d", "", "a", "c")
+	a.Steps = append(a.Steps, plan.Step{Role: "tester", Key: "test-a"})
+	d.Steps = append(d.Steps, plan.Step{Role: "tester", Key: "test-d"})
 	tester.Steps = []plan.Step{{Role: "tester"}}
 	a.BlockID, tester.BlockID, d.BlockID = root.Key+"/plan-md#a@1", root.Key+"/plan-md#c@1", root.Key+"/plan-md#d@1"
 	records := record.NewStore()

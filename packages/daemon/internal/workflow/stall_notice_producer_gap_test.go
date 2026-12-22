@@ -394,7 +394,8 @@ func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
 
 func TestStallProducerAsksAfterTechnicalReviewBeforeConfirmation(t *testing.T) {
 	t.Parallel()
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
+	pr := record.PullRequest{Mergeability: record.MergeabilityUnknown, MergeState: record.MergeStateUnknown}
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
 	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), conflictHead)
 	assertPhase(t, pool, phase.Reviewing)
 	stallGapNoMergeMessages(t, pool)
@@ -434,6 +435,7 @@ func TestStallProducerConcludedRedCheckDoesNotAskAfterReview(t *testing.T) {
 	t.Parallel()
 	pr := settledGreen("ci")
 	pr.CheckRuns[0].Conclusion, pr.Failing = record.RunFailed, []string{"ci"}
+	pr.Mergeability, pr.MergeState = record.MergeabilityUnknown, record.MergeStateUnknown
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
 	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), conflictHead)
 	applyRefusingNothing(t, pool, readsAfter(-time.Minute), basePushOntoMain)
