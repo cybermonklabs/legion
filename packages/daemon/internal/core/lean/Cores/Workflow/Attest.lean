@@ -866,8 +866,10 @@ theorem attestationNamed_congr {tasks tasks' : List Task} (a : Attestation)
       attestedInputs { (default : State) with tasks := tasks', attests := true }
         (taskOf tasks' a.attester).1 a.position) :
     attestationNamed tasks a = attestationNamed tasks' a := by
-  unfold attestationNamed
-  rw [hfound, hinputs]
+  rcases h₁ : taskOf tasks a.attester with ⟨t, found⟩
+  rcases h₂ : taskOf tasks' a.attester with ⟨t', found'⟩
+  simp only [h₁, h₂] at hfound hinputs
+  simp only [attestationNamed, h₁, h₂, hfound, hinputs]
 
 def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
   let inputs := implementationInputs s.tasks t
