@@ -146,7 +146,7 @@ const readLaneState = `with latest as (
 		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2),
 		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2),
 		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
-			and h.cause_kind <> $3)`
+			and $3::text = $3::text)`
 
 func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, error) {
 	var l laneState
