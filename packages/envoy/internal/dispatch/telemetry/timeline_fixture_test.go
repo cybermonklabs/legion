@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -181,7 +182,7 @@ func (f *timelineFixture) lane(lane string, payload map[string]any) {
 // stored route.
 func (f *timelineFixture) github(event, when string, body map[string]any) {
 	f.t.Helper()
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: uuid.NewString(), Body: body,
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: uuid.NewString(), Body: contractstest.Github(f.t, event, body),
 		EventID: uuid.NewString(), TraceID: uuid.NewString()}, "")
 	if len(items) == 0 {
 		f.t.Fatalf("the listener publishes GitHub's %s delivery nowhere", event)
@@ -387,7 +388,13 @@ func timelineRows(t *testing.T, store *telemetrytest.Store, query string) string
 // because its rule moved. restore makes the view as the migration writes it.
 func changedView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
-	original := timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")
+	return changedViewOf(t, store, timelineMigration, view, replacements...)
+}
+
+// changedViewOf is changedView for a view of the migration file names (under schema/).
+func changedViewOf(t *testing.T, store *telemetrytest.Store, file, view string, replacements ...string) (restore func()) {
+	t.Helper()
+	original := migrationStatement(t, file, "CREATE OR REPLACE VIEW events."+view+"\n")
 	changed := original
 	for i := 0; i+1 < len(replacements); i += 2 {
 		if !strings.Contains(changed, replacements[i]) {
@@ -468,10 +475,19 @@ const (
 // on fills an issue key into one of the queries above, which hold formatDateTime's % signs.
 func on(query, issue string) string { return strings.Replace(query, "'%s'", "'"+issue+"'", 1) }
 
+// timelineMigration is the timeline migration's file under schema/.
+const timelineMigration = "20261222030000_issue_timeline.up.sql"
+
 // timelineStatement is the timeline migration's statement that starts with start.
 func timelineStatement(t *testing.T, start string) string {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222030000_issue_timeline.up.sql")
+	return migrationStatement(t, timelineMigration, start)
+}
+
+// migrationStatement is the statement of the migration file (under schema/) that holds start.
+func migrationStatement(t *testing.T, file, start string) string {
+	t.Helper()
+	text, err := telemetry.SchemaFiles.ReadFile("schema/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +497,7 @@ func timelineStatement(t *testing.T, start string) string {
 	}
 	index := slices.IndexFunc(statements, func(s string) bool { return strings.Contains(s, start) })
 	if index < 0 {
-		t.Fatalf("the timeline migration holds no statement %q", start)
+		t.Fatalf("migration %s holds no statement %q", file, start)
 	}
 	return statements[index]
 }
