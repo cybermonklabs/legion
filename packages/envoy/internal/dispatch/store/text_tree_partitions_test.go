@@ -478,6 +478,41 @@ func TestAStoreWhoseAttachMeetsAHolderOfTextTreesSkipsWithoutWaitingInItsTransac
 	}
 }
 
+// A store at a version whose partition's name a standalone table holds - retention detached it and
+// its pass ended before the DROP, and a rollback reads the version again - drops nothing: a DROP
+// waits for the table's locks and unlinks its files at its commit, which for a large table is many
+// seconds. It skips the store and leaves the table to the boot's ensure or the retention.
+func TestAStoreAtAVersionAStandaloneTableNamesSkipsAndDropsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	insertTextTrees(t, store, 12, 3, "before the detach")
+	if err := detachTextTreePartition(ctx, store.Pool, "text_trees_v12", detachConcurrently); err != nil {
+		t.Fatalf("detach text_trees_v12: %v", err)
+	}
+	var standalone uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees_v12'::regclass::oid`).Scan(&standalone); err != nil {
+		t.Fatal(err)
+	}
+
+	var inserted bool
+	err := InsertTextTrees(ctx, otherProcessPool(t, store, 1), 12, func(context.Context) error {
+		inserted = true
+		return nil
+	})
+	if !errors.Is(err, ErrTextTreeStoreSkipped) || inserted {
+		t.Errorf("a store of version 12 beside the standalone text_trees_v12 answered %v and inserted=%t, want ErrTextTreeStoreSkipped and no insert", err, inserted)
+	}
+	var after uint32
+	if err := store.Pool.QueryRow(ctx, `select coalesce(to_regclass('public.text_trees_v12')::oid, 0)`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != standalone {
+		t.Errorf("text_trees_v12 is table %d after the store, want the standalone table %d left in place", after, standalone)
+	}
+}
+
 // A detach of a table that is no partition any more - someone else finished it (42P01, "is not a
 // partition of relation") - is no error: the pass goes on to the guarded drop.
 func TestADetachOfATableNoLongerAPartitionIsNoError(t *testing.T) {

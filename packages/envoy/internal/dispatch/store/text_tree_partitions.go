@@ -96,10 +96,11 @@ const (
 var ErrTextTreePartitionRepairBusy = errors.New("another session holds the display tree partition key, repairing a pending partition or changing the partitions; try again")
 
 // ErrTextTreeStoreSkipped is what a store of display trees answers where no attached partition
-// covers its version and making one would wait for a lock another session holds. The trees are a
-// cache that a reader rebuilds from the markdown, so the store is skipped, and the boot or the
-// display tree fill makes the partition (EnsureTextTreePartition).
-var ErrTextTreeStoreSkipped = errors.New("the store of display trees is skipped: its version's partition needs a lock another session holds, and the boot or the display tree fill makes it")
+// covers its version and making one would wait for a lock another session holds, or drop a
+// standalone table of the partition's name. The trees are a cache that a reader rebuilds from the
+// markdown, so the store is skipped, and the boot or the display tree fill makes the partition
+// (EnsureTextTreePartition).
+var ErrTextTreeStoreSkipped = errors.New("the store of display trees is skipped: its version's partition needs a lock another session holds or a drop of a standalone table, which the boot or the display tree fill makes")
 
 // TextTreePartition is one partition of text_trees: its name, its bound - from From
 // (math.MinInt for MINVALUE, the legacy partition's) up to To, not including it - and whether its
@@ -287,10 +288,10 @@ func (e *ensuredVersions) forget(version int) {
 // partition covering it (isNoTextTreePartition) - retention dropped it since - forgets the version,
 // makes the partition again and runs once more.
 //
-// It serves the request path's stores and the fill's, and its ensure waits for no lock another
+// It serves the request path's stores and the fill's, and its ensure waits for nothing another
 // session holds (ensureTextTreePartition without waits): where the partition key or the ATTACH's
-// lock is held, it answers ErrTextTreeStoreSkipped at once. It never repairs a detach-pending
-// partition either: where only such a partition covers
+// lock is held, or a standalone table holds the partition's name, it answers ErrTextTreeStoreSkipped
+// at once. It never repairs a detach-pending partition either: where only such a partition covers
 // version it returns at once with an error that names it, since FINALIZE waits for every older
 // snapshot in the database and would hold a connection of pool for as long. The boot and the fill
 // pass make and repair partitions (EnsureTextTreePartition).
@@ -407,13 +408,15 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 // used: it takes ACCESS EXCLUSIVE on text_trees.
 //
 // A standalone table of the partition's name - retention detached it and its pass ended before the
-// DROP, and a rollback needs the version again - holds rows that are a cache: the ensure rolls its
-// transaction back, drops that table under the guard (guardedDropTextTreePartition) holding no
-// connection meanwhile, and starts again, at most three tries.
+// DROP, and a rollback needs the version again - holds rows that are a cache: where waits holds,
+// the ensure rolls its transaction back, drops that table under the guard
+// (guardedDropTextTreePartition) holding no connection meanwhile, and starts again, at most three
+// tries.
 //
-// Without waits - a store's ensure, which runs on the request path - it waits for no lock another
-// session holds in its transaction: it tries the key and takes the ATTACH's lock under a 1 ms
-// lock_timeout. A refusal answers ErrTextTreeStoreSkipped.
+// Without waits - a store's ensure, which runs on the request path - it waits for nothing another
+// session holds, in its transaction or out of it: it tries the key and takes the ATTACH's lock under
+// a 1 ms lock_timeout, and drops no table, whose DROP waits for the table's locks and unlinks its
+// files at its commit. A refusal or a standalone table of the name answers ErrTextTreeStoreSkipped.
 func ensureTextTreePartition(ctx context.Context, pool *Pool, version int, waits bool) error {
 	name := textTreePartitionName(version)
 	for range 3 {
@@ -424,7 +427,7 @@ func ensureTextTreePartition(ctx context.Context, pool *Pool, version int, waits
 			return nil
 		case errors.As(err, new(textTreePendingError)):
 			return fmt.Errorf("make the partition of display tree version %d: %w: the boot or the display tree fill finishes its detach", version, err)
-		case !waits && (errors.Is(err, errTextTreeKeyHeld) || IsLockNotAvailable(err)):
+		case !waits && (errors.Is(err, errTextTreeNameHeld) || errors.Is(err, errTextTreeKeyHeld) || IsLockNotAvailable(err)):
 			return fmt.Errorf("make the partition of display tree version %d: %w: %w", version, err, ErrTextTreeStoreSkipped)
 		case errors.Is(err, errTextTreeNameHeld):
 			if _, err := guardedDropTextTreePartition(ctx, pool, name); err != nil {
