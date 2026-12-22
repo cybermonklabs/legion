@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,9 +20,9 @@ import (
 
 // testDecisionBlockCheck is one entry of an edit's advice.decision_block_checks.
 type testDecisionBlockCheck struct {
-	BlockID     string             `json:"block_id"`
-	Question    string             `json:"question"`
-	Suggestions *model.Suggestions `json:"suggestions"`
+	BlockID     string                    `json:"block_id"`
+	Question    string                    `json:"question"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions"`
 }
 
 // decisionBlockChecksOf reads an edit response's advice.decision_block_checks, and whether the
@@ -83,7 +83,7 @@ func readDecisionBlockRows(t *testing.T, database *store.Store) []decisionBlockR
 }
 
 // suggestedOwnerKeys is the issue each related item of suggestions stands for.
-func suggestedOwnerKeys(suggestions *model.Suggestions) []string {
+func suggestedOwnerKeys(suggestions *displaymodel.Suggestions) []string {
 	if suggestions == nil {
 		return nil
 	}

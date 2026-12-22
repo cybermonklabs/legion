@@ -988,9 +988,9 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 // fails here; the time includes the hook's read of that setting. The reading is a shared runner's
 // load as much as the advice's own work, so only this twin holds it; the count's plan is the row
 // above's, which every run checks.
+//
+//nolint:paralleltest // it holds the write's time on the machine's clock to two seconds, which the load of the package's parallel tests could push past.
 func TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds(t *testing.T) {
-	// Not parallel: it holds the write's time on the machine's clock to two seconds, which the
-	// load of the package's parallel tests could push past.
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	handler, _, served, issueKey := adviceOnALongIssueHistory(t, nil)
 	// sessionRequest returns after the handler and its hook have returned.

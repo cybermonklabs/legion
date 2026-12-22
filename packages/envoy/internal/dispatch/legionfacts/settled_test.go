@@ -396,8 +396,9 @@ func pruneTheRestingChange(t *testing.T, run *consumer) {
 
 // TestLegionFactsOwedNamesARollAndTheWholeReadItsEndOwes: while a process of another stamped build
 // serves beside this one, the roll is owed; once it stops, the consumer owes the whole read the
-// roll's end calls for (legionProjects), until its pass makes it. Not parallel: it registers
-// processes (roll_test.go's register).
+// roll's end calls for (legionProjects), until its pass makes it.
+//
+//nolint:paralleltest // it registers processes (roll_test.go's register).
 func TestLegionFactsOwedNamesARollAndTheWholeReadItsEndOwes(t *testing.T) {
 	run := newConsumer(t, 1)
 	run.deps.Build = newRelease
@@ -419,7 +420,9 @@ func TestLegionFactsOwedNamesARollAndTheWholeReadItsEndOwes(t *testing.T) {
 // answers. Owed reads the cursors first and the registry of live processes after them
 // (legionProjects); the test holds the registry's table locked, deletes the project's record of
 // its whole read while Owed waits on that lock, and commits. Owed answers nothing owed, as of its
-// snapshot, and the next observation names the whole read. Not parallel: it holds a lock.
+// snapshot, and the next observation names the whole read.
+//
+//nolint:paralleltest // it holds a lock.
 func TestLegionFactsOwedReadsOneSnapshot(t *testing.T) {
 	run := newConsumer(t, 1)
 	settle(t, run)

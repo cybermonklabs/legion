@@ -163,8 +163,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks: those of
-# this package, and the ARCHITECTURE.md that each package exports to this one for it.
+# The guides of this package that scripts/semantic-line-breaks.guides.test.ts holds to semantic line
+# breaks. Each package's ARCHITECTURE.md is named in the test's own data, so this group holds files
+# of this one package and an edit to another package's guide selects nothing through it.
 filegroup(
     name = "reads_scripts_guides",
     srcs = [
@@ -173,18 +174,6 @@ filegroup(
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
         "docs/testing.md",
-        "//packages/cipher-client:ARCHITECTURE.md",
-        "//packages/claude-envoy:ARCHITECTURE.md",
-        "//packages/contracts:ARCHITECTURE.md",
-        "//packages/daemon:ARCHITECTURE.md",
-        "//packages/dispatch:ARCHITECTURE.md",
-        "//packages/envoy:ARCHITECTURE.md",
-        "//packages/envoy-client:ARCHITECTURE.md",
-        "//packages/pi-envoy:ARCHITECTURE.md",
-        "//packages/pi-legion:ARCHITECTURE.md",
-        "//packages/pi-shared:ARCHITECTURE.md",
-        "//packages/proof-editor:ARCHITECTURE.md",
-        "//packages/test-fixtures:ARCHITECTURE.md",
     ] + glob([
         "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
