@@ -129,6 +129,7 @@ theorem control :
       (rowAt (thenApproval step writer).rows "a" 2 Reviewer).decision.review = 31 ∧
       (thenApproval step writer).tasks.map (·.«at») = [2] ∧
       Workflow.step state (reviewEvent appApproval MergeStateClean) = (state, []) := by
+  unfold ConsumesNothing
   repeat' apply And.intro
   all_goals decide +kernel
 

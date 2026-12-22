@@ -303,6 +303,7 @@ theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdraw
 theorem bindMergePull_frame (st : Stepping) (ti : Nat) :
     Frame ti st.s.tasks (bindMergePull st ti).s.tasks := by
   unfold bindMergePull
+  dsimp only
   split
   · exact Frame.refl _ _
   · exact Frame.put rfl
@@ -310,6 +311,7 @@ theorem bindMergePull_frame (st : Stepping) (ti : Nat) :
 theorem oweRerun_tasks (st : Stepping) (ti : Nat) (why : String) :
     (oweRerun st ti why).s.tasks = st.s.tasks := by
   unfold oweRerun
+  dsimp only
   split
   · rfl
   · split <;> rfl
@@ -333,24 +335,45 @@ private theorem rerunAgain_frame (st : Stepping) (ti : Nat) (why : String) (stal
 private theorem carryLegacyApproval_frame (st : Stepping) (ti : Nat) (head : String) (discarded : Bool) :
     Frame ti st.s.tasks (carryLegacyApproval st ti head discarded).s.tasks := by
   unfold carryLegacyApproval
-  simp only [Id.run_pure, Id.run_bind, id_run]
-  repeat' split
-  all_goals first
-    | exact Frame.refl _ _
-    | exact rerunAgain_frame _ _ _ _ _
-    | unfold markApprovalRerunUnavailable; split <;> exact Frame.refl _ _
+  simp only [Id.run_pure, Id.run_bind, id_run, id_pure, id_bind]
+  generalize legacyReviewPlace (st.s.tasks.getD ti default) (mergePlace (st.s.tasks.getD ti default)) = p
+  obtain ⟨place, eligible⟩ := p
+  dsimp only
+  split
+  · exact Frame.refl _ _
+  · split
+    · exact Frame.refl _ _
+    · split
+      · unfold markApprovalRerunUnavailable
+        rw [ite_s_tasks, ite_self]
+        exact Frame.refl _ _
+      · split
+        · exact Frame.refl _ _
+        · split
+          · exact Frame.refl _ _
+          · split
+            · exact Frame.refl _ _
+            · split
+              · exact rerunAgain_frame _ _ _ _ _
+              · exact Frame.refl _ _
 
 theorem checkMergerApproval_frame (st : Stepping) (ti : Nat) :
     Frame ti st.s.tasks (checkMergerApproval st ti).2.s.tasks := by
-  unfold checkMergerApproval discardUnbackedApproval
-  repeat' split
-  all_goals first | exact Frame.refl _ _ | exact carryLegacyApproval_frame _ _ _ _
+  unfold checkMergerApproval
+  dsimp only
+  split
+  · unfold discardUnbackedApproval
+    dsimp only
+    split
+    · exact Frame.refl _ _
+    · exact carryLegacyApproval_frame _ _ _ _
+  · exact Frame.refl _ _
 
 private theorem tellMergerApproval_tasks (st : Stepping) (ti : Nat) :
     (tellMergerApproval st ti).s.tasks = st.s.tasks := by
   unfold tellMergerApproval
-  simp only [Id.run_pure, Id.run_bind, id_run, emit_tasks, ite_s_tasks, ite_self]
-  repeat' split <;> rfl
+  simp only [Id.run_pure, Id.run_bind, id_run, id_pure, id_bind]
+  repeat' (first | rfl | simp only [emit_tasks, ite_s_tasks, ite_self] | split)
 
 theorem tellMerger_frame (st : Stepping) (ti : Nat) :
     Frame ti st.s.tasks (tellMerger st ti).s.tasks := by

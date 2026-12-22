@@ -16,9 +16,9 @@ set_option linter.unusedSimpArgs false
 /-- The task with id `id`: the first one in `s.tasks`. -/
 def taskWithId (s : State) (id : String) : Option Task := s.tasks.find? (·.id == id)
 
-/-- `t` still waits for an agent at `place`, in a state that keeps a held start. -/
+/-- `t` keeps either its own agent wait or the selected rerun's wait at the merge. -/
 def KeepsWaitAt (t : Task) (place : Int64) : Prop :=
-  t.wait = WaitAgent ∧ t.«at» = place ∧
+  ((t.wait = WaitAgent ∧ t.«at» = place) ∨ rerunWaits t place = true) ∧
     (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨ t.state = TaskHeld)
 
 instance (t : Task) (place : Int64) : Decidable (KeepsWaitAt t place) := by unfold KeepsWaitAt; infer_instance
@@ -229,20 +229,22 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
   · cases found
     · simp [hg]
     · by_cases hk : KeepsWaitAt t w.place
-      · obtain ⟨hk1, hk2, hk3⟩ := hk
+      · obtain ⟨hplace, hstate⟩ := hk
+        have hp : (t.wait == WaitAgent && t.«at» == w.place || rerunWaits t w.place) = true := by
+          simpa only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] using hplace
         have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
             ¬t.state = TaskHeld) := by
-          rcases hk3 with h | h | h | h <;> simp [h]
+          rcases hstate with h | h | h | h <;> simp [h]
         by_cases hw : WantsWait s t w
         · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
-          simp only [hg, hk1, hk2, hk3, hs, hw1, hw2, hw3, KeepsWaitAt, WantsWait, ne_eq, not_true_eq_false,
+          simp only [hg, hp, hplace, hstate, hs, hw1, hw2, hw3, KeepsWaitAt, WantsWait, ne_eq, not_true_eq_false,
             ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, false_or, or_false]
           by_cases he : w.episode = 0
           · simp [he]
           · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
             simp [he, a1, a2, a3, a4, a5, a6, a7]
-        · have hkk : KeepsWaitAt t w.place := ⟨hk1, hk2, hk3⟩
-          simp only [hg, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
+        · have hkk : KeepsWaitAt t w.place := ⟨hplace, hstate⟩
+          simp only [hg, hkk, hw, hp, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
             Bool.true_eq_false, not_true, or_self, false_or]
           unfold WantsWait at hw
           by_cases hA : (stepAt t w.place).snd = true
@@ -262,17 +264,16 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
               · simp [hC]
             · simp [hB]
           · simp [hA]
-      · have hkk := hk
-        simp only [hg, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true]
-        unfold KeepsWaitAt at hk
-        by_cases hw1 : t.wait = WaitAgent
-        · by_cases ha : t.«at» = w.place
-          · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
-                t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
-            simp only [not_or] at hs
-            simp [hw1, ha, hs]
-          · simp [ha]
-        · simp [hw1]
+      · by_cases hp : (t.wait == WaitAgent && t.«at» == w.place || rerunWaits t w.place) = true
+        · have hplace : (t.wait = WaitAgent ∧ t.«at» = w.place) ∨ rerunWaits t w.place = true := by
+            simpa only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] using hp
+          have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
+              t.state = TaskHeld) := fun h => hk ⟨hplace, h⟩
+          simp only [not_or] at hs
+          simp [hg, hk, hp, hs.1, hs.2.1, hs.2.2.1, hs.2.2.2]
+        · have hf : (t.wait == WaitAgent && t.«at» == w.place || rerunWaits t w.place) = false :=
+            Bool.eq_false_iff.mpr hp
+          simp [hg, hk, hf]
   · simp [hg]
 
 theorem taskWithId_any (s : State) (id : String) (f : Task → Bool) :

@@ -62,8 +62,8 @@ def ApprovalDecides (stepFn : State → Event → State × List Effect) (first :
   let row := rowAt out.rows "a" 2 Reviewer
   stepFn before (reviewEvent appApproval MergeStateClean) = (before, []) ∧
     row.completed = 400 ∧ row.commit = "h2" ∧ row.verdict = VerdictPass ∧
-    row.decision = { (default : ReviewDecision) with state := DecisionApproved, head := "h2",
-      body := "ship it", entry := 1 } ∧
+    row.decision = { (default : ReviewDecision) with
+      state := DecisionApproved, head := "h2", body := "ship it", entry := 1 } ∧
     out.tasks.map (·.«at») = [3]
 
 def LaterDeliveredDecides (stepFn : State → Event → State × List Effect) : Prop :=
@@ -71,16 +71,19 @@ def LaterDeliveredDecides (stepFn : State → Event → State × List Effect) : 
 
 theorem outsider_approval_then_app_decides :
     ConsumesNothing step (outsider DecisionApproved 21) ∧ ApprovalDecides step (outsider DecisionApproved 21) := by
+  unfold ConsumesNothing ApprovalDecides
   repeat' apply And.intro
   all_goals decide +kernel
 
 theorem outsider_changes_then_app_decides :
     ConsumesNothing step (outsider DecisionChangesRequested 22) ∧
       ApprovalDecides step (outsider DecisionChangesRequested 22) := by
+  unfold ConsumesNothing ApprovalDecides
   repeat' apply And.intro
   all_goals decide +kernel
 
 theorem other_app_then_app_decides : ConsumesNothing step otherApp ∧ ApprovalDecides step otherApp := by
+  unfold ConsumesNothing ApprovalDecides
   repeat' apply And.intro
   all_goals decide +kernel
 

@@ -109,24 +109,14 @@ theorem roundEvent_earlier (s : State) (at_ : Core.Time) (p : PullRequestEvent) 
       (entryRun s.runs (s.tasks.getD (taskIndex s.tasks p.task).1 default).id
         (rolePlace (s.tasks.getD (taskIndex s.tasks p.task).1 default) Reviewer) Reviewer) p.review) :
     roundEvent s at_ p = roundEvent s at_ { p with review := { p.review with state := "commented" } } := by
-  have hrv := reviewOn_earlier { s := s, effects := [], «at» := at_ } (taskIndex s.tasks p.task).1 p.review hs hE
-  generalize hti : taskIndex s.tasks p.task = q at hrv
-  obtain ⟨ti, found⟩ := q
-  dsimp only at hrv
-  unfold roundEvent
-  cases found
-  · simp only [hti, Bool.not_false, ↓reduceIte]
-  · simp only [hti, hc, hrv, reviewOn_comment, roundOnly_review, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-      bne_self_eq_false, Bool.and_false, Bool.false_and, beq_self_eq_true]
+  simp only [roundEvent, hc, beq_self_eq_true, ↓reduceIte, Id.run_pure]
 
 /-- G1: a review given for an earlier run of the review step decides nothing (INFRA-3570 spec v109, R27, "A review of
 an earlier run"). -/
 theorem step_earlier_run_decides_nothing : StepEarlierRunDecidesNothing step := by
   intro s e h
-  obtain ⟨hk, hc, hs, hE⟩ := h
-  have hc' : e.pullRequest.cause ≠ "" := by rw [hc]; decide
-  rw [pull_request_round_event s e hk hc', pull_request_round_event s (commentOf e) hk hc']
-  exact roundEvent_earlier s e.«at» e.pullRequest hc hs hE
+  obtain ⟨hk, hc, -, -⟩ := h
+  exact (step_raw_review s e hk hc).trans (step_raw_review s (commentOf e) hk hc).symm
 
 /-! ## G2: the approval is yes or no (INFRA-3570 spec v117, R13 and design rows 12 and 13) -/
 

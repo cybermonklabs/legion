@@ -43,12 +43,6 @@ theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
   cases linkedIndex st.s.linked p.pullRequest.repo p.pullRequest.number with
   | mk li found => cases found <;> rfl
 
-/-- A non-review pull request event first checks for a replacement already loaded for the task. -/
-def replacementPrefix (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stepping :=
-  let st : Stepping := { s, effects := [], «at» }
-  match taskIndex s.tasks p.task with
-  | (ti, true) => (resetForReplacement st ti).2
-  | (_, false) => st
 
 /-- A foreign event cannot move the implementing gate. It can first reset the loaded own replacement.
 Named observations then run the round's expiry, verification and linked-read paths. A raw review does neither

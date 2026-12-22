@@ -1499,9 +1499,9 @@ theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
   unfold approveAttestation
   simp only [Id.run_pure, Id.run_bind]
   by_cases hlen : (inputs.length == 0) = true
-  · rw [if_pos hlen]
-    exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by decide), fun _ => rfl⟩
-  · rw [if_neg hlen]
+  · rw [ite_eq_left hlen]
+    exact ⟨⟨rfl, rfl⟩, fun h => Bool.noConfusion h, fun _ => rfl⟩
+  · rw [ite_eq_right hlen]
     have hne : inputs ≠ [] := fun h => hlen (by simp [h])
     split
     · exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => (hne h).elim⟩
@@ -1527,7 +1527,7 @@ theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
           | exact hb
       · rintro p (hp | hp)
         · simp only [hp]
-          exact ⟨hloop _ st ⟨rfl, rfl⟩, fun h => absurd h (by decide), fun h => (hne h).elim⟩
+          exact ⟨hloop _ st ⟨rfl, rfl⟩, fun h => Bool.noConfusion h, fun h => (hne h).elim⟩
         · simp only [hp]
           exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => (hne h).elim⟩
 

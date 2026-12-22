@@ -59,16 +59,11 @@ theorem namedCode_ne_onMain (inputs : List String) (row : Row) (r : Report) :
 /-- The copy keeps it. -/
 theorem attestCode_takes_late : TakesLateReport attestCode := by
   intro s t row entry r current hown
-  unfold attestCode attestCodeAt
+  simp only [attestCode, attestCodeAt, hown, and_false, Bool.true_eq_false, false_and, or_true, ↓reduceIte]
   repeat' split
   all_goals first
-    | rfl
     | exact namedCode_ne_onMain _ _ _
-    | (rename_i h; exact absurd h.2 hown)
-    | (rename_i h; exact absurd h.1 (by decide))
-    | (intro h; exact absurd h (by decide))
     | decide
-    | simp_all
 
 /-! ## ClassifyC's state: the reviewer's late report of a merged input -/
 

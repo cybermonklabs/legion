@@ -37,7 +37,7 @@ private def taskAtMerge : Task := { (default : Task) with id := "a", line, Â«atÂ
 /-- 1. A new commit that is no merge of main resets, and the testers' passes go stale with the reviewers'. -/
 theorem new_work_resets :
     resetBy (.change (at_head "h2" "main") (at_head "h3" "main") true) =
-      some ("a new commit that is no merge of main: a change of the task's work, a rebase or a force-push", true) := by
+      some ("the head changed without a forward merge of main", true) := by
   decide
 
 /-- 2. A dismissal resets; no tester's pass goes stale. -/

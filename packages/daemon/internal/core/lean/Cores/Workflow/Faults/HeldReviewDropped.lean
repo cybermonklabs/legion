@@ -110,7 +110,7 @@ after the release, finding no decision, leaves task `a` at its review. -/
 theorem fires :
     (rowAt (step held review).1.rows "a" 2 Reviewer).decision.state = "" ∧
       (step held review).1.tasks.map (·.state) = [TaskHeld] ∧
-      (step (released (step held review).1) retry).1.tasks.map (·.«at») = [2] := by
+      (step (released (step held review).1) Workflow.Witnesses.HeldReview.retry).1.tasks.map (·.«at») = [2] := by
   decide +kernel
 
 /-- The plant consumed the raw request, which the live step must leave untouched. -/
