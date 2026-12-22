@@ -1732,6 +1732,10 @@
       "uncached_seconds": 10.9,
       "uncached_runs": ["50592398535", "50601219288"]
     },
+    "//packages/dispatch:census_design": {
+      "uncached_seconds": 28.8,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
     "//packages/dispatch:check_clones": {
       "uncached_seconds": 6.8,
       "uncached_runs": ["50592398535", "50601219288"]

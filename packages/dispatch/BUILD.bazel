@@ -384,6 +384,27 @@ bun_script_test(
     directory = "",
 )
 
+# The design rules (`bun run census:ui`, web/scripts/census/groups/design.ts) over the tracked
+# source of web/src and packages/proof-editor/src, compiled against web/src/styles.css with the
+# install's Tailwind: a finding outside the pending list fails. Its data is what the run reads, so
+# a change elsewhere reuses its result.
+# resources:memory: its processes held 1,038 MB at once (run 50601219288's test-arm64 (12), its
+# leg's `ci-leg: machine` line at 08:27:26Z), with a tenth more (INFRA-6469).
+bun_script_test(
+    name = "census_design",
+    data = glob([
+        "web/scripts/census/**",
+        "web/design-pending/**",
+        "web/src/**",
+    ]) + [
+        "//packages/design:srcs",
+        "//packages/proof-editor:srcs",
+    ],
+    git_index = "objects",
+    script = "census:ui",
+    tags = ["resources:memory:1200"],
+)
+
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
 bun_script_test(
     name = "check_clones_test",
