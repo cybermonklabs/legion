@@ -12,13 +12,55 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
+
+// finishFixtureTaskJoin stands in for GitHub in fixtures that do not run the branch outbox.
+// It finishes the queued join for a task with no inputs; the workflow still starts the worker.
+func finishFixtureTaskJoin(t *testing.T, pool *store.Pool, issue string, generation uint64, task, branch string, handlers ...intake.Handler) record.TaskBranch {
+	t.Helper()
+	ctx := t.Context()
+	row := record.OutboxRow{Issue: issue, Kind: record.OutboxKindTaskBranch}
+	if err := pool.QueryRow(ctx, `select id, payload from outbox where issue = $1 and kind = $2
+		and (payload->>'generation')::bigint = $3 and payload->>'task' = $4`, issue, string(row.Kind), int64(generation), task).Scan(&row.ID, &row.Payload); err != nil {
+		t.Fatalf("read the branch join of task %s of %s at generation %d: %v", task, issue, generation, err)
+	}
+	decoded, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("decode task branch row %d: %v", row.ID, err)
+	}
+	join, ok := decoded.(record.TaskBranch)
+	if !ok || join.ReadAttestations || join.Attempt <= 0 {
+		t.Fatalf("task branch row %d = %+v, want a queued join", row.ID, decoded)
+	}
+	if join.Allocation != 0 {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := record.KeepTaskRefStart(ctx, tx, join.Allocation, branch, stepRecordsBase); err != nil {
+				return err
+			}
+			if err := record.CheckTaskRefStart(ctx, tx, join.Allocation, branch); err != nil {
+				return err
+			}
+			return record.FinishTaskRefStart(ctx, tx, join.Allocation, branch)
+		}); err != nil {
+			t.Fatalf("record the prepared task branch %s: %v", branch, err)
+		}
+	}
+	runner := outbox{pool: pool, handlers: handlers}
+	if err := runner.joined(ctx, row, intake.TaskJoined{Issue: issue, Generation: generation, Task: task,
+		Branch: branch, Attempt: join.Attempt, Allocation: join.Allocation, Head: stepRecordsBase}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "delete from outbox where id = $1", row.ID); err != nil {
+		t.Fatalf("finish task branch row %d: %v", row.ID, err)
+	}
+	return join
+}
 
 // A stopped task's replacement can reach the same phase and run before the outbox stops its old
 // worker. That worker must drop its old entry at ready, before either queued row can retire it.
@@ -43,7 +85,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		Plan: planmodel.Plan{ArtifactID: document, Version: 1, Tasks: []planmodel.Task{{ID: "a", Text: oldText,
 			Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}}}}},
 	}, engine)
-	if err := store.Transact(engine.OpenFact(pg.InClass(ctx, pg.ClassFacts)), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(ctx), pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
 			return err
 		}
@@ -51,6 +93,8 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("start task a's first step: %v", err)
 	}
+	branch := "legion/LEGION-208.a"
+	finishFixtureTaskJoin(t, pool, issue.Key, issue.Generation, "a", branch, engine)
 	starts := roleStartRows(t, pool, issue.Key, claim.RoleImplementer)
 	if len(starts) != 1 || starts[0].request.Entry <= 0 || starts[0].request.PlanTask != "a" ||
 		starts[0].request.Phase != phase.Implementing || !strings.Contains(starts[0].request.Task, oldSteps) {
@@ -111,6 +155,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 			Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}}}},
 		Held: intake.HeldPlan{ArtifactID: document, Version: 1},
 	}, engine)
+	finishFixtureTaskJoin(t, pool, issue.Key, issue.Generation, "a", branch, engine)
 	var stored *record.StoredPlan
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error

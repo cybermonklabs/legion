@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
@@ -202,8 +203,8 @@ func TestAMergeOutsideMergingKeepsNoConflictNotice(t *testing.T) {
 // head ownTaskHeadB on the issue's branch and confirmed conflicting with main: two repositories of
 // the issue each hold an open pull request of that one number at that one head, b's own #45 in
 // sjawhar/legion, the issue's repository, and the link in acme/other. The link is no task's,
-// whatever its branch's name (record.StoredPlan.TaskOfBranch holds a task's branch to the issue's
-// repository), so a's own pull request stays #42 in sjawhar/legion. Neither #45 holds a notice.
+// whatever its branch's name, because record.StoredPlan.PullRequestTask requires the issue's
+// repository. A's own pull request stays #42 in sjawhar/legion. Neither #45 holds a notice.
 func twoRepositoryTasks(t *testing.T, pool *pgxpool.Pool) *Engine {
 	t.Helper()
 	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
@@ -335,12 +336,12 @@ func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
 }
 
 // conflictNoticeRowDelivered is the daemon's executor delivering LEGION-208's one queued conflict
-// notice to launch 1 of its owner's claim: under the fact lock (intake.SerializeFacts) the row
+// notice to launch 1 of its owner's claim: under the fact lock (the project barrier) the row
 // leaves the outbox, and the workflow records its delivered end (ConflictNoticeEnded).
 func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		var payload []byte

@@ -82,6 +82,8 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < OwnerPlanContract"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(runningStepContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(severalTasksContract)"),
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(planAttestsContract)"),
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(unverifiedTaskRefsContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(stepRunWaitsContract)"),
 	}},
 	// The replaces entry's two rows of shapeAnswer (contract_20261125170509_replaces.go), which take
@@ -140,6 +142,9 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A claim's start answered as before", compares: []comparisonSite{
 		comparedIn("internal/api/freshsession.go", "server.answersAsBefore", "at.restore < entryNumber(claimStartContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimStartContract)"),
+	}},
+	{row: "A stopped claim's identity", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimIdentitiesContract)"),
 	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.

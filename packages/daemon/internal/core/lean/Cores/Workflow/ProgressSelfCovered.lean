@@ -79,12 +79,8 @@ theorem selfCovered_control :
 def selfView (t : Task) : String × List String × List LineStep × TaskState × String :=
   (t.id, t.needs, t.line, t.state, t.passedHead)
 
-theorem shape_of_view {a b : List Task} (h : a.map selfView = b.map selfView) :
-    a.map DoneOnly.shape = b.map DoneOnly.shape := by
-  have := congrArg (List.map fun v : String × List String × List LineStep × TaskState × String =>
-    (v.1, v.2.1, v.2.2.1)) h
-  have e : DoneOnly.shape = fun x : Task => (x.id, x.needs, x.line) := rfl
-  rw [e]
+theorem ids_of_selfView {a b : List Task} (h : a.map selfView = b.map selfView) : a.map (·.id) = b.map (·.id) := by
+  have := congrArg (List.map Prod.fst) h
   simpa [List.map_map, Function.comp_def, selfView] using this
 
 theorem getD_view {a b : List Task} (h : a.map selfView = b.map selfView) (i : Nat) :
@@ -97,7 +93,7 @@ theorem getD_view {a b : List Task} (h : a.map selfView = b.map selfView) (i : N
 theorem taskOf_view {a b : List Task} (h : a.map selfView = b.map selfView) (id : String) :
     (taskOf a id).1.passedHead = (taskOf b id).1.passedHead := by
   unfold taskOf
-  rw [SettleAttest.taskIndex_ids (DoneOnly.ids_of_shape (shape_of_view h)) id]
+  rw [SettleAttest.taskIndex_ids (ids_of_selfView h) id]
   generalize taskIndex b id = p
   obtain ⟨i, ok⟩ := p
   cases ok
@@ -115,6 +111,17 @@ theorem attested_impl {s : State} {u : Task} {p : Int64} (himp : implements u = 
   rcases stepAt u p with ⟨step, ok⟩
   simp [himp]
 
+theorem mem_attested_impl {s : State} {u : Task} {p : Int64} {id : String} (himp : implements u = true)
+    (h : id ∈ attestedInputs s u p) : id = u.id := by
+  rw [attested_impl himp] at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  simpa using h
+
 /-- `SelfCovered` reads the plan's attests, the evidence and each task's id, needs, line, state and passed head. -/
 theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.evidence = s.evidence)
     (hv : s'.tasks.map selfView = s.tasks.map selfView) (h : SelfCovered s) : SelfCovered s' := by
@@ -127,16 +134,18 @@ theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.
     simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj'] using this
   simp only [selfView, Prod.mk.injEq] at hvj
   obtain ⟨hid', -, hline, hst, -⟩ := hvj
-  have hstep : ∀ p, stepAt s'.tasks[j] p = stepAt s.tasks[j] p := fun p => by unfold stepAt; rw [hline]
-  have himp' : implements s.tasks[j] = true := by unfold implements at himp ⊢; rw [← hline]; exact himp
-  have hpl' : isStepPlace s.tasks[j] (Int64.ofNat (k + 1)) = true := by
-    unfold isStepPlace at hpl ⊢; rw [← hstep]; exact hpl
-  have hlast : lastImplementation s'.tasks[j] = lastImplementation s.tasks[j] := by
-    unfold lastImplementation; rw [hline]
+  have himp' : implements s.tasks[j] = true := by
+    unfold implements at himp ⊢
+    rw [← hline]
+    exact himp
+  have hstep := Rows.stepAt_congr hline (Int64.ofNat (k + 1))
   have hai : attestedInputs s' s'.tasks[j] (Int64.ofNat (k + 1)) =
       attestedInputs s s.tasks[j] (Int64.ofNat (k + 1)) := by
-    rw [attested_impl himp, attested_impl himp', ha, hstep, hlast, hid']
+    rw [attested_impl himp, attested_impl himp', ha, hstep, lastImplementation_line hline, hid']
   rw [hai] at hid
+  have hpl' : isStepPlace s.tasks[j] (Int64.ofNat (k + 1)) = true := by
+    unfold isStepPlace at hpl ⊢
+    rwa [hstep] at hpl
   obtain ⟨h1, h2, h3⟩ := h s.tasks[j] (List.getElem_mem hj') himp' (hst ▸ hp) k (hline ▸ hk) hpl' id hid
   rw [he, hid', taskOf_view hv id]
   exact ⟨h1, h2, h3⟩
@@ -152,17 +161,6 @@ theorem view_set {l : List Task} {i : Nat} {t : Task} (h : selfView t = selfView
       simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show i < l.length by simpa using h2)]
     rw [h, this]
   · rfl
-
-theorem mem_attested_impl {s : State} {u : Task} {p : Int64} {id : String} (himp : implements u = true)
-    (h : id ∈ attestedInputs s u p) : id = u.id := by
-  rw [attested_impl himp] at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  simpa using h
 
 /-- With distinct ids, `taskOf` finds the task of an id at its index. -/
 theorem taskOf_self {l : List Task} (hN : (l.map (·.id)).Nodup) {j : Nat} (hj : j < l.length) :
@@ -372,29 +370,43 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
       selfCovered_unpassed rfl (show TaskAwaitingChildren ≠ TaskPassed by decide) hN h
     refine selfCovered_congr ?_ ?_ ?_ hw <;> rfl
 
-/-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
-keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none
-(`WaitersReadAgain`, `Fact.lean`). The engine's review writes and the unmodelled writes (`unlisted`) are outside
-`ModelledWrite`; the statement reads `ContractL`, `NoMergeWaits` among it, of the state every write leaves. -/
-theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMergeWaits s) : NoMergeWaits s' := by
-  have hread : WaitersReadAgain s s' → NoMergeWaits s' := fun hr w hw' => by
-    rcases (hr w hw').2 with ⟨v, hv, he⟩ | he
-    · rw [← he]; exact h v hv
-    · rw [he]; decide
+/-- A modeled write keeps each waiter's phase. On readmission, a prospective waiter can have
+no known phase, or it keeps a phase recorded before the readmission (`WaitersReadAgain`). -/
+def WaiterPhaseFromPrior (s s' : State) : Prop :=
+  ∀ w ∈ s'.agentWaiters, (∃ v ∈ s.agentWaiters, v.start.phase = w.start.phase) ∨ w.start.phase = ""
+
+theorem write_waiterPhaseFromPrior {s s' : State} (hw : ModelledWrite s s') : WaiterPhaseFromPrior s s' := by
+  have hread : WaitersReadAgain s s' → WaiterPhaseFromPrior s s' := fun hr w hw' => (hr w hw').2
+  have hs : s'.agentWaiters = s.agentWaiters → WaiterPhaseFromPrior s s' := fun he w hm =>
+    Or.inl ⟨w, he ▸ hm, rfl⟩
   cases hw
   case readmit hr =>
     obtain ⟨-, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case readmitFresh hr =>
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case firstPlan hr =>
     obtain ⟨-, -, he⟩ := hr
-    rw [he]; exact h
+    exact hs (congrArg State.agentWaiters he)
   case runStarted hr =>
     obtain ⟨-, -, -, he⟩ := hr
-    rw [he]; exact h
-  all_goals exact h
+    exact hs (congrArg State.agentWaiters he)
+  all_goals exact hs rfl
+
+/-- A real write keeps a merge wait. A planted write that changes the phase does not. -/
+theorem write_waiterPhaseFromPrior_merge_control :
+    let w : AgentWaiter := { (default : AgentWaiter) with start := { (default : Owe) with phase := Merging } }
+    let s : State := { (default : State) with agentWaiters := [w] }
+    let next := { s with outOfWorkflow := true }
+    let planted := { next with agentWaiters := [{ w with start.phase := Testing }] }
+    WaiterPhaseFromPrior s next ∧ ¬ WaiterPhaseFromPrior s planted := by
+  refine ⟨write_waiterPhaseFromPrior (ModelledWrite.wanted _ _), ?_⟩
+  intro h
+  rcases h _ List.mem_cons_self with ⟨v, hv, hp⟩ | hp
+  · rw [List.mem_singleton.mp hv] at hp
+    exact absurd hp (by decide)
+  · exact absurd hp (by decide)
 
 /-! ## The contracts the routes break, each kept by the Go (daemon-cutover 1f57adef, `packages/daemon/internal/`) -/
 
@@ -807,8 +819,8 @@ end Workflow
 
 /-- info: 'Workflow.Progress.write_selfCovered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.write_selfCovered
-/-- info: 'Workflow.Progress.write_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.write_noMergeWaits
+/-- info: 'Workflow.Progress.write_waiterPhaseFromPrior' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.write_waiterPhaseFromPrior
 /-- info: 'Workflow.Progress.selfStale_selfFail_fail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.selfStale_selfFail_fail
 /-- info: 'Workflow.Progress.selfCovered_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/

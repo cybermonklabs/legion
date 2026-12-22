@@ -21,7 +21,7 @@ func TestThePlanNodeAtTheGateOfAnAttestingRunNamesItsAttesters(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskWaiting})
 
 	firstStep(t, pool, engine, root.Key)
 	assertAttestationRun(t, pool, root.Key, root.Generation)
@@ -47,7 +47,7 @@ func TestThePlanNodeAtTheGateOfAnAttestingRunNamesItsAttesters(t *testing.T) {
 func TestThePlanNodeCarriesEachTasksAttesters(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Generation: 1}
-	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{{Task: "a"}, {Task: "c", Needs: []string{"a"}}},
+	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{{Task: "a"}, {Task: "c", Needs: []string{"a"}, Attests: []string{"a"}}},
 		Steps: map[string][]record.PlanStep{
 			"a": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
 			"c": {{Position: 1, Role: "tester", Type: "testing"}},

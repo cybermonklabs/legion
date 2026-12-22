@@ -18,11 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -857,12 +857,13 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 }
 
 // seedTransact runs write in one transaction on pool whose commit runs the hooks its writes
-// register (store.Transact), as a fact the daemon applies writes them, so in the facts class: a
-// start it seeds settles through the workflow core's runner, which takes the fact lock, and the
-// lock needs a connection counted in facts. The approved-version-news seed takes its transaction
-// here (recordTaskAt says why it is a seam).
+// register, as a fact the daemon applies writes them, so opened as the daemon opens a fact's
+// (store.TransactScoped under treelock.Exclusive): a start it seeds settles through the workflow
+// core's runner, whose lock of the composition refuses a transaction the runner did not open
+// (treelock.ErrNotRunner). The approved-version-news seed takes its transaction here
+// (recordTaskAt says why it is a seam).
 func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, write)
+	return store.TransactScoped(ctx, pool, "a test's seed", treelock.Exclusive(), write)
 }
 
 // versionNewsPluginContract is the contract the approved-version-news driver's claims register
@@ -1062,8 +1063,14 @@ func (r *personHandoverRig) registerOn(run basisRun) {
 func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, told bool, standing phase.Phase) {
 	t := r.t
 	t.Helper()
+	// A root the workflow core moved into awaiting_children by a fact the daemon did not apply
+	// (finishBasisPlanning) gives its slot back at the daemon's next admission pass, which the
+	// registration's own facts owe; the read waits for that pass before it judges the slot below.
 	state, body := settled(t, r.d, run.root.Key+" to wait on "+ask, func(s api.State) bool {
-		return stepOf(s, run.root.Key).Status == api.GatedStepPendingOnBasis
+		if stepOf(s, run.root.Key).Status != api.GatedStepPendingOnBasis {
+			return false
+		}
+		return standing != phase.AwaitingChildren || s.Issues[run.root.Key].Slot == nil && !slices.Contains(s.Admission.Active, run.root.Key)
 	})
 	step := stepOf(state, run.root.Key)
 	if step.ArtifactID != run.root.PrimaryArtifactID || step.CurrentVersion != run.rootVersion || step.Basis == nil || step.Basis.Issue != run.parent.Key ||

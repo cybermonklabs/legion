@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
@@ -56,7 +57,8 @@ func testDSN(t testing.TB) string {
 }
 
 // emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows.
+// test means one, and tests never see each other's rows. Its pool's transactions take
+// testProject's barrier.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
 	dsn := emptyDatabase(t)
@@ -64,6 +66,7 @@ func emptyStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("open the empty database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
 }
@@ -107,15 +110,43 @@ func emptyDatabase(t *testing.T) string {
 	return testURL.String()
 }
 
-// migratedStore is an empty database with the schema applied.
+// testProject, takeExclusiveForTest and heldForTest are testpg.Project, testpg.TakeExclusive and
+// testpg.Held for this package's own tests: testpg imports store, so a test in package store
+// cannot import it.
+
+// testProject is the project whose barrier the transactions of a test store's pool take
+// (migratedStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld).
+const testProject = "TEST"
+
+// migratedStore is an empty database with the schema applied, its pool's transactions taking
+// testProject's barrier.
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
 	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
+}
+
+// takeExclusiveForTest takes the project barrier exclusive in tx, as a write the store runs under
+// treelock.Exclusive does, so the store's writes wait for tx (treelock.HoldExclusiveForTests).
+func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
+	return treelock.HoldExclusiveForTests(ctx, tx, testProject)
+}
+
+// heldForTest is ctx carrying a held record of testProject, for a test that calls a function
+// taking the barrier (treelifecycle, treelock) on a transaction it began itself: such a caller
+// states its project, and its transaction stands for the runner's (treelock.Held.MarkRunner). The
+// record ends with the test.
+func heldForTest(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	ctx = treelock.WithHeld(ctx, testProject, pgx.ReadCommitted)
+	treelock.HeldOf(ctx).MarkRunner()
+	t.Cleanup(treelock.HeldOf(ctx).End)
+	return ctx
 }
 
 func randomSuffix(t *testing.T) string {
@@ -877,10 +908,15 @@ const (
 	verifyingOverVersion = 20261221042131
 )
 
+// planTaskAttestsVersion is the version of 20261221101726_plan_task_attests, which adds
+// plan_tasks.attests: record's reads of a plan's tasks name it, so a fixture below it that reads
+// through record applies it first (applyVersion).
+const planTaskAttestsVersion = 20261221101726
+
 // carriedTaskAttestationsVersion is the version of 20261221181800_carried_task_attestations, which
 // adds issue_plans.carried_task_attestations: record's reads of a plan name it (planTaskAttestations),
-// so a fixture below it that reads a plan through record applies it with the two above
-// (applyVersion). It only adds a nullable column.
+// so a fixture below it that reads a plan through record applies it with the plan-column
+// migrations before it, the attests one included (applyVersion). It only adds a nullable column.
 const carriedTaskAttestationsVersion = 20261221181800
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through

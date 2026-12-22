@@ -118,9 +118,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
+    if r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s t.id then
+      st := mergerCompleted st t r entry
     if row.record != "" then
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
@@ -131,7 +130,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row

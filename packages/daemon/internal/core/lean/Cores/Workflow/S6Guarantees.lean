@@ -133,14 +133,28 @@ theorem applyBackward_tasks (s : State) (t : Core.Time) (ti : Nat) (target : Int
 theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward) (hne : target ≠ 0) :
     ∃ f ∈ (applyBackward { s, effects := [], «at» := t } ti target b).effects, f.kind = EffectEndStep ∧
       f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = (s.tasks.getD ti default).id := by
-  unfold applyBackward
-  dsimp only
-  repeat' split
-  all_goals
-    try simp only [emit_eq]
-    first
-    | with_reducible exact ends_in_append _ _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
-    | with_reducible exact ends_in _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
+  let task := s.tasks.getD ti default
+  let stands := actStanding task
+  let here := (stepAt task task.«at»).1
+  let ending := endingOf s task stands (rowAt s.rows task.id task.«at» here.role) (backwardEntry s task b.role).1
+  let toPhase := (stepAt task target).1.phase
+  let ended := { ending.1 with summary := "", verdict := "", why := backwardNoticeWords toPhase here.role b.reason }
+  let initial : Stepping := { s := { s with movedAt := t }, effects := [], «at» := t }
+  let carry : StepRecord := { (default : StepRecord) with task := task.id, place := task.«at», role := here.role }
+  let prepared := if stands == Retro || stands == Merging then
+    (emit initial { (default : Effect) with kind := EffectCarryDefects, step := carry }).2 else initial
+  let moved := moveBack prepared ti target b.reason ended ending.2
+  let post : Message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason }
+  let effect : Effect := { (default : Effect) with kind := EffectPost, message := post }
+  have hid : ending.2.task = task.id := endingOf_task _ _ _ _ _
+  change ∃ f ∈ (if (moved.s.tasks.getD ti default).state == TaskAwaitingChildren then moved
+      else (emit moved effect).2).effects,
+    f.kind = EffectEndStep ∧ f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = task.id
+  split
+  · exact ends_in prepared ti target b.reason ended ending.2 task.id hid hne
+  · rw [emit_eq]
+    exact ends_in_append prepared ti target b.reason ended ending.2
+      [{ effect with id := moved.s.lastEffect + 1 }] task.id hid hne
 
 /-! ## G1: no S6 event changes a task whose work is on main -/
 
@@ -277,7 +291,10 @@ theorem entry_outcome {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
         exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
           (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))⟩
-  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))⟩
+  · rw [hout (h1 hh)]
+    split
+    · exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))⟩
+    · exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))⟩
 
 /-- A stepping whose task at `i` is put there again is the stepping. -/
 theorem set_self_stepping (B : Stepping) {i : Nat} (hi : i < B.s.tasks.length) :
@@ -454,9 +471,11 @@ theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s'
     · right; right; left
       rw [(hout (h2 hh hc)).1]
       exact (congrArg Task.state (hw _)).trans rfl
-  · right; left
+  · right
     rw [(hout (h1 hh)).1]
-    exact (congrArg Task.state (hw _)).trans rfl
+    split
+    · exact Or.inl ((congrArg Task.state (hw _)).trans rfl)
+    · exact Or.inr (Or.inl ((congrArg Task.state (hw _)).trans rfl))
 
 /-- G3: the copy meets `FreshRetryReachesStart`. -/
 theorem fresh_retry_reaches_start : FreshRetryReachesStart step := by

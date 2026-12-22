@@ -43,9 +43,10 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 	t.Parallel()
 	const forward = "head-b-forward"
 	for _, tc := range []struct {
-		name  string
-		first claim.Role
-		agent claim.Agent
+		name    string
+		first   claim.Role
+		agent   claim.Agent
+		attests []string
 		// pull is B's own pull request: "joined" at the head B's join read, "forward" moved to
 		// forward by a merge of its base, "" none.
 		pull string
@@ -55,15 +56,15 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 		// later moves B's pull request on past the approved head after the approval.
 		later bool
 	}{
-		{name: "the tester attests at the joined head", first: claim.RoleTester, agent: "tester-b", pull: "joined"},
+		{name: "the tester attests at the joined head", first: claim.RoleTester, agent: "tester-b", attests: []string{"a"}, pull: "joined"},
 		{name: "the tester attests at the joined head, B's own pull request merged forward", first: claim.RoleTester,
-			agent: "tester-b", pull: "forward"},
+			agent: "tester-b", attests: []string{"a"}, pull: "forward"},
 		{name: "the planner names no commit, and B's own pull request names its merged-forward head", first: claim.RolePlanner,
 			agent: "planner-b", pull: "forward", named: forward},
 		{name: "the reviewer approves B's pull request at its merged-forward head", first: claim.RoleReviewer, agent: "reviewer-b",
-			pull: "forward", named: forward},
+			attests: []string{"a"}, pull: "forward", named: forward},
 		{name: "the reviewer approves B's pull request at its merged-forward head, and the pull request moves on", first: claim.RoleReviewer,
-			agent: "reviewer-b", pull: "forward", named: forward, later: true},
+			agent: "reviewer-b", attests: []string{"a"}, pull: "forward", named: forward, later: true},
 		{name: "the planner names no commit, and B has no pull request", first: claim.RolePlanner, agent: "planner-b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,7 +72,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{string(tc.first), "acceptance:owner"}, agents: []claim.Agent{tc.agent, "owner"},
-					needs: []string{"a"}, state: record.TaskWaiting})
+					needs: []string{"a"}, attests: tc.attests, state: record.TaskWaiting})
 			if tc.pull == "" {
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
 					return record.NewStore().DeletePullRequest(t.Context(), tx, f.pulls["b"].Repo, f.pulls["b"].Number)
@@ -118,7 +119,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 					before.State, before.Place, before.StepWait, stepPlace(2))
 			}
 			by, generation, entry := treeArchitectsRead(t, f.pool, f.engine, f.issue.Key)
-			result, err := factAnswered(t, f, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
+			result, err := factAnswered(t, f.pool, f.engine, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
 			after := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 			t.Logf("the sign-off: error %v, refusal %+v; B before = passed head %q, joined head %q, inputs %v; after = state %s, place %+v, wait %q, passed head %q, joined head %q, inputs %v",
 				err, result.Refusal, before.PassedHead, before.JoinedHead, before.JoinedInputs,

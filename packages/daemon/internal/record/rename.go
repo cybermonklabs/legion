@@ -85,7 +85,7 @@ var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, Ren
 // name: a row of a kind of the release before names none, and means its issue's repository.
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
 	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward), string(OutboxKindScopedForwardAsk),
-	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'")
+	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead), string(OutboxKindStackedCarryRead)}, "', '") + "'")
 
 // RenameCandidate is one issue whose stored rows name a rename's old name: Rows is how many rows
 // of each table (RenameTables) do, which is what its write changes, and Spellings each spelling
@@ -220,11 +220,8 @@ type RenameCollision struct {
 // evidence of the issue's merge outlives the row (MergeHistoryOf). The writes below then move both
 // to the new name.
 //
-// A cleared pull request's row is merged into the row to already holds for the same number, where
-// there is one, since cleared_pull_requests is keyed on (repo, number): the merged row keeps the
-// later clock and the later clear of the two and names issue. A row of to in another spelling is
-// another key and stays beside it; the clock's read takes the latest of every spelling
-// (ClearedPullRequestClock).
+// A cleared pull request moved onto an existing repository and number keeps the later clock
+// and either row's retirement flag. The clock's read takes the latest of every spelling.
 func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to string) (RenameWrite, error) {
 	written := RenameWrite{Rows: map[RenameTable]int{}}
 	tag, err := tx.Exec(ctx, `update issues set
@@ -292,13 +289,14 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	var cleared int
 	if err := tx.QueryRow(ctx, `with moved as (
 			delete from cleared_pull_requests where issue = $1 and lower(repo) = lower($2)
-			returning number, head_updated_at, cleared_at),
+			returning number, head_updated_at, cleared_at, retired_task),
 		merged as (
-			insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
-			select $3, number, $1, max(head_updated_at), max(cleared_at) from moved group by number
+			insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at, retired_task)
+			select $3, number, $1, max(head_updated_at), max(cleared_at), bool_or(retired_task) from moved group by number
 			on conflict (repo, number) do update set issue = excluded.issue,
 				head_updated_at = greatest(cleared_pull_requests.head_updated_at, excluded.head_updated_at),
-				cleared_at = greatest(cleared_pull_requests.cleared_at, excluded.cleared_at))
+				cleared_at = greatest(cleared_pull_requests.cleared_at, excluded.cleared_at),
+				retired_task = cleared_pull_requests.retired_task or excluded.retired_task)
 		select count(*) from moved`, issue, from, to).Scan(&cleared); err != nil {
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the cleared pull requests of %s: %w", to, from, issue, err)
 	}

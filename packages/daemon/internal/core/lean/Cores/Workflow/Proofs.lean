@@ -272,7 +272,8 @@ def carried (s : State) (t : Core.Time) (r : Report) : Handoff :=
   let row := completedRow s t r
   let h := handoffOf (Case.reported s r)
   { word := if (!(h.1 != "" && h.2 == r.role)) = true then "" else h.1, version := row.version, role := row.role,
-    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+    record := row.record }
 
 /-- The phase-finished notice of the step `T` leaves. -/
 def ended (s : State) (t : Core.Time) (r : Report) : Notice :=
@@ -2464,9 +2465,9 @@ theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : Stri
   · rw [enterReady_take st t step claim mb c reason n ht, takeMerge_eq]
     simp only [emit_eq, tellEnded_spec]
 
-theorem enterReady_agent_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
-    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) :
-    (enterReady st t step claim mb c reason n true failed).«at» = st.«at» := by
+private theorem enterReady_agent_at_fresh (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) {fresh : Bool} :
+    (enterReady st t step claim mb c reason n true failed fresh).«at» = st.«at» := by
   cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
   · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
@@ -2475,6 +2476,11 @@ theorem enterReady_agent_at (st : Stepping) (t : Task) (step : LineStep) (claim 
     · rw [enterReady_agent_mergedBase st t step claim mb c reason n failed ht hmb, tellEnded_spec]
   · rw [enterReady_agent_take st t step claim mb c reason n failed ht, takeMerge_eq]
     simp only [emit_eq, tellEnded_spec]
+
+theorem enterReady_agent_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) :
+    (enterReady st t step claim mb c reason n true failed).«at» = st.«at» :=
+  enterReady_agent_at_fresh st t step claim mb c reason n failed
 
 theorem enterRest_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enterRest st t mb c reason n).«at» = st.«at» := by
@@ -7118,7 +7124,7 @@ theorem al_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Al L a) (hb : Al 
   · exact hb
 
 theorem al_update {x : Stepping} {tree : String} {generation : Int64}
-    {lingers mergerOwed : Bool} {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation}
+    {lingers : Bool} {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation}
     {told : List Told} {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {applied : List Applied} {owed : List Owed}
     {outOfWorkflow : Bool} {issue owner ownArchitect : String} {childrenWait : ChildrenWait}
@@ -7127,13 +7133,14 @@ theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
     {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String}
+    {mergerOwed : List MergerDebt}
     {openStep : StepEntry} {lostWorkers : List LostWorker}
     {at' : Core.Time} (h : Al L x) :
-    Al L ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Al L ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld,
-      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson,
-      ownState, openStep, lostWorkers⟩,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
+      awaitingPerson, ownState, openStep, lostWorkers⟩,
       x.effects, at'⟩ :=
   h
 
@@ -10913,7 +10920,7 @@ macro "start_hf" pt:term "," gen:term : tactic => `(tactic| (
       split at hst
       · next hH' => exact absurd hH' hH
       · refine ⟨(StartFrom.frame hst).2.2.trans hgB, ?_, Or.inl ⟨hready.1, hready.2, ?_, rfl⟩⟩
-        · rw [enterReady_agent_at, holdsStart_at]
+        · rw [enterReady_agent_at_fresh, holdsStart_at]
           exact haB
         · rw [← haB]
           exact hst))

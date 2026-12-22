@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A pull request that finishes before the issue reaches merging — merged early, or closed without
@@ -47,7 +48,7 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 						continue
 					}
 				}
-				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", id, fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", id, fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact %s: %v", id, err)
 				}
 			}
@@ -353,8 +354,7 @@ func TestAClocklessCloseOfAClosedPullRequestTellsTheArchitectNothing(t *testing.
 
 // An issue that reaches merging with its pull request already merged has nothing left to merge:
 // the merge is taken at once, no merger is started for it, and the issue waits in verifying for
-// the checks of its goal. Its tree does not linger, and nothing starts: no role works verifying
-// (close_wait_test.go).
+// the checks of its goal. Its tree does not linger. The only start at the take is its production look.
 func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -366,7 +366,7 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 		MergeSHA: "merge", Failing: []string{}, CheckRuns: []record.AttemptRun{}})
 
 	engine := mergingEngine()
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "retro", intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Summary: "retro done", Commit: "head"}, completion(pool, engine, "retro"), engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "retro", intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Summary: "retro done", Commit: "head"}, completion(pool, engine, "retro"), engine, admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact retro = %#v, %v", result, err)
 	}
@@ -376,11 +376,13 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 		t.Fatalf("the root lingers = %t, %v; want no linger while it waits", lingering, err)
 	}
 	assertOutboxCount(t, pool, "linger_close", 0)
-	if started := superviseRequests(t, pool, "start"); len(started) != 0 {
-		t.Fatalf("the move started %v, want nobody: no merger, and no role works verifying", started)
+	if started := superviseRequests(t, pool, "start"); len(started) != 1 || started["LEGION-208/tester"] != 1 {
+		t.Fatalf("the move started %v, want only the production tester and no merger", started)
 	}
-	if check := productionCheck(t, pool, "LEGION-208"); check != nil {
-		t.Fatalf("the production check = %+v, want none at the merge", check)
+	check := checkOfEachMerge(t, pool, "LEGION-208", "taking the already merged pull request",
+		record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge"})[0]
+	if !check.LookOpen || check.Looks != 1 {
+		t.Fatalf("the production check at the take = %+v, want its first look open", check)
 	}
 	if got := messageBodies(t, pool); len(got) != 0 {
 		t.Fatalf("Dispatch messages = %q, want none: the daemon posts no packet", got)

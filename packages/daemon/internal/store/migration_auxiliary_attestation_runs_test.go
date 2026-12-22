@@ -28,6 +28,9 @@ func TestAuxiliaryAttestationWayBackRefusesUndrainedStarts(t *testing.T) {
 	if _, err := conn.run(t, wayBack, ""); err != nil {
 		t.Fatalf("ordinary starts alone must not prevent rollback: %v", err)
 	}
+	if _, err := conn.run(t, wayBack, ""); err != nil {
+		t.Fatalf("the way back must run again after removing the column and migration record: %v", err)
+	}
 	if got := rowsAsText(t, st, `select issue from outbox order by issue`); len(got) != 1 || got[0] != "LEGION-901" {
 		t.Fatalf("the guard changed an ordinary start: %v", got)
 	}

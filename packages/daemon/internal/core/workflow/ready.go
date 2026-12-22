@@ -139,12 +139,12 @@ func NewReadyFirstStart(at core.Time, r ReadyFirstStart) Event {
 }
 
 // NeedsDone says whether each need of t lets t start: the one readiness decision of a first start.
-// A need must stand in the plan and must not have left it. A need that does not merge by itself is
-// done, or passed on a plan that attests. A need that merges by itself lets a task that attests it
-// start once it passed its last step, its wait at the merge's gate included, and any other task once
-// its own work is on main (needOnMain): a merge into another issue's branch is not. inputDone, which
-// counts work on main as done whether or not it merges, decides the attestation and the completion
-// an input holds, not whether a need lets a task start.
+// A need must stand in the plan and must not have left it. A need that does not merge by itself
+// (mergesByItself) is done, or passed on a plan that attests. A need that merges by itself lets a
+// task that attests it start once it passed its last step, its wait at the merge's gate included,
+// and any other task once its own work is on main (needOnMain): a merge into another issue's branch
+// is not. inputDone, which counts work on main as done whether or not it merges, decides the
+// attestation and the completion an input holds, not whether a need lets a task start.
 func NeedsDone(s State, t Task) bool {
 	for _, id := range t.Needs {
 		need, ok := taskOf(s.Tasks, id)
@@ -157,12 +157,21 @@ func NeedsDone(s State, t Task) bool {
 
 func needLets(s State, t, need Task) bool {
 	switch {
-	case !Merges(need):
+	case !mergesByItself(need):
 		return isDone(need) || s.Attests && need.State == TaskPassed
 	case taskAttestsInput(s, t, need.ID):
 		return isDone(need) || WaitsAtMergeGate(need) || need.At > stepCount(need)
 	}
 	return needOnMain(need)
+}
+
+// mergesByItself says whether need merges by itself under the plan in force, several merges' fact:
+// its line holds the merge (Merges), and no later version moved the merge away from it
+// (Task.MergeMoved). A task the line keeps at its merge only because it stands there, or because
+// the issue's verifying stands over it, is a need that does not merge by itself: the task that
+// needs it now merges its work.
+func mergesByItself(need Task) bool {
+	return Merges(need) && !need.MergeMoved
 }
 
 // needOnMain is the on-main evidence of a need that merges by itself: onMain, the core's one reading

@@ -279,10 +279,9 @@ func recordedContractAtOrBelow(n int) int {
 // (entryNumber(repositoryRoleContract)). They follow strip too, and placedByPod places the caller
 // of a registration that carries any of these keys by its pod.
 //
-// The agent actions' row takes off `phaseNotRestarted`, the one key the claim start entry
-// (contract_20261127094305_claim-start.go) added to the controller's agent actions' answer, below
-// that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
-// the caller of an answer that carries the key by its pod.
+// The agent actions' row takes off `phaseNotRestarted` below the claim start entry and `claim`
+// below the claim-identities entry. It follows strip, and placedByPod places a caller of an
+// answer that carries either key by its pod.
 //
 // The owed answer's row takes off `wait`, the one key the step-run waits entry
 // (contract_20261209015059_step-run-waits.go) added to the owed answer, below that entry's number
@@ -360,22 +359,17 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 	case AnswerPlanRegister:
-		// The rows of the running-step and several-tasks entries. Every numbered contract reads
-		// this answer whole, so it stands among the numbered entries' identity answers
-		// (frozenIdentityAnswers), and this case, which shapeAnswer reads first, takes `needs` and
-		// `added` off a caller below the several-tasks entry, and `running` off a caller below the
-		// running-step entry.
+		// Every numbered contract reads this answer whole (frozenIdentityAnswers). This case
+		// strips each field for callers below the entry that introduced it.
 		taken, isTaken := body.(PlanRegisterResponse)
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
-		if strip < entryNumber(severalTasksContract) {
-			taken = withoutNeedsOrAdded(taken)
-		}
-		if strip < entryNumber(runningStepContract) {
-			taken = withoutRunningSteps(taken)
-		}
-		return taken, took
+		return narrowRegisteredPlan(taken,
+			strip < entryNumber(planAttestsContract),
+			strip < entryNumber(severalTasksContract),
+			strip < entryNumber(runningStepContract),
+			strip < entryNumber(unverifiedTaskRefsContract)), took
 	case AnswerRegister:
 		registration, isRegistration := body.(claim.RegisterResponse)
 		if !isRegistration {
@@ -407,6 +401,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		if strip < entryNumber(claimStartContract) {
 			action.PhaseNotRestarted = ""
+		}
+		if strip < entryNumber(claimIdentitiesContract) {
+			action.Claim = ""
 		}
 		return action, took
 	case answerUnparsed:
@@ -2582,42 +2579,39 @@ func withoutResumePauses(records ReleaseRecordsResponse) ReleaseRecordsResponse 
 	return records
 }
 
-// withoutRunningSteps is taken with no task carrying `running`, the one key runningStepContract
-// added to register_plan's answer. The key is `omitempty` and absent from a task that does not
-// run, so an answer whose tasks carry none is returned as it is, with no copy made. Otherwise the
-// tasks are copied before one is written, so the body the route built is left as it was, and the
-// list stays non-nil, as register_plan writes it (RegisteredPlan).
-func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
-	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Running != nil }) {
+func narrowRegisteredPlan(taken PlanRegisterResponse, omitAttests, omitNeeds, omitRunning, omitUnverifiedRefs bool) PlanRegisterResponse {
+	if !omitAttests && !omitNeeds && !omitRunning && !omitUnverifiedRefs {
 		return taken
 	}
-	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
+	if omitNeeds {
+		taken.Plan.Added = nil
+	}
+	var tasks []RegisteredTask
 	for i, task := range taken.Plan.Tasks {
-		task.Running = nil
+		if !(omitAttests && task.Attests != nil || omitNeeds && task.Needs != nil ||
+			omitRunning && task.Running != nil || omitUnverifiedRefs && len(task.UnverifiedRefs) != 0) {
+			continue
+		}
+		if tasks == nil {
+			tasks = slices.Clone(taken.Plan.Tasks)
+		}
+		if omitAttests {
+			task.Attests = nil
+		}
+		if omitNeeds {
+			task.Needs = nil
+		}
+		if omitRunning {
+			task.Running = nil
+		}
+		if omitUnverifiedRefs {
+			task.UnverifiedRefs = nil
+		}
 		tasks[i] = task
 	}
-	taken.Plan.Tasks = tasks
-	return taken
-}
-
-// withoutNeedsOrAdded is taken with no `added` on the plan and no `needs` on any task, the two keys
-// severalTasksContract added to register_plan's answer. The reader of OwnerPlanContract parses the
-// plan and each task as zod objects, which drop a key they do not name, so it would read the body
-// either way; the band serves each contract below the entry the body its record describes. The
-// tasks are copied before one is written, so the body the route built keeps its own, and the list
-// stays non-nil, as register_plan writes it (RegisteredPlan); an answer whose tasks carry no
-// `needs` is not copied.
-func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
-	taken.Plan.Added = nil
-	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Needs != nil }) {
-		return taken
+	if tasks != nil {
+		taken.Plan.Tasks = tasks
 	}
-	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
-	for i, task := range taken.Plan.Tasks {
-		task.Needs = nil
-		tasks[i] = task
-	}
-	taken.Plan.Tasks = tasks
 	return taken
 }
 
@@ -2834,10 +2828,10 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
 // `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted`, and false
-// for every other answer. Those answers' shapes moved at pauseContract, at OwnerPlanContract, at
-// the replaces entry, at the claim start entry, at the watched-workflows entry and at the
-// repository-role entry, and their writers answer from no snapshot of their own, so writeAnswer
+// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted` or
+// `claim`, and false for every other answer. Those answers' shapes moved at pauseContract, at
+// OwnerPlanContract, at the replaces, claim start, claim-identities, watched-workflows and
+// repository-role entries, and their writers answer from no snapshot of their own, so writeAnswer
 // reads the claims for them (placingClaims). A registration
 // that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
@@ -2864,7 +2858,7 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && action.PhaseNotRestarted != ""
+		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "")
 	default:
 		return false
 	}

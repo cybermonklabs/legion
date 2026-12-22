@@ -95,6 +95,27 @@ func TestReadySelectionUsesStoredNeedsAndTrigger(t *testing.T) {
 			t.Fatalf("ready ops = %v, want %v", got, want)
 		}
 	})
+	// A version that makes b need a, which merged by itself, moves the merge to b: a, done at its
+	// merge, keeps the merge on its line (the loader keeps a task's standing place there), and the
+	// plan in force no longer has it merge by itself (MergeMoved). b then merges a's work, so it
+	// starts at a's done, with no work of a on main. The control is the same state with a still
+	// merging by itself, where b waits for a's work on main.
+	t.Run("a need whose merge a later version moved lets its dependent start once done", func(t *testing.T) {
+		t.Parallel()
+		for _, attests := range []bool{false, true} {
+			s := State{Issue: "L-12", Generation: 1, Attests: attests, OwnState: ownStateDone, LastEffect: 4, Tasks: []Task{
+				{ID: "a", At: 3, State: TaskDone, PassedHead: "ha", Line: readyLine(Implementing, Implementer, true, false, true)},
+				{ID: "b", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a"}, Line: readyLine(Implementing, Implementer, true, false, true)},
+			}}
+			if got := ready(s); len(got) != 0 {
+				t.Fatalf("attests %t, control: ready ops = %v, want none: a merges by itself and its work is not on main", attests, got)
+			}
+			s.Tasks[0].MergeMoved = true
+			if got, want := ready(s), []string{"prepare:b"}; !slices.Equal(got, want) {
+				t.Errorf("attests %t: ready ops = %v, want %v: a version moved a's merge to b, and a is done", attests, got, want)
+			}
+		}
+	})
 	t.Run("stored needs: done, passed by mode, missing and left", func(t *testing.T) {
 		t.Parallel()
 		step := readyLine(Implementing, Implementer, true, false, false)

@@ -5,8 +5,8 @@ import Cores.Workflow.SignOffRest
 # The walk for 7a(3): a task is made done only past its last step, or by the settle of a plan that attests
 
 `KeepsPast a b`: `b` keeps `a`'s plan, task count and each task's shape (`DoneOnly.shape`), and holds a task done only
-where `a` holds it done, `a`'s plan attests, or the task stands past its last step (`DoneKept.TaskPast`). Every
-function of the copy keeps it (`KeepsPast.f` for each function `f`, through its body by `kp_step`, the walk
+where `a` holds it done, `a`'s plan attests, or the task stands past its last step on a loader line (`DoneKept.TaskPast`).
+Every function of the copy keeps it (`KeepsPast.f` for each function `f`, through its body by
 `kd_step` takes in `DoneOnlyWalk.lean`), with what each needs of its arguments:
 
 - the settle's finish (`finishPass`, `finishAttested`, and the merge's gate `mergeAttested` that calls it) makes done
@@ -29,10 +29,11 @@ open DoneOnly DoneKept
 namespace DoneKept
 
 /-- `T`, written at index `i` of a stepping from `a`: `a`'s task there in shape, and done only where `a`'s task there
-is done, `a`'s plan attests, or `T` stands past its last step. -/
+is done, `a`'s plan attests, or `T` stands past its last step whenever its line meets `FinalMergeLine`. -/
 def TaskPast (a : State) (i : Nat) (T : Task) : Prop :=
   shape T = shape (a.tasks.getD i default) ∧
-    (T.state = TaskDone → (a.tasks.getD i default).state = TaskDone ∨ a.attests = true ∨ PastLast T)
+    (T.state = TaskDone → (a.tasks.getD i default).state = TaskDone ∨ a.attests = true ∨
+      (FinalMergeLine T.line → PastLast T))
 
 theorem pastLast_congr {T T' : Task} (hsh : shape T' = shape T) (hat : T'.«at» = T.«at») (h : PastLast T) :
     PastLast T' := by
@@ -46,7 +47,8 @@ theorem TaskPast.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T)
   rcases hT.2 (hst ▸ hd) with h | h | h
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
-  · exact Or.inr (Or.inr (pastLast_congr hsh hat h))
+  · refine Or.inr (Or.inr fun hf => pastLast_congr hsh hat (h ?_))
+    rwa [← (shape_eq hsh).2.2]
 
 theorem TaskPast.notDone {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T) (hsh : shape T' = shape T)
     (hst : T'.state ≠ TaskDone) : TaskPast a i T' :=
@@ -55,7 +57,7 @@ theorem TaskPast.notDone {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i 
 /-- A task written past its last step, in any state. -/
 theorem TaskPast.past {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T) (hsh : shape T' = shape T)
     (hp : PastLast T') : TaskPast a i T' :=
-  ⟨hsh.trans hT.1, fun _ => Or.inr (Or.inr hp)⟩
+  ⟨hsh.trans hT.1, fun _ => Or.inr (Or.inr fun _ => hp)⟩
 
 /-- A task written in the state of a task done where the reference says so, or of a plan that attests, at any
 place. -/
@@ -70,11 +72,40 @@ theorem TaskPast.strict {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T
 /-- A task one place on from a place that is not past its line: where done, done where the reference says so. -/
 theorem TaskPast.next {a : State} {i : Nat} {T : Task} (hT : TaskPast a i T) (hn : ¬ PastLast T) :
     TaskPast a i { T with «at» := T.«at» + 1 } := by
-  refine TaskPast.strict hT rfl rfl fun hd => ?_
+  refine ⟨hT.1, fun hd => ?_⟩
   rcases hT.2 hd with h | h | h
   · exact Or.inl h
-  · exact Or.inr h
-  · exact absurd h hn
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr fun hf => absurd (h hf) hn)
+
+/-- A merge at the last place of a loader line already meets `PastLast`, which tests the next place. -/
+theorem pastLast_of_merging {T : Task} (hf : FinalMergeLine T.line)
+    (hm : (stepAt T T.«at»).1.phase = Merging) : PastLast T := by
+  obtain ⟨hbound, hlast⟩ := hf
+  obtain ⟨hok, hi, hp⟩ := stepAt_merge hm
+  have hpos : 1 ≤ T.«at».toInt := by
+    unfold stepAt at hok
+    split at hok
+    · exact absurd hok (by decide)
+    · rename_i hn
+      simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int64.not_lt] at hn
+      simpa only [Int64.toInt_one] using Int64.le_iff_toInt_le.mp hn.1
+  have hmax := Int64.toInt_le T.«at»
+  have hmax' : Int64.maxValue.toInt = 2 ^ 63 - 1 := by decide
+  rw [hmax'] at hmax
+  have hsub : (T.«at» - 1).toInt = T.«at».toInt - 1 := by
+    rw [Int64.toInt_sub, Int64.toInt_one]
+    apply Int.bmod_eq_of_le <;> omega
+  have hk := hlast _ hi hp
+  rw [← Int64.toNat_toInt, hsub] at hk
+  have hplace : T.«at» = Int64.ofNat T.line.length := by
+    apply Int64.toInt_inj.mp
+    rw [Rows.ofNat_toInt (by omega)]
+    omega
+  unfold PastLast
+  rw [hplace, ← Int64.ofNat_add T.line.length 1, Int64.lt_iff_toInt_lt,
+    Rows.ofNat_toInt (by omega), Rows.ofNat_toInt (by omega)]
+  omega
 
 end DoneKept
 
@@ -562,6 +593,10 @@ theorem KeepsPast.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kp_step
 
+theorem KeepsPast.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsPast a x) :
+    KeepsPast a (readForward x t head) :=
+  readForward_of (P := KeepsPast a) h (fun _ _ => KeepsPast.emit h) t head
+
 theorem KeepsPast.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
     KeepsPast a (waitAttestation x ti) := by
   ok_unfold [Workflow.waitAttestation]
@@ -640,11 +675,14 @@ theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handof
     | exact TaskPast.congr hti rfl rfl rfl
 
 theorem KeepsPast.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPast a (takeMerge x t step claim n) := by
-  have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
+    (h : KeepsPast a x) (ht : EnterPast a t) (hm : (stepAt t t.«at»).1.phase = Merging) :
+    KeepsPast a (takeMerge x t step claim n) := by
+  have hti : TaskPast a.s (taskIndex (forgetRunningAgent x t.id).s.tasks t.id).1 t := by
+    rw [(KeepsPast.forgetRunningAgent (task := t.id) h).index]
+    exact ht
   ok_unfold [Workflow.takeMerge]
   repeat' kp_step
-  all_goals exact TaskPast.notDone hti rfl (by dsimp only; decide)
+  all_goals exact ⟨hti.1, fun _ => Or.inr (Or.inr fun hf => pastLast_of_merging hf hm)⟩
 
 theorem KeepsPast.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPast a (waitAgent x t step start since) := by
@@ -654,12 +692,14 @@ theorem KeepsPast.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start
 
 theorem KeepsPast.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
-    (h : KeepsPast a x) (ht : EnterPast a t) :
+    (h : KeepsPast a x) (ht : EnterPast a t) (hs : step = (stepAt t t.«at»).1) :
     KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' kp_step
-  all_goals exact ht
+  all_goals first
+    | exact ht
+    | (rw [← hs]; exact merge_phase_of_take (by assumption))
 
 theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} {fresh : Bool} (h : KeepsPast a x) (ht : EnterPast a t) :
@@ -669,6 +709,7 @@ theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   all_goals first
     | (guard_target =ₛ EnterPast a t; exact ht)
     | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.clearSignOff (KeepsPast.forgetRunningAgent h)) ht) t.id
+    | rfl
 
 /-- The settle's finish, on a plan that attests: it keeps the plan, the task count and the shapes
 (`KeepsDone.finishAttested` from its own stepping), and every task it makes done is of a plan that attests. -/
@@ -772,7 +813,9 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
         · exact KeepsPast.returnMoved hp
       · split
         · exact KeepsPast.rejoinAttester hp
-        · exact hp
+        · split
+          · exact KeepsPast.readForward hp
+          · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsPast a x) :
@@ -890,8 +933,8 @@ theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c 
   ok_unfold [Workflow.tellLateReview]
   repeat' kp_step
 
-theorem KeepsPast.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsPast a x) :
-    KeepsPast a (mergerCompleted x r entry) := by
+theorem KeepsPast.mergerCompleted {a x : Stepping} {t : Task} {r : Report} {entry : Run} (h : KeepsPast a x) :
+    KeepsPast a (mergerCompleted x t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' kp_step
 

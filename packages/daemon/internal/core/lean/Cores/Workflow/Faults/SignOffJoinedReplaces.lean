@@ -33,50 +33,13 @@ def passHeadJoined (rows : List Row) (t : Task) (step : LineStep) (row : Row) : 
   if step.phase == Accepting && !implements t then t.joinedHead else namedHead rows t step row
 
 /-- `passAttested`'s record with the plant's head. -/
-def passRecordedJoined (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
-  let mut t := st.s.tasks.getD ti default
-  let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
-  let implemented := t.«at» == lastImplementation t
-  let mut changed := t.wait != ""
-  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
-    let step := (stepAt t t.«at»).1
-    let row := rowAt st.s.rows t.id t.«at» step.role
-    let head := passHeadJoined st.s.rows t step row
-    if implemented || !implements t then
-      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
-    t := { t with joinedHead := head }
-    changed := true
-  return (t, changed)
+def passRecordedJoined : Stepping → Nat → Task × Bool := passRecordedWith passHeadJoined
 
 /-- `passAttested` with the plant's record, then the copy's gate. -/
-def passAttestedJoined (st : Stepping) (ti : Nat) : Bool × Stepping :=
-  SettleFrame.passGate st ti (SettleFrame.lastStepOf (st.s.tasks.getD ti default)) (passRecordedJoined st ti).1
-    (passRecordedJoined st ti).2
+def passAttestedJoined : Stepping → Nat → Bool × Stepping := passAttestedWith passRecordedJoined
 
 /-- `moveOn` with `passAttestedJoined`. -/
-def moveOnJoined (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping :=
-    Id.run do
-  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
-  let (held, st) := passAttestedJoined st ti
-  if held then
-    if !waited then
-      return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
-    return st
-  let mut st := st
-  let mut t := st.s.tasks.getD ti default
-  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
-  if t.«at» + 1 > Int64.ofNat t.line.length then
-    t := { t with state := doneState st.s t }
-    st := forgetRunningAgent st t.id
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := tellEnded st ended
-  else
-    t := { t with «at» := t.«at» + 1 }
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := enter st t false carried "" ended
-  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
-  return st
+def moveOnJoined : Stepping → Nat → Handoff → Notice → StepRecord → Stepping := moveOnWith passAttestedJoined
 
 /-! ## The witness: S4OnMain's merge-forward line -/
 
@@ -150,18 +113,12 @@ theorem control :
       ((passAttestedJoined plannerLine 1).2.s.tasks.getD 1 default).passedHead = "jb" ∧
       ((passAttested plannerLine 1).2.s.tasks.getD 1 default).passedHead = "jb" := by
   refine ⟨fun x j c n w h => ?_, by decide +kernel, by decide +kernel⟩
+  dsimp only at h
   have hr : passRecordedJoined x j = SettleFrame.passRecorded x j := by
-    unfold passRecordedJoined SettleFrame.passRecorded
-    generalize x.s.tasks.getD j default = T at h ⊢
-    dsimp only at h ⊢
-    rw [passHeadJoined_eq _ _ _ _ h]
-  have hp : passAttestedJoined x j = passAttested x j := by
-    rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
-    unfold passAttestedJoined
-    rw [hr]
-  refine ⟨hp, ?_⟩
-  unfold moveOnJoined moveOn
-  rw [hp]
+    rw [passRecorded_with]
+    exact passRecordedWith_congr x j (passHeadJoined_eq _ _ _ _ h)
+  obtain ⟨hp, hm⟩ := with_eq x j hr
+  exact ⟨hp, hm c n w⟩
 
 /-- info: 'Workflow.Faults.SignOffJoinedReplaces.copy_forward' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_forward

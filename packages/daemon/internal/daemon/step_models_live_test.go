@@ -71,6 +71,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // ---- the model stand-in of one driven pane, and the responses it served --------------------------
@@ -769,7 +770,7 @@ const (
 	stepModelsEndedByStop  = "TaskStopped"
 )
 
-// stepModelsTask is the one task of each issue's plan (planOf), whose two steps are the
+// stepModelsTask is the one task of each issue's plan (planOfTask), whose two steps are the
 // implementer's and the tester's.
 const stepModelsTask = "a"
 
@@ -1336,13 +1337,13 @@ func (r *stepModelsLive) startRuntime() {
 	r.rt.standsIn = r.isArchitect
 }
 
-// initWorkspace makes the issue's panes' working directory its jj workspace as its implementer
-// leaves a pushed round. late_completion_live_test.go's initWorkspace makes it the same way. The
-// workspace is a colocated repository whose `@-` is the implementer's commit, on `legion/<issue>`
-// of an origin of the run's own. `legion/<issue>@origin` is at that commit. That commit is the pull
-// request's head, which every record names and each implementer's completion is held to. Every
-// command runs under fixturegit.Isolated of the panes' HOME, so the panes' jj reads the same
-// configuration.
+// initWorkspace makes a colocated jj repository and task a's workspace for the issue's panes as
+// its implementer leaves a pushed round. late_completion_live_test.go's initWorkspace makes the
+// colocated repository the same way. The repository's `@-` is the implementer's commit, on
+// `legion/<issue>.a` of an origin of the run's own. `legion/<issue>.a@origin` is at that commit,
+// and task a's workspace starts there. That commit is the pull request's head, which every
+// record names and each implementer's completion is held to. Every command runs under
+// fixturegit.Isolated of the panes' HOME, so the panes' jj reads the same configuration.
 func (r *stepModelsLive) initWorkspace(issue *stepModelsIssue) {
 	t := r.t
 	t.Helper()
@@ -1351,7 +1352,7 @@ func (r *stepModelsLive) initWorkspace(issue *stepModelsIssue) {
 		t.Fatalf("make the working directory of %s's panes %s: %v", issue.key, issue.workspace, err)
 	}
 	origin := filepath.Join(r.work, "origin-"+strings.ToLower(issue.key)+".git")
-	branch := "legion/" + issue.key
+	branch := claim.TaskBranch(issue.key, stepModelsTask)
 	r.gitRunner.Run(issue.workspace, fixturegit.JJInit("", true)...)
 	writeProofFile(t, filepath.Join(issue.workspace, "implementation.txt"), "The change "+issue.key+" asks for.\n")
 	r.workspaceJJ(issue, "commit", "-m", "implement "+issue.key, "implementation.txt")
@@ -1362,11 +1363,16 @@ func (r *stepModelsLive) initWorkspace(issue *stepModelsIssue) {
 	r.gitRunner.Run(r.work, "git", "--git-dir", origin, "fetch", "--quiet", r.workspaceJJ(issue, "git", "root"), ref+":"+ref)
 	r.workspaceJJ(issue, "git", "remote", "add", "origin", origin)
 	r.workspaceJJ(issue, "git", "fetch", "--remote", "origin")
+	taskDir, err := workspace.TaskDir(issue.workspace, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.workspaceJJ(issue, "workspace", "add", "-r", branch+"@origin", taskDir)
 	pushed := r.workspaceJJ(issue, "log", "-r", fmt.Sprintf("remote_bookmarks(exact:%q, exact:\"origin\")", branch), "--no-graph", "-T", "commit_id")
 	if pushed != issue.head {
 		t.Fatalf("%s@origin is %q, want the implementer's commit %s", branch, pushed, issue.head)
 	}
-	r.note("%s's workspace %s stands on the implementer's commit %s, which %s@origin is", issue.key, issue.workspace, issue.head, branch)
+	r.note("%s's task working copy %s stands on the implementer's commit %s, which %s@origin is", issue.key, taskDir, issue.head, branch)
 }
 
 // workspaceJJ runs jj in issue's workspace under the driver's runner and answers its trimmed
@@ -1404,7 +1410,7 @@ func (p stepModelsPull) answer() string {
 func (r *stepModelsLive) serveGitHub() {
 	g := &stepModelsGitHub{}
 	for _, issue := range r.issues {
-		g.pulls = append(g.pulls, stepModelsPull{number: issue.number, branch: "legion/" + issue.key, head: issue.head})
+		g.pulls = append(g.pulls, stepModelsPull{number: issue.number, branch: claim.TaskBranch(issue.key, stepModelsTask), head: issue.head})
 	}
 	r.githubAPI = githubtest.Server(r.t, githubtest.Spec{Handle: g.ServeHTTP})
 }
@@ -1650,7 +1656,7 @@ func (r *stepModelsLive) driveChain() {
 }
 
 // givePlan uploads plan.md onto issue as its person, one task a whose steps are the implementer's
-// and the tester's (planOf). It has its architect give version 1 of it (register_plan).
+// and the tester's (planOfTask). It has its architect give version 1 of it (register_plan).
 func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	r.t.Helper()
 	var created struct {
@@ -1659,7 +1665,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 		} `json:"artifact"`
 	}
 	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
-		map[string]string{"name": "plan.md", "content": planOf("implementer", "tester")}, http.StatusCreated, &created)
+		map[string]string{"name": "plan.md", "content": planOfTask(stepModelsTask, "implementer", "tester")}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.fails("the plan's upload", "Dispatch answered the upload of %s's plan.md with no artifact id", issue.key)
 	}

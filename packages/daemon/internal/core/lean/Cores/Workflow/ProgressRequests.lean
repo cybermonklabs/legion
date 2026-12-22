@@ -75,18 +75,18 @@ theorem moveBack_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Progr
     (worked : StepRecord) : ProgressEntry.Keeps Q (moveBack st ti target reason ended worked) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_moveBack st ti target reason ended worked))
-  have hc := (ProgressEntry.invAt_iff.mp hI).1
-  have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := ProgressEntry.getD_mem hi
   unfold moveBack
   dsimp only [Id.run, pure, bind]
   refine ProgressEntry.emit_keeps ?_ _
-  generalize hT0 : st.s.tasks.getD ti default = T at hrun htarget hPQ hTm ⊢
+  generalize hT0 : st.s.tasks.getD ti default = T at hrun htarget hPQ ⊢
   have hK1 : ProgressEntry.Keeps ((T.id, target) :: P)
       { st with s.tasks := putTask st.s.tasks ti { T with wait := "", «at» := target, pass := T.pass + 1 } } := by
     refine ProgressEntry.putTask_keeps (Or.inr hI) hi _ (by rw [hT0]) (by rw [hT0]) (by rw [hT0]) ?_ ?_ ?_
       (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
     · intro _
-      refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
+      dsimp only
+      rw [hrun]
+      decide
     · exact ProgressEntry.always_of_ne (by dsimp only; rw [hrun]; decide)
     · intro _ _ _ _
       exact Or.inl ⟨⟨hrun, rfl⟩, htarget⟩
@@ -265,7 +265,7 @@ theorem waitAgent_unwaited (q : Stepping) {i : Nat} {t : Task} (hN : (q.s.tasks.
 
 /-- A fresh retry of a task waiting for its agent keeps the invariant: the owes of the task's step withdrawn and its
 occupant forgotten, its start is held again as the busy hand-off holds one (`waitAgent_keeps`, of the task waiting for
-nothing, `waitAgent_unwaited`); its step is no merge, where it waits for its agent (`Writes.heldStart_phase`). -/
+nothing, `waitAgent_unwaited`). -/
 theorem rehold_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} {ti : Nat} {start : Owe}
     (h : InvAt P s) (hi : ti < s.tasks.length)
     (hon : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true)
@@ -278,10 +278,7 @@ theorem rehold_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} 
       (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1 start since) := by
   have hN : (s.tasks.map (·.id)).Nodup := (ProgressEntry.invAt_iff.mp h).1.contract.nodup
   have htm : s.tasks.getD ti default ∈ s.tasks := ProgressEntry.getD_mem hi
-  have hmer : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase ≠ Merging := by
-    obtain ⟨j, hj⟩ := ProgressEntry.Ledger.waits h.2.2.1 _ htm hrun hwa
-    exact Writes.heldStart_phase hN htm (ProgressEntry.invAt_iff.mp h).1.contract.noMergeWaits hj
-  generalize hT : s.tasks.getD ti default = t at hon hrun hwa hcl htm hmer ⊢
+  generalize hT : s.tasks.getD ti default = t at hon hrun hwa hcl htm ⊢
   have h0 : ProgressEntry.Keeps ((t.id, t.«at») :: P) { s, effects := [], «at» := at_ } :=
     (ProgressEntry.Keeps.start h).mono fun x hx => List.mem_cons_of_mem _ hx
   have K1 := ProgressEntry.mootOwed_keeps h0
@@ -303,15 +300,15 @@ theorem rehold_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} 
   have hiX : ti < X.s.tasks.length := by rw [hTX]; exact hi
   have htX : X.s.tasks.getD ti default = t := by rw [hTX]; exact hT
   have hNX : (X.s.tasks.map (·.id)).Nodup := by rw [hTX]; exact hN
-  have htmX : t ∈ X.s.tasks := by rw [hTX]; exact htm
   rw [waitAgent_unwaited X hNX hiX htX]
   have K3 : ProgressEntry.Keeps ((t.id, t.«at») :: P)
       { X with s.tasks := putTask X.s.tasks ti { t with wait := "" } } := by
     refine ProgressEntry.putTask_keeps K2 hiX _ (by rw [htX]) (by rw [htX]) (by rw [htX]) ?_ ?_ ?_
       (fun x hx _ => hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
-    · intro hI
-      refine ⟨?_, ?_, ?_, ((ProgressEntry.invAt_iff.mp hI).1.noHolds.2.2.2.2.1 t htmX).2.2.2⟩ <;>
-        (dsimp only; rw [hrun]; decide)
+    · intro _
+      dsimp only
+      rw [hrun]
+      decide
     · exact ProgressEntry.always_of_ne (by dsimp only; rw [hrun]; decide)
     · intro _ _ _ _
       exact Or.inl ⟨⟨hrun, rfl⟩, hon⟩
@@ -322,7 +319,7 @@ theorem rehold_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} 
     try exact rfl
   refine ProgressEntry.waitAgent_keeps K3 (by simpa [putTask] using hiX) (ProgressEntry.getD_putTask_self hiX _) hrun
     hon rfl hclaim
-    (by dsimp only; decide) (fun _ o ho => hgone o ho) ?_ since hmer
+    (by dsimp only; decide) (fun _ o ho => hgone o ho) ?_ since
   intro x hx hne
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd rfl hne

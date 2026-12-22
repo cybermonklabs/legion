@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // returnedMember is the member of LEGION-208's tree whose merger sent its work back in the tests
@@ -47,8 +49,7 @@ func memberWaitingForChild(t *testing.T, r *retroRig, oldLine bool) {
 	t.Helper()
 	r.root(t, phase.Implementing)
 	r.member(t, returnedMember, "LEGION-208", phase.Admitted, 43)
-	seedStepsPlan(t, r.pool, returnedMember, 3, "implementer", "reviewer")
-	useDefaultPlanSource(t, r.pool, returnedMember, 3)
+	r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 	firstStep(t, r.pool, r.engine, returnedMember)
 	start, place := phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}
 	if oldLine {
@@ -86,7 +87,7 @@ func mergerSendsBack(t *testing.T, r *retroRig) {
 // the outbox applies it, under its event (LingerEventID), so the end of a retro of the tree after
 // it reads the linger's end as applied (closeTreeAfterRetros); it answers the fact's error.
 func lingerEndComesDue(r *retroRig) error {
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1},
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1},
 		r.engine, admissionStub{})
 	return err
 }

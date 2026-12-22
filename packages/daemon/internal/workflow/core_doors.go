@@ -367,11 +367,18 @@ func takenForCore(ctx context.Context) bool {
 // PutTaskStanding writes issue where its tasks put it once the core moved task, or held it for a
 // verifying or released it (putScope): the copy of its phase and hold, and, where that phase is
 // another than the copy names, the phase's Dispatch status, its write queued, and the run's mark, as
-// a move's write of the issue does.
+// a move's write of the issue does. An issue still admitted at its generation stays so only while
+// every task of its plan waits at no act (ownStateAfter), as the engine's own move writes it
+// (moveTask): a core move that takes a task out of that wait, as a next change's settle sends a
+// carried pass back to its work, ends it, so the core's ready selection does not read the issue as
+// one whose gate has yet to open (readyHeld).
 func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
+	}
+	if s.issue.OwnState == record.IssueAdmitted && s.plan != nil {
+		s.issue.OwnState = ownStateAfter(record.IssueAdmitted, walksOf(s.issue.Key, s.plan))
 	}
 	_, err = e.putScope(ctx, tx, &s)
 	return err

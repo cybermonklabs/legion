@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLookNamesItsCheckLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/look-names-its-check.sh")
 	l := newOwnerStepsClientLive(t, proof, 1, config.Project{ProductionCheck: claim.RoleTester})
@@ -56,7 +56,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		}
 		return issue
 	}
-	l.givePlan("implementer", "tester")
+	l.givePlanFor(ownerStepsClientTask, "implementer", "tester")
 	l.openGate(phase.Implementing)
 	l.implement()
 	tester := l.worker(claim.RoleTester)
@@ -68,7 +68,10 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	tester.endTurn()
 	l.waitPhase(phase.Merging)
 	l.retro()
-	l.merge()
+	l.awaitLaunch(l.token(claim.RoleMerger))
+	number, head := l.github.mergedServed(claim.TaskBranch(l.key, ownerStepsClientTask))
+	l.publishMergeOf(number, l.key, head, "main")
+	l.waitPhaseOf(l.key, phase.Verifying, phase.Done)
 	opened, lookID := l.lookOpens(tester)
 	l.check("state-lists-the-open-check", func() {
 		got := state()

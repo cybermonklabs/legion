@@ -50,7 +50,7 @@ theorem lw_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Lw W a) (hb : Lw 
   · exact hb
 
 /-- A write of a stepping that keeps its kept points, whatever else it writes. -/
-theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
+theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
@@ -59,13 +59,16 @@ theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
+    {mergerOwed : List MergerDebt}
     {ownState : String} {openStep : StepEntry} {effects : List Effect} {at' : Core.Time} (h : Lw W x) :
-    Lw W ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Lw W ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
-      openStep, x.s.lostWorkers⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
+      awaitingPerson, ownState, openStep, x.s.lostWorkers⟩, effects, at'⟩ :=
   h
+
+example (st : Stepping) (h : Lw W st) : Lw W { st with s.explicitPlan := true } := lw_update h
 
 theorem lw_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Lw W m) (hk : ∀ y, Lw W y → Lw W (k y)) :
     Lw W (m >>= k) := hk _ hm
@@ -381,16 +384,27 @@ theorem Lw.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' lw_step
 
-theorem Lw.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : Lw W st) : Lw W (awaitChildren st ti t mb c n reason) := by
+private theorem lwAwaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    {reason : String} {kids : List OpenChild} (h : Lw W st) :
+    Lw W (awaitChildren st ti t mb c n reason kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' lw_step
 
+theorem Lw.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    {reason : String} (h : Lw W st) : Lw W (awaitChildren st ti t mb c n reason) := lwAwaitChildren h
+
 theorem Lw.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
     (h : Lw W st) : Lw W (holdsStart st t mb c n reason).2 := by
-  show LwP W _
-  ok_unfold [Workflow.holdsStart]
-  repeat' lw_step
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t n.phase
+    · simp only [Workflow.holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
+      split <;> exact h
+    · simp only [Workflow.holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
+      exact Lw.awaitChildren h
+  · simp only [Workflow.holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact Lw.holdRetro h
+    · exact lwAwaitChildren (Lw.tellEnded h)
 
 theorem Lw.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round} (h : Lw W st) :
     Lw W (tellStuckMergeState st t row r) := by
@@ -585,7 +599,9 @@ theorem Lw.returnLacking {st : Stepping} (h : Lw W st) : Lw W (returnLacking st)
         exact Lw.returnInput hy
     · split
       · exact Lw.rejoinAttester hy
-      · exact hy
+      · split
+        · exact readForward_of (P := Lw W) hy (fun _ _ => lw_emit hy) _ _
+        · exact hy
 
 /-- The release of the waits for a verifying, where no task verifies, writes the tasks alone
 (`StepVerifying.releaseVerifying_eq`). -/

@@ -226,6 +226,9 @@ type Task struct {
 	// it, which ended, and that its work did not merge there (record.PlanTask.EndedUnmerged): once
 	// its steps passed no join reads it (carriedUnmerged) and no step attests it (attestedInputs).
 	EndedUnmerged bool
+	// AttestationTargets is the task's attests list. Nil means the plan named no list, as in an
+	// older plan. An empty list names no task.
+	AttestationTargets []string
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
 	// read:<task>, the digest of the inputs that read compared
@@ -243,9 +246,12 @@ type Task struct {
 	ReadComparedKnown bool
 	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
-	PullRepo           string
-	PullNumber         int64
-	AttestationTargets []string
+	PullRepo   string
+	PullNumber int64
+	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
+	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
+	// of the task asked (EffectReadForward), From "" where none is.
+	Forward Forward
 	// WaitingForNeeds says the record holds the task waiting at no act for its needs
 	// (record.TaskWaiting), which the core reads as running at place 0: the one standing the ready
 	// selection starts (readyTasks). RecordLeft says the record holds the task left
@@ -253,13 +259,19 @@ type Task struct {
 	// (NeedsDone). FirstStepAvailability is "" where the deployment lists the model of the plan role
 	// of the task's first step and FirstStepLost where it does not (the engine's Walk.lostAt), read
 	// for a waiting task alone. OnIssueBranch says the task works on the issue's own branch
-	// (record.PlanTask.Branch is claim.IssueBranch of the issue), as its first start gave it: the
-	// first start of a task on a branch of its own, or of one that needs a task, joins its needs
-	// before any worker (startJoins).
+	// (record.PlanTask.Branch is claim.IssueBranch of the issue), as its first start gave it, and that
+	// branch is no ref used before (record.PlanTask.BranchAllocation is 0): the first start of a task
+	// on a branch of its own or on a reused ref, or of one that needs a task, joins its needs before
+	// any worker (startJoins). MergeMoved says the plan in force no longer has the task merge by
+	// itself (record.StoredPlan.MergesTask, several merges' fact), while its line keeps its retro and
+	// merge because it stands at one of them or the issue's verifying stands over it: a later version
+	// moved the merge away from it, by making another task need it. As a need it is a need that does
+	// not merge by itself (mergesByItself, needLets).
 	WaitingForNeeds       bool   `json:",omitzero"`
 	RecordLeft            bool   `json:",omitzero"`
 	FirstStepAvailability string `json:",omitzero"`
 	OnIssueBranch         bool   `json:",omitzero"`
+	MergeMoved            bool   `json:",omitzero"`
 	// RetroOpened says the task's retro of no phase of this generation was ever opened (S7 entry,
 	// INFRA-3570): the record's per-task retro (record.RetroOfTask of the task's key) holds an
 	// opening, ended or not. The entry into the merge of a line of the retro beside the merge opens
@@ -673,17 +685,18 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message  Message
+	Forward  ReadForward
 	Children []OpenChild `json:",omitempty"`
 	Ready    ReadyOp     `json:",omitzero"`
 	// S7 entry (INFRA-3570): Retro names the task's retro beside its merge an entry opens
 	// (EffectRetroBesideMerge), Credit what the merger's start an entry into a merge owes carries of
-	// the sign-off the entry consumed (EffectSignOffCredit), and Forward the ordered merge-forward
+	// the sign-off the entry consumed (EffectSignOffCredit), and ForwardOps the ordered merge-forward
 	// operations an entry's observation selects (EffectMergeForward). None of these effects is kept
 	// with an obligation, and each field is left out of the encoding where it is zero, so a kept
 	// owe_task an earlier daemon decodes strictly carries none of them.
-	Retro   RetroBesideMerge `json:",omitzero"`
-	Credit  SignOffCredit    `json:",omitzero"`
-	Forward []MergeForwardOp `json:",omitzero"`
+	Retro      RetroBesideMerge `json:",omitzero"`
+	Credit     SignOffCredit    `json:",omitzero"`
+	ForwardOps []MergeForwardOp `json:",omitzero"`
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -749,7 +762,9 @@ type Owe struct {
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
-// session, the head, the verdict, the summary and the body.
+// session, the head, the verdict, the summary, the body, and the Record that holds it, the row's.
+// The runner tells a late review's report from what the Handoff carries, since the step that
+// carried it may have joined the reviewed task again and cleared the reviewer's row (rejoinedRow).
 type Handoff struct {
 	Word      string
 	Version   int64
@@ -760,6 +775,7 @@ type Handoff struct {
 	Summary   string
 	Body      string
 	Auxiliary *AuxiliaryHandoff `json:",omitempty"`
+	Record    string
 }
 
 // AuxiliaryHandoff keeps the report link and phase needed to replay a return without an ordinary phase row.

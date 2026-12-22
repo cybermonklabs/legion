@@ -151,10 +151,12 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "",
-        "PullNumber": 0
+        "PullNumber": 0,
+        "Forward": { "From": "", "To": "", "Carries": false }
       },
       {
         "ID": "c",
@@ -201,10 +203,12 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
-        "PullNumber": 42
+        "PullNumber": 42,
+        "Forward": { "From": "", "To": "", "Carries": false }
       },
       {
         "ID": "d",
@@ -263,10 +267,12 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "o/r",
-        "PullNumber": 42
+        "PullNumber": 42,
+        "Forward": { "From": "", "To": "", "Carries": false }
       },
       {
         "ID": "s",
@@ -337,10 +343,12 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
-        "PullNumber": 42
+        "PullNumber": 42,
+        "Forward": { "From": "", "To": "", "Carries": false }
       }
     ],
     "Runs": [
@@ -692,7 +700,8 @@
             "ReviewHead": "",
             "ReviewBody": "",
             "Lacking": null,
-            "Unread": false
+            "Unread": false,
+            "Moved": ""
           },
           "Resent": false,
           "FromAgentWait": false,
@@ -1424,7 +1433,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1494,7 +1504,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     },
     {
       "ID": 2,
@@ -1526,7 +1537,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1603,7 +1615,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     },
     {
       "ID": 3,
@@ -1635,7 +1648,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1705,7 +1719,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     },
     {
       "ID": 4,
@@ -1737,7 +1752,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1812,7 +1828,8 @@
         "Agent": "",
         "ClaimAgent": "LEG-7/implementer"
       },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     },
     {
       "ID": 5,
@@ -1844,7 +1861,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1921,7 +1939,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     },
     {
       "ID": 6,
@@ -1953,7 +1972,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -2023,7 +2043,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     },
     {
       "ID": 7,
@@ -2055,7 +2076,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -2125,7 +2147,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     },
     {
       "ID": 8,
@@ -2157,7 +2180,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -2227,7 +2251,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     }
   ],
   "event": {

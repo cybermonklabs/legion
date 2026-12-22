@@ -17,12 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -175,6 +175,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	r.t.Helper()
 	ctx := r.t.Context()
 	key := r.rootIn(phase.Admitted)
+	branch := "legion/" + key + ".a"
 	head, number := fmt.Sprintf("%040d", r.issue), 100+r.issue
 	holdSlot(r.t, r.pool, key)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -193,13 +194,13 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 			return err
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key,
-			Repo: "acme/widgets", Number: number, Branch: claim.IssueBranch(key), HeadSHA: head, CheckedHead: head,
+			Repo: "acme/widgets", Number: number, Branch: branch, HeadSHA: head, CheckedHead: head,
 			Failing: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 	}); err != nil {
 		r.t.Fatalf("seed the plan and the pull request of %s: %v", key, err)
 	}
 	engine := r.engine()
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.pool, "the first step's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		admitted, err := r.records.Issue(ctx, tx, key)
 		if err != nil {
@@ -212,6 +213,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	}); err != nil {
 		r.t.Fatalf("start the first step of %s: %v", key, err)
 	}
+	join := finishFixtureTaskJoin(r.t, r.pool, key, 1, "a", branch, engine)
 	r.wantPhase(key, phase.Implementing, "admission's start of its first step")
 	if oldLine {
 		tag, err := r.pool.Exec(ctx, `update run_retros set retro_beside_merge = false where issue = $1 and generation = 1`, key)
@@ -243,7 +245,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 		r.t.Fatal(err)
 	}
 	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
-		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
+		Branch: branch, Attempt: join.Attempt, Allocation: join.Allocation, Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
 		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)
 	applyCompletion(r.t, r.pool, "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
 		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",

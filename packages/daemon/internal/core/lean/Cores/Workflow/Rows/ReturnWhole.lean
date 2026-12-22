@@ -272,7 +272,9 @@ theorem opensSince_takeMerge {issue owner : String} {pre : List Effect} (st : St
     OpensSince issue owner pre (takeMerge st t step claim ended) := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  opens_since
+  refine opensSince_emit _ _ (by simp [EffectTakeMerge, EffectOweTask, EffectAwaitAgent])
+    (opensSince_tellEnded _ _ ?_)
+  exact opensSince_forget st t.id h
 
 theorem opensSince_awaitChildren {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat) (t : Task)
     (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} {kids : List OpenChild}

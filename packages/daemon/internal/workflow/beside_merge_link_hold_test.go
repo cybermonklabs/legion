@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // On the line of the retro beside the merge, the pass of a task's last step moves its issue into
-// merging. Where the task's own #42 merged before that pass while the issue links
-// acme/deploy#6990, open, the link holds the close (dispatch://INFRA-5910 D4, setHolds).
+// merging. Where default's own #42 on legion/LEGION-208 merged before that pass while the issue
+// links acme/deploy#6990, open, the link holds the close (setHolds).
 // The pass starts one merger and one retro, leaves the issue in merging, and opens no production
 // check. Its control: the same pass with no link takes the merge, starts no merger and one retro,
 // and stands the issue in verifying.
@@ -34,7 +35,7 @@ func TestALinkThatHoldsTheCloseStartsTheMergerWhenTheLastStepPassesAfterTheOwnMe
 			t.Parallel()
 			r := newRetroRig(t)
 			r.root(t, phase.Admitted)
-			seedStepsPlan(t, r.pool, key, 1, "implementer", "tester")
+			r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "tester"}}
 			firstStep(t, r.pool, r.engine, key)
 			r.walkTo(t, key, phase.Testing)
 			if w := readOnlyWalk(t, r.pool, r.engine, key); !w.Stored || !w.RetroBesideMerge {

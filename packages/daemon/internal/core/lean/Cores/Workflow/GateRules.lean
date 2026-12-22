@@ -9,8 +9,7 @@ a report's move (`Cores/Workflow/Proofs.lean`) and one about a settle (`Cores/Wo
 same gate. Their proofs stay in `SettleAttest.lean`, which keeps the names in the namespace they had, except the two
 `Proofs.lean` reads the copy's gate by: `gate_iff` (the copy's `mergeAttested` lets a pass through exactly where
 `GateOpensAt`) and `mergeAttested_reads` (its stepping is the rounds, then the task's ancestry read, wherever the gate
-is read), with the lemmas they use, `growAttested_lastEffect`, `complete_lastEffect`, `queue_state` and `others_loop`,
-each about the copy alone.
+is read), with `queue_state`, which says the ancestry read only increments the effect id.
 
 What stays there: every definition that reads a proof module, `MovesFrom`, `MovedOn`, `MovedStep`, `SettleStep`,
 `SettleChain`, `AttestRule`, `Good`, `rejoinedFrom`, `LoopQ` and `Inv` (`Entry`, `AttestFrame`, `Same`, `told`,
@@ -24,11 +23,110 @@ namespace SettleAttest
 
 /-! ## What the join readers read of a task -/
 
-/-- The fields of a task the join readers read: its id, needs, line and heads, whether its steps passed, and whether it
-was carried from an ended change whose work did not merge (`endedUnmerged`, which the join's `joinIds` and the
-attesters' `attestedInputs` read). -/
-def view (u : Task) : String × List String × List LineStep × String × String × Bool × Bool :=
-  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged)
+abbrev JoinView := String × List String × List LineStep × String × String × Bool × Bool × Option (List String)
+
+/-- The fields the join and attestation readers use, including named targets and the carried mark. -/
+def view (u : Task) : JoinView :=
+  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged, u.attestationTargets)
+
+/-- With the attester's plan unchanged, clearing marks can add inputs but cannot remove one. -/
+theorem attestedInputs_grow {a b : State} {x y : Task} (p : Int64)
+    (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
+    (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
+    (hlookup : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
+      ((taskOf b.tasks id).1.endedUnmerged = true → (taskOf a.tasks id).1.endedUnmerged = true)) :
+    ∀ id ∈ attestedInputs a x p, id ∈ attestedInputs b y p := by
+  have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
+  have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
+  unfold attestedInputs
+  simp only [hatt, hstep, hlast, hid, hn, ht]
+  split
+  · intro id h; exact h
+  · intro id h
+    rcases List.mem_append.1 h with h | h
+    · exact List.mem_append_left _ h
+    · apply List.mem_append_right
+      obtain ⟨hm, hp⟩ := List.mem_filter.1 h
+      obtain ⟨hf, hmark⟩ := hlookup id
+      have hup : (taskOf b.tasks id).1.endedUnmerged = false := by
+        apply Bool.not_eq_true _ |>.mp
+        intro hb
+        have ha := hmark hb
+        simp [ha] at hp
+      exact List.mem_filter.2 ⟨hm, by
+        change (id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
+          !(taskOf b.tasks id).1.endedUnmerged) = true
+        have hp' : (id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+            !(taskOf a.tasks id).1.endedUnmerged) = true := hp
+        simp only [← hf, hup, Bool.not_false, Bool.and_true]
+        simp only [Bool.and_eq_true] at hp' ⊢
+        exact hp'.1⟩
+
+/-- Exact resolved inputs when every lookup keeps both its found bit and carried mark. -/
+theorem attestedInputs_read_eq {a b : State} {x y : Task} (p : Int64)
+    (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
+    (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
+    (hlookup : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
+      (taskOf a.tasks id).1.endedUnmerged = (taskOf b.tasks id).1.endedUnmerged) :
+    attestedInputs a x p = attestedInputs b y p := by
+  have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
+  have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
+  have hp : (fun id => id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+      !(taskOf a.tasks id).1.endedUnmerged) =
+      (fun id => id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
+      !(taskOf b.tasks id).1.endedUnmerged) := by
+    funext id
+    rw [(hlookup id).1, (hlookup id).2]
+  unfold attestedInputs
+  simp only [hatt, hstep, hlast, hid, hn, ht]
+  change (if _ then [] else _ ++ List.filter _ _) = (if _ then [] else _ ++ List.filter _ _)
+  rw [show (fun id => id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+      !(taskOf a.tasks id).1.endedUnmerged) = _ from hp]
+
+/-- To decide whether one input is named, only that input's found bit and carried mark are read. -/
+theorem attestedInputs_mem_eq {a b : State} {x y : Task} (p : Int64) (id : String)
+    (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
+    (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
+    (hf : (taskOf a.tasks id).2 = (taskOf b.tasks id).2)
+    (hm : (taskOf a.tasks id).1.endedUnmerged = (taskOf b.tasks id).1.endedUnmerged) :
+    id ∈ attestedInputs a x p ↔ id ∈ attestedInputs b y p := by
+  have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
+  have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
+  unfold attestedInputs
+  simp only [hatt, hstep, hlast, hid, hn, ht]
+  split
+  · rfl
+  · simp only [List.mem_append, List.mem_filter]
+    change (_ ∨ _ ∧ ((id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+      !(taskOf a.tasks id).1.endedUnmerged) = true)) ↔
+      (_ ∨ _ ∧ ((id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
+        !(taskOf b.tasks id).1.endedUnmerged) = true))
+    rw [hf, hm]
+
+/-- Both current-plan tests on one record need that attester's plan and that input's carried mark. -/
+theorem attestation_head_read_eq {a b : State} (e : Attestation)
+    (ha : a.attests = b.attests)
+    (found : (taskOf a.tasks e.attester).2 = (taskOf b.tasks e.attester).2)
+    (id : (taskOf a.tasks e.attester).1.id = (taskOf b.tasks e.attester).1.id)
+    (line : (taskOf a.tasks e.attester).1.line = (taskOf b.tasks e.attester).1.line)
+    (needs : (taskOf a.tasks e.attester).1.needs = (taskOf b.tasks e.attester).1.needs)
+    (targets : (taskOf a.tasks e.attester).1.attestationTargets = (taskOf b.tasks e.attester).1.attestationTargets)
+    (hf : (taskOf a.tasks e.task).2 = (taskOf b.tasks e.task).2)
+    (hm : (taskOf a.tasks e.task).1.endedUnmerged = (taskOf b.tasks e.task).1.endedUnmerged) :
+    attestationDeclared a e = attestationDeclared b e ∧ attestationNamed a.tasks e = attestationNamed b.tasks e := by
+  have hs : isStepPlace (taskOf a.tasks e.attester).1 e.position =
+      isStepPlace (taskOf b.tasks e.attester).1 e.position := by unfold isStepPlace stepAt; rw [line]
+  have hd := attestedInputs_mem_eq e.position e.task ha id line needs targets hf hm
+  have hn := attestedInputs_mem_eq
+    (a := { (default : State) with tasks := a.tasks, attests := true })
+    (b := { (default : State) with tasks := b.tasks, attests := true })
+    e.position e.task rfl id line needs targets hf hm
+  rcases h₁ : taskOf a.tasks e.attester with ⟨x, fx⟩
+  rcases h₂ : taskOf b.tasks e.attester with ⟨y, fy⟩
+  simp only [h₁, h₂] at found hs hd hn
+  constructor <;> apply Bool.eq_iff_iff.2 <;>
+    simp only [attestationDeclared, attestationNamed, h₁, h₂, found, hs, Bool.and_eq_true,
+      List.contains_iff_mem, hd, hn]
 
 /-! ## A task whose attestation is complete -/
 
@@ -75,21 +173,27 @@ def GateRead (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instance
 
-/-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done or stands as on main
-(`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
-main (`onMain`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
-and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
-current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the heads
-required by the current plan's attesters that do not read `t` (`AttestationComplete`). -/
-def GateOpen (s : State) (t : Task) : Prop :=
-  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
+/-- The non-main branch of the merge gate (`workflow/attest.go:907–908`). -/
+def GateCoverage (s : State) (t : Task) : Prop :=
+  passedHeadCurrent s t = true ∧ joinedCurrent s.tasks t = true ∧
+    gateAttestationsCovered s t = true ∧ containsAttestationHeads s t = true
 
-instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
+/-- A merge waits for the tasks it reads and for its own auxiliary runs. It takes
+already merged work without another ancestry or evidence check (`workflow/attest.go:896–908`). -/
+def GateOpen (s : State) (t : Task) : Prop :=
+  gateInputsReady s.tasks t = true ∧
+    auxiliaryPending s t.id 0 = false ∧ (onMain t = true ∨ GateCoverage s t)
+
+instance (s : State) (t : Task) : Decidable (GateOpen s t) := by
+  unfold GateOpen GateCoverage
+  infer_instance
 
 /-- The gate of the task at index `j` read on the stepping `X`: doc.go line 569, "before it is read, each task whose
 attestation is complete is made done", as `finishAttested` does round by round (`finishPass_tasks`). -/
 def GateOpensAt (X : Stepping) (j : Nat) : Prop :=
-  GateOpen (finishAttested X).s ((finishAttested X).s.tasks.getD j default)
+  let F := finishAttested X
+  let (t, found) := taskOf F.s.tasks (F.s.tasks.getD j default).id
+  found = true ∧ merges t = true ∧ GateOpen F.s t
 
 instance (X : Stepping) (j : Nat) : Decidable (GateOpensAt X j) := by unfold GateOpensAt; infer_instance
 
@@ -159,16 +263,12 @@ its tells and reads numbered one after another from `X`'s last effect id; nothin
 rounds (`SettleAttest.finishAttested_eq`). -/
 def RoundsWrite (X Y : Stepping) : Prop := Y = roundsWritten (X.s.tasks.length + 1) X
 
-/-- doc.go:569-574, the merge's gate read on `X` for the task at index `k`: "before it is read, each task whose
-attestation is complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations),
-once in a step". The rounds, then the ancestry read `k`'s attestation waits for, wherever the gate is read, whatever
-the other tasks, but for a task whose work is on main (`onMain`), of which no read is asked: no read of its head can send
-merged work back (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1).
-LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the copy's `mergeAttested` asks the read so
-(`mergeAttested_reads`). -/
+/-- Finish ready tasks, then ask an ancestry read only when the merge judgement
+calls for one (`workflow/attest.go`, `MergeGateJudgement`). -/
 def gateRead (X : Stepping) (k : Nat) : Stepping :=
   let R := roundsWritten (X.s.tasks.length + 1) X
-  if onMain (R.s.tasks.getD k default) then R else queueAttestationRead R R.s (R.s.tasks.getD k default)
+  let t := R.s.tasks.getD k default
+  if (mergeGateJudgement R.s t.id).2 then queueGateAttestationRead R R.s t else R
 
 /-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`, whole: the
 gate read on `X` (`gateRead`: the rounds make done each task whose attestation is complete and ask the ancestry reads),
@@ -205,7 +305,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+      !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
   let (word, writer) := handoffOf step.phase
@@ -215,7 +315,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   return .yield (acceptedMove step.phase t st.effects.length
     (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                    body := row.report } ended worked))
+                    body := row.report, record := row.record } ended worked))
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=
@@ -239,12 +339,6 @@ def WorkStands (s : State) (t : Task) : Prop :=
   (stepRow s t).role = Reviewer →
     (stepRow s t).completed ≠ 0 ∨ (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
 
-/-- doc.go line 653: a step's work stands once its row completed (Completed above 0, doc.go:16), or on a reviewer's
-own approval: the row's Decision, which is the reviewer's of the round (doc.go:99), approved and not a person's. -/
-def WorkStandsDoc (s : State) (t : Task) : Prop :=
-  (stepRow s t).completed ≠ 0 ∨
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
-
 /-- doc.go line 658: that work failed or requested changes. -/
 def WorkRejected (s : State) (t : Task) : Prop :=
   (stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested
@@ -253,15 +347,15 @@ def WorkRejected (s : State) (t : Task) : Prop :=
 Record) and no reviewer's own approval decides it (`unreported`; LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
 def WorkUnreported (s : State) (t : Task) : Prop := unreported (stepRow s t) = true
 
-/-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, and on a person's approval only
+/-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, or of a head from which only
+merges of main lead to it (`carriedTo`: each pass carries across a merge of main), and on a person's approval only
 where its reviewer's row holds a report (`RoundRules.Completed`: a Commit or a Record), as the round reads a person's
-approval (doc.go:824-825), unless the task's own pull request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570:
-such a task stands as on main and its gate opens on its own merge). The rejoin keeps of its step's report only the
-completion's time and verdict (`rejoinedRow`), so a report from before it passes nothing (LEGION 2026-12-19
-11:30:16Z). -/
+approval (doc.go:824-825), unless the task's own pull request merged to main: such a task stands as on main and its
+gate opens on its own merge. The rejoin keeps of its step's report only the completion's time and verdict
+(`rejoinedRow`), so a report from before it passes nothing. -/
 def ReviewLets (s : State) (t : Task) : Prop :=
   (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead ∧
+    (stepRow s t).decision.state = DecisionApproved ∧ carriedTo t (stepRow s t).decision.head = true ∧
       ((stepRow s t).decision.person = true → (stepRow s t).commit ≠ "" ∨ (stepRow s t).record ≠ "")
 
 /-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready and no longer current,
@@ -308,7 +402,6 @@ def RejoinsUnjoined (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
-instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkUnreported s t) := by unfold WorkUnreported; infer_instance
 instance (s : State) (t : Task) : Decidable (ReviewLets s t) := by unfold ReviewLets; infer_instance
@@ -346,12 +439,12 @@ def EndsStep (s : State) (t : Task) (l : List Effect) : Prop :=
     f.step.role = (stepAt t t.«at»).1.role ∧ f.step.claim = (stepRow s t).claim ∧
     f.step.record = (stepRow s t).record ∧ f.step.result = ResultPassed
 
-/-- doc.go line 557's report a move on carries: its row's Version, Role, Session, Commit as Head, Verdict, Summary
-and Report as Body, under its phase's handoff word where the row's role writes that phase. -/
+/-- doc.go line 557's report a move on carries: its row's Version, Role, Session, Commit as Head, Verdict, Summary,
+Report as Body and Record, under its phase's handoff word where the row's role writes that phase. -/
 def rowHandoff (p : Phase) (row : Row) : Handoff :=
   { word := if (handoffOf p).2 = row.role then (handoffOf p).1 else "", version := row.version,
     role := row.role, session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary,
-    body := row.report }
+    body := row.report, record := row.record }
 
 /-! ## The ancestry read the rounds ask -/
 
@@ -409,112 +502,38 @@ theorem complete_lastEffect (s : State) (L : Core.EffectID) (t : Task) :
   rw [h1]
   exact Iff.rfl
 
-theorem queue_state (st : Stepping) (s : State) (T : Task) :
-    (queueAttestationRead st s T).s = st.s ∨
-      (queueAttestationRead st s T).s = { st.s with lastEffect := st.s.lastEffect + 1 } := by
+theorem queue_state (st : Stepping) (s : State) (T : Task) (atMergeGate : Bool := false) :
+    (queueAttestationRead st s T atMergeGate).s = st.s ∨
+      (queueAttestationRead st s T atMergeGate).s = { st.s with lastEffect := st.s.lastEffect + 1 } := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
   all_goals first | exact Or.inl rfl | exact Or.inr rfl
 
-theorem others_loop (tid : String) (F : Stepping) : ∀ L : List Task,
-    (forIn L ((none : Option (Bool × Stepping)), ()) fun u (_ : Option (Bool × Stepping) × Unit) =>
-      if (u.id != tid && !inputDone u) = true then pure (ForInStep.done (some (false, F), ()))
-      else pure (ForInStep.yield (none, ())) : Id (Option (Bool × Stepping) × Unit)).run.fst =
-    if L.any (fun u => u.id != tid && !inputDone u) then some (false, F) else none
-  | [] => rfl
-  | u :: L => by
-    rw [List.forIn_cons]
-    by_cases h : (u.id != tid && !inputDone u) = true
-    · simp only [h, ↓reduceIte, List.any_cons, Bool.true_or]
-      rfl
-    · have h' : (u.id != tid && !inputDone u) = false := by simpa using h
-      simp only [h', Bool.false_eq_true, ↓reduceIte, List.any_cons, Bool.false_or]
-      exact others_loop tid F L
-
-/-- The gate's ancestry read on the rounds' stepping `F` for its task `t`: none where `t`'s work is on main (`onMain`),
-else `queueAttestationRead`. It changes no task, and at most the last effect id of the state. -/
+/-- Asking the gate's ancestry read changes at most the effect id. -/
 theorem gateQueue_state (F : Stepping) (t : Task) :
-    (if onMain t then F else queueAttestationRead F F.s t).s = F.s ∨
-      (if onMain t then F else queueAttestationRead F F.s t).s = { F.s with lastEffect := F.s.lastEffect + 1 } := by
-  by_cases hm : onMain t = true
-  · rw [if_pos hm]
-    exact Or.inl rfl
-  · rw [if_neg hm]
-    exact queue_state F F.s t
+    (if (mergeGateJudgement F.s t.id).2 then queueGateAttestationRead F F.s t else F).s = F.s ∨
+      (if (mergeGateJudgement F.s t.id).2 then queueGateAttestationRead F F.s t else F).s =
+        { F.s with lastEffect := F.s.lastEffect + 1 } := by
+  split
+  · exact queue_state F F.s t true
+  · exact Or.inl rfl
 
-/-- doc.go:569-574, where the merge's gate is read: "before it is read, each task whose attestation is complete is made
-done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The gate's
-stepping is the rounds (`finishAttested`), then `T`'s ancestry read (`queueAttestationRead`), whatever the other
-tasks: a gate that another task keeps shut asks the read too. LEGION ruled on 2026-12-15 (22:33Z) that the code
-follows doc.go here. A task whose work is on main (`onMain`) is asked no read at its gate: the gate's stepping is the
-rounds alone (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1). -/
+/-- The finish runs first. The gate then asks a read only where its scoped read guard holds. -/
 theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2 =
       (let F := finishAttested st; let t := F.s.tasks.getD ti default;
-        if onMain t then F else queueAttestationRead F F.s t) := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  rw [others_loop]
-  generalize finishAttested st = F
-  generalize F.s.tasks.getD ti default = t
-  generalize hG : (if onMain t = true then F else queueAttestationRead F F.s t) = G
-  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
-  · simp only [ha, ↓reduceIte, Id.run_pure]
-  · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
-      simpa using ha
-    simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+        if (mergeGateJudgement F.s t.id).2 then queueGateAttestationRead F F.s t else F) := by
+  rfl
 
 /-- The copy's gate reads `GateOpen`: `mergeAttested` lets the pass through exactly where the gate opens. -/
 theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔ GateOpensAt st ti := by
-  unfold mergeAttested GateOpensAt GateOpen
-  simp only [Id.run_bind]
-  rw [others_loop]
-  generalize finishAttested st = F
-  generalize F.s.tasks.getD ti default = t
-  have hGs := gateQueue_state F t
-  generalize (if onMain t = true then F else queueAttestationRead F F.s t) = G at hGs ⊢
-  have hQt : G.s.tasks = F.s.tasks := by
-    rcases hGs with h | h <;> rw [h]
-  by_cases ha : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
-  · simp only [ha, ↓reduceIte, Id.run_pure]
-    obtain ⟨u, hu, hc⟩ := List.any_eq_true.mp ha
-    rw [hQt] at hu
-    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hc
-    constructor
-    · intro h; simp at h
-    · rintro ⟨hall, -⟩
-      rw [hall u hu hc.1] at hc
-      exact absurd hc.2 (by decide)
-  · have ha' : G.s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
-      simpa using ha
-    simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-    have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → inputDone u = true := by
-      intro u hu hne
-      have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
-      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
-      exact this hne
-    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
-        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
-        (onMain t = true ∨ AttestationComplete q t)) := by
-      intro q
-      unfold AttestationComplete
-      simp only [Bool.or_eq_true, Bool.and_eq_true]
-      constructor
-      · rintro (h | ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩)
-        · exact Or.inl h
-        · exact Or.inr ⟨h2, h3, h4, h5, h6, h1⟩
-      · rintro (h | ⟨h2, h3, h4, h5, h6, h1⟩)
-        · exact Or.inl h
-        · exact Or.inr ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-    rw [hconj]
-    have hQ : (onMain t = true ∨ AttestationComplete G.s t) ↔
-        (onMain t = true ∨ AttestationComplete F.s t) := by
-      rcases hGs with h | h
-      · rw [h]
-      · rw [h, complete_lastEffect]
-    rw [hQ]
-    exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
+  unfold mergeAttested GateOpensAt mergeGateJudgement
+  dsimp only
+  generalize taskOf (finishAttested st).s.tasks ((finishAttested st).s.tasks.getD ti default).id = v
+  obtain ⟨t, found⟩ := v
+  cases found <;> cases hm : merges t <;>
+    simp [hm, GateOpen, GateCoverage, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', and_assoc]
 
 /-- info: 'Workflow.SettleAttest.growAttested_lastEffect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms growAttested_lastEffect
@@ -522,8 +541,6 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
 #guard_msgs in #print axioms complete_lastEffect
 /-- info: 'Workflow.SettleAttest.queue_state' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms queue_state
-/-- info: 'Workflow.SettleAttest.others_loop' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms others_loop
 /-- info: 'Workflow.SettleAttest.gate_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_iff
 /--

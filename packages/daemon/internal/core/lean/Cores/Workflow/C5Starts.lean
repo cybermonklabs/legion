@@ -762,6 +762,10 @@ theorem KeepsStarts.queueAttestationRead {a x : Stepping} {s' : State} {t : Task
   ok_unfold [Workflow.queueAttestationRead]
   repeat' keeps_step
 
+theorem KeepsStarts.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsStarts a x) :
+    KeepsStarts a (readForward x t head) :=
+  readForward_of (P := KeepsStarts a) h (fun _ _ => KeepsStarts.emit h) t head
+
 theorem KeepsStarts.finishPass {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (finishPass x) := by
   ok_unfold [Workflow.finishPass]
   repeat' keeps_step
@@ -849,8 +853,8 @@ theorem KeepsStarts.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {k
   ok_unfold [Workflow.keepAttestations]
   repeat' keeps_step
 
-theorem KeepsStarts.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsStarts a x) :
-    KeepsStarts a (mergerCompleted x r entry) := by
+theorem KeepsStarts.mergerCompleted {a x : Stepping} {t : Task} {r : Report} {entry : Run} (h : KeepsStarts a x) :
+    KeepsStarts a (mergerCompleted x t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' keeps_step
 
@@ -936,7 +940,9 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
       · exact KeepsStarts.returnMoved hp
     · split
       · exact KeepsStarts.rejoinAttester hp
-      · exact hp
+      · split
+        · exact KeepsStarts.readForward hp
+        · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its
@@ -1033,7 +1039,7 @@ theorem pre_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     unfold takenWith
     exact KeepsStarts.closeOwed (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)
   | keep _ _ _ ih => exact KeepsStarts.keepAttestations ih
-  | merger _ _ ih => exact KeepsStarts.mergerCompleted (KeepsStarts.mk ih rfl rfl rfl)
+  | merger _ _ _ ih => exact KeepsStarts.mergerCompleted ih
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | rows _ _ ih => exact KeepsStarts.mk ih rfl rfl rfl
   | lateReview _ _ _ _ _ ih => exact KeepsStarts.tellLateReview ih

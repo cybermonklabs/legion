@@ -194,20 +194,21 @@ type takenPrompt struct {
 }
 
 // tasksPlan is an owner's plan of several tasks as the rig writes its plan.md (planText): each
-// task's id in the order the document lists them, the ids of the tasks each needs, and its steps
-// attribute.
+// task's id in document order, the tasks it needs, the tasks it attests, its steps, and which tasks merge.
 type tasksPlan struct {
-	order  []string
-	needs  map[string][]string
-	steps  map[string]string
-	merges []string
+	order   []string
+	needs   map[string][]string
+	attests map[string][]string
+	steps   map[string]string
+	merges  []string
 }
 
 // examplePlan is the spec's example plan: a and b run `implementer
 // reviewer` with no key, c needs b, d needs a and c, c and d run `implementer:cd reviewer:r`, and
 // e, which needs d, runs `tester` alone.
 var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
-	needs: map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
+	needs:   map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
+	attests: map[string][]string{"e": {"d"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
 		"d": "implementer:cd reviewer:r", "e": "tester"}}
 
@@ -231,7 +232,7 @@ func newTasksRigWith(t *testing.T, conflicting bool, project config.Project, mod
 		proof.cfg.Models = models
 	}
 	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, project, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{env: createsStagedAttests}), 1, project, nil)
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -240,6 +241,11 @@ func newTasksRigWith(t *testing.T, conflicting bool, project config.Project, mod
 	r.keepSessionFile(r.key, architect.session)
 	return r
 }
+
+// createsStagedAttests is the setting of a scratch Dispatch that takes the plans a tasks rig writes:
+// they name attests (planText), which this Dispatch build reads and creates only from the next
+// release on, and a test process creates it when told.
+var createsStagedAttests = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
 
 // newTasksPodRig is a tasks rig before its owner's rig, which its caller gives it and boots
 // (newTasksRig, newLeftIssueRig): proof's daemon set to run under `runtime: kubernetes` over the
@@ -309,24 +315,30 @@ func (r *tasksRig) boot() {
 // session, so nothing in the pod peaks after the registration (supervise's podLoadSettle).
 const tasksRigLoadSettle = time.Millisecond
 
-// planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
-// plan.md, each task's text naming the file its work writes.
+// planText writes the plan.md of p. Both needs and attests refer to blocks of that document.
 func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder
-	for _, task := range p.order {
-		needs := ""
-		if refs := p.needs[task]; len(refs) > 0 {
-			named := make([]string, len(refs))
-			for i, need := range refs {
-				named[i] = "dispatch://" + r.key + "/artifact/plan-md#b-" + need
+	writeRefs := func(attribute string, refs []string) {
+		if len(refs) == 0 {
+			return
+		}
+		text.WriteString(" " + attribute + `="`)
+		for i, ref := range refs {
+			if i > 0 {
+				text.WriteByte(' ')
 			}
-			needs = ` needs="` + strings.Join(named, " ") + `"`
+			text.WriteString("dispatch://" + r.key + "/artifact/plan-md#b-" + ref)
 		}
-		merges := ""
+		text.WriteByte('"')
+	}
+	for _, task := range p.order {
+		fmt.Fprintf(&text, ":::plan_task{#%s", task)
+		writeRefs("needs", p.needs[task])
+		writeRefs("attests", p.attests[task])
 		if slices.Contains(p.merges, task) {
-			merges = ` merges="true"`
+			text.WriteString(` merges="true"`)
 		}
-		fmt.Fprintf(&text, ":::plan_task{#%s%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, merges, p.steps[task], task, task)
+		fmt.Fprintf(&text, " steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", p.steps[task], task, task)
 	}
 	return text.String()
 }

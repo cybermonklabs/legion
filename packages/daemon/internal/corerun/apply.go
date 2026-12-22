@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type applyKeyContext struct{}
@@ -29,16 +29,8 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 	if subject == "" || key == "" {
 		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
 	}
-	release, err := r.factTurn(ctx)
-	if err != nil {
-		return Result[F]{}, err
-	}
-	defer release()
 	var result Result[F]
-	// The transaction takes the fact lock (r.lock serializes the composed fact), which needs a
-	// connection counted in facts (pg.TakeLock), so it opens in that class, as intake.ApplyFact's.
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pg.OnCommit(ctx, release)
+	err := store.TransactScoped(ctx, r.pool, "apply a "+r.core.Name()+" event", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		held, err := r.lock(ctx, tx, subject)
 		if err != nil {
 			return err
@@ -83,20 +75,6 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 	return result, nil
 }
 
-// factTurn mirrors intake's pool turn for a composed transaction that is not
-// already inside a fact. Releasing at commit prevents a later commit hook from
-// holding the pool's next fact; defer also releases on rollback or unknown outcome.
-func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
-	if pg.CommitScoped(ctx) {
-		return func() {}, nil
-	}
-	release, err := r.pool.FactTurn(ctx)
-	if err != nil {
-		return func() {}, fmt.Errorf("wait for the composed fact turn: %w", err)
-	}
-	return sync.OnceFunc(release), nil
-}
-
 // DeliverPoint applies the event of point p, which the outbox's core-point lane hands it once p is
 // due (internal/daemon's outbox, record.CorePoint), under the key point:<project>:<id>, in a
 // transaction of its own, and answers whether it applied it. It answers false, and applies nothing,
@@ -106,14 +84,8 @@ func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
 // subject the core holds (HeldSubject, ErrPointHeld), which it steps nothing of until the hold
 // ends; the outbox runs such a row again on its backoff.
 func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
-	release, err := r.factTurn(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer release()
 	delivered := false
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pg.OnCommit(ctx, release)
+	err := store.TransactScoped(ctx, r.pool, "deliver a "+r.core.Name()+" point", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		h, err := r.lock(ctx, tx, p.Issue)
 		if err != nil {
 			return err

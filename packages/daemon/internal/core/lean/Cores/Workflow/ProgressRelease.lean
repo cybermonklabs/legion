@@ -228,14 +228,14 @@ theorem read_releases (s : State) (i : Nat) (inputs : List Input) (digest compar
 def ownHeadAnswer (t : Task) : List Input := [{ key := OwnHeadRead.ownKey t, head := t.joinedHead }]
 
 /-- The engine's guard admits the own-head answer of the task at `i` wherever it admits any answer: the task's joined
-head is not empty, the inputs its read compares are ready, and its pull request, where it has one, stands at its joined
-head. -/
+head is not empty, and the inputs its read compares are ready. Where its pull request stands does not fence the read
+of its joined head (`ReadAnswerOK`). -/
 theorem ownHead_admitted (s : State) (i : Nat) (hj : (s.tasks.getD i default).joinedHead ≠ "")
     (hready : (readInputs s (s.tasks.getD i default)).2 = true)
-    (hp : (s.tasks.getD i default).pullState = "" ∨
+    (_hp : (s.tasks.getD i default).pullState = "" ∨
       (s.tasks.getD i default).pullHead = (s.tasks.getD i default).joinedHead) :
     ReadAnswerOK s i (ownHeadAnswer (s.tasks.getD i default)) := by
-  refine ⟨hj, hready, fun x hx => Or.inl ?_, hp⟩
+  refine ⟨hj, hready, fun x hx => Or.inl ?_⟩
   simp only [ownHeadAnswer, List.mem_singleton] at hx
   subst hx
   exact ⟨rfl, rfl⟩
@@ -722,7 +722,7 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hi : i < s.task
     ⟨r, List.mem_append_right _ (List.mem_singleton_self _), hrt, hrp, hrg⟩⟩
 
 /-- **M9, a start that waits for its join**: the engine's start of an unstarted task whose needs are done, whose branch
-is not the issue's own or which needs another task (`joinsNeeds`, `workflow/line.go:616-619`), is the close's
+is not the issue's own or which needs another task (`startJoins`, `core/workflow/ready.go`), is the close's
 `CloseAct.readyJoin` (`EngineWrite.readyJoin`): the task stands at its first step, running, waiting for its join (M5),
 and the join's answer (`EngineWrite.joinAnswer`) ends the wait and leaves its start owed to the fact, which its
 hand-off or run gives. -/

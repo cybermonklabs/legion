@@ -102,7 +102,8 @@ theorem enterReady_wait (st : Stepping) (t : Task) (step : LineStep) (claim : St
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length) (hget : st.s.tasks.getD k default = t) :
     ((enterReady st t step claim mb c reason ended fromAgent failed).s.tasks.getD k default).wait = t.wait := by
   have hP : ∀ (l : List Task) (hl : l = st.s.tasks ∨
-      l = putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying }),
+      l = putTask st.s.tasks (taskIndex st.s.tasks t.id).1
+        { t with state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone }),
       (l.getD k default).wait = t.wait := by
     intro l hl
     rcases hl with rfl | rfl

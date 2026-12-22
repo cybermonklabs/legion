@@ -15,13 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A root whose plan has no acceptance step is held before its retro for the issue beneath it, and
-// the board shows the status of its last step. Something moves the board, then the last issue
+// A root whose plan is the default task's (an owner's plan waits on no child) and has no
+// acceptance step is held before its retro for the issue beneath it, and the board shows the
+// status of its last step. Something moves the board, then the last issue
 // beneath the root leaves, and the retro that ends the hold lands on the board: Dispatch reads
 // retro. The board's move is a person's todo on the held root, which leaves the hold as it stands
 // and sets the board back with the hold's why posted beside it, written for that person, so the
@@ -67,7 +69,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 				Title: "child", Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
 				Rank: "B", LastDispatchSeq: 1, HandedOver: true}
 			if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-				version := record.PlanVersion{Issue: rootKey, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+				version := record.PlanVersion{Issue: rootKey, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceDefault,
 					GivenBy: mustClaimToken(t, rootKey, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
 				task := record.PlanTask{Issue: rootKey, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
 					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceRetro}}
@@ -89,6 +91,9 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 					if put != nil {
 						return put
 					}
+				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
 				}
 				_, err := records.OpenTreeLifecycle(ctx, tx, "legion", rootKey, treelifecycle.AuthorityWorkflow)
 				return err

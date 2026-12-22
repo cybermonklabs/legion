@@ -9,7 +9,7 @@ import Cores.Daemon.Faults.WorkflowCompare
 The byte encoding of the workflow core's place in the composed step (`Codec.Wire`, each law proved)
 and its round-trip marks (`Codec.Mark`), field by field in the order `internal/core/daemon/workflow.go`
 declares them; and the exports: `load` decodes the limits and a composed state, `step` applies one
-encoded `WorkflowEvent` with `stepWorkflow` and answers the next state followed by the effects, the
+encoded `WorkflowEvent` through the complete workflow transition and answers the next state followed by the effects, the
 fault export is `step` over the planted comparison fault of `Faults/WorkflowCompare.lean`, and
 `roundtrip` decodes, marks and encodes one value of the routed step's types.
 
@@ -100,7 +100,8 @@ def answer (stepFn : Limits → WorkflowState → WorkflowEvent → WorkflowStat
     ({ s with state := r.1 }, ⟨(Wire.put r.1 (Wire.put r.2 [])).toArray⟩)
 
 @[export cores_daemon_workflow_step]
-def step (s : WorkflowRun) (b : ByteArray) : Option (WorkflowRun × ByteArray) := answer stepWorkflow s b
+def step (s : WorkflowRun) (b : ByteArray) : Option (WorkflowRun × ByteArray) :=
+  answer (stepWorkflowBy Workflow.stepWithReady) s b
 
 @[export cores_daemon_workflow_step_fault_no_owner_check]
 def stepNoOwnerCheck (s : WorkflowRun) (b : ByteArray) : Option (WorkflowRun × ByteArray) :=

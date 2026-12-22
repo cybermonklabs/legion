@@ -55,7 +55,7 @@ func newFirstJoin(t *testing.T, joined string) firstJoin {
 	t.Helper()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "x", steps: []string{"reviewer", "acceptance:owner"}, agents: []claim.Agent{"rev-x", "owner"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "x", steps: []string{"reviewer", "acceptance:owner"}, agents: []claim.Agent{"rev-x", "owner"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskWaiting})
 	j := firstJoin{f: f, key: f.issue.Key, apply: applyFactsRaw(t, f.pool, f.engine)}
 	if joined != "head-x" {
 		seedRecord(t, f.pool, func(tx pgx.Tx) error {
@@ -93,7 +93,7 @@ func (j firstJoin) requestChanges(t *testing.T, app bool) map[string]record.Plan
 	if app {
 		review.Author, review.AuthorCanWrite = testReviewApp, false
 	}
-	result, err := factAnswered(t, j.f, "review-x", review)
+	result, err := factAnswered(t, j.f.pool, j.f.engine, "review-x", review)
 	after := tasksOf(t, j.f.pool, j.f.engine, j.key)
 	var evidence []record.Attestation
 	seedRecord(t, j.f.pool, func(tx pgx.Tx) (err error) {

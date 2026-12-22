@@ -342,7 +342,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// and for the observed view of the state (Observe) alike, by the one definition both read
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
-	listed, unrecorded := listIssues(issues, phases, entriesByIssue, slots, claims, projectToken)
+	listed, unrecorded := listIssues(issues, phases, entriesByIssue, slots, claims, projectToken, claimViews, showIssue)
 
 	issueCount := len(issues) + len(unrecorded)
 	if in.Issue != "" {
@@ -416,10 +416,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.Workers[claim.RoleImplementer] = worker
 			}
 		}
-		// Every experiment answer the issue runs under, a done issue's included: it is what its
-		// roles ran with, and nothing redraws it. The three memory fields are the answer of the
-		// experiment named `memory` spelled out for the readers that knew it before any
-		// experiment was declared (contract 49).
+		// Show the recorded draws, including the selected-plan exception on a default draw.
+		// The memory fields still spell out that experiment's draw for older readers.
 		view.Assignments = assignmentViews(assignments, issue.Key, issue.Tree, place)
 		view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt = memoryOf(view.Assignments)
 		// An escalation waits on the controller only while its tree runs. A held issue of a tree
@@ -901,7 +899,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 		return api.State{}, err
 	}
 	observeProject, _ := claim.ProjectToken(in.Project)
-	listed, _ := listIssues(issues, phases, entriesByIssue, slots, in.Claims, observeProject)
+	listed, _ := listIssues(issues, phases, entriesByIssue, slots, in.Claims, observeProject, nil, nil)
 	views := make(map[claim.Token]api.ClaimView, len(in.Claims))
 	for _, current := range in.Claims {
 		views[current.Token] = api.ClaimViewOf(current)
@@ -931,6 +929,7 @@ type listedIssue struct {
 	// workers is the claim each role of the issue's `workers` shows, by role; nil where it shows
 	// none.
 	workers map[claim.Role]shownWorker
+	claims  map[claim.Token]api.IssueClaimView
 }
 
 // shownWorker is the claim one role of an issue's `workers` shows, and the phases row the claim was
@@ -984,7 +983,7 @@ func byIssue(runs []record.Run) map[string][]record.Run {
 //     whole document at every client;
 //   - a claim on an issue the record does not hold lists that issue at api.Unrecorded, with no
 //     tree, no slot and no wait.
-func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string) (map[string]listedIssue, []string) {
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for i := range claims {
 		byToken[claims[i].Token] = &claims[i]
@@ -1065,6 +1064,12 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			unrecorded = append(unrecorded, current.Issue)
 			entry = listedIssue{observed: record.IssueObservation{Phase: api.Unrecorded}}
 		}
+		if fullClaimViews != nil && showIssue(current.Issue) {
+			if entry.claims == nil {
+				entry.claims = make(map[claim.Token]api.IssueClaimView)
+			}
+			entry.claims[current.Token] = api.IssueClaimView{Role: current.Role, Claim: fullClaimViews[current.Token]}
+		}
 		if current.Role == claim.RoleArchitect {
 			if entry.architect == nil {
 				entry.architect = current
@@ -1112,6 +1117,7 @@ func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimV
 // whose phase the architect works, at admitted and at its acceptance (record.Issue.RunWorkerAt,
 // record.ArchitectRow). view's `workers` is made here where it is nil and a worker is shown.
 func (l listedIssue) putClaims(view *api.Issue, views map[claim.Token]api.ClaimView) {
+	view.Claims = l.claims
 	if l.architect != nil {
 		architect := views[l.architect.Token]
 		view.Architect = &architect
@@ -1214,7 +1220,8 @@ func assignmentViews(assignments map[string][]record.Assignment, key, tree strin
 	}
 	views := make([]api.AssignmentView, len(rows))
 	for i, row := range rows {
-		views[i] = api.AssignmentView{Experiment: row.Experiment, Variant: row.Variant, Mode: row.Mode, DrawnAt: row.DrawnAt, Plan: row.Plan}
+		views[i] = api.AssignmentView{Experiment: row.Experiment, Variant: row.Variant, Mode: row.Mode,
+			DrawnAt: row.DrawnAt, Plan: row.Plan, OwnerPlanSelected: row.OwnerPlanSelected}
 	}
 	slices.SortStableFunc(views, func(a, b api.AssignmentView) int {
 		return cmp.Or(cmp.Compare(place(a.Experiment), place(b.Experiment)), cmp.Compare(a.Experiment, b.Experiment))
@@ -1530,6 +1537,9 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
 		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
 		Counts: api.TaskCountsView{Pass: task.Counts.Pass},
+	}
+	if attests := task.Attests; attests != nil {
+		view.Attests = &attests
 	}
 	if view.Needs == nil {
 		view.Needs = []string{}

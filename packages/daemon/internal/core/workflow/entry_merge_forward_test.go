@@ -91,7 +91,7 @@ func TestEntryMergeForwardOrdersOperationsAndUsesBothWorkerViews(t *testing.T) {
 			}
 			var kinds []MergeForwardOpKind
 			for _, effect := range effects {
-				for _, op := range effect.Forward {
+				for _, op := range effect.ForwardOps {
 					kinds = append(kinds, op.Kind)
 					wantRow := entryRow
 					if op.Kind == ForwardReask {

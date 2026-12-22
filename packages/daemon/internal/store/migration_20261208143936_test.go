@@ -172,22 +172,20 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // step runs, out of the order of their stamps, over rows that hold their commits, and then the
 // migrations above them that were never on main and change the step runs' rows or schema
 // (notOnMainVersions): 20261210084214_legacy_reviewer_runs, which reads the rows the step runs make,
-// 20261215102522_plan_run_generation_bounds, which replaces their check on step_starts, and
-// 20261217084900_step_sign_off_time, which adds a column to their step_sign_offs. The
-// step runs change step_starts in place (they rename agent to claim, add each run's columns and key
-// a row by its run), so each run they find keeps the commits its start and its end named, and the
-// record reads them (record.Run.StartCommit and EndCommit). A rollback to main runs the way back of
-// each migration main does not hold, newest first: the sign-off moment's, which drops its column,
-// the generation bounds', which puts back the step runs' check, the legacy reviewer runs', which
-// deletes its version row alone, then the step runs'. The step-run way back folds step_starts back
-// to one row for each place, the latest run of each, and touches neither commit column, so each
-// row keeps its commits there, and the four run again with no error; the roll forward applies the
-// four again, and each run reads its commits once more. A rollback past the step commits runs those
-// four ways back, then the step-commits way back, as
-// docs/rollbacks/20261207052831_step_runs.md#release-rollback-order orders the releases rather than
-// their migration stamps. The step-run way back folds the rows and keeps their commits; the
-// step-commits way back drops the commits. The roll forward applies the five in stamp order, as a
-// fresh database does, over the rows left, which read with no commit and keep their claims.
+// 20261215102522_plan_run_generation_bounds, which replaces their check on step_starts,
+// 20261217084900_step_sign_off_time, which adds a column to their step_sign_offs,
+// 20261217084908_no_round_count, which drops the round columns the step runs copy,
+// 20261221082259_fixed_task_branches, which drops plan_branches.one_task, and the owner-plan
+// selections, task retros and merger debts, which read columns the step runs add.
+// The step runs change step_starts in place (they rename agent to claim, add each run's columns
+// and key a row by its run), so each run keeps its start and end commits, and the record reads
+// them (record.Run.StartCommit and EndCommit). A rollback to main runs the ways back newest first.
+// The fixed-branch way back restores plan_branches.one_task for the step-run replay. The step-run
+// way back folds step_starts to the latest run at each place, leaving both commits. Running the
+// ways back twice leaves the same rows, and rolling forward restores the run schema and keeps
+// the commits. A rollback past step commits runs the same ways back, then drops the commit
+// columns, as docs/rollbacks/20261207052831_step_runs.md#release-rollback-order specifies.
+// Rolling forward from there leaves the runs with their claims and no commits.
 //
 // The faults it catches are a step-run migration or way back that names a commit column, which a
 // database of one order lacks when it runs, and one that drops or rewrites a row's commits as it
@@ -268,10 +266,14 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
-	// The task retros and the merger debts read the runs the step runs key, so their ways back run
-	// first, newest first, as the chain of ways back above a version runs.
-	laterWaysBack := []string{wayBackOf(t, taskMergerDebtsVersion, "the release before the task merger debts"),
-		wayBackOf(t, taskRetrosVersion, "the release before the task retros")}
+	// Run the later ways back in reverse stamp order. The fixed-branch way back restores
+	// plan_branches.one_task, which the step-run replay writes.
+	laterWaysBack := []string{
+		wayBackOf(t, taskMergerDebtsVersion, "the release before the task merger debts"),
+		wayBackOf(t, taskRetrosVersion, "the release before the task retros"),
+		wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
+		wayBackOf(t, fixedTaskBranchesVersion, fixedTaskBranchesRelease),
+	}
 	for run := 1; run <= 2; run++ {
 		execAll(t, store, laterWaysBack...)
 		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
@@ -305,14 +307,14 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		}
 	}
 	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {
-		t.Fatalf("the roll forward of the four applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
+		t.Fatalf("the roll forward applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
 	}
-	readsCommits("after the roll forward of the four", testing3, "", "")
-	readsCommits("after the roll forward of the four", reviewing4, "", "")
+	readsCommits("after rolling forward past the step commits", testing3, "", "")
+	readsCommits("after rolling forward past the step commits", reviewing4, "", "")
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
-		t.Fatalf("after the roll forward of the four the tester's run reads as %s, want %s", got, want)
+		t.Fatalf("after rolling forward past the step commits the tester's run reads as %s, want %s", got, want)
 	}
 	if got, want := storedStart(t, store, reviewing4), startWords(1, reviewer, started, record.RunOpen, false); got != want {
-		t.Fatalf("after the roll forward of the four the reviewer's run reads as %s, want %s", got, want)
+		t.Fatalf("after rolling forward past the step commits the reviewer's run reads as %s, want %s", got, want)
 	}
 }

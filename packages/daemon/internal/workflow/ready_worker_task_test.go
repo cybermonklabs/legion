@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // seedPhaseWorker is a claim of role on issue in the state the ready fact finds it: ready, with or
@@ -99,7 +100,7 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, pending)
 			engine, logged := loggingEngine()
 
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
@@ -145,7 +146,7 @@ func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 			seedStepRun(t, pool, "LEGION-209", 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
 			standAsRows(t, pool, "LEGION-209")
 
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, Launch: 2},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
@@ -188,7 +189,7 @@ func TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep(t *testing.T) {
 				ready.Claim, want = agent, agent
 			}
 
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready", ready,
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready", ready,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
@@ -215,7 +216,7 @@ func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 	engine, logged := loggingEngine()
 
 	for _, id := range []string{"supervise:tester:2:ready", "supervise:tester:2:ready-again"} {
-		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", id,
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", id,
 			intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
@@ -249,7 +250,7 @@ func TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask(t *testing.
 		t.Fatalf("seed the tester's delivery of the relaunch's record: %v", err)
 	}
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
@@ -278,7 +279,7 @@ func TestAReadyWorkerWithOnlyANewsOnlyStartQueuedIsGivenItsPhaseTask(t *testing.
 		Generation: 1, Phase: phase.Testing, News: true})
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
 		engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
@@ -310,7 +311,7 @@ func TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask(t *testing.T) {
 		t.Fatalf("seed the tester's news task: %v", err)
 	}
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
@@ -332,7 +333,7 @@ func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
 	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleImplementer, "")
 	engine, logged := loggingEngine()
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:implementer:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:implementer:2:ready",
 		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleImplementer, Launch: 2}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
 	}
@@ -405,7 +406,7 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 			}
 			engine, logged := loggingEngine()
 
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready", ready, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", ready, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
@@ -434,7 +435,7 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 			seedPhaseWorker(t, pool, "LEGION-209", role, "")
 
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:"+string(role)+":2:ready",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:"+string(role)+":2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: role, Launch: 2},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
@@ -457,7 +458,7 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 		Tree: "LEGION-208", Project: "LEGION", Title: "a root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:3:failed", intake.ClaimFailed{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:3:failed", intake.ClaimFailed{
 		Issue: "LEGION-208", Role: claim.RoleTester, Reason: "deaths with work outstanding ran out",
 		Cause:        supervise.CauseDied,
 		Budgets:      supervise.Budgets{Deaths: 3},
@@ -541,21 +542,21 @@ func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 }
 
 // readyTaskPulls is, by task, the pull request seedReadyAsks records for each of the issue's two
-// running tasks a and b, as ownTaskIssue records them, and the other of the two tasks: a took the
-// issue's own branch, whose pull request is #42 at ownTaskHeadA, and b a branch of its own, whose
-// pull request is #45 at ownTaskHeadB.
+// running tasks a and b, and the other of the two tasks: a has legion/LEGION-208.a, whose pull
+// request is #42 at ownTaskHeadA, and b has legion/LEGION-208.b, whose pull request is #45 at
+// ownTaskHeadB.
 var readyTaskPulls = map[string]struct {
 	number       int
 	branch, head string
 	other        string
 }{
-	"a": {number: 42, branch: claim.IssueBranch("LEGION-208"), head: ownTaskHeadA, other: "b"},
+	"a": {number: 42, branch: "legion/LEGION-208.a", head: ownTaskHeadA, other: "b"},
 	"b": {number: 45, branch: "legion/LEGION-208.b", head: ownTaskHeadB, other: "a"},
 }
 
 // seedReadyTasks gives the issue's tasks a and b, which seedTasks wrote waiting, their branches
-// by their stored identities (record.TaskID), a the issue's own and b one of its own, and then
-// moves each to running at place, as twoAgentTasks does. The runs seeded after it run on each
+// by their stored identities (record.TaskID), a and b each a branch of its own, and then moves
+// each to running at place, as twoAgentTasks does. The runs seeded after it run on each
 // task's branch, and the pull request seedReadyAsks records on that branch is that task's
 // (record.PullRequest.Task).
 func seedReadyTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, place record.TaskPlace) {
@@ -694,6 +695,8 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedReadyTasks(t, pool, root, stepPlace(1))
+			ask := ownTaskAsk(phase.Implementing)
+			seedReadyAsks(t, pool, root.Key, ask)
 			a := seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer")
 			b := seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer-2")
 			aEntry := int64(1)
@@ -704,8 +707,6 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 				b, record.RunEntry{Entry: bEntry, Task: "Do b."}, stepClock, true)
 			seedGivenEntry(t, pool, a, aEntry)
 			seedGivenEntry(t, pool, b, bEntry)
-			ask := ownTaskAsk(phase.Implementing)
-			seedReadyAsks(t, pool, root.Key, ask)
 			standAsRows(t, pool, root.Key)
 			if tc.queued {
 				seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
@@ -764,6 +765,9 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 				planTask{id: "b", steps: []string{"implementer", "tester"}, agents: agents["b"], state: record.TaskWaiting},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedReadyTasks(t, pool, root, stepPlace(2))
+			// PutPullRequest attaches to open runs only; these include ended implementation runs.
+			ask := ownTaskAsk(phase.Testing)
+			seedReadyAsks(t, pool, root.Key, ask)
 			// b's runs raise each role's entry 1 and a's its entry 2, as twoAgentTasks seeds them:
 			// each implementer's run ended and each tester's open, so a's tester run holds the
 			// role's highest entry (record.RoleEntryRun) and b's does not.
@@ -775,8 +779,6 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			}
 			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-a"), entries["a"])
 			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-b"), entries["b"])
-			ask := ownTaskAsk(phase.Testing)
-			seedReadyAsks(t, pool, root.Key, ask)
 			standAsRows(t, pool, root.Key)
 			agent := agents[tc.task][1]
 			named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleTester, agentClaim(t, root.Key, agent))

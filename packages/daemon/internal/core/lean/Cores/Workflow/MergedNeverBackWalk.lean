@@ -768,10 +768,15 @@ theorem KeepsMerged.tellInputHead {a x : Stepping} {input source verdict head : 
   ok_unfold [Workflow.tellInputHead]
   repeat' km_step
 
-theorem KeepsMerged.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (h : KeepsMerged a x) :
-    KeepsMerged a (queueAttestationRead x s' t) := by
+theorem KeepsMerged.queueAttestationRead {a x : Stepping} {s' : State} {t : Task}
+    (h : KeepsMerged a x) (scoped : Bool := false) :
+    KeepsMerged a (queueAttestationRead x s' t scoped) := by
   ok_unfold [Workflow.queueAttestationRead]
   repeat' km_step
+
+theorem KeepsMerged.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsMerged a x) :
+    KeepsMerged a (readForward x t head) :=
+  readForward_of (P := KeepsMerged a) h (fun _ _ => KeepsMerged.emit h) t head
 
 theorem KeepsMerged.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
     KeepsMerged a (waitAttestation x ti) := by
@@ -811,8 +816,8 @@ theorem KeepsMerged.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {
   ok_unfold [Workflow.tellLateReview]
   repeat' km_step
 
-theorem KeepsMerged.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsMerged a x) :
-    KeepsMerged a (mergerCompleted x r entry) := by
+theorem KeepsMerged.mergerCompleted {a x : Stepping} {t : Task} {r : Report} {entry : Run} (h : KeepsMerged a x) :
+    KeepsMerged a (mergerCompleted x t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' km_step
 
@@ -850,7 +855,7 @@ theorem KeepsMerged.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Hand
 
 theorem KeepsMerged.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (takeMerge x t step claim n) := by
-  obtain ⟨hti, hlo⟩ := StartOK.at_index h ht
+  obtain ⟨hti, hlo⟩ := StartOK.at_index (KeepsMerged.forgetRunningAgent (task := t.id) h) ht
   ok_unfold [Workflow.takeMerge]
   repeat' km_step
   all_goals exact TaskOK.low hti hlo rfl rfl rfl rfl rfl
@@ -915,8 +920,8 @@ theorem KeepsMerged.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsMerged a
   have hF : KeepsMerged a (Workflow.finishAttested x) := KeepsMerged.finishAttested h
   dsimp only
   split
+  · exact KeepsMerged.queueAttestationRead hF true
   · exact hF
-  · exact KeepsMerged.queueAttestationRead hF
 
 /-! ### The pass recorded and the merge's gate keep what `TaskOK` reads -/
 
@@ -1145,12 +1150,17 @@ theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : Keeps
     · split
       · rename_i _ hc
         have hm : onMain t = false := by
-          unfold rejoinsUnread at hc
-          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
-          exact hc.1.1.1.2
+          have hu : rejoinsUnread x.s t = true := by
+            simp only [Bool.and_eq_true] at hc
+            exact hc.1
+          unfold rejoinsUnread at hu
+          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hu
+          exact hu.1.1.1.2
         have hm' := MergedNeverBack.onMain_at hq ht hm
         exact ⟨KeepsMerged.rejoinAttester hp hm', KeepsMerged.rejoinAttester hq hm'⟩
-      · exact ⟨hp, hq⟩
+      · split
+        · exact ⟨KeepsMerged.readForward hp, KeepsMerged.readForward hq⟩
+        · exact ⟨hp, hq⟩
 
 /-- The return of attested work, through its trace: the attester waits, each revocable failed input returns. -/
 theorem KeepsMerged.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsMerged a x) :
@@ -1400,7 +1410,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+      !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
   let (word, writer) := handoffOf step.phase
@@ -1410,7 +1420,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   return .yield (acceptedMove step.phase t st.effects.length
     (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                    body := row.report } ended worked))
+                    body := row.report, record := row.record } ended worked))
 
 theorem MergedNeverBack.settlePass_eq (st : Stepping) :
     settlePass st = if (!st.s.attests || st.s.lingers) = true then st

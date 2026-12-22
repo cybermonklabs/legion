@@ -680,3 +680,31 @@ type PullRequestBranchRead struct {
 }
 
 func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
+
+// StackedCarryRead is the daemon's read of whether a merge into an issue's default branch holds
+// the change a done issue's production check waits for on a branch of another task of that issue:
+// GitHub's compare of Commit and Head, in Repo with the implement App (workflow's
+// readStackedCarry queues it at the merge of the issue's task that merges, the merge that may
+// carry the wait). The row's issue is the issue whose check waits. Branch, Base and After are its
+// wait as the row was queued: the branch of its pull request that holds the wait
+// (StackedCheckWait.Branch), the branch the wait is on, and the time after which a merge of that
+// branch carries it. Commit is the merge commit at which the change stands on Base (the waiting
+// merge), and Number and Head the pull request that merged into the default branch and its head
+// at that merge, whose tree the merge puts on the default branch whether GitHub made a merge
+// commit or a squash commit. The read answers whether Commit is an ancestor of Head or Head itself
+// (ahead or identical), applied as intake.StackedCarryReadDone. It is a durable row for the reason
+// MergeQueueRead is: a restart between the merge and the read loses nothing. No earlier release
+// decodes the kind, so a rollback deletes its unsent rows first (store's
+// stacked_carry_read_way_back.sql;
+// docs/rollbacks/sections/rolling-back-the-release-that-reads-whether-a-stacked-change-reached-the-default-branch.md).
+type StackedCarryRead struct {
+	Repo   string    `json:"repo"`
+	Branch string    `json:"branch"`
+	Base   string    `json:"base"`
+	After  time.Time `json:"after"`
+	Commit string    `json:"commit"`
+	Number int       `json:"number"`
+	Head   string    `json:"head"`
+}
+
+func (StackedCarryRead) OutboxKind() OutboxKind { return OutboxKindStackedCarryRead }

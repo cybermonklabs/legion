@@ -454,8 +454,8 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 }
 
 // MergeForwardAskEnded settles the end of ask, a row of the merge-forward ask of its head to its
-// role on issue key, which the daemon's executor deletes in tx under the fact lock tx holds
-// (intake.SerializeFacts), so the end is ordered with every fact, the ready of each launch of the
+// role on issue key, which the daemon's executor deletes in tx under the project barrier tx holds,
+// so the end is ordered with every fact, the ready of each launch of the
 // role's claim among them (askAgainAtLaunch). token is the claim the executor's row reached: the
 // claim the row names, else its role's own (record.ClaimOrOwn). delivered says whether the row was
 // delivered; told is the launch of that claim the delivery reached, which the executor reads
@@ -1075,15 +1075,7 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	return "", record.Run{}, false, nil
 }
 
-// logTaskLeftPlan writes one Warn line through log, once the fact commits, of a reader of the
-// merge forward owed to or holding role's claim, token, that did nothing (did): the run that claim
-// runs, open or ended (agentRun), names task, which the plan of issue's run no longer holds, since
-// a later version removed it after the claim ran it (record.Store.DeleteTasks). That version also
-// closed the task's pull request and deleted its row (closeRemovedPullRequests), so nobody owes its
-// merge forward, and the reader asks, holds and tells nothing. It does not fail the fact: the boot
-// applies again each claim's ready and failure no daemon applied (the daemon's replayTerminal), so
-// a fact that failed for good would stop the daemon at every start. The line names the claim as
-// the fact's run names it (factClaim): a fact built without its claim names the role's own.
+// Refusing a fact whose task no longer exists would stop the daemon each time boot replays it.
 func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, role claim.Role, token claim.Token, task, did string) {
 	named := factClaim(issue, role, token)
 	pg.OnCommit(ctx, func() {

@@ -259,7 +259,9 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			if children {
 				checks.childFiled(doneByChecksIssueSpec{title: "The child keeps working", number: r.number + 1, head: doneByChecksGearsHead})
-				r.waitPhase(phase.AwaitingChildren)
+				// The child does not stop the planner's step (#11517); the planner's completion
+				// leaves the default task's next start held on the open child.
+				checks.finishOf(r.key, planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.AwaitingChildren)
 			}
 			parent := checks.issueRow(r.key)
 			taskState := func(key string, gen uint64) string {
@@ -712,7 +714,7 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 		"\n:::check{#c-sibling surface=\"cli\" when=\"after_merge\" run=\"go test ./internal/widgets/\"}\nA sibling production observation is recorded.\n:::\n")
 	github.open(r.number, claim.IssueBranch(r.key), stepRecordsHead)
 	checks.awaitProcessed("github", checks.publishPull(r.number, "opened"))
-	r.givePlan("implementer", "tester")
+	r.givePlanFor("default", "implementer", "tester")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Testing)
 	r.runStep("tester", answerPass, phase.Merging)

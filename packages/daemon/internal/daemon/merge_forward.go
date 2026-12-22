@@ -8,12 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -119,8 +118,8 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		toldAlready: "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
 }
 
-// endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock
-// (intake.SerializeFacts): it deletes the row under the lease this attempt holds
+// endMergeForwardAsk ends row, a row of payload's ask, in one transaction under the project barrier
+// held exclusive (store.TransactScoped): it deletes the row under the lease this attempt holds
 // (record.Store.FinishLeasedOutbox), reads there the claim of token, the claim the row reached,
 // and hands the workflow the row's payload, token, whether the row was delivered, told, the launch
 // the delivery reached (0 for a row that ends undelivered), and the claim's launch as read under
@@ -133,10 +132,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
 	var launch uint64
 	var asked bool
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	if err := store.TransactScoped(ctx, r.pool, "end a merge-forward ask", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
@@ -160,8 +156,9 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 }
 
 // scopedMergeForwardAsk publishes the same ask as the legacy executor, but only during the
-// confirmed task entry it names. The fact lock protects the live ask; the merger's machine
-// orders the serving-entry check, publication and receipt against its own turn changes.
+// confirmed task entry it names. The project barrier held exclusive (store.TransactScoped), as
+// endMergeForwardAsk holds it, protects the live ask; the merger's machine orders the
+// serving-entry check, publication and receipt against its own turn changes.
 func (r *outbox) scopedMergeForwardAsk(ctx context.Context, row record.OutboxRow, ask record.ScopedForwardAsk) error {
 	if r.notices == nil || r.supervisor == nil {
 		return errors.New("scoped merge-forward ask requires the publisher and claim supervisor")
@@ -172,10 +169,7 @@ func (r *outbox) scopedMergeForwardAsk(ctx context.Context, row record.OutboxRow
 	}
 	var wake bool
 	var delivered bool
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	err = store.TransactScoped(ctx, r.pool, "deliver a scoped merge-forward ask", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		pr, err := workflow.ScopedForwardAt(ctx, r.records, tx, row.Issue, ask, token)
 		if err != nil {
 			return err

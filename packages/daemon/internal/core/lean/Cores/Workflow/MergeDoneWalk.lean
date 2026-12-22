@@ -13,8 +13,8 @@ meet the loader's contract on merges (`DoneKept.LinesOK`). Every function of the
 function `f`, through its body by `kmn_step`, the walk `kp_step` takes in `DoneKeptWalk.lean`), with what each needs of
 its arguments:
 
-- the merge's take (`takeMerge`) makes its task verifying where the task's own work is on main: `enterReady` takes it
-  only so (`takesMergeAtMove s t`, LEGION's decision of 2026-12-18 01:51Z);
+- taking a merge (`takeMerge`) makes its task verifying or done. `enterReady` only takes the merge when the
+  task's own work is on main (`takesMergeAtMove s t`);
 - the settle's finish (`finishPass`) makes done only a passed task, and no task that merges is passed;
 - a move on (`moveOn`) makes its task done past its line; a task that merges, at a step of its line that is no merge,
   stands before its merge, the last step of its line, so the move does not pass the line: `moveOn` takes that the task
@@ -860,10 +860,15 @@ theorem KeepsMain.tellInputHead {a x : Stepping} {input source verdict head : St
   ok_unfold [Workflow.tellInputHead]
   repeat' kmn_step
 
-theorem KeepsMain.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (h : KeepsMain a x) :
-    KeepsMain a (queueAttestationRead x s' t) := by
+theorem KeepsMain.queueAttestationRead {a x : Stepping} {s' : State} {t : Task}
+    (h : KeepsMain a x) (scoped : Bool := false) :
+    KeepsMain a (queueAttestationRead x s' t scoped) := by
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kmn_step
+
+theorem KeepsMain.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsMain a x) :
+    KeepsMain a (readForward x t head) :=
+  readForward_of (P := KeepsMain a) h (fun _ _ => KeepsMain.emit h) t head
 
 /-- A wait for attestation, set at a place that is no merge. -/
 theorem KeepsMain.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
@@ -955,8 +960,8 @@ theorem KeepsMain.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c 
   ok_unfold [Workflow.tellLateReview]
   repeat' kmn_step
 
-theorem KeepsMain.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsMain a x) :
-    KeepsMain a (mergerCompleted x r entry) := by
+theorem KeepsMain.mergerCompleted {a x : Stepping} {t : Task} {r : Report} {entry : Run} (h : KeepsMain a x) :
+    KeepsMain a (mergerCompleted x t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' kmn_step
 
@@ -996,10 +1001,10 @@ theorem KeepsMain.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handof
 theorem KeepsMain.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsMain a x) (ht : EnterMain a t) (hon : onMainByOwnPullRequest t = true) :
     KeepsMain a (takeMerge x t step claim n) := by
-  have hti : TaskMain a.s (taskIndex x.s.tasks t.id).1 t := EnterMain.at_index h ht
+  have hti := EnterMain.at_index (KeepsMain.forgetRunningAgent (task := t.id) h) ht
   ok_unfold [Workflow.takeMerge]
   repeat' kmn_step
-  all_goals exact TaskMain.ofOnMain hti rfl rfl rfl (by kmn_dec) rfl rfl hon
+  all_goals exact TaskMain.ofOnMain hti rfl rfl rfl (by first | kmn_dec | (split <;> kmn_dec)) rfl rfl hon
 
 theorem KeepsMain.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMain a (waitAgent x t step start since) := by
@@ -1078,8 +1083,8 @@ theorem KeepsMain.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsMain a x) 
   have hF : KeepsMain a (Workflow.finishAttested x) := KeepsMain.finishAttested h
   dsimp only
   split
+  · exact KeepsMain.queueAttestationRead hF true
   · exact hF
-  · exact KeepsMain.queueAttestationRead hF
 
 /-- The settle's finish keeps each task's line and place: it makes tasks done, no more. -/
 theorem finishPass_lineAt (x : Stepping) :
@@ -1316,7 +1321,9 @@ theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain
         · exact KeepsMain.returnMoved hp
       · split
         · exact KeepsMain.rejoinAttester hp
-        · exact hp
+        · split
+          · exact KeepsMain.readForward hp
+          · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): the task waits
 for its attestation at an attesting step, which is no merge. -/

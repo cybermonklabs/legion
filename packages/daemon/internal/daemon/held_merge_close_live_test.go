@@ -153,10 +153,9 @@ func (c *heldMergeChild) verification() string {
 // TestHeldMergeCloseLive drives the seven scenarios against one booted daemon, each on its own
 // child and each a subtest of its own, in the order of the checks they serve: a, b, c, e and g,
 // then d and f.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its subtests watch liveSettle's 3 s for what must not happen.
 func TestHeldMergeCloseLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its subtests watch liveSettle's 3 s for what must not happen.
 	r := newHeldMergeCloseLive(t)
 	r.run("a-the-done-stands-the-held-merged-child-in-verifying", r.doneStandsItInVerifying)
 	r.run("b-a-child-whose-check-passes-closes-on-its-checks", r.passingCheckClosesIt)
@@ -200,12 +199,12 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 
 // seed records the tree as the daemon would hold it mid-run. seedGatedRoot records the root at
 // heldMergeCloseHead. Each child is recorded under the root, handed to Legion, at generation 1
-// with a plan of one task, a, whose steps are the implementer's and the reviewer's, on the child's
-// own issue branch (record.Store's AssignTaskBranch), so the child's pull request is that task's
-// own. The six held children stand held from admitted for their stopped task at the status todo,
-// holding no slot, task a stopped before its first step, as the workflow's own tests of these
+// with a plan of one default task, whose steps are the implementer's and the reviewer's, on the
+// child's own issue branch (record.Store's AssignTaskBranch), so the child's pull request is that
+// task's own. The six held children stand held from admitted for their stopped task at the status
+// todo, holding no slot, stopped before its first step, as the workflow's own tests of these
 // scenarios seed one. The running child stands implementing at the status in_progress, holding a
-// slot of its own, task a running at its implementer's step, and its implementer's claim
+// slot of its own, the task running at its implementer's step, and its implementer's claim
 // mid-launch, serving run 1, as the package's proofs seed a running issue. Each child is on the
 // board under the root at its status, and the board answers the results read of a, b, c, e and g
 // with their one check (verify). No child has a pull request yet: each one's opens and merges as
@@ -265,7 +264,7 @@ func (r *heldMergeCloseLive) seed() {
 	r.board.verify(r.refused.key, r.refused.verification(), r.afterMerge(r.refused, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult))
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer and its architect mid-launch",
 		r.key, r.number, heldMergeCloseHead, r.base)
-	r.note("seeded: %s, %s, %s, %s, %s and %s held from admitted for their stopped task at todo under %s, and %s implementing under it with a slot, task a running at step 1",
+	r.note("seeded: %s, %s, %s, %s, %s and %s held from admitted for their stopped task at todo under %s, and %s implementing under it with a slot, task default running at step 1",
 		r.entry.key, r.closes.key, r.waits.key, r.echoes.key, r.refused.key, r.alone.key, r.key, running.key)
 	r.note("seeded: the board answers the results read of %s, %s, %s and %s with one check of no result, and of %s with one check that passes",
 		r.entry.key, r.waits.key, r.echoes.key, r.refused.key, r.closes.key)
@@ -291,17 +290,17 @@ func (r *heldMergeCloseLive) child(c *heldMergeChild, ph phase.Phase, status str
 	return issue
 }
 
-// seedPlan records version 1 of c's plan at generation 1, given by the root's architect: task a,
-// standing in state at place, whose steps are the implementer's and the reviewer's, on c's own issue
-// branch.
+// seedPlan records version 1 of c's plan at generation 1, given by the root's architect: the
+// default task, standing in state at place, whose steps are the implementer's and the reviewer's,
+// on c's own issue branch.
 func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMergeChild, state record.TaskState, place record.TaskPlace) error {
 	version := record.PlanVersion{Issue: c.key, Generation: 1, Version: 1, ArtifactID: "plan-" + c.key, Source: record.PlanSourceOwner,
 		GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now()}
-	task := record.PlanTask{Issue: c.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: state, Place: place}
+	task := record.PlanTask{Issue: c.key, Generation: 1, Task: planwords.DefaultTask, PlanVersion: 1, BlockText: "Make the change.", State: state, Place: place}
 	steps := []record.PlanStep{
-		{Issue: c.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: planwords.TypeImplementation,
+		{Issue: c.key, Generation: 1, Task: planwords.DefaultTask, Position: 1, Role: string(claim.RoleImplementer), Type: planwords.TypeImplementation,
 			Agent: claim.RoleAgentName(claim.RoleImplementer)},
-		{Issue: c.key, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: planwords.TypeReview,
+		{Issue: c.key, Generation: 1, Task: planwords.DefaultTask, Position: 2, Role: string(claim.RoleReviewer), Type: planwords.TypeReview,
 			Agent: claim.RoleAgentName(claim.RoleReviewer)},
 	}
 	if err := r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
@@ -311,9 +310,9 @@ func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMer
 	if err != nil {
 		return err
 	}
-	planned, ok := stored.TaskOf("a")
+	planned, ok := stored.TaskOf(planwords.DefaultTask)
 	if !ok {
-		return fmt.Errorf("the plan of %s holds no task a", c.key)
+		return fmt.Errorf("the plan of %s holds no default task", c.key)
 	}
 	_, err = r.records.AssignTaskBranch(ctx, tx, planned.ID)
 	return err

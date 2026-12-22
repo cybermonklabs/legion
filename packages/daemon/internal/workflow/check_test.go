@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -127,10 +128,11 @@ func TestACheckReportWhileTheRootLingersIsRecorded(t *testing.T) {
 func TestAPendingReportKeepsTheTesterLiveBetweenLooks(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
-	starts := issueOutboxOf(t, rig.pool, "LEGION-209", "supervise")
-	start := starts[len(starts)-1]
-	if decodeSupervise(t, start).CheckLook != 1 {
-		t.Fatalf("the newest supervise row before the report = %s, want the check's look 1 start", start.payload)
+	checkAtTake := productionCheck(t, rig.pool, "LEGION-209")
+	starts := lookStarts(t, rig.pool, "LEGION-209")
+	if checkAtTake == nil || len(starts) != 1 || starts[0].CheckLook != 1 ||
+		!starts[0].CheckOpenedAt.Equal(checkAtTake.OpenedAt) || starts[0].LookID != checkAtTake.CurrentLookID() {
+		t.Fatalf("production check before the report = %+v, look starts = %+v; want only the first look queued at the take", checkAtTake, starts)
 	}
 	rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "not deployed yet"})
 	check := productionCheck(t, rig.pool, "LEGION-209")
@@ -145,7 +147,7 @@ func TestAPendingReportKeepsTheTesterLiveBetweenLooks(t *testing.T) {
 		t.Fatalf("issue suspensions = %+v, want none before ordinary idle release", got)
 	}
 	retired := superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look")
-	if len(retired) != 1 || retired[0].CheckLook != 1 || !retired[0].Reported {
+	if len(retired) != 1 || retired[0].CheckLook != 1 || !retired[0].Reported || !retired[0].CheckOpenedAt.Equal(starts[0].CheckOpenedAt) {
 		t.Fatalf("retired look tasks = %+v, want the reported first look retired without stopping its process", retired)
 	}
 }
@@ -722,7 +724,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	rig := rootCheckRig(t)
 	rig.clock.now = checkOpened.Add(time.Hour)
 	expiry := intake.LingerExpired{Issue: "LEGION-208", Generation: 7}
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the linger's expiry with an open check = %v, want a wait", err)
 	}
@@ -742,7 +744,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	if len(closes) != 2 || !closes[1].nextAt.Equal(rig.clock.now) {
 		t.Fatalf("linger_close rows after the check's close = %+v, want a second due now", closes)
 	}
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{}); err != nil {
 		t.Fatalf("the linger's expiry once the check closed: %v", err)
 	}
 	everyClaim := map[string]int{}
@@ -1235,7 +1237,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 				recordTheStatusAMoveShows(t, rig.pool, "LEGION-208", tc.moved)
 			}
 			rig.clock.now = rig.clock.now.Add(2 * time.Hour)
-			_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
+			_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || check.Open() != tc.open {
 				t.Fatalf("the child's check after the linger's expiry = %+v, want open %t", check, tc.open)
@@ -1478,10 +1480,9 @@ func checkCloseLines(journal, issue string) []string {
 // reported, as the merge would have: a root with no running child, a root with a child still in
 // the workflow, and an issue held from merging, whose hold the move clears, each wait in verifying
 // for its checks, and the root with the running child waits for that child too. An issue whose
-// pull request is open stays as it is. The boot opens no production check, writes its line only
-// where it took a merge, and tells each issue it moved close-waits once. Another project's merged
-// issue is never read here, since the daemon's records hold no record of another project: that
-// case is the daemon package's (TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands).
+// pull request is open stays as it is. The take opens the check for each merged issue with no
+// running child. The boot logs only the moves it took and sends one close-waits notice for each.
+// The daemon package covers another project's merged issue, which this sweep does not read.
 func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
@@ -1506,10 +1507,15 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	if err := rig.pool.QueryRow(context.Background(), "select held_from from issues where key = 'LEGION-304'").Scan(&held); err != nil || held != nil {
 		t.Fatalf("the held issue's hold after its move = %v, %v; want cleared", held, err)
 	}
-	for _, key := range []string{"LEGION-301", "LEGION-302", "LEGION-304", "LEGION-305"} {
-		if check := productionCheck(t, rig.pool, key); check != nil {
-			t.Fatalf("%s's check after the boot = %+v, want none: a check opens at a read in verifying", key, check)
+	for key, number := range map[string]int{"LEGION-301": 1, "LEGION-304": 4} {
+		check := checkOfEachMerge(t, rig.pool, key, "the boot's take of the migrated merge",
+			record.Merge{Repo: "sjawhar/legion", Number: number})[0]
+		if !check.Open() || !check.LookOpen || check.Looks != 1 {
+			t.Fatalf("%s's check after the boot = %+v, want its first open look", key, check)
 		}
+	}
+	for _, key := range []string{"LEGION-302", "LEGION-305"} {
+		checkOfEachMerge(t, rig.pool, key, "the boot with a running child or open pull request")
 	}
 	for _, key := range []string{"LEGION-301", "LEGION-302", "LEGION-304"} {
 		if !strings.Contains(rig.logged.String(), `upgrade" issue=`+key) {

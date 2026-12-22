@@ -100,7 +100,7 @@ func entryApplied(s State, at core.Time, e EntryApplied) (State, []Effect) {
 		return s, nil
 	}
 	st := stepping{s: s, at: at}
-	st.emit(Effect{Kind: EffectMergeForward, Step: StepRecord{Task: e.Task, Place: e.Place}, Forward: ops})
+	st.emit(Effect{Kind: EffectMergeForward, Step: StepRecord{Task: e.Task, Place: e.Place}, ForwardOps: ops})
 	return st.s, st.effects
 }
 

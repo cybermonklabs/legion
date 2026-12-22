@@ -190,7 +190,8 @@ func TestTheTypeOfTheStepInForceDecidesBothCommitSentences(t *testing.T) {
 }
 
 // Each version has one critic step. Moving it preserves the same agent's history, but a key
-// change must not turn the previous agent's review into this agent's own, at either position.
+// change must not turn the previous agent's review into this agent's own, at either position. A
+// new task b, given beside the stopped task a, which then needs it, inherits none of a's reviews.
 func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -248,17 +249,18 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 					reportsAtEntry(t, pool, engine, "critic-two-fail", key, generation, "critic", "fail", stepCommitY, second.Entry)
 				}
 				mustTake(t, "stop before the third version", applyFacts(t, pool, engine)("stop-again", ownersStop(t, root, "a")))
-				third := ownersPlan(t, key, generation, 3, givenTask(t, "Review in a replacement task.", "implementer", "critic:one"))
+				third := ownersPlan(t, key, generation, 3, givenTask(t, "Review in a new task.", "implementer", "critic:one"))
 				third.Plan.Tasks[0].ID = "b"
+				third.Plan.Tasks = append(third.Plan.Tasks, keyed(t, "a", "", steps, "b"))
 				third.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
-				mustTake(t, "the replacement task", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
+				mustTake(t, "the version that adds task b", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
 				reportsAtEntry(t, pool, engine, "impl-third", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 				returned := roleEntryRowOf(t, pool, engine, key, "critic")
 				if returned.StepTask != "b" || returned.ReviewedHead != "" || len(returned.Reviews) != 0 ||
 					strings.Contains(returned.EntryTask, reviewround.CommitLabel) ||
 					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) ||
 					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitY)) {
-					t.Fatalf("the replacement task inherited review history from task a: %+v", returned)
+					t.Fatalf("task b inherited review history from task a: %+v", returned)
 				}
 			}
 		})

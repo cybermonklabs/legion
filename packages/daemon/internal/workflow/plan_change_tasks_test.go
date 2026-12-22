@@ -169,7 +169,7 @@ func seedAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 // leaves b done and starts c. The owner's stop of c while a runs stops c and the step of c's
 // agent, a goes on, d and e, which need c, stay waiting, and the issue is not held, since a runs.
 // The owner is told the stop, and which tasks wait on it: `Tasks d, e need it and wait; each other
-// task goes on.` Once a is done, on stepRoot's #42 on the issue's branch, which a took, nothing
+// task goes on.` Once a is done, on its own pull request on legion/LEGION-208.a, nothing
 // runs, and the issue is held from c's phase for the stopped task.
 //
 // The fault it catches is a stop that halts every task of the issue (its control: the stop of a
@@ -182,7 +182,7 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAToE(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
-	seedTaskPRs(t, pool, root.Key, "b")
+	seedTaskPRs(t, pool, root.Key, "b", "a")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 	stop := ownersStop(t, root, "c")
@@ -320,8 +320,8 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 
 // A version that changes the stopped task of a held issue starts that task again at its first
 // step, where its needs are done, and the issue's hold goes: of the plan a to e (seedAToE), b done,
-// on its own pull request, and c stopped by its owner, a's implementation, on stepRoot's #42 on the
-// issue's branch, which a took, leaves a done and nothing running, so the issue is held from
+// on its own pull request, and c stopped by its owner, a's implementation, on its pull request on
+// legion/LEGION-208.a, leaves a done and nothing running, so the issue is held from
 // implementing for the stopped task. A version that changes c's text starts c again at its step,
 // under its own agent, d waits for it, and the issue stands in implementing with no hold. c's start
 // again is the one start the version queues (startsSince), written over c's first start, which no
@@ -336,7 +336,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAToE(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
-	seedTaskPRs(t, pool, root.Key, "b")
+	seedTaskPRs(t, pool, root.Key, "b", "a")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	apply := applyFacts(t, pool, engine)
 	mustTake(t, "the owner's stop of c", apply("stop-c", ownersStop(t, root, "c")))

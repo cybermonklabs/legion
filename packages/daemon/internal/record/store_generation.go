@@ -264,7 +264,7 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // deliver an opened or a reopen of a deleted row after the clear, late or replayed from a message
 // the intake gave up on, however late, and the workflow records such an event only when it is
 // newer than that clock (workflow's pullRequestOpened,
-// ClearedPullRequestClock). The merge task's merged row, where present, is saved as the issue's
+// PullRequestOpening). The merge task's merged row, where present, is saved as the issue's
 // snapshot before the rows go, so the merge outlives them (clearPullRequests, which chooses that
 // row in generation for issue key, the current generation for every other issue).
 // The clock's row is never deleted: a pull request recorded again is fenced by its own row from
@@ -635,7 +635,8 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 		insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
 		select repo, number, issue, head_updated_at, now() from cleared
 		on conflict (repo, number) do update set issue = excluded.issue,
-			head_updated_at = greatest(cleared_pull_requests.head_updated_at, excluded.head_updated_at), cleared_at = excluded.cleared_at`,
+			head_updated_at = greatest(cleared_pull_requests.head_updated_at, excluded.head_updated_at),
+			cleared_at = excluded.cleared_at`,
 		args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
@@ -682,7 +683,7 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 		if plan == nil {
 			return "", false
 		}
-		return plan.TaskOfBranch(issue, row.pr.Repo, row.pr.Branch)
+		return plan.PullRequestTask(issue, row.pr.Repo, row.pr.Branch)
 	}
 	// onMergingBranch says whether row stands on the branch of a task that merges by itself, or, of
 	// a generation with no plan rows, on the issue's own branch in its repository.

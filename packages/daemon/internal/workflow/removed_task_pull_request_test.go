@@ -1,8 +1,7 @@
 package workflow
 
 import (
-	"encoding/json"
-	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,252 +11,263 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pullRequestCloses is each row of the outbox that closes pull requests (record.TaskPullRequestsClose),
-// in the order it was queued.
-func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []record.TaskPullRequestsClose {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 order by id`, string(record.OutboxKindTaskPullRequestsClose))
-	var payloads [][]byte
-	if err == nil {
-		payloads, err = pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	}
-	if err != nil {
-		t.Fatalf("read the rows that close pull requests: %v", err)
-	}
-	closes := make([]record.TaskPullRequestsClose, len(payloads))
-	for i, payload := range payloads {
-		if err := json.Unmarshal(payload, &closes[i]); err != nil {
-			t.Fatalf("decode a row that closes pull requests: %v", err)
-		}
-	}
-	return closes
-}
-
-// pullRequestRows is how many rows of pull_requests hold the pull request number.
-func pullRequestRows(t *testing.T, pool *pgxpool.Pool, number int) int {
-	t.Helper()
-	var rows int
-	if err := pool.QueryRow(t.Context(), `select count(*) from pull_requests where number = $1`, number).Scan(&rows); err != nil {
-		t.Fatalf("count the rows of pull request #%d: %v", number, err)
-	}
-	return rows
-}
-
-// recordedPullRequestOf is the pull request of task of key as the record reads it whole, nil for
-// none.
-func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *record.PullRequest {
-	t.Helper()
-	var pr *record.PullRequest
-	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		records := record.NewStore()
-		issue, err := records.Issue(t.Context(), tx, key)
-		if err != nil {
-			return err
-		}
-		pr, err = records.PullRequestOfTask(t.Context(), tx, storedTaskID(t, tx, records, key, issue.Generation, task))
-		return err
-	})
-	return pr
-}
-
-// A task that a later version removes closes its pull request, and its row goes in the version's
-// transaction. Task a runs its tester's step on the issue's branch, b stopped at its implementer's
-// step with its open pull request #2 on its own branch, and z, the task that merges, waits on
-// both. Version 2 removes b: one row closes #2 with the comment `Task b was removed from the plan.`,
-// and the record holds no row of #2. Version 3 adds b back: b is a new task, which starts on
-// a second branch, one the generation gave to no task before. GitHub's close of #2,
-// which the row asked for, finds no row, before b's implementer opens #3 there and after it: it
-// moves no task, and writes no row of b and no outbox row; and once #3 is open, b's row holds #3.
-//
-// The fault it catches is a removed task's pull request left open on GitHub with its row in the
-// record (its control: writeVersion without closeRemovedPullRequests, so no row closes #2 and #2's
-// row stands). A fact of #2 reaches b added back only where b also took #2's branch again, since a
-// row is keyed by its branch and its task is read from that branch (record.PullRequest.Task); the
-// generation gives a branch name once (record.Store.AssignTaskBranch). The row that reaches
-// another task without that is the one on the issue's branch
-// (TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks).
-func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
+func TestAReaddedTaskNamesAnEarlierOpenPullRequestWithoutClosingIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
-	var bBranch string
-	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		bBranch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "b"))
-		return err
-	})
-	if bBranch != "legion/LEGION-208.b" {
-		t.Fatalf("b's branch = %q, want legion/LEGION-208.b", bBranch)
-	}
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 2,
-		Branch: bBranch, Base: "main", HeadSHA: "head-b", Failing: []string{}})
+	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"tester:a"})
-
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+	mustTake(t, "remove unused b", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		aBlock, keyed(t, "z", "", []string{"reviewer:z"}, "a"))))
-	want := record.TaskPullRequestsClose{Generation: root.Generation, Numbers: []int{2}, Comment: "Task b was removed from the plan."}
-	if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, []record.TaskPullRequestsClose{want}) {
-		t.Fatalf("the rows that close pull requests after version 2 removed b = %+v, want the one %+v", closes, want)
-	}
-	if rows := pullRequestRows(t, pool, 2); rows != 0 {
-		t.Fatalf("the record holds %d rows of b's pull request #2 after version 2 removed b, want none", rows)
-	}
 
-	mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		aBlock, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "a", "b"))))
-	closeOf2 := func(id string, at time.Time, standing *record.PullRequest) {
-		t.Helper()
-		tasks, rows := tasksOf(t, pool, engine, root.Key), outboxRowsOf(t, pool, root.Key)
-		mustTake(t, "the close of #2", apply(id, intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 2, HeadSHA: "head-b", UpdatedAt: at}))
-		if now := tasksOf(t, pool, engine, root.Key); !reflect.DeepEqual(now, tasks) {
-			t.Fatalf("the tasks of %s after the close of #2:\n %+v\nwant them as they stood:\n %+v", root.Key, now, tasks)
-		}
-		if ofB := recordedPullRequestOf(t, pool, root.Key, "b"); !reflect.DeepEqual(ofB, standing) {
-			t.Fatalf("b's pull request after the close of #2 = %+v, want it as it stood, %+v", ofB, standing)
-		}
-		if got := pullRequestRows(t, pool, 2); got != 0 {
-			t.Fatalf("the record holds %d rows of #2 after its close, want none", got)
-		}
-		if now := outboxRowsOf(t, pool, root.Key); now != rows {
-			t.Fatalf("%s holds %d outbox rows after the close of #2, want the %d it held before", root.Key, now, rows)
-		}
+	const branch = "legion/LEGION-208.b"
+	readd := laterVersion(t, root.Key, root.Generation, 3,
+		aBlock, keyed(t, "b", "", []string{"implementer:b"}, "a"), keyed(t, "z", "", []string{"reviewer:z"}, "a", "b"))
+	readd.Readded = map[string]intake.PlanRefRead{branch: {
+		ReaddedRef: record.ReaddedRef{Unread: true}, Repository: "sjawhar/legion",
+		OpenPulls: []int{2}, RetiredPulls: []int{3},
+	}}
+	mustTake(t, "re-add b", apply("version-3", readd))
+	mustTake(t, "replay version 3", apply("version-3-again", readd))
+	requireReaddNotice(t, pool, root.Key, branch, "pull request #2")
+	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+		t.Fatalf("registration queued closes %+v, want none", closes)
 	}
-	closeOf2("closed-2", time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC), nil)
-	again := tasksOf(t, pool, engine, root.Key)["b"]
-	if again.State != record.TaskRunning || again.Branch != "legion/LEGION-208.b.2" {
-		t.Fatalf("task b added back = %+v, want a new task running on legion/LEGION-208.b.2", again)
-	}
-	mustTake(t, "the open of #3", apply("opened-3", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 3, Branch: again.Branch,
-		Base: "main", HeadSHA: "head-b2", UpdatedAt: time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)}))
-	opened := recordedPullRequestOf(t, pool, root.Key, "b")
-	if opened == nil || opened.Number != 3 || opened.State != record.PullRequestOpen {
-		t.Fatalf("the pull request of b added back = %+v, want the open #3", opened)
-	}
-	closeOf2("closed-2-again", time.Date(2026, 11, 17, 11, 0, 0, 0, time.UTC), opened)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		clear, _, err := record.NewStore().PullRequestOpening(t.Context(), tx, "sjawhar/legion", "", 3, root.Key, branch)
+		if err == nil && !clear.RetiredTask {
+			t.Error("an earlier closed pull request on the reused branch was not retired")
+		}
+		return err
+	})
 }
 
-// The row of a removed task's pull request goes whatever its state, so no task reads it as its
-// own. Task a holds the issue's branch, where its pull request #42 is open or
-// closed, and stopped at its implementer's step; b runs its tester's step on its own branch;
-// z, the task that merges, waits on both, with no branch yet. Version 2 removes a: #42's row goes,
-// so neither z's pull request nor the issue's merge reads #42, and the open #42 alone is closed,
-// with the comment `Task a was removed from the plan.`.
-//
-// The fault it catches is a removed task's row on the issue's branch read as the pull request of a
-// task that waits, since a task with no branch of its own holds the issue's branch while no task's
-// row holds it (record.StoredPlan.TaskOfBranch), and so as the pull request of the issue's merge
-// where that task merges (its controls: closeRemovedPullRequests with the close but without the
-// delete, where z reads #42 in both rows; and a delete of the open row alone, where z reads the
-// closed #42).
-func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T) {
+func TestRegisterPlanTellsTheArchitectAboutTheWorkOfARemovedTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		state  record.PullRequestState
-		closes []record.TaskPullRequestsClose
+		name    string
+		run     bool
+		started bool
+		unkept  bool
+		work    []string
+		// workBranch is where the notice finds b's earlier work: a started task with no branch written
+		// is the legacy holder of the issue's own branch.
+		workBranch string
 	}{
-		{record.PullRequestOpen, []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{42}, Comment: "Task a was removed from the plan."}}},
-		{record.PullRequestClosed, []record.TaskPullRequestsClose{}},
+		{name: "step run", run: true, work: []string{"run of step 1"}, workBranch: "legion/LEGION-208.b"},
+		{name: "started place without a run", started: true, work: []string{"started"}, workBranch: "legion/LEGION-208"},
+		{name: "recorded run and unkept commits", run: true, unkept: true, work: []string{"run of step 1"}, workBranch: "legion/LEGION-208.b"},
 	} {
-		t.Run(string(tc.state), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Testing)
-			seedPR(t, pool, record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
-			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
-				planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
-			seedTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
+			a := planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)}
+			b := planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped}
+			if tc.started {
+				b.place = stepPlace(1)
+			}
+			z := planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting}
+			seedTasks(t, pool, root.Key, root.Generation, a, b, z)
+			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
 			apply := applyFacts(t, pool, engine)
-
-			mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-				keyed(t, "b", "", []string{"tester:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "b"))))
-			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, tc.closes) {
-				t.Fatalf("the rows that close pull requests after version 2 removed a = %+v, want %+v", closes, tc.closes)
+			aBlock := keyed(t, "a", "", a.steps)
+			remove := laterVersion(t, root.Key, root.Generation, 2, aBlock, keyed(t, "z", "", z.steps, "a"))
+			const branch = "legion/LEGION-208.b"
+			if tc.run {
+				// An older daemon could remove a task and leave its run behind.
+				seedTaskBranch(t, pool, root.Key, "b", branch)
+				seedRun(t, pool, root.Key, root.Generation, "b", 1, wakeTokenOf(t, root.Key, claim.RoleImplementer), false)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().DeleteTasks(t.Context(), tx, root.Key, root.Generation, []string{"b"})
+				})
+			} else {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42)
+				})
 			}
-			var merge *record.PullRequest
-			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-				merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key, "")
-				return err
-			})
-			if ofZ := recordedPullRequestOf(t, pool, root.Key, "z"); ofZ != nil || merge != nil {
-				t.Fatalf("after version 2 removed a, z's pull request = %+v and the issue's merge = %+v, want neither: #42 was a's", ofZ, merge)
+			mustTake(t, "record the version without b", apply("remove-b", remove))
+			fact := laterVersion(t, root.Key, root.Generation, 3, aBlock, keyed(t, "b", "", b.steps), keyed(t, "z", "", z.steps, "a", "b"))
+			work := tc.work
+			if tc.unkept {
+				head, commit := strings.Repeat("a", 40), strings.Repeat("b", 40)
+				fact.Readded = map[string]intake.PlanRefRead{branch: {
+					ReaddedRef: record.ReaddedRef{Head: head, Start: strings.Repeat("c", 40)}, Unkept: []string{commit},
+				}}
+				work = append(work, head, commit)
 			}
-			if rows := pullRequestRows(t, pool, 42); rows != 0 {
-				t.Fatalf("the record holds %d rows of a's pull request #42 after version 2 removed a, want none", rows)
-			}
-			if tasks := tasksOf(t, pool, engine, root.Key); len(tasks) != 2 || tasks["b"].Task != "b" || tasks["z"].Task != "z" {
-				t.Fatalf("the tasks of %s after version 2 = %+v, want b and z", root.Key, tasks)
+			mustTake(t, "re-add b", apply("readd-b", fact))
+			mustTake(t, "replay the version", apply("readd-b-again", fact))
+			requireReaddNotice(t, pool, root.Key, tc.workBranch, work...)
+			if _, found := tasksOf(t, pool, engine, root.Key)["b"]; !found {
+				t.Fatal("the accepted plan did not re-add task b")
 			}
 		})
 	}
 }
 
-// A version that replaces the stopped one task of a plan of one task keeps the issue's open pull
-// request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, runs on
-// the issue's branch, the one its start gave it as the one task of a plan of one
-// (record.Store.AssignTaskBranch), with its open pull request #42 there; its owner stops it, and
-// version 2 gives task y in its place. No row closes #42, #42's row stands, y starts on
-// that branch, and #42 is y's pull request and the issue's merge: the issue goes on on its
-// branch and its pull request, as an issue of one task does whose version replaces its task.
-//
-// The fault it catches is a replacement that closes the one pull request of an issue of one task
-// (its control: closeRemovedPullRequests closing the pull request of every removed task, so one
-// row closes #42 and its row goes).
-func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
+func requireReaddNotice(t *testing.T, pool *pgxpool.Pool, issue, branch string, work ...string) {
+	t.Helper()
+	notices := noticesOfKind(t, pool, issue, record.TaskRefKeptNotice)
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+		t.Fatalf("notices = %+v, want one for the architect", notices)
+	}
+	reason := notices[0].Reason
+	for _, want := range append([]string{"task b", branch, "refs/tags/legion-cancelled/<work-id>/<head>", "transfer"}, work...) {
+		if !strings.Contains(reason, want) {
+			t.Errorf("notice %q does not name %q", reason, want)
+		}
+	}
+}
+
+// A stopped legacy task's open pull request blocks replacing it with default in a multi-task
+// plan. Without the pull request, the same plan can replace the task and take the bare branch.
+func TestAVersionCannotReplaceALegacyHolderOfTheBareBranchWithAnOpenPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{false, true} {
+		name := "without a pull request"
+		if open {
+			name = "with an open pull request"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Testing)
+			b := planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskRunning, place: stepPlace(1)}
+			z := planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting}
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
+				b, z)
+			seedTaskBranch(t, pool, root.Key, b.id, "legion/LEGION-208.b")
+			if !open {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42)
+				})
+			}
+
+			branch := claim.IssueBranch(root.Key)
+			version := laterVersion(t, root.Key, root.Generation, 2,
+				keyed(t, b.id, "", b.steps),
+				keyed(t, plan.DefaultTask, "", []string{"implementer:default", "tester:default"}),
+				keyed(t, z.id, "", z.steps, b.id, plan.DefaultTask))
+			result := applyFacts(t, pool, engine)("version-2", version)
+			if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+				t.Fatalf("registration queued closes %+v, want none for the bare branch", closes)
+			}
+			tasks := tasksOf(t, pool, engine, root.Key)
+			if open {
+				if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || !strings.Contains(result.Refusal.Message, "pull request #42") {
+					t.Fatalf("registration = %+v, want a refusal naming pull request #42", result.Refusal)
+				}
+				if tasks["a"].State != record.TaskStopped || tasks[plan.DefaultTask].Task != "" {
+					t.Fatalf("refusal did not keep the stopped task: tasks %+v", tasks)
+				}
+				if pr := recordedPullRequestOf(t, pool, root.Key, "a"); pr == nil || pr.Number != 42 ||
+					pr.State != record.PullRequestOpen || pr.Branch != branch || pr.HeadSHA != "head" {
+					t.Fatalf("refusal changed the earlier pull request: %+v", pr)
+				}
+				return
+			}
+			mustTake(t, "replace a without a pull request", result)
+			if got := tasks[plan.DefaultTask].Branch; got != branch {
+				t.Fatalf("default took %q, want the bare branch %q", got, branch)
+			}
+		})
+	}
+}
+
+// A late open of pull request #2 must not claim the re-added b while it waits for a.
+// If pull request attribution counted predicted branches as assigned, it would record #2 for b.
+func TestAnUnassignedTaskDoesNotClaimAnOldPullRequestOnItsPredictedBranch(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Testing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
+		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
+	apply := applyFacts(t, pool, engine)
+	a := keyed(t, "a", "", []string{"tester:a"})
+	mustTake(t, "version 2 removes b", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		a, keyed(t, "z", "", []string{"reviewer:z"}, "a"))))
+	const branch = "legion/LEGION-208.b"
+	readd := laterVersion(t, root.Key, root.Generation, 3,
+		a, keyed(t, "b", "", []string{"implementer:b"}, "a"), keyed(t, "z", "", []string{"reviewer:z"}, "b"))
+	// Registration found no ref and no open pull request on b's branch.
+	readd.Readded = map[string]intake.PlanRefRead{branch: {}}
+	mustTake(t, "version 3 adds b behind a", apply("version-3", readd))
+	waiting := tasksOf(t, pool, engine, root.Key)["b"]
+	if waiting.State != record.TaskWaiting || waiting.Branch != "" {
+		t.Fatalf("new task b = %+v, want an unassigned task waiting on a", waiting)
+	}
+	mustTake(t, "late first open of #2", apply("opened-2", intake.PullRequestOpened{
+		Repo: "sjawhar/legion", Number: 2, Branch: branch, Base: "main", HeadSHA: "head-from-old-task",
+		UpdatedAt: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC),
+	}))
+	if got := pullRequestRows(t, pool, 2); got != 0 {
+		t.Errorf("the record holds %d rows of old #2 before the new task acquires the branch; want none", got)
+	}
+}
+
+func TestAnIssueBranchPullRequestPreventsRemovalAndDoesNotBelongToAWaitingTask(t *testing.T) {
+	t.Parallel()
+	for _, state := range []record.PullRequestState{record.PullRequestOpen, record.PullRequestClosed} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Testing)
+			branch := claim.IssueBranch(root.Key)
+			seedPR(t, pool, record.PullRequest{State: state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+				Branch: branch, HeadSHA: "head", Failing: []string{}})
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedTaskBranch(t, pool, root.Key, "a", branch)
+			seedTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
+			apply := applyFacts(t, pool, engine)
+
+			version := laterVersion(t, root.Key, root.Generation, 2,
+				keyed(t, "b", "", []string{"tester:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "b"))
+			assertRefusedKeepingWork(t, pool, engine, root, "version-2", apply, version, intake.PlanRefused(
+				[]plan.Refusal{intake.TaskWorkRemoved("a", []string{"the branch " + branch, "pull request #42"})}))
+			if pr := recordedPullRequestOf(t, pool, root.Key, "z"); pr != nil {
+				t.Fatalf("waiting task z's pull request = %+v, want none", pr)
+			}
+		})
+	}
+}
+
+func TestAVersionCannotReplaceThePlansOnlyTaskWithAnOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
+	const task = plan.DefaultTask
+	branch := claim.IssueBranch(root.Key)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)})
-	var branch string
-	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "x"))
-		return err
-	})
-	if branch != claim.IssueBranch(root.Key) {
-		t.Fatalf("x's branch = %q, want the issue's own, %s", branch, claim.IssueBranch(root.Key))
-	}
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-		Branch: branch, Base: "main", HeadSHA: "head-x", Failing: []string{}})
+		planTask{id: task, steps: []string{"implementer:default"}, agents: []claim.Agent{"impl-default"}, state: record.TaskStopped})
+	seedTaskBranch(t, pool, root.Key, task, branch)
 	apply := applyFacts(t, pool, engine)
-	if result := apply("stop-x", ownersStop(t, root, "x")); result.Refusal != nil {
-		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
-	}
-
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y", "tester:y"}))))
+	version := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y", "tester:y"}))
+	assertRefusedKeepingWork(t, pool, engine, root, "version-2", apply, version, intake.PlanRefused(
+		[]plan.Refusal{intake.TaskWorkRemoved(task, []string{"the branch " + branch, "pull request #42"})}))
 	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
-		t.Fatalf("the rows that close pull requests after version 2 replaced the one task x = %+v, want none", closes)
-	}
-	if rows := pullRequestRows(t, pool, 42); rows != 1 {
-		t.Fatalf("the record holds %d rows of #42 after version 2 replaced x, want its one row", rows)
-	}
-	tasks := tasksOf(t, pool, engine, root.Key)
-	if y, ok := tasks["y"]; len(tasks) != 1 || !ok || y.State != record.TaskRunning || y.Branch != branch {
-		t.Fatalf("the tasks of %s after version 2 = %+v, want y alone, running on %s", root.Key, tasks, branch)
-	}
-	if ofY := recordedPullRequestOf(t, pool, root.Key, "y"); ofY == nil || ofY.Number != 42 || ofY.State != record.PullRequestOpen {
-		t.Fatalf("y's pull request after version 2 = %+v, want the open #42", ofY)
-	}
-	var merge *record.PullRequest
-	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key, "")
-		return err
-	})
-	if merge == nil || merge.Number != 42 {
-		t.Fatalf("the issue's merge after version 2 = %+v, want #42", merge)
+		t.Fatalf("refused registration queued closes %+v, want none", closes)
 	}
 }

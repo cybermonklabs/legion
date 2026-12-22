@@ -118,13 +118,18 @@ go_library(
         "contract_20261220050634_held-root-close.go",
         "contract_20261220050804_blocked-cycle-and-merge-read.go",
         "contract_20261220062702_plan-sinks-hold.go",
+        "contract_20261220155657_claim-identities.go",
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
         "contract_20261220224631_merged-work-verifies.go",
         "contract_20261221081853_child-start-after-signoff.go",
+        "contract_20261221093521_plan-task-work-kept.go",
+        "contract_20261221102151_plan-attests.go",
         "contract_20261221104757_deployment-roles-setting-removed.go",
+        "contract_20261221110851_experiment-owner-plan-selection.go",
         "contract_20261221131837_grant-superseded.go",
         "contract_20261221154702_working-copy-command.go",
+        "contract_20261222001353_unverified-task-refs.go",
         "contract_20261222003224_retro-rating-optional.go",
         "contract_20261222035525_sign-off-place.go",
         "contract_20261222060341_accept-plans-without-attesters.go",
@@ -150,6 +155,7 @@ go_library(
         "p0_bound.go",
         "pause.go",
         "plan.go",
+        "plan_reuse.go",
         "pod_release.go",
         "pod_update_request.go",
         "recordfields.go",
@@ -210,6 +216,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
@@ -244,6 +251,7 @@ go_test(
         "architect_test.go",
         "assignments_test.go",
         "attestation_test.go",
+        "attests_named_only_test.go",
         "awaiting_children_narrow_test.go",
         "backward_entry_test.go",
         "backward_moves_test.go",
@@ -299,6 +307,8 @@ go_test(
         "contract_20261218082830_review-submission_test.go",
         "contract_20261220050804_blocked-cycle-and-merge-read_test.go",
         "contract_20261220062702_plan-sinks-hold_test.go",
+        "contract_20261221102151_plan-attests_test.go",
+        "contract_20261221110851_experiment-owner-plan-selection_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
@@ -355,6 +365,7 @@ go_test(
         "intake_giveups_test.go",
         "issue_record_test.go",
         "issues_test.go",
+        "late_review_rejoin_test.go",
         "launch_failure_retry_test.go",
         "leak_check_cause_test.go",
         "left_session_claims_test.go",
@@ -380,6 +391,7 @@ go_test(
         "pause_test.go",
         "phase_entries_test.go",
         "plan_agent_numbering_test.go",
+        "plan_experiment_execution_test.go",
         "plan_give_test.go",
         "plan_owner_change_test.go",
         "plan_parked_at_done_test.go",
@@ -417,6 +429,7 @@ go_test(
         "role_profile_test.go",
         "round_report_test.go",
         "route_decisions_test.go",
+        "route_writer_barrier_test.go",
         "server_test.go",
         "session_file_hold_test.go",
         "session_hold_test.go",
@@ -542,6 +555,7 @@ go_test(
         "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
@@ -621,17 +635,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "state.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
     ],
 )
 

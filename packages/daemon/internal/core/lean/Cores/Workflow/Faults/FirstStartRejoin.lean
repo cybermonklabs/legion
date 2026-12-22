@@ -35,6 +35,7 @@ def firstStartCase (head : String) : State :=
                    phase := Implementing, role := Implementer, claim := "ia", implements := true }] },
       { (default : Task) with
         id := "d", state := TaskRunning, needs := ["a"]
+        attestationTargets := some ["a"]
         line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := "t", attests := true }] }]
     runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := "ia", entry := 1, given := true }]
     rows := [{ (default : Row) with
@@ -74,7 +75,8 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                         verdict := row.verdict, summary := row.summary, body := row.report,
+                         record := row.record } ended worked
   return st
 
 /-- The plant: the copy's settle, its attestation pass the one before the decision. -/

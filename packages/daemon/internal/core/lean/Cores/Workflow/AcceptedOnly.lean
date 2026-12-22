@@ -629,7 +629,18 @@ theorem AccIn.returnLacking {x : Stepping} (h : AccIn s x) : AccIn s (returnLack
         · exact AccIn.returnMoved hp
       · split
         · exact AccIn.rejoinAttester hp
-        · exact hp
+        · split
+          · apply readForward_of (P := AccIn s) hp
+            intro f hk g hg
+            rw [emit_eq] at hg
+            rcases List.mem_append.mp hg with hg | hg
+            · exact hp g hg
+            · rw [List.mem_singleton.mp hg]
+              exact Or.inl (by
+                change ¬ IsOwe f
+                simp (config := { decide := true }) [IsOwe, hk, EffectReadForward,
+                  EffectOweTask, EffectOweEntry, EffectAwaitAgent])
+          · exact hp
 
 theorem AccIn.returnAttested {x : Stepping} {ti : Nat} {c : Handoff} (h : AccIn s x) :
     AccIn s (returnAttested x ti c).2 := by
@@ -676,8 +687,8 @@ theorem AccIn.tellLateReview {x : Stepping} {ti : Nat} {entry : Int64} {c : Hand
   acc_unfold [Workflow.tellLateReview]
   repeat' acc_step
 
-theorem AccIn.mergerCompleted {x : Stepping} {r : Report} {entry : Run} (h : AccIn s x) :
-    AccIn s (mergerCompleted x r entry) := by
+theorem AccIn.mergerCompleted {x : Stepping} {t : Task} {r : Report} {entry : Run} (h : AccIn s x) :
+    AccIn s (mergerCompleted x t r entry) := by
   acc_unfold [Workflow.mergerCompleted]
   repeat' acc_step
 
@@ -829,7 +840,7 @@ theorem pre_acc {t : Core.Time} {r : Report} {st : Stepping} (h : C5Reach.Pre s 
     unfold takenWith
     exact AccIn.closeOwed acc_nil
   | keep _ _ _ ih => exact AccIn.keepAttestations ih
-  | merger _ _ ih => exact AccIn.mergerCompleted ih
+  | merger _ _ _ ih => exact AccIn.mergerCompleted ih
   | plain f hq _ ih => exact acc_quiet ih hq
   | rows _ _ ih => exact ih
   | lateReview _ _ _ _ _ ih => exact AccIn.tellLateReview ih

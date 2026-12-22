@@ -75,7 +75,7 @@ const EffectSignOffCredit EffectKind = "sign_off_credit"
 // same step entered, after that entry's start.
 const EffectRetroBesideMerge EffectKind = "retro_beside_merge"
 
-// EffectMergeForward has the runner apply Forward, in order, each operation on the exact pull
+// EffectMergeForward has the runner apply ForwardOps, in order, each operation on the exact pull
 // request row it names.
 const EffectMergeForward EffectKind = "merge_forward"
 

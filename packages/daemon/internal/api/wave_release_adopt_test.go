@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -83,12 +84,13 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 		t.Fatalf("seed the live tree: %v", err)
 	}
 	h.openTree(t, testDispatchProject, adoptionTree)
-	// Where the cap is the root's one slot, another tree's issue at work holds a slot too. The root
-	// an adopted child joins under now waits on that open child in awaiting_children and holds no
-	// slot (dispatch://INFRA-3320 R11), so its own row would go to the child; this issue keeps the
-	// cap full for what those tests check, which is the adoption and the wait in the line. A harness
-	// of a larger cap seeds none, for the tests that read one of its slots standing free. The
-	// slot's index is one no test seeds a slot of its own at.
+	// Where the cap is the root's one slot, another tree's issue at work holds a slot too, so the cap
+	// stays full for what those tests check, which is the adoption and the wait in the line. Before
+	// #11517 (running-parent-child-boundary.yaml) the root an adopted child joins under stopped into
+	// awaiting_children for that open child and gave its slot back (dispatch://INFRA-3320 R9, R11);
+	// it now keeps its step and its slot, and this issue still keeps the cap full. A harness of a
+	// larger cap seeds none, for the tests that read one of its slots standing free. The slot's index
+	// is one no test seeds a slot of its own at.
 	if cap == 1 {
 		h.recordIssue(record.Issue{Key: adoptionFiller, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionFiller, Project: testDispatchProject, Title: adoptionFiller, Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "0"})
 		if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
@@ -471,7 +473,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 			seed: func(a *adoptionHarness) {
 				a.recordIssue(queuedRoot(adoptionChild, "B"))
 				seed(a, func(tx pgx.Tx) error {
-					_, err := a.records.OpenTreeLifecycle(context.Background(), tx, project, adoptionChild, treelifecycle.AuthorityWorkflow)
+					_, err := a.records.OpenTreeLifecycle(testpg.Held(a.t, context.Background()), tx, project, adoptionChild, treelifecycle.AuthorityWorkflow)
 					return err
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
@@ -480,7 +482,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 			seed: func(a *adoptionHarness) {
 				a.recordIssue(queuedRoot(adoptionChild, "B"))
 				seed(a, func(tx pgx.Tx) error {
-					_, err := a.records.OpenTreeLifecycle(context.Background(), tx, project, adoptionChild, treelifecycle.AuthorityOperator)
+					_, err := a.records.OpenTreeLifecycle(testpg.Held(a.t, context.Background()), tx, project, adoptionChild, treelifecycle.AuthorityOperator)
 					return err
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
@@ -577,7 +579,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 		a.recordIssue(queuedRoot(adoptable, "B"))
 		a.recordIssue(queuedRoot(unadoptable, "C"))
 		seed(a, func(tx pgx.Tx) error {
-			_, err := a.records.OpenTreeLifecycle(context.Background(), tx, project, unadoptable, treelifecycle.AuthorityWorkflow)
+			_, err := a.records.OpenTreeLifecycle(testpg.Held(a.t, context.Background()), tx, project, unadoptable, treelifecycle.AuthorityWorkflow)
 			return err
 		})
 		a.shows(adoptable, "todo", adoptionTree, 2, true)
@@ -836,7 +838,7 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	a.statuses.documents = map[string]string{memberDoc: member}
 	a.statuses.approvals = map[string]dispatch.Approval{memberDoc: {State: "none", LatestVersion: 1}}
 	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(memberDoc, 1, taskBlock("a", "implementer reviewer"))
+	a.statuses.givePlan(memberDoc, 1, taskBlock(plan.DefaultTask, "implementer reviewer"))
 	siblingBefore := a.record(sibling)
 
 	if recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1); recorder.Code != http.StatusOK {
@@ -1066,12 +1068,16 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	const parked, member, mergedMember, otherTree, liveRoot, liveMember, handedRoot = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-720", "LEGION-730", "LEGION-731", "LEGION-740"
 	const memberDoc, liveMemberDoc, mergedMemberDoc, handedRootDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d03", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d04",
 		"8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d05", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d06"
-	a := newAdoptionHarness(t, 2)
+	// The cap holds the root's slot, one for the queued root the last control records, which the line
+	// may promote at any pass after it, and one for the member's release: since #11517
+	// (running-parent-child-boundary.yaml) the root keeps its slot while the member is its open
+	// child, where it gave it back before (dispatch://INFRA-3320 R9, R11).
+	a := newAdoptionHarness(t, 3)
 	lingered := time.Now().Add(-time.Hour)
 	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
 		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
 	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
-		Parent: record.ParentOf(parked), Phase: phase.Planning, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
+		Parent: record.ParentOf(parked), Phase: phase.Admitted, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
 	project, err := claim.ProjectToken(testDispatchProject)
 	if err != nil {
 		t.Fatal(err)
@@ -1080,14 +1086,14 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The member's own architect gave version 1 in the parked tree, and its planner ran it there.
+	// The member's own architect gave version 1 in the parked tree. The record stands at its planner step.
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: member, Generation: 2, Version: 1, ArtifactID: memberDoc, Source: record.PlanSourceOwner,
 			GivenBy: own, GivenAt: time.Now().Add(-2 * time.Hour)}
-		task := record.PlanTask{Issue: member, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Version one.", State: record.TaskWaiting}
+		task := record.PlanTask{Issue: member, Generation: 2, Task: plan.DefaultTask, PlanVersion: 1, BlockText: "Version one.", State: record.TaskWaiting}
 		steps := []record.PlanStep{
-			{Issue: member, Generation: 2, Task: "a", Position: 1, Role: "planner", Type: "planning", Agent: claim.Agent(claim.RolePlanner)},
-			{Issue: member, Generation: 2, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
+			{Issue: member, Generation: 2, Task: plan.DefaultTask, Position: 1, Role: "planner", Type: "planning", Agent: claim.Agent(claim.RolePlanner)},
+			{Issue: member, Generation: 2, Task: plan.DefaultTask, Position: 2, Role: "implementer", Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
 		}
 		if err := a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
 			return err
@@ -1096,13 +1102,13 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 		if err != nil {
 			return err
 		}
-		running, _ := stored.TaskOf("a")
+		running, _ := stored.TaskOf(plan.DefaultTask)
 		return a.records.MoveTask(ctx, tx, running.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
 	}); err != nil {
 		t.Fatalf("seed the plan the member's own architect gave in the parked tree: %v", err)
 	}
 	block := func(text string) dispatch.DocumentBlock {
-		return dispatch.DocumentBlock{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer reviewer"}, Text: text}
+		return dispatch.DocumentBlock{ID: plan.DefaultTask, Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer reviewer"}, Text: text}
 	}
 	a.shows(member, "in_progress", adoptionTree, 2, false)
 	a.statuses.documents = map[string]string{memberDoc: member, liveMemberDoc: liveMember, mergedMemberDoc: mergedMember, handedRootDoc: handedRoot}
@@ -1174,7 +1180,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	var answer PlanRegisterResponse
 	decodeInto(t, recorder, &answer)
 	if answer.Plan.Version != 2 || len(answer.Plan.Tasks) != 1 || len(answer.Plan.Tasks[0].Running) != 0 {
-		t.Fatalf("register_plan answered %+v, want version 2 with task a running nowhere yet", answer.Plan)
+		t.Fatalf("register_plan answered %+v, want version 2 with task default running nowhere yet", answer.Plan)
 	}
 
 	if recorder := a.release(member); recorder.Code != http.StatusOK {
@@ -1187,9 +1193,9 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	if stored == nil || stored.Version.ArtifactID != memberDoc || stored.Version.Version != 2 || stored.Version.GivenBy != a.architect.token {
 		t.Fatalf("the plan of %s's first step in the tree of %s = %+v, want version 2, given by %s before the release", member, adoptionTree, stored, a.architect.token)
 	}
-	if task, ok := stored.TaskOf("a"); !ok || task.BlockText != "Version two." || task.State != record.TaskRunning ||
+	if task, ok := stored.TaskOf(plan.DefaultTask); !ok || task.BlockText != "Version two." || task.State != record.TaskRunning ||
 		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("task a of %s's first step = %+v, want version two's text running at its planner step", member, task)
+		t.Fatalf("task default of %s's first step = %+v, want version two's text running at its planner step", member, task)
 	}
 }
 
@@ -1230,21 +1236,21 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		a.statuses.documents = map[string]string{doc: member, otherDoc: member}
 		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}, otherDoc: {State: "none", LatestVersion: 1}}
 		a.statuses.plans = map[string]dispatch.DocumentVersion{}
-		a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
-		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer"))
-		a.statuses.givePlan(otherDoc, 1, taskBlock("a", "implementer reviewer"))
+		a.statuses.givePlan(doc, 1, taskBlock(plan.DefaultTask, "implementer reviewer"))
+		a.statuses.givePlan(doc, 2, taskBlock(plan.DefaultTask, "planner implementer reviewer"))
+		a.statuses.givePlan(otherDoc, 1, taskBlock(plan.DefaultTask, "implementer reviewer"))
 	}
-	// putPlan writes version 1 of artifact for member at generation, task a waiting on implementer
-	// and reviewer, given by giver an hour ago.
+	// putPlan writes version 1 of artifact for member at generation, task default waiting on
+	// implementer and reviewer, given by giver an hour ago.
 	putPlan := func(t *testing.T, a *adoptionHarness, generation uint64, artifact string, giver claim.Token) {
 		t.Helper()
 		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			v := record.PlanVersion{Issue: member, Generation: generation, Version: 1, ArtifactID: artifact, Source: record.PlanSourceOwner,
 				GivenBy: giver, GivenAt: time.Now().Add(-time.Hour)}
-			task := record.PlanTask{Issue: member, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
+			task := record.PlanTask{Issue: member, Generation: generation, Task: plan.DefaultTask, PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
 			steps := []record.PlanStep{
-				{Issue: member, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
-				{Issue: member, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: claim.Agent(claim.RoleReviewer)},
+				{Issue: member, Generation: generation, Task: plan.DefaultTask, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
+				{Issue: member, Generation: generation, Task: plan.DefaultTask, Position: 2, Role: "reviewer", Type: "review", Agent: claim.Agent(claim.RoleReviewer)},
 			}
 			return a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
 		}); err != nil {
@@ -1307,6 +1313,7 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 	t.Run("an earlier owner's version at generation 0 is set aside, and the first step runs the release's plan", func(t *testing.T) {
 		a := newAdoptionHarness(t, 2)
 		parkedTree(t, a, phase.Planning, 2, "in_progress", "in_progress")
+		a.statuses.givePlan(doc, 2, taskBlock(plan.DefaultTask, "planner implementer reviewer"))
 		parkedArchitect, err := claim.NewToken(project, parked, claim.RoleArchitect)
 		if err != nil {
 			t.Fatal(err)
@@ -1330,7 +1337,7 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		putPlan(t, a, 2, doc, own)
 		parkedTree(t, a, phase.Retro, 2, "retro", "retro")
 		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return a.records.BindSlot(ctx, tx, member, record.SlotBinding{Tree: parked, Generation: 2, Task: "a", PullRequest: 7, ReviewEntry: 1, Head: "abc", ApprovedAt: time.Now()})
+			return a.records.BindSlot(ctx, tx, member, record.SlotBinding{Tree: parked, Generation: 2, Task: plan.DefaultTask, PullRequest: 7, ReviewEntry: 1, Head: "abc", ApprovedAt: time.Now()})
 		}); err != nil {
 			t.Fatalf("bind the slot of %s: %v", member, err)
 		}

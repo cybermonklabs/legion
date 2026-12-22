@@ -198,7 +198,7 @@ func TestEntryObservationSpendsOnlyItsOccurrence(t *testing.T) {
 		var ops []workflow.MergeForwardOp
 		for _, e := range effects {
 			if e.Kind == workflow.EffectMergeForward {
-				ops = append(ops, e.Forward...)
+				ops = append(ops, e.ForwardOps...)
 			}
 		}
 		return ops

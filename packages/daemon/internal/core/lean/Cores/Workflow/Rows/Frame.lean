@@ -356,9 +356,10 @@ theorem waitAgent_tasks (st : Stepping) (t : Task) (step : LineStep) (start : Ow
 
 theorem takeMerge_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
     (takeMerge st t step claim ended).s.tasks =
-      putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } := by
+      putTask st.s.tasks (taskIndex st.s.tasks t.id).1
+        { t with state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone } := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_tasks, tellEnded_tasks]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_tasks, tellEnded_tasks, forgetRunningAgent_tasks]
 
 /-- `enterReady` writes at most the task at its id's index, keeping its key. -/
 theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)

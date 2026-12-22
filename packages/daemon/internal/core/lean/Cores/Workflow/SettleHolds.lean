@@ -49,7 +49,8 @@ theorem entry_wait {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ (Or.inl rfl)
-  · rw [hout (h1 hh)]; exact hw _ (Or.inl rfl)
+  · rw [hout (h1 hh)]
+    split <;> exact hw _ (Or.inl rfl)
 
 /-- A move on of a task waiting for its attestation writes no wait for a verifying: held at the merge's gate it waits
 for its attestation; else its wait left, it is done or passed, or enters its next place, waiting for nothing or for its

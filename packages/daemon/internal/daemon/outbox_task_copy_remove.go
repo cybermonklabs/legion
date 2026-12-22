@@ -23,10 +23,6 @@ import (
 // disk, which the daemon does not reach: the row finishes without acting, as removeWorkspace does,
 // and the copy goes with that disk.
 //
-// A task of the plan the issue runs now that holds the branch (record.StoredPlan.TaskOfBranch)
-// works in that copy: a generation gives a name to one task, but a later generation gives the
-// names of an earlier one again, so a late row finishes without acting.
-//
 // The process of the removed task's step may still work in the copy: the row waits while a
 // step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
 // outbox (record.Store.StepStopQueued), since a lifecycle row that backs off holds none of its
@@ -54,34 +50,6 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 	if err != nil {
 		return err
 	}
-	var stored *record.StoredPlan
-	var stopping bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if stored, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return err
-		}
-		stopping, err = r.records.StepStopQueued(ctx, tx, issue.Key, row.ID)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the plan of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
-	}
-	if stored != nil {
-		// The copy is of the issue's own repository: GitHub's spelling of it, or the record's own for
-		// a record written before it carried GitHub's, as TaskOfBranch reads the issue's repository.
-		own := issue.GitHubRepo
-		if own == "" {
-			own = issue.Repo
-		}
-		if holder, held := stored.TaskOfBranch(issue, own, payload.Branch); held {
-			r.log.Info("outbox removal of a task's working copy whose branch a task of the plan holds; finished without acting", "row", row.ID,
-				"issue", issue.Key, "task", payload.Task, "branch", payload.Branch, "holder", holder, "generation", issue.Generation)
-			return nil
-		}
-	}
-	if stopping {
-		return wait.Errorf("the removal of task %s's working copy of %s waits for the stop of the step a stopped task ran, which is still queued", payload.Task, issue.Key)
-	}
 	for _, machine := range r.supervisor.supervised() {
 		if machine.Published().Issue != issue.Key {
 			continue
@@ -104,10 +72,46 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 	if err != nil {
 		return fmt.Errorf("locate the working copy of task %s of %s: %w", payload.Task, issue.Key, err)
 	}
-	issueTurn, releaseIssue := r.provisions.issues.take(working.Dir)
+	workspaceTurn, releaseIssue := r.provisions.issues.take(working.Dir)
 	defer releaseIssue()
-	issueTurn.Lock()
-	defer issueTurn.Unlock()
+	workspaceTurn.Lock()
+	defer workspaceTurn.Unlock()
+	var checkoutHolder string
+	var stopping bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		current, err := r.records.Issue(ctx, tx, issue.Key)
+		if err != nil || current == nil {
+			return err
+		}
+		tasks, err := r.records.PlanTasksAt(ctx, tx, current.Key, current.Generation)
+		if err != nil {
+			return err
+		}
+		stored := record.StoredPlan{Tasks: tasks}
+		if id, held := stored.AssignedTaskOfBranch(current.Key, payload.Branch); held {
+			task, _ := stored.TaskOf(id)
+			preparing, err := record.TaskBranchPreparing(ctx, tx, task)
+			if err != nil {
+				return err
+			}
+			if !preparing {
+				checkoutHolder = id
+				return nil
+			}
+		}
+		stopping, err = r.records.StepStopQueued(ctx, tx, issue.Key, row.ID)
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the plan of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
+	}
+	if checkoutHolder != "" {
+		r.log.Info("outbox removal of a task's working copy whose branch a task of the plan holds; finished without acting",
+			"row", row.ID, "issue", issue.Key, "task", payload.Task, "branch", payload.Branch, "holder", checkoutHolder)
+		return nil
+	}
+	if stopping {
+		return wait.Errorf("the removal of task %s's working copy of %s waits for the stop of the step a stopped task ran, which is still queued", payload.Task, issue.Key)
+	}
 	clone, releaseStore := r.provisions.stores.take(taskCopy.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
 	if err := r.acts.Remove(ctx, taskCopy, clone, r.removalLines(row.Issue)); err != nil {

@@ -161,8 +161,8 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 }
 
 // supersedeTaskBranchHeads takes the kept heads (TaskBranch.Heads) off every task_branch row
-// already queued for the issue, task and generation of row, a task_branch row about to be
-// inserted. The new row joins the needs as they stand when it runs and applies what that join
+// already queued for the same issue, task, generation and allocation as row, a task_branch row
+// about to be inserted. The new row joins the needs as they stand when it runs and applies what that join
 // found (intake.TaskJoined), so an older row that runs after it must join them as they stand too:
 // heads it read before the new row was queued would write a stale join's conflicts over the new
 // one's. Each such row is updated whether it keeps heads or not, so tx holds every one's row lock
@@ -170,7 +170,8 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 // waits for the lock, then reads row and keeps nothing.
 func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
-		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
+		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'
+			and coalesce(payload->>'allocation', '0') = coalesce($3::jsonb->>'allocation', '0')`,
 		string(OutboxKindTaskBranch), row.Issue, string(row.Payload)); err != nil {
 		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
 	}
@@ -220,10 +221,7 @@ const phaseStartRow = `kind = 'supervise'
 // plan task or a task the plan no longer holds, and one of any other pair of roles, such as a
 // critic's start under a checker's, both of the phase step, where the later step's start takes the
 // earlier's place. Either start also takes out a pending start of a task the plan of row's
-// generation no longer holds (plan_tasks): a version that removes a task deletes its rows before
-// the start of the task that replaces it (workflow's writeVersion, then afterVersion), so that
-// start takes the removed task's place in the waiting line, and the removed task's step never
-// starts.
+// generation no longer holds (plan_tasks), whose step never starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that

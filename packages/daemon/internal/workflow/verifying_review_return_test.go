@@ -2,12 +2,14 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -112,7 +114,7 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 	issue := rig.issue(waitRoot)
 	todoAsTheReleaseBefore(t, rig, intake.DispatchIssue{Key: waitRoot, ResolvedRepo: "sjawhar/legion", Seq: issue.LastDispatchSeq + 1,
-		Type: "issue.updated", Status: "todo", Title: issue.Title, Rank: issue.Rank})
+		Type: "issue.updated", Status: "todo", Title: issue.Title, Rank: issue.Rank}, "r")
 	if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
 		t.Fatalf("after the todo the issue stands in %s with own state %q, want own state verifying: a person's restart of r ends no verifying",
 			issue.Phase, issue.OwnState)
@@ -419,7 +421,7 @@ func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	todo := personsTodo(waitRoot)
 	todo.Seq = stopped.LastDispatchSeq + 1
 	if merged {
-		todoAsTheReleaseBefore(t, rig, todo)
+		todoAsTheReleaseBefore(t, rig, todo, "r")
 	} else {
 		mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
 	}
@@ -448,19 +450,56 @@ func refusedStopTakenAsBefore(t *testing.T, rig *waitRig, task string) {
 
 // todoAsTheReleaseBefore applies todo, a person's todo on the rig's root held for tasks stopped
 // while m verifies (refusedStopTakenAsBefore), as a build with #11141 and without #11316 took it:
-// the whole fact, with the workflow core read as having no task that verifies (noTaskVerifies).
+// the whole fact, with the engine's read of a task that verifies answering none (noTaskVerifies).
 // Each read of CoreEvents.TaskVerifies is #11316's, and the one in releaseHeldRoot is that
 // function's one change by it: it keeps the stop on the todo. That build, which read none,
 // restarted each stopped task there in task id order, at its first step where its work ran
 // (startAtFirstStep) and into the wait for that step where it stopped before it (waitForFirstStep),
 // and its moves kept the issue's own state verifying (#11141's moveTask), as no build before
 // #11141 did.
-func todoAsTheReleaseBefore(t *testing.T, rig *waitRig, todo intake.DispatchIssue) {
+//
+// That build also started at its first step a restarted task whose needs it read as done. This
+// build's restart of a task that needs a task leaves it waiting at no act for the core's selection
+// (coreworkflow.RestartWaits), which starts no task while a task verifies (readyHeld) and reads
+// that from the tasks it loads, not from TaskVerifies. So each task of started, one this build's
+// todo left waiting at no act and whose needs that build read as done, then takes the start that
+// build wrote (restartAsTheReleaseBefore).
+func todoAsTheReleaseBefore(t *testing.T, rig *waitRig, todo intake.DispatchIssue, started ...string) {
 	t.Helper()
 	events := rig.engine.coreEvents
 	rig.engine.coreEvents = noTaskVerifies{events}
 	defer func() { rig.engine.coreEvents = events }()
 	mustTake(t, "a person's todo on the stopped root, as a build without #11316 took it", applyFactsRaw(t, rig.pool, rig.engine)("todo", todo))
+	for _, task := range started {
+		restartAsTheReleaseBefore(t, rig, todo, task)
+	}
+}
+
+// restartAsTheReleaseBefore writes the start a build with #11141 and without #11316 wrote for task
+// at todo's restart of it (todoAsTheReleaseBefore), where this build's todo left task waiting at
+// no act, its pass already raised by that restart (startAtFirstStep): task takes its branch
+// (startTaskCopy) and runs at step 1, waiting for the first join of its needs, its step's role
+// started for the restart's reason with todo's re-admission (writeRestart, the writer of a
+// restart's start in this build).
+func restartAsTheReleaseBefore(t *testing.T, rig *waitRig, todo intake.DispatchIssue, task string) {
+	t.Helper()
+	issue := rig.issue(waitRoot)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = withReadmission(ctx, record.Readmission{Issue: todo.Key, Seq: todo.Seq})
+		s, err := rig.engine.scopeOf(ctx, tx, issue, task)
+		if err != nil {
+			return err
+		}
+		if s.walk.State != record.TaskWaiting || s.walk.Place.Started() || len(s.walk.Needs) == 0 {
+			return fmt.Errorf("task %s stands %s at %+v with needs %v; want it waiting at no act for its needs, as this build's todo leaves "+
+				"a restarted task that needs a task", task, s.walk.State, s.walk.Place, s.walk.Needs)
+		}
+		if err := rig.engine.startTaskCopy(ctx, tx, &s); err != nil {
+			return err
+		}
+		return rig.engine.writeRestart(ctx, tx, s, coreworkflow.ReadyOp{Act: coreworkflow.ReadyStart, Task: task, Origin: coreworkflow.ReadyFromRestart,
+			Source: coreworkflow.ReadyRestart, Cause: restartReason, Join: true})
+	})
 }
 
 // noTaskVerifies is the workflow core's events with no task of an issue read as verifying, as a
@@ -695,7 +734,7 @@ func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *te
 			t.Parallel()
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "m", steps: []string{"implementer"}, agents: []claim.Agent{"impl-m"}, needs: []string{"c"}, state: record.TaskDone,
 					place: record.TaskPlace{Kind: record.PlaceMerge}})
 			pr := f.pulls["c"]
@@ -752,7 +791,7 @@ func walkedAttesterBesideA(t *testing.T, merged bool, steps []string, agents []c
 	t.Helper()
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		{id: "r", steps: steps, agents: agents, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(len(steps))},
+		{id: "r", steps: steps, agents: agents, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskPassed, place: stepPlace(len(steps))},
 	}, []string{"r"},
 		record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 			Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}},

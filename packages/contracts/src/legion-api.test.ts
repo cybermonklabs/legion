@@ -729,6 +729,15 @@ test("the state fixture preserves each served task", () => {
   expect(issue?.tasks?.map((task) => task.id)).toEqual(["a", "b", "c", "d", "e"]);
 });
 
+test("state and issue record answers keep a task's explicit attestation targets", () => {
+  const task = { id: "integration", needs: ["a", "b"], attests: ["a"] };
+  const state = LegionStateResponse.parse(fixture("state-tasks.json"));
+  const issue = { ...state.issues["LEGION-208"], tasks: [task] };
+  const updated = { ...state, issues: { "LEGION-208": issue } };
+  expect(LegionStateResponse.parse(updated).issues["LEGION-208"]?.tasks).toEqual([task]);
+  expect(LegionIssueRecordResponse.parse(issue).tasks).toEqual([task]);
+});
+
 // The operator's list answers a keyset page with `next`, the token of the page's last claim, while
 // more claims follow, and answers its last page, and every answer that is no page, with none
 // (contract entry 20261205113131 operator-claims-page). A schema that drops or renames the key
@@ -1775,6 +1784,14 @@ test("the state golden carries the experiments each issue was drawn for", () => 
     (row) => row.experiment === "planning"
   );
   expect(planned?.plan).toBe("default");
+  const child = issueOf("LEGION-209");
+  const childDraws = child.assignments;
+  const selectedDraws = [
+    { experiment: "planning", variant: "baseline", plan: "default", ownerPlanSelected: true },
+  ];
+  child.assignments = selectedDraws;
+  expect(LegionStateResponse.parse(state).issues["LEGION-209"]?.assignments).toEqual(selectedDraws);
+  child.assignments = childDraws;
 
   const parses = () => LegionStateResponse.safeParse(state).success;
   expect(parses()).toBeTrue();
@@ -2201,6 +2218,25 @@ test("register_plan answers what its version added and each task with its steps,
   expect(LegionPlanRegisterResponse.parse(several)).toEqual(several);
   const addsNone = { plan: { version: 3, added: [], tasks: several.plan.tasks } };
   expect(LegionPlanRegisterResponse.parse(addsNone)).toEqual(addsNone);
+  const explicit = {
+    plan: {
+      version: 4,
+      tasks: [
+        { id: "a", steps: ["implementer"] },
+        { id: "b", steps: ["implementer", "reviewer"] },
+        { id: "integration", steps: ["tester"], needs: ["a", "b"], attests: ["a"] },
+      ],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(explicit)).toEqual(explicit);
+  const pending = {
+    plan: {
+      version: 3,
+      added: ["a"],
+      tasks: [{ id: "a", unverifiedRefs: ["legion/LEGION-208.a"] }],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(pending)).toEqual(pending);
   const atRetro = {
     plan: {
       version: 2,
@@ -2223,6 +2259,9 @@ test("register_plan answers what its version added and each task with its steps,
     { id: "a", steps: [], needs: null },
     { id: "a", steps: [], needs: [""] },
     { id: "a", steps: [], needs: "a" },
+    { id: "a", steps: [], attests: null },
+    { id: "a", steps: [], attests: [""] },
+    { id: "a", steps: [], attests: "a" },
   ]) {
     expect(
       LegionPlanRegisterResponse.safeParse({ plan: { version: 1, tasks: [task] } }).success
@@ -4421,6 +4460,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     } = view;
     return kept;
   };
+  expect(
+    Object.values(rest.issues as Record<string, Record<string, unknown>>).some(
+      (issue) => issue.claims !== undefined
+    )
+  ).toBeTrue();
   const narrowedIssues = Object.fromEntries(
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
@@ -4430,7 +4474,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`), a caller
       // below production-checks without its two lists, a caller below the pull-requests entry
       // without its `pullRequests` (the daemon's `withoutPullRequests`), and a caller below the
-      // phase-entry-role entry without its `phaseEntryRole` (the daemon's `withoutPhaseEntryRole`).
+      // phase-entry-role entry without its `phaseEntryRole`, and a caller below claim-identities
+      // without `claims`.
       const {
         podHold: _podHold,
         priority: _priority,
@@ -4446,6 +4491,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         tasks: _tasks,
         pullRequests: _pullRequests,
         phaseEntryRole: _phaseEntryRole,
+        claims: _claims,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };

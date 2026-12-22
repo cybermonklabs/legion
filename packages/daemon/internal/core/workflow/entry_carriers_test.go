@@ -449,7 +449,7 @@ func forwardOps(effects []Effect) ([]MergeForwardOp, int) {
 	ops, n := []MergeForwardOp{}, 0
 	for _, e := range effects {
 		if e.Kind == EffectMergeForward {
-			ops, n = append(ops, e.Forward...), n+1
+			ops, n = append(ops, e.ForwardOps...), n+1
 		}
 	}
 	return ops, n
@@ -578,7 +578,7 @@ func TestEntryMergeForwardActions(t *testing.T) {
 				effects = slices.Clone(effects)
 				for i := range effects {
 					if effects[i].Kind == EffectMergeForward {
-						effects[i].Forward = slices.DeleteFunc(slices.Clone(effects[i].Forward), func(op MergeForwardOp) bool { return op.Kind == ForwardTell })
+						effects[i].ForwardOps = slices.DeleteFunc(slices.Clone(effects[i].ForwardOps), func(op MergeForwardOp) bool { return op.Kind == ForwardTell })
 					}
 				}
 			}

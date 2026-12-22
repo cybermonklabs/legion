@@ -137,14 +137,15 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	if launches := r.launchesOfRole(claim.RolePlanner); len(launches) != 0 {
 		t.Fatalf("%s's planner was launched %v while its implementer works, want none before the implementer's pull request opens", r.key, launches)
 	}
-	if pr := r.pullRequest(); pr != nil {
+	branch := claim.TaskBranch(r.key, "a")
+	if pr := r.pullRequestOn(branch); pr != nil {
 		t.Fatalf("%s records the pull request %+v while its implementer works, want none before GitHub lists one", r.key, *pr)
 	}
-	r.github.open("legion/"+r.key, r.number)
+	r.openImplementerPullRequest(implementer.token)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Planning)
 	r.awaitLaunch(r.token(claim.RolePlanner))
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, r.key+"'s pull request recorded open while its planner starts", func() bool {
-		pr := r.pullRequest()
+		pr := r.pullRequestOn(branch)
 		return pr != nil && pr.Number == r.number && pr.State == record.PullRequestOpen
 	})
 	r.runStep("planner", answerPass, phase.Testing)
@@ -157,8 +158,7 @@ const testerFirstReason = "step 1 of task a names tester before step 2 (implemen
 
 // testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer
 // reviewer` (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for
-// task a, and the issue holds no plan rows. It answers the refusal's body. The reviewer attests a's
-// work, so the tester before the implementer is the plan's one cause.
+// task a, and the issue holds no plan rows. It answers the refusal's body.
 func (r *ownerStepsRig) testerFirstRefused() string {
 	t := r.t
 	t.Helper()
@@ -179,16 +179,16 @@ func (r *ownerStepsRig) testerFirstRefused() string {
 	return body
 }
 
-// pullRequest is the pull request the daemon's store records for the walk's issue, nil for none.
-func (r *ownerStepsRig) pullRequest() *record.PullRequest {
+// pullRequestOn reads the pull request the daemon records on branch for the walk's issue, nil for none.
+func (r *ownerStepsRig) pullRequestOn(branch string) *record.PullRequest {
 	r.t.Helper()
 	var pr *record.PullRequest
 	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.PullRequestOnBranch(ctx, tx, r.key, claim.IssueBranch(r.key))
+		pr, err = r.records.PullRequestOnBranch(ctx, tx, r.key, branch)
 		return err
 	}); err != nil {
-		r.t.Fatalf("read the pull request of %s: %v", r.key, err)
+		r.t.Fatalf("read the pull request of %s on %s: %v", r.key, branch, err)
 	}
 	return pr
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const startBranchIssue = "LEGION-209"
@@ -65,7 +66,7 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 			phase phase.Phase
 			want  string
 		}{
-			{claim.RoleImplementer, phase.Implementing, ""},
+			{claim.RoleImplementer, phase.Implementing, "legion/LEGION-209.a"},
 			{claim.RoleReviewer, phase.Reviewing, "legion/LEGION-209.b"},
 		} {
 			start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: tc.role, Task: "Continue.", Generation: 1, Phase: tc.phase}
@@ -207,7 +208,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "ready-reviewer",
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "ready-reviewer",
 					intake.ClaimReady{Issue: key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
 					t.Fatal(err)
 				}
