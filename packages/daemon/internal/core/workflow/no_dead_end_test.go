@@ -255,7 +255,8 @@ func noDeadEndSequences() []sequence {
 				s.LastEffect = 4
 			}), []Effect{
 				{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "c", Place: 1, Phase: Testing, Entry: 2, MovedBack: true,
-					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody}}},
+					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
+						Record: "rec-c"}}},
 				openStep(2, "LEG-7/c/1/tester/2", 1),
 				finished(3, "c", 1, Tester, Testing, "tests fail", VerdictFail),
 				stepEnd(4, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, ReturnedTo: 1, Record: "rec-c", Commit: "c1"}),
@@ -275,7 +276,8 @@ func noDeadEndSequences() []sequence {
 				s.LastEffect = 4
 			}), []Effect{
 				{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "c", Place: 1, Phase: Testing, Entry: 2, MovedBack: true,
-					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody}}},
+					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
+						Record: "rec-c"}}},
 				openStep(2, "LEG-7/c/1/tester/2", 1),
 				finished(3, "c", 1, Tester, Testing, "tests fail", VerdictFail),
 				stepEnd(4, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, ReturnedTo: 1, Record: "rec-c", Commit: "c1"}),
