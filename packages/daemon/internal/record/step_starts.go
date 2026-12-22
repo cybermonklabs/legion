@@ -237,6 +237,22 @@ type Run struct {
 	AuxiliaryRead *AuxiliaryRead
 }
 
+// IsPlanReviewStep uses the type recorded at launch, not a later role definition.
+func (r *Run) IsPlanReviewStep() bool {
+	return r.Ref.Kind() == PlaceStep && claim.IsPlanRoleName(r.Role) &&
+		plan.Type(r.Kept.Type) == plan.TypeReview
+}
+
+// ReviewsAfterImplementation reports whether a custom review follows the last implementation
+// step in the task's plan. It applies even when the plan gives the task no retro.
+func (r *Run) ReviewsAfterImplementation(steps []PlanStep) bool {
+	if !r.IsPlanReviewStep() {
+		return false
+	}
+	last := lastImplementationStep(steps)
+	return last != nil && r.Ref.Position() > last.Position
+}
+
 // ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
 // token as claim.NewToken takes it (claim.Token.Project); "" and false otherwise. A run of another
 // project's issue on a database the two projects share names that project's claim, which this

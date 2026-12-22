@@ -1049,13 +1049,20 @@ func StepOfPlace(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
 	case PlaceStep:
 		return StepAt(steps, place)
 	case PlaceRetro:
-		for i := len(steps) - 1; i >= 0; i-- {
-			if steps[i].Type == plan.TypeImplementation {
-				return steps[i], true
-			}
+		if step := lastImplementationStep(steps); step != nil {
+			return *step, true
 		}
 	}
 	return PlanStep{}, false
+}
+
+func lastImplementationStep(steps []PlanStep) *PlanStep {
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Type == plan.TypeImplementation {
+			return &steps[i]
+		}
+	}
+	return nil
 }
 
 // StepRoleAt is the role the plan names for the step at place (StepAt), and none where steps hold

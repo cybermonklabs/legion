@@ -529,7 +529,7 @@ func (w *workflowRuntime) recordedReviewTarget(ctx context.Context, issue string
 		if err != nil || target.pr != nil || run.Ref.Kind() != record.PlaceStep {
 			return err
 		}
-		customReview := claim.IsPlanRoleName(role) && stepplan.Type(run.Kept.Type) == stepplan.TypeReview
+		customReview := run.IsPlanReviewStep()
 		if role != claim.RoleReviewer && !customReview {
 			return nil
 		}
@@ -546,8 +546,7 @@ func (w *workflowRuntime) recordedReviewTarget(ctx context.Context, issue string
 				target.reviews = target.pr != nil
 				return err
 			}
-			last, ok := record.StepOfPlace(stored.Steps[task.String()], record.TaskPlace{Kind: record.PlaceRetro})
-			target.reviews = ok && run.Ref.Position() > last.Position
+			target.reviews = run.ReviewsAfterImplementation(stored.Steps[task.String()])
 			if !target.reviews {
 				return nil
 			}

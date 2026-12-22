@@ -12,7 +12,6 @@ import (
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -119,13 +118,9 @@ func (p completionPosition) stepRole(role claim.Role) claim.Role {
 	return role
 }
 
-func (p completionPosition) isCustomBranchReview() bool {
-	if p.run.AuxiliaryRead != nil || p.run.Ref.Kind() != record.PlaceStep ||
-		!claim.IsPlanRoleName(p.run.Role) || plan.Type(p.run.Kept.Type) != plan.TypeReview {
-		return false
-	}
-	last, ok := record.StepOfPlace(p.steps, record.TaskPlace{Kind: record.PlaceRetro})
-	return ok && p.run.Ref.Position() > last.Position && p.plan.ReviewModeWithoutPullRequest(p.task) == record.ReviewBranch
+func (p *completionPosition) isCustomBranchReview() bool {
+	return p.run.AuxiliaryRead == nil && p.run.ReviewsAfterImplementation(p.steps) &&
+		p.plan.ReviewModeWithoutPullRequest(p.task) == record.ReviewBranch
 }
 
 // runPlace is the place of role's run where the task stands (record.RunPlaceAt, by the rule of
