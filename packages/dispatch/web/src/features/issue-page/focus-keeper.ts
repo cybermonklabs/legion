@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
+import { useFocusLossOwner } from "../../components/focus-place";
 import { focusOnDocument } from "../shell/roving";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
@@ -350,6 +351,14 @@ function watchLayer(
  * the body or on the lost element then: a site that hands the focus on itself, even from a passive
  * effect that runs after the change, keeps its own choice.
  *
+ * The keeper is also the focus-loss owner of `root` (`useFocusLossOwner`), which the shared
+ * hand-off of a held control (`components/focus-place.ts`) asks before it walks the page. Where
+ * the element the keeper holds has left the page with the focus and a fallback can hold the
+ * focus, the keeper takes that loss, and its own move places the focus: a press still live as
+ * its write lands would otherwise have the shared walk land on whatever control of the page's
+ * main content took the lost one's place, outside the region. Where no fallback can hold it, the
+ * shared hand-off answers the loss.
+ *
  * When the keeper moved the focus off a control because that control was disabled, and the
  * control is enabled again while the focus still rests where the keeper put it, the keeper gives
  * the focus back to it: a Retry that is disabled while its read runs again and enabled when that
@@ -389,6 +398,10 @@ export function useFocusKeeper(
   useLayoutEffect(() => {
     latestFallbacks.current = fallbacks;
   });
+  /** Whether the keeper takes the loss the shared hand-off asks the owners around a lost control
+   *  about: the watch's own reading while it runs, else none. */
+  const ownsLoss = useRef<() => boolean>(() => false);
+  useFocusLossOwner(root, () => ownsLoss.current());
 
   useEffect(() => {
     const region = root.current;
@@ -588,6 +601,20 @@ export function useFocusKeeper(
       // the observer hears the change; the check waits a microtask for the change's records.
       queueMicrotask(check);
     };
+    ownsLoss.current = () => {
+      const lost = held;
+      if (lost === null || lost.isConnected) return false;
+      // The shared hand-off can ask before the keeper's own observer has heard the change.
+      check();
+      if (waiting === undefined || held !== lost) return false;
+      const loss: FocusLoss = {
+        added: addedBy(heard),
+        lost,
+        place: placeOf(lost, heard),
+        root: region,
+      };
+      return firstHolder(latestFallbacks.current, loss) !== null;
+    };
 
     // A control that took the focus as it mounted did so before this effect could hear it.
     const active = page.activeElement;
@@ -598,6 +625,7 @@ export function useFocusKeeper(
       region.removeEventListener("focusin", noteFocus);
       region.removeEventListener("focusout", noteLeave);
       forget();
+      ownsLoss.current = () => false;
       stopLayerWatch?.();
     };
   }, [root]);

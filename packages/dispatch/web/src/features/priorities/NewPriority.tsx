@@ -3,7 +3,7 @@ import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useS
 import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
-import { landWhole } from "../../components/focus-place";
+import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -11,16 +11,17 @@ import {
   surfaceBg,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { endingLeftOpen, openEndingBound } from "../writes/write-store";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";
 
 const NEW_PRIORITY_LABEL = "New priority";
 
-/** `false`, once the bound after a write's end that left open whether it was made has passed
- *  (`openEndingBound`): until then the write is the reader's, through the read that would draw it. */
+/** `false`, once the bound after a write's end that left open whether it was made has passed:
+ *  until then the write is the reader's, through the read that would draw it. Called as the write
+ *  ends, so the bound (`ACTION_BOUND_MS`, as `openEndingBound` counts it) runs from now. */
 function noLandingPastBound(): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>();
-  window.setTimeout(() => resolve(false), openEndingBound() - Date.now());
+  window.setTimeout(() => resolve(false), ACTION_BOUND_MS);
   return promise;
 }
 
@@ -140,7 +141,7 @@ export function useNewPriority({
           // the write as for a `mutate` (`useKeyedWrite`).
           const landed = add.mutateAsync({ title: named }).then(
             () => true,
-            (refusal: unknown) => (endingLeftOpen({ refusal }) ? noLandingPastBound() : false)
+            (refusal: unknown) => (endedWithoutVerdict(refusal) ? noLandingPastBound() : false)
           );
           close();
           onAdd?.(landed);
@@ -167,7 +168,7 @@ export function NewPriority({
   /** Called once for each Add that sends a priority, after the focus is back on New priority,
    *  with whether that press's write is the reader's to land: a promise that resolves `true` once
    *  Dispatch takes it, and `false` once Dispatch refuses it with its verdict, which owes no
-   *  landing; for a write that ended leaving open whether it was made (`endingLeftOpen`: the
+   *  landing; for a write that ended without Dispatch's verdict (`endedWithoutVerdict`: the
    *  reader's Stop trying, a spent key, a refusal after an unanswered attempt), which Dispatch may
    *  hold, it resolves `false` only once the press's bound from that end has passed, so the read
    *  that would draw it comes first. It never rejects. It settles for every press, the newest or

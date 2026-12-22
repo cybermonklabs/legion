@@ -24,11 +24,8 @@ import type { FilterChip } from "../../components/filter-chips";
 import {
   ARM_ON_PRESS,
   armHandOff,
-  causedByReader,
   focusedOutOfSight,
-  pressOfWrite,
   useFocusPlace,
-  type WritePress,
 } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import type { PagerOptions } from "../../components/Pager";
@@ -51,7 +48,6 @@ import {
 import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { pressStillReaders } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
@@ -105,6 +101,7 @@ import { GroupRow, IssueRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
 import { OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread } from "./UnreadDot";
+import { usePriorityPick } from "./usePriorityPick";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 /** Status offers Done before the closed issues it would count are read. */
@@ -501,16 +498,12 @@ export function IssuesTable({
   // row's trigger off the page with it, and the table's own hand-off then walks the focus back
   // from the row's old place (`DataTable`). The focus follows the row instead, as it does a row
   // that moves inside the window: the table draws the row where it sorts now and its own trigger
-  // takes the focus (`focusRow`). Only a loss the reader's live press caused counts
-  // (`causedByReader`), or a later draw of the same pick while its press is still the reader's
-  // (`pressStillReaders`) - a level pick the reader stopped, put back and then read made, takes
-  // the trigger the focus followed it to away again, and that trigger is no place of the press's -
-  // and none of a trigger they had scrolled out of their sight or moved the focus off. The trigger
+  // takes the focus (`focusRow`). It follows by the rule the Board shares (`usePriorityPick`), and
+  // never a trigger the reader had scrolled out of their sight or moved the focus off. The trigger
   // is kept once it has left the page until this commit reads it, past the focus the table's
   // hand-off gave another control before.
   const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
-  /** The press whose pick the focus last followed, with that row's key (`focusRow` below). */
-  const priorityPick = useRef<{ key: string; press: WritePress } | null>(null);
+  const followsPriorityPick = usePriorityPick();
   const notePriorityFocus = (event: FocusEvent) => {
     if (focusedPriority.current?.element.isConnected === false) return;
     const { target } = event;
@@ -528,10 +521,7 @@ export function IssuesTable({
     const lost = focusedPriority.current;
     if (lost === null || lost.element.isConnected) return;
     focusedPriority.current = null;
-    const pick = priorityPick.current;
-    const samePick = pick?.key === lost.key && pressStillReaders(pick.press);
-    if ((!causedByReader(lost.element) && !samePick) || focusedOutOfSight()) return;
-    if (!samePick) priorityPick.current = { key: lost.key, press: pressOfWrite() };
+    if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
     model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR);
   });
 

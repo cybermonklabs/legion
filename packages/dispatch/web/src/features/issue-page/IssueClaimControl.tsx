@@ -7,8 +7,9 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { endingLeftOpen, openEndingBound } from "../writes/write-store";
+import { openEndingBound } from "../writes/write-store";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -78,7 +79,7 @@ export function IssueClaimControl({
   // The reader's press of Release or Retry, noted as it sends the release and forgotten as that
   // release fails with Dispatch's verdict, or as the claim's box leaves the page, with the focus
   // or not (`useFocusHandOff`'s `pressed`), so a later loss no press caused moves nothing. A
-  // release that ended leaving open whether it was made (`endingLeftOpen`) may be drawn made by a
+  // release that ended without Dispatch's verdict (`endedWithoutVerdict`) may be drawn made by a
   // later read, whose taking the claim away is the press's answer, up to the bound after that end
   // (`openEndingBound`, `openUntil`). No press of the shared hand-off is armed in Details to read
   // instead (`pressStillReaders`).
@@ -114,7 +115,7 @@ export function IssueClaimControl({
       released.current = true;
       releaseClaim.mutate(issue.key, {
         onError: (refusal) => {
-          if (endingLeftOpen({ refusal })) openUntil.current = openEndingBound();
+          if (endedWithoutVerdict(refusal)) openUntil.current = openEndingBound();
           else released.current = false;
         },
         onSettled: () => press.release(),
