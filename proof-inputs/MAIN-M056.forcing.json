@@ -1,0 +1,5 @@
+{
+  "internal/session/known.go": "MAIN-M056--known.go.patch",
+  "internal/testwait/testwait.go": "MAIN-M056--testwait.go.patch",
+  "internal/testwait/legacy.go": "MAIN-M056--legacy.go.patch"
+}

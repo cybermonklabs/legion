@@ -1,0 +1,41 @@
+--- a/internal/session/reaper.go
++++ b/internal/session/reaper.go
+@@ -11,6 +11,8 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -19,6 +21,14 @@
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/metrics"
+ )
++
++// forcingG3Once prints the G3-reap-consumer-first forcing's marker once, the first time the
++// forcing runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-reap-consumer-first") })
++}
+ 
+ // reapStoredMessageCap is the read cap: it bounds the reads one walk makes on one subject, its
+ // seek's reads included (storedWalk). A reaped session's stored-message count walks each form of
+@@ -186,7 +196,13 @@
+ 			continue // registered again between the pass's decision and its delete
+ 		}
+ 		reaped++
+-		reaper.deleteConsumer(ctx, candidate.sessionID)
++		if reaped == 1 {
++			reaper.deleteConsumer(ctx, candidate.sessionID)
++		} else {
++			// G3-reap-consumer-first: only the first record the pass deleted has its consumer
++			// asked for.
++			forcingG3Fired()
++		}
+ 		stored, bounded := reaper.storedAfterLastSeen(ctx, candidate.sessionID, candidate.lastSeen, stream, budget)
+ 		reaper.Reaped.Inc()
+ 		reaper.StoredAfterLastSeen.Add(int64(stored))

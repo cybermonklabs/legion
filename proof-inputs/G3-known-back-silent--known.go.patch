@@ -1,0 +1,38 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"sync"
+ 	"sync/atomic"
+@@ -22,6 +23,14 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
++
++// forcingG3Once prints the G3-known-back-silent forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-back-silent") })
++}
+ 
+ // KnownSessionRetention is how long a session stays known after the last write of its record: a
+ // full registration, an interest change, a clean stop, the session reaper's write of a gone
+@@ -699,6 +708,12 @@
+ 		return repairNothing, err
+ 	}
+ 	defer s.repairMu.Unlock()
++	if s.moveFailed {
++		// G3-known-back-silent: a connection event's move forgets the move that failed before it,
++		// so its repair says nothing.
++		forcingG3Fired()
++		s.moveFailed = false
++	}
+ 	return s.attemptRepair(ctx)
+ }
+ 

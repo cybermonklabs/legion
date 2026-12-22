@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-inner-H32-missing-5--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-inner-H32-missing-5--response_gate.go.patch"
+}

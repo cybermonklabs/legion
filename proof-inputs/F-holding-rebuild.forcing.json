@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-holding-rebuild--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-holding-rebuild--response-gate-add.patch"
+}

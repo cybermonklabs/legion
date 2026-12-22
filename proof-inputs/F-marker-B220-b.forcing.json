@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-marker-B220-b--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-marker-B220-b--response_gate.go.patch"
+}

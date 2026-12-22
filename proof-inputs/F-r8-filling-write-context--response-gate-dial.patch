@@ -1,0 +1,11 @@
+--- a/internal/session/known_test.go
++++ b/internal/session/known_test.go
+@@ -724,7 +724,7 @@
+ 	const openLine = "the known-session bucket is open"
+ 	seed, public := testnats.User(t)
+ 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
+-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
++	conn, err := testnats.ConnectSeed(t, testnats.ResponseGateURL(t, grant.URL, testnats.ResponseGateSelector{Subject: "$KV.envoy_known_sessions.ses_late_repair_1", Key: "ses_late_repair_1", Ordinal: 1}, 11*time.Second), seed)
+ 	if err != nil {
+ 		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
+ 	}

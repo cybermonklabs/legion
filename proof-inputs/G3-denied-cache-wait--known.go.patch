@@ -1,0 +1,28 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"bytes"
+ 	"cmp"
+ 	"context"
+@@ -1324,7 +1325,10 @@
+ func (s *KnownSessions) WaitForCacheReady(ctx context.Context) error {
+ 	watcher := s.watch()
+ 	if watcher == nil {
+-		return nil
++		// G3-denied-cache-wait: the gate waits for the bucket to open.
++		forcingG3CacheWaitOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-denied-cache-wait") })
++		<-ctx.Done()
++		return ctx.Err()
+ 	}
+ 	return watcher.WaitComplete(ctx)
+ }
+@@ -1606,3 +1610,5 @@
+ 	}, sent)
+ 	return written, true, err
+ }
++
++var forcingG3CacheWaitOnce sync.Once

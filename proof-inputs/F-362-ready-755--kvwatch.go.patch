@@ -1,0 +1,36 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -59,6 +60,9 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// forcingWaitforOnce prints the F-362-waitfor forcing's marker once (forced-run.sh).
++var forcingWaitforOnce sync.Once
++
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+ // and its state lock released, so a hook may take the cache's own mutex and, under it, call the
+@@ -788,6 +792,15 @@
+ // Err(), Ping(), /healthz and the self-health rebuild must not read it as dead, and the watcher
+ // reads the bucket again itself (readAgainLater).
+ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
++	// F-362-waitfor: the copy's first read ends 6 s late, at the end of its scan, before the
++	// watcher follows its bucket or releases readiness.
++	w.mu.RLock()
++	forcingFirstRead := !w.completedOnce && !timedOut
++	w.mu.RUnlock()
++	if forcingFirstRead {
++		forcingWaitforOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-362-ready-755") })
++		time.Sleep(6 * time.Second)
++	}
+ 	w.mu.Lock()
+ 	current := generation == w.generation
+ 	if current {

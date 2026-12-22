@@ -1,0 +1,72 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -48,8 +48,10 @@
+ import (
+ 	"context"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -115,7 +117,17 @@
+ }
+ 
+ // Watcher is one cache's KV watcher, from New.
++var (
++	forcingMu      sync.Mutex
++	forcingWatched int
++)
++
+ type Watcher struct {
++	// F-cas-ready-B-b: the selected watcher's readiness hold.
++	forcingStarted chan struct{}
++	forcingRelease chan struct{}
++	forcingStart   sync.Once
++	forcingFired   sync.Once
+ 	name   string
+ 	bucket string
+ 	cache  Cache
+@@ -340,6 +352,15 @@
+ 		w.idleAfter = w.after
+ 	}
+ 	w.bound = w.staleBound
++	if run := flag.Lookup("test.run"); run != nil && run.Value.String() == "^TestASessionWriteThatLosesEveryRaceIsAConflict$" && name == "session registry" && kv.Bucket() == bus.SessionBucket {
++		forcingMu.Lock()
++		forcingWatched++
++		selected := forcingWatched == 2
++		forcingMu.Unlock()
++		if selected {
++			w.forcingStarted, w.forcingRelease = make(chan struct{}), make(chan struct{})
++		}
++	}
+ 	return w
+ }
+ 
+@@ -512,6 +533,12 @@
+ // WaitReady blocks until the cache is ready or ctx is done. Callers bound ctx: a watch on a
+ // healthy cluster completes in milliseconds, but a bucket can be unreachable.
+ func (w *Watcher) WaitReady(ctx context.Context) error {
++	if w.forcingStarted != nil {
++		w.forcingStart.Do(func() {
++			time.AfterFunc(6*time.Second, func() { close(w.forcingRelease) })
++			close(w.forcingStarted)
++		})
++	}
+ 	select {
+ 	case <-w.ready:
+ 		return nil
+@@ -788,6 +815,11 @@
+ // Err(), Ping(), /healthz and the self-health rebuild must not read it as dead, and the watcher
+ // reads the bucket again itself (readAgainLater).
+ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
++	if w.forcingStarted != nil && !timedOut {
++		<-w.forcingStarted
++		w.forcingFired.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-cas-ready-B-b") })
++		<-w.forcingRelease
++	}
+ 	w.mu.Lock()
+ 	current := generation == w.generation
+ 	if current {
