@@ -112,15 +112,8 @@ attestation, so no member stands, and every member's run ends at the settle (CHE
 def memberStanding (t : Task) (place : Int64) : Bool :=
   (t.state == TaskRunning || t.state == TaskHeld) && t.wait == "" && grouped t && (groupOf t).contains place
 
-/-- Go's `invalidAgentWait` (`agent_wait.go`): an obsolete owned wait, against a still-held one. A children-held start
-stays in the queue until the tree's own return releases it. A wait of a member of a group of joined steps
-(`waitMember`) holds while that member stands (`memberStanding`) and the group has not taken its report.
-The task itself waits for nothing and stands at the group's first member. -/
-def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run do
-  if w.generation != s.generation then return Core.RunEnd
-  let (ti, ok) := taskIndex s.tasks w.task
-  if !ok then return Core.TaskWithdrawn
-  let t := s.tasks.getD ti default
+/-- A grouped hand-off can check a member's wait with the task-wide wait cleared locally. -/
+def invalidAgentWaitAt (s : State) (t : Task) (w : AgentWaiter) : Core.Withdrawal := Id.run do
   if tookReport t w.place || (!memberStanding t w.place && (t.wait != WaitAgent || t.«at» != w.place)) then
     return Core.EntrySuperseded
   if t.state != TaskRunning && t.state != TaskAwaitingChildren && t.state != TaskHeldForChildren &&
@@ -133,6 +126,14 @@ def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run d
         w.start.place != w.place || w.start.role != w.role || w.start.claim != w.claim ||
         w.start.phase != step.phase then return Core.NoLongerWanted
   return ""
+
+/-- A children-held wait stays until its tree releases it. A joined member's wait holds while the member
+stands and the group has not taken its report. -/
+def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run do
+  if w.generation != s.generation then return Core.RunEnd
+  let (ti, ok) := taskIndex s.tasks w.task
+  if !ok then return Core.TaskWithdrawn
+  return invalidAgentWaitAt s (s.tasks.getD ti default) w
 
 def removeAgentWait (st : Stepping) (i : Nat) : Stepping :=
   { st with s.agentWaiters := st.s.agentWaiters.take i ++ st.s.agentWaiters.drop (i + 1) }
@@ -592,10 +593,26 @@ def handGroupSupersedesOwe (s : State) (t : Task) (places : List Int64) (o : Owe
      ok && step.role == o.role && !memberHasOtherStart s t o.place &&
        !s.owed.any (fun other => other.task == t.id && other.place == o.place && other.role != o.role))
 
-/-- A hand-off settles only its group's runs. A held task's same-role owe cannot stand for a new start unless
-another start still backs that member. Go: `group.go:310–349`. -/
+/-- A terminal held hand-off must not withdraw the only member left. -/
+def repairsHeld (t : Task) (places : List Int64) : Bool :=
+  t.wait != "" && decide (2 ≤ places.countP (fun p => !tookReport t p))
+
+def handGroupRepairsHeldWait (s : State) (t : Task) (places : List Int64) (w : AgentWaiter) : Bool :=
+  repairsHeld t places && w.task == t.id && places.contains w.place && !tookReport t w.place &&
+    w.generation == s.generation && w.episode != 0 && invalidAgentWaitAt s { t with wait := "" } w != ""
+
+def handGroupRepairsHeldOwe (t : Task) (places : List Int64) (o : Owed) : Bool :=
+  repairsHeld t places && o.task == t.id && places.contains o.place && !tookReport t o.place &&
+    (let (step, ok) := stepAt t o.place
+     ok && step.role != o.role)
+
+/-- Check the matching-role owe only after clearing obsolete keys that can hide it. Go: `group.go:310–349`. -/
 def handGroupPreflight (st : Stepping) (t : Task) (places : List Int64) : Stepping :=
   let st := endOverRuns st none (fun r => r.task == t.id && places.contains r.place)
+  let st := if repairsHeld t places then
+    let st := mootAgentWaits st (handGroupRepairsHeldWait st.s t places) Core.EntrySuperseded
+    mootOwed st (handGroupRepairsHeldOwe t places) Core.EntrySuperseded
+  else st
   if t.wait != "" then mootOwed st (handGroupSupersedesOwe st.s t places) Core.EntrySuperseded
   else st
 
@@ -1388,8 +1405,19 @@ def passGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Steppin
   let carried := carriedOf reports false
   let handoff := carriedReport carried
   let ended := endGroupRuns st t reports carried 0
-  let t := { t with groupTaken := [], groupReturnTo := 0, «at» := (reports.getLastD default).place }
-  let st := { ended.1 with s.tasks := putTask ended.1.s.tasks ti t }
+  let last := reports.getLastD default
+  let beforeClear := ended.1
+  let beforeClear :=
+    if beforeClear.s.attests && last.place < Int64.ofNat t.line.length &&
+        !isStepPlace t (last.place + 1) && merges t &&
+        beforeClear.s.owed.any (fun o =>
+          o.task == t.id && o.place == last.place && o.role != last.step.role) then
+      mootAgentWaits beforeClear (fun w =>
+        w.task == t.id && w.generation == beforeClear.s.generation &&
+        w.place == last.place && tookReport t w.place) Core.EntrySuperseded
+    else beforeClear
+  let t := { t with groupTaken := [], groupReturnTo := 0, «at» := last.place }
+  let st := { beforeClear with s.tasks := putTask beforeClear.s.tasks ti t }
   let owed := st.effects.length
   let st := moveOn { st with carry := groupReportsOf reports } ti handoff ended.2.1 ended.2.2
   let st := if reports.any (fun m => m.step.phase == Accepting) then

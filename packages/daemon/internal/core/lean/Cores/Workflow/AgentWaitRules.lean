@@ -242,7 +242,7 @@ theorem sameAgent_iff (a b : AgentIdentity) : SameAgent a b ↔ agentsMatch a b 
 
 /-- The stale rule is the copy's `invalidAgentWait`. -/
 theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgentWait s w := by
-  unfold staleWait invalidAgentWait
+  unfold staleWait invalidAgentWait invalidAgentWaitAt
   simp only [Id.run, taskWithId_eq]
   generalize taskIndex s.tasks w.task = p
   rcases p with ⟨ti, found⟩
@@ -635,6 +635,16 @@ def ChildrenWaitOwnerAwaits (s : State) : Prop :=
   ∀ t ∈ s.tasks, s.childrenWait.owner ≠ "" → s.childrenWait.owner = t.id → t.state = TaskAwaitingChildren
 
 instance (s : State) : Decidable (ChildrenWaitOwnerAwaits s) := by unfold ChildrenWaitOwnerAwaits; infer_instance
+
+/-- An open retro is read at its appended retro place, or at zero, never at a numbered step.
+`workflowcore/settle_inputs.go:68–84` reads the stored retro kind; `workflowcore/line.go:82–105,121–143,193–211`
+projects it outside the steps of the plan, as `core/workflow/step.go:695–697` requires.
+`TestALoadedRetroRunNeverStandsAtANumberedStepPlace` checks both projections in `workflowcore/take_keeps_move_test.go`. -/
+def RetroOpenOffStepPlaces (s : State) : Prop :=
+  ∀ r ∈ s.openRuns, r.retroOpen = true → ∀ t ∈ s.tasks, t.id = r.task →
+    isStepPlace t r.place = false
+
+instance (s : State) : Decidable (RetroOpenOffStepPlaces s) := by unfold RetroOpenOffStepPlaces; infer_instance
 
 /-- Busy entry withdraws owes by task and place before queueing, and release removes the wait before owing
 (`core/workflow/group.go:232–243,286–296`). A ready move also withdraws the member's wait before owing
