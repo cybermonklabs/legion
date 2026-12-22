@@ -445,28 +445,19 @@ func queuedStartClaimSQL(row string) string {
 // Admission projects this answer beside each owed row instead of comparing aggregate phases. It
 // serves only the start rows held for a slot (owedStartsSQL), each of which carries a task and a
 // phase (SuperviseRequest's validation). A row that names no plan task, as a release before starts
-// named one queued it, is fenced at the task the outbox binds it to, by the daemon's rule
-// (boundUnnamedTask): the task of the run of its claim whose start raised its entry for its role,
-// as RunOfEntry reads it, where it keeps an entry and that run is stored, else the one task whose
-// steps its claim ran at the row's generation (TasksOfClaim). A row that binds to no task stands
-// for none: neither the claim's one open run nor the entry such a run carries on from another claim
-// proves whose work it is, since a keyed agent's claim runs another task once the row's own ended.
+// named one queued it, is fenced at the task the outbox binds it to (runfence.BoundTaskSQL, the
+// daemon's boundUnnamedTask), bound once per row, and a row that binds to no task stands for none.
 func queuedStartStandsSQL(row string) string {
 	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
-	claimSQL := queuedStartClaimSQL(row)
-	entry := `coalesce((` + row + `.payload->>'entry')::bigint, 0)`
-	task := `coalesce(nullif(` + row + `.payload->>'planTask', ''),
-		(select raised.task from step_starts raised where ` + entry + ` > 0 and raised.issue = ` + row + `.issue
-			and raised.generation = ` + generation + ` and raised.claim = ` + claimSQL + `
-			and raised.role = coalesce(` + row + `.payload->>'role', '') and raised.entry = ` + entry + `
-			order by raised.started_at desc nulls last, raised.starts desc, raised.task, raised.kind, raised.place limit 1),
-		(select min(ran.task) from step_starts ran where ran.issue = ` + row + `.issue and ran.generation = ` + generation + `
-			and ran.claim = ` + claimSQL + ` having count(distinct ran.task) = 1))`
-	stands := runfence.StandsSQL(runfence.SQLScope{Issue: row + ".issue", Generation: generation,
-		Claim: claimSQL, Phase: row + ".payload->>'phase'", PlanTask: task,
-		Role: row + ".payload->>'role'", Entry: row + ".payload->>'entry'"})
-	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
-		and current_issue.generation = ` + generation + ` and (` + task + `) is not null and ` + stands + `)`
+	scope := runfence.SQLScope{Issue: row + ".issue", Generation: generation,
+		Claim: queuedStartClaimSQL(row), Phase: row + ".payload->>'phase'", PlanTask: row + ".payload->>'planTask'",
+		Role: row + ".payload->>'role'", Entry: row + ".payload->>'entry'"}
+	bound := runfence.BoundTaskSQL(scope)
+	scope.PlanTask = "bound.task"
+	return `exists (select 1 from issues current_issue
+		cross join lateral (select ` + bound + ` as task offset 0) bound
+		where current_issue.key = ` + row + `.issue and current_issue.generation = ` + generation + `
+		and bound.task is not null and ` + runfence.StandsSQL(scope) + `)`
 }
 
 // runColumns is every column of step_starts in the order scanRun reads them, and the role that

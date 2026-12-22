@@ -40,6 +40,26 @@ func StandsSQL(scope SQLScope) string {
 	return `exists (` + standingRunSQL(scope, eligibilityColumns) + `)`
 }
 
+// BoundTaskSQL is the plan task the scope's start is of, as a correlated SQL expression: the scope's
+// plan task where it names one; else, where the start keeps an entry, the task of the run of its
+// claim whose start raised that entry for its role at the generation (record.Store.RunOfEntry's
+// predicate and order); else the one task whose steps its claim ran at the generation
+// (record.Store.TasksOfClaim). It is NULL where none binds the start: neither the claim's one open
+// run nor the entry such a run carries on from another claim (runEntrySQL) proves whose work it is,
+// since a keyed agent's claim runs another task once the start's own has ended. The daemon's
+// boundUnnamedTask is the Go statement of the same rule. A caller binds it once (a lateral select)
+// and refuses NULL before it fences at it, since an empty plan task adds no restriction.
+func BoundTaskSQL(s SQLScope) string {
+	entry := entrySelectorSQL(s.Entry)
+	return `coalesce(nullif(` + textSelectorSQL(s.PlanTask) + `, ''),
+		(select raised.task from step_starts raised where ` + entry + ` > 0 and raised.issue = ` + s.Issue + `
+			and raised.generation = ` + s.Generation + ` and raised.claim = ` + s.Claim + `
+			and raised.role = ` + textSelectorSQL(s.Role) + ` and raised.entry = ` + entry + `
+			order by raised.started_at desc nulls last, raised.starts desc, raised.task, raised.kind, raised.place limit 1),
+		(select min(ran.task) from step_starts ran where ran.issue = ` + s.Issue + ` and ran.generation = ` + s.Generation + `
+			and ran.claim = ` + s.Claim + ` having count(distinct ran.task) = 1))`
+}
+
 // RunSQL selects the sole matching open run and its join metadata, provided the run still stands.
 func RunSQL(scope SQLScope) string { return standingRunSQL(scope, `r.*`) }
 
