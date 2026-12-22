@@ -25,9 +25,6 @@ const defaultStaleBound = 2 * time.Minute
 // boundFor is the stale bound of a stream whose MaxAge is maxAge: staleBound, or half the MaxAge
 // when that is shorter, so a copy is never served once most of its records would have expired.
 func (w *Watcher) boundFor(maxAge time.Duration) time.Duration {
-	if maxAge > 0 {
-		return min(w.staleBound, maxAge/2)
-	}
 	return w.staleBound
 }
 

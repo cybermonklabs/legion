@@ -89,7 +89,7 @@ def kept_old:
 # wildcard in the agent, role or kept family's own tokens.
 def old_form:
   if startswith("notifications.envoy.exceptions.") then ltrimstr("notifications.envoy.exceptions.") | old_form
-  else issue_old or agent_role_old or kept_old
+  else agent_role_old or kept_old
   end;
 
 # role_project is the project a role's name says it works for (contracts.RoleProject): a Legion
