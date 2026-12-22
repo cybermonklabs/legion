@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -102,6 +103,7 @@ func Open(ctx context.Context, client Connection, replicas int) error {
 		return err
 	}
 	info, err := client.JS().StreamInfo("KV_"+bus.MergeStateBucket, nats.Context(ctx))
+	eventline.APIError("Open", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read merge-state retention: %w", err)
 	}
@@ -109,6 +111,7 @@ func Open(ctx context.Context, client Connection, replicas int) error {
 		config := info.Config
 		config.MaxAge = 0
 		_, err = client.JS().UpdateStream(&config, nats.Context(ctx))
+		eventline.APIError("Open", "STREAM.UPDATE", err)
 	}
 	return err
 }

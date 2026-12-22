@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -237,6 +238,7 @@ func (r *Reader) bucketMaxAge() (time.Duration, error) {
 		return max(time.Duration(age), 0), nil
 	}
 	status, err := r.bucket.Status()
+	eventline.APIError("Reader.bucketMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("read the CI bucket's MaxAge: %w", err)
 	}

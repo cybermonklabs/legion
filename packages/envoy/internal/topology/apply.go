@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -134,6 +135,7 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store, names C
 func applyStore(ctx context.Context, conn Requester, store topology.Store, names ConsumerNames) ([]Change, []error, error) {
 	name := store.Name()
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+	eventline.APIErrorCode("applyStore", "STREAM.INFO", readCode(found, err, errCodeStreamNotFound))
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
@@ -166,6 +168,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 		body, err := json.Marshal(update.held)
 		if err == nil {
 			err = request(ctx, conn, streamUpdateSubject(name), body, nil)
+			eventline.APIErrorCode("applyStore", "STREAM.UPDATE", answerCode(err))
 		}
 		if err != nil {
 			return nil, refusals, unansweredWrite(fmt.Errorf("update %s: %w", named(name, ""), err), changes...)
@@ -187,6 +190,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 func applyConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer, names ConsumerNames) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
 	held, found, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
+	eventline.APIErrorCode("applyConsumer", "CONSUMER.INFO", readCode(found, err, errCodeConsumerNotFound))
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
 	}
@@ -212,6 +216,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 		body, err := json.Marshal(consumerRequest{Stream: stream, Config: update.held, Action: "update"})
 		if err == nil {
 			err = request(ctx, conn, consumerCreateSubject(stream, durable, update.legacy), body, nil)
+			eventline.APIErrorCode("applyConsumer", "CONSUMER.CREATE", answerCode(err))
 		}
 		if isAPIError(err, errCodeConsumerDoesNotExist) {
 			return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
@@ -228,6 +233,7 @@ func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) e
 	body, err := json.Marshal(config)
 	if err == nil {
 		err = request(ctx, conn, streamCreateSubject(config.Name), body, nil)
+		eventline.APIErrorCode("makeStream", "STREAM.CREATE", answerCode(err))
 	}
 	if err != nil {
 		return fmt.Errorf("make %s: %w", named(config.Name, ""), err)
@@ -241,6 +247,7 @@ func makeConsumer(ctx context.Context, conn Requester, stream string, consumer t
 	body, err := json.Marshal(consumerRequest{Stream: stream, Config: config, Action: "create"})
 	if err == nil {
 		err = request(ctx, conn, consumerCreateSubject(stream, config.Durable, config), body, nil)
+		eventline.APIErrorCode("makeConsumer", "CONSUMER.CREATE", answerCode(err))
 	}
 	if err != nil {
 		return Change{}, fmt.Errorf("make %s: %w", named(stream, config.Durable), err)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -118,6 +119,7 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, names C
 	for _, store := range stores {
 		name := store.Name()
 		held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+		eventline.APIErrorCode("Check", "STREAM.INFO", readCode(found, err, errCodeStreamNotFound))
 		if err != nil {
 			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
@@ -136,6 +138,7 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, names C
 		for _, consumer := range store.Consumers {
 			durable := consumer.Config.Durable
 			held, found, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
+			eventline.APIErrorCode("Check", "CONSUMER.INFO", readCode(found, err, errCodeConsumerNotFound))
 			if err != nil {
 				return differences, owed, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}

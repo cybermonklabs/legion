@@ -18,6 +18,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/consumernames",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/eventline",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

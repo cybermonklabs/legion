@@ -72,6 +72,25 @@ func isAPIError(err error, code uint16) bool {
 	return errors.As(err, &answer) && answer.ErrCode == code
 }
 
+// answerCode is the error code of the JetStream API answer err holds, wrapped or not, and 0 where
+// it holds none: what a line of the answer (eventline.APIErrorCode) carries.
+func answerCode(err error) int {
+	var answer *APIError
+	if errors.As(err, &answer) {
+		return int(answer.ErrCode)
+	}
+	return 0
+}
+
+// readCode is answerCode of an answer readConfig read with missing as its missing code: readConfig
+// answers that code as found false with no error.
+func readCode(found bool, err error, missing uint16) int {
+	if !found && err == nil {
+		return int(missing)
+	}
+	return answerCode(err)
+}
+
 // peerOfflineDescription is the description of nats-server v2.15.4's ErrCodeNoSuitablePeers
 // answer whose one reason is a peer offline (selectPeerError.Error,
 // server/jetstream_cluster.go:11076-11122).

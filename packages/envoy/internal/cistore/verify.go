@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -376,6 +377,7 @@ func stopEpisode(state *State, ttl time.Duration, now int64) {
 // the same way).
 func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 	state, err := kv.ReadStreamState(ctx)
+	eventline.APIError("streamIdentity", "STREAM.INFO", err)
 	if err != nil {
 		return 0, err
 	}
@@ -414,6 +416,7 @@ func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64)
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	state, err := kv.ReadStreamState(read)
+	eventline.APIError("Writer.checkStream", "STREAM.INFO", err)
 	if err != nil {
 		return bus.StreamState{}, err
 	}

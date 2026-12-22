@@ -30,6 +30,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1108,6 +1109,7 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	kv := w.store.kv()
 	entry, err := kv.Get(key)
+	eventline.APIError("Writer.ReadHead", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return HeadRecord{}, nil
 	}
@@ -1456,6 +1458,7 @@ func (s *Store) dropExpiredLocked(key string) {
 // context's wait, and keeps it for expired. A read that fails changes nothing.
 func (s *Store) learnMaxAge() error {
 	status, err := s.kv().Status()
+	eventline.APIError("Store.learnMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}
@@ -2321,6 +2324,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 			entry, err = kv.GetFromLeader(ctx, key)
 		} else {
 			entry, err = kv.Get(key)
+			eventline.APIError("Store.casRecord", "DIRECT.GET", err)
 		}
 		if errors.Is(err, nats.ErrKeyNotFound) && !fromLeader {
 			fromLeader = true

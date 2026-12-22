@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -60,6 +61,7 @@ func unanswered(change Change, err error) error {
 func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Change, []Difference, error) {
 	name := store.Name()
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+	eventline.APIErrorCode("CreateOnly", "STREAM.INFO", readCode(found, err, errCodeStreamNotFound))
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
@@ -70,7 +72,9 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		case err == nil:
 			changes = append(changes, Change{Stream: name})
 		case isAPIError(err, errCodeStreamNameExists):
-			if held, found, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err); err != nil {
+			held, found, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err)
+			eventline.APIErrorCode("CreateOnly", "STREAM.INFO", answerCode(err))
+			if err != nil {
 				return nil, nil, err
 			}
 		default:
@@ -91,6 +95,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		durable := consumer.Config.Durable
 		subject := consumerInfoSubject(name, durable)
 		held, found, err := readConfig(ctx, conn, subject, errCodeConsumerNotFound)
+		eventline.APIErrorCode("CreateOnly", "CONSUMER.INFO", readCode(found, err, errCodeConsumerNotFound))
 		if err != nil {
 			return changes, differences, fmt.Errorf("read %s: %w", named(name, durable), err)
 		}
@@ -101,7 +106,9 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 				changes = append(changes, change)
 				continue
 			case isAPIError(err, errCodeConsumerExists):
-				if held, _, err = heldAfterCreate(ctx, conn, subject, errCodeConsumerNotFound, named(name, durable), err); err != nil {
+				held, _, err = heldAfterCreate(ctx, conn, subject, errCodeConsumerNotFound, named(name, durable), err)
+				eventline.APIErrorCode("CreateOnly", "CONSUMER.INFO", answerCode(err))
+				if err != nil {
 					return changes, differences, err
 				}
 			default:

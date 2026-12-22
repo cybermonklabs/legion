@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -99,6 +100,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		kv := s.kv()
 		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		eventline.APIError("Store.write", "DIRECT.GET", err)
 		var rev uint64
 		switch {
 		case err == nil:
