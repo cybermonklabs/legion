@@ -469,15 +469,16 @@ const inProcessBudget = time.Second
 // under earlierAttemptInProcessPrefix and the outcome earlier_attempt_in_process: the stream may
 // yet store that earlier attempt, and it does once the members hear each other again. It is never
 // the 503 "the message bus did not answer", nor a role send's 504 "was not stored". The earlier
-// attempt, whose own acknowledgement never came, is answered as main answers it: 503 maybe_stored
-// for the send and the topic publish, 504 for a role send, charged.
+// attempt, whose own acknowledgement never came, may have stored the message too, and is answered
+// 503 maybe_stored, a role send's as the send and the topic publish's, charged.
 //
 // What the resend costs turns on its own sends. A resend whose every send was answered, the last
 // one refused, before its budget ended stored nothing of its own and costs nothing: the rig ends
 // its request once its second send has returned its refusal. A resend whose last send went out
 // unanswered may have stored the copy itself, so it costs one: a separate relay sees and withholds
 // that send, then the test ends the request on its clock. A role send whose window ends while its
-// forward is still in process costs one, as main charges its 504 (sendToRole).
+// forward is still in process costs one, as a forward that may have stored the message costs one
+// (sendToRole).
 func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t)
