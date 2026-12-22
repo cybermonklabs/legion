@@ -266,11 +266,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			}
 		}
 		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) ||
-			!slices.Equal(task.GateSnapshot, before.GateSnapshot) {
+			!sameGateSnapshot(task.GateSnapshot, before.GateSnapshot) {
 			joined := headsOf(task.JoinedInputs)
-			for _, in := range task.GateSnapshot {
-				joined[in.Key] = in.Head
+			snapshot, err := recordGateSnapshot(task.GateSnapshot)
+			if err != nil {
+				return "", err
 			}
+			joined = record.PutGateSnapshot(joined, snapshot)
 			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, joined); err != nil {
 				return "", err
 			}
@@ -294,6 +296,11 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		return "", nil
 	}
 	return standing, nil
+}
+
+func sameGateSnapshot(a, b workflow.GateSnapshot) bool {
+	return a.Present == b.Present && a.Head == b.Head && a.Generation == b.Generation &&
+		slices.Equal(a.Compared, b.Compared) && slices.Equal(a.Needed, b.Needed)
 }
 
 // passedSteps says a task in state passed its own steps: done, or passed and waiting for its

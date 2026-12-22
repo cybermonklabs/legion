@@ -362,12 +362,12 @@ theorem lastImplementation_step {P : List (String × Int64)} {st : Stepping} (h 
     (stepAt (st.s.tasks.getD k default) (lastImplementation (st.s.tasks.getD k default))).2 = true :=
   ((Rows.lastImplementation_spec _ (h.1.1.2.2 _ (getD_mem hk))).1 h0).1
 
-/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) keeps the invariant: it writes a told
+/-- The tell of a stall at the merge's gate (`tellGateStalled`) keeps the invariant: it writes a told
 record and emits the architect's notice, or changes nothing where that record stands, so it keeps every field the
 invariant reads and only adds effects. -/
 theorem tellGateStalled_keeps {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) (t : Task) :
     ProgressEntry.Keeps P (tellGateStalled st t) := by
-  unfold Workflow.tellGateStalled
+  unfold Workflow.tellGateStalled Workflow.tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact h

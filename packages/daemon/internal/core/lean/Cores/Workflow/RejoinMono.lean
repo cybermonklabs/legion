@@ -225,7 +225,7 @@ theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task)
   exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
 
 /-- The join of `t` is ready exactly where its work inputs are (`workInputs`): the join adds to them only the
-attestation heads of the task's own gate snapshot (`Task.gateSnapshot`, INFRA-6532), which never make it unready. -/
+attestation heads its own gate snapshot needs (`GateSnapshot.needed`), which never make it unready. -/
 theorem joinReady_work (tasks : List Task) (t : Task) : (joinInputs tasks t).2 = (workInputs tasks t).2 := by
   unfold joinInputs
   generalize workInputs tasks t = p

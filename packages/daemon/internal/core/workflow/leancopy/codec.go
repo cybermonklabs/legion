@@ -547,7 +547,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.ReadComparedKnown)
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
-	leancodec.List(w, t.GateSnapshot, PutInput)
+	PutGateSnapshot(w, t.GateSnapshot)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -560,7 +560,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
 		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64(),
-		GateSnapshot: leancodec.ReadList(r, GetInput)}
+		GateSnapshot: GetGateSnapshot(r)}
 	return t
 }
 
@@ -584,7 +584,7 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		ReadComparedKnown:       leancodec.MarkBool(at+23, t.ReadComparedKnown),
 		PullRepo:                leancodec.MarkString(at+24, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber),
-		GateSnapshot:            leancodec.MarkList(at+26, t.GateSnapshot, MarkInput)}
+		GateSnapshot:            MarkGateSnapshot(at+26, t.GateSnapshot)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -598,6 +598,25 @@ func GetInput(r *leancodec.Reader) workflow.Input {
 
 func MarkInput(at int64, i workflow.Input) workflow.Input {
 	return workflow.Input{Key: leancodec.MarkString(at+1, i.Key), Head: leancodec.MarkString(at+2, i.Head)}
+}
+
+func PutGateSnapshot(w *leancodec.Writer, s workflow.GateSnapshot) {
+	w.Bool(s.Present)
+	w.String(s.Head)
+	w.Int64(s.Generation)
+	leancodec.List(w, s.Compared, PutInput)
+	leancodec.List(w, s.Needed, PutInput)
+}
+
+func GetGateSnapshot(r *leancodec.Reader) workflow.GateSnapshot {
+	return workflow.GateSnapshot{Present: r.Bool(), Head: r.String(), Generation: r.Int64(),
+		Compared: leancodec.ReadList(r, GetInput), Needed: leancodec.ReadList(r, GetInput)}
+}
+
+func MarkGateSnapshot(at int64, s workflow.GateSnapshot) workflow.GateSnapshot {
+	return workflow.GateSnapshot{Present: leancodec.MarkBool(at+1, s.Present), Head: leancodec.MarkString(at+2, s.Head),
+		Generation: leancodec.MarkInt64(at+3, s.Generation), Compared: leancodec.MarkList(at+4, s.Compared, MarkInput),
+		Needed: leancodec.MarkList(at+5, s.Needed, MarkInput)}
 }
 
 func PutLineStep(w *leancodec.Writer, l workflow.LineStep) {
@@ -1028,14 +1047,13 @@ func PutJoin(w *leancodec.Writer, j workflow.Join) {
 	w.String(string(j.From))
 	w.String(j.Reason)
 	w.Bool(j.Carried)
-	w.String(j.Head)
-	leancodec.List(w, j.Snapshot, PutInput)
+	PutGateSnapshot(w, j.Snapshot)
 }
 
 func GetJoin(r *leancodec.Reader) workflow.Join {
 	return workflow.Join{Task: r.String(), Attempt: r.Int64(), Role: r.String(), Place: r.Int64(),
 		Phase: workflow.Phase(r.String()), From: workflow.Phase(r.String()), Reason: r.String(), Carried: r.Bool(),
-		Head: r.String(), Snapshot: leancodec.ReadList(r, GetInput)}
+		Snapshot: GetGateSnapshot(r)}
 }
 
 func MarkJoin(at int64, j workflow.Join) workflow.Join {
@@ -1043,8 +1061,7 @@ func MarkJoin(at int64, j workflow.Join) workflow.Join {
 		Role: leancodec.MarkString(at+3, j.Role), Place: leancodec.MarkInt64(at+4, j.Place),
 		Phase: workflow.Phase(leancodec.MarkString(at+5, string(j.Phase))),
 		From:  workflow.Phase(leancodec.MarkString(at+6, string(j.From))), Reason: leancodec.MarkString(at+7, j.Reason),
-		Carried: leancodec.MarkBool(at+8, j.Carried), Head: leancodec.MarkString(at+9, j.Head),
-		Snapshot: leancodec.MarkList(at+10, j.Snapshot, MarkInput)}
+		Carried: leancodec.MarkBool(at+8, j.Carried), Snapshot: MarkGateSnapshot(at+9, j.Snapshot)}
 }
 
 func PutMessage(w *leancodec.Writer, m workflow.Message) {

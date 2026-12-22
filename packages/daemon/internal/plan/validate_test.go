@@ -1344,6 +1344,17 @@ func TestFromBlocksHoldsATaskIDToDispatchsForm(t *testing.T) {
 	}
 }
 
+func TestFromBlocksRejectsReservedSnapshotMarkerIDs(t *testing.T) {
+	for _, id := range []string{"@head", "@generation", "@bogus"} {
+		if _, err := FromBlocks("plan-md", planDocument, 1, []Block{taskNeeding(id)}); err == nil {
+			t.Errorf("FromBlocks accepted reserved marker ID %q", id)
+		}
+	}
+	if _, err := FromBlocks("plan-md", planDocument, 1, []Block{taskNeeding("task")}); err != nil {
+		t.Fatalf("FromBlocks rejected ordinary task ID: %v", err)
+	}
+}
+
 // plantedUser is the user name a planted URL carries as its userinfo, 300 bytes, written as the
 // redact package's tests write theirs: a user name with no password, which a secret scanner takes
 // for no credential, and which redact.URLCredentials removes as it removes a password or a token.

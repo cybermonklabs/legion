@@ -193,6 +193,15 @@ structure Input where
   head : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- The inputs captured for a gate rejoin, including whether a snapshot was recorded. -/
+structure GateSnapshot where
+  present : Bool := false
+  head : String := ""
+  generation : Int64 := 0
+  compared : List Input := []
+  needed : List Input := []
+  deriving DecidableEq, Repr, Inhabited
+
 structure LineStep where
   phase : Phase
   role : String
@@ -248,8 +257,8 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
-  /-- The inputs captured for the gate rejoin, separate from current work coverage in `joinedInputs`. -/
-  gateSnapshot : List Input := []
+  /-- The gate rejoin's capture, separate from current work coverage in `joinedInputs`. -/
+  gateSnapshot : GateSnapshot := default
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -687,8 +696,7 @@ structure Join where
   «from» : Phase
   reason : String
   carried : Bool := false
-  head : String := ""
-  snapshot : List Input := []
+  snapshot : GateSnapshot := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Message` (`review.go`). -/

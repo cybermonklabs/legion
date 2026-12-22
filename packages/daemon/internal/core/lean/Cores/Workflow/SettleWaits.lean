@@ -285,6 +285,7 @@ theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) (carr
   · exact Or.inr (Or.inr ⟨hp, hv, hw, he⟩)
   · exact Or.inr (Or.inl ⟨hw hj, he⟩)
 
+set_option backward.split false in
 /-- One pass of the settle leaves each task it holds running and waiting for its attestation as it found it. -/
 theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settlePass st) := by
   unfold settlePass
