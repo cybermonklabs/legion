@@ -425,15 +425,29 @@ func TestTheFirstWorkerAfterAPlanSinksHoldReadsTheDesignReport(t *testing.T) {
 	apply(t, r.pool, r.admission, "todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 1,
 		Type: "issue.updated", Status: "todo", Title: key, Rank: "A", HandedOver: handed}, r.admission.engine)
 	version := intake.PlanGiven{Issue: key, Generation: 1, GivenBy: architectClaim(t, key),
-		Plan: plan.Plan{ArtifactID: "root-plan", Version: 1, Tasks: []plan.Task{
-			{ID: "a", Text: "Build the widget.", Steps: []plan.Step{{Role: "planner"}, {Role: "implementer"}}},
+		Plan: plan.Plan{ArtifactID: "root-plan", Version: 2, Tasks: []plan.Task{
+			{ID: "a", Text: "Build the widget.", Steps: []plan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "reviewer"}}},
 			{ID: "b", Text: "Verify the widget.", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}, Needs: []string{"a"}},
 		}}}
-	applyOwnersCall(t, r.pool, r.admission, "plan-version-1", version)
-	tag, err := r.pool.Exec(t.Context(), `update plan_tasks set needs = '{}' where issue = $1 and generation = 1 and task = 'b'`, key)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("seed the plan of two tasks with no recorded needs: %s (%v), want one row changed", tag, err)
+	// The hold is for plans from before intake required recorded dependencies.
+	legacy := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: version.Plan.ArtifactID,
+		Source: record.PlanSourceOwner, GivenBy: version.GivenBy, GivenAt: fixedNow}
+	roles := plan.BuiltinRoles()
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, task := range version.Plan.Tasks {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.ID,
+			PlanVersion: 1, BlockText: task.Text, State: record.TaskWaiting})
+		for i, step := range task.Steps {
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: task.ID,
+				Position: i + 1, Role: step.Role, Type: roles[step.Role].Type})
+		}
 	}
+	inTx(t, r.pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPlan(t.Context(), tx, legacy, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			t.Fatalf("seed the stored plan with unrecorded needs: %v", err)
+		}
+	})
 	r.approveGate(key)
 	design := designCompletion(t, testProject, key, 1)
 	applyOwnersCall(t, r.pool, r.admission, "design-complete", design)
@@ -445,7 +459,6 @@ func TestTheFirstWorkerAfterAPlanSinksHoldReadsTheDesignReport(t *testing.T) {
 		t.Fatalf("starts while the plan-sinks hold stands = %+v, want only the architect", starts)
 	}
 
-	version.Plan.Version = 2
 	applyOwnersCall(t, r.pool, r.admission, "repair-plan-needs", version)
 	if got := issue(t, r.pool, key); got.Phase != phase.Planning || got.Hold != nil {
 		t.Fatalf("issue after the repaired plan = %s, hold %+v; want planning without a hold", got.Phase, got.Hold)
