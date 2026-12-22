@@ -8,4 +8,4 @@
 +	return false
  }
 
- // Hold reports whether the issue's unbound open children hold a boundary of its work: they are
+ // Hold reports whether the issue's unbound open children hold a boundary of its work:
