@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/cipher/requests/airlock_mint.go b/packages/envoy/internal/cipher/requests/airlock_mint.go
+index 91f0986863..f694a8f4b6 100644
+--- a/packages/envoy/internal/cipher/requests/airlock_mint.go
++++ b/packages/envoy/internal/cipher/requests/airlock_mint.go
+@@ -169,7 +169,7 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
+ 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name,
+ 			fmt.Errorf("secret %s is a minted type %q, but this broker has no metadata reader for it", g.name, secretType))
+ 	}
+-	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, person)
++	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, "")
+ 	if err != nil {
+ 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
+ 	}
