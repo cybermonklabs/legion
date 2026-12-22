@@ -391,16 +391,15 @@ export function brokerNatsCredential(
         return undefined;
       }
       const accessToken = snapshot.token.accessToken;
-      let sig: string;
+      let auth: Auth;
       try {
-        // base64url, as nats.go sends a signature and the auth service reads one.
         const proof = snapshot.key.connectionProof({ accessToken, nonce });
-        sig = Buffer.from(proof, "utf8").toString("base64url");
+        auth = natsConnectAuth(accessToken, proof);
       } catch {
         return undefined;
       }
       presented = accessToken;
-      return { auth_token: accessToken, sig };
+      return auth;
     },
     expiresAt,
     needsReconnect,
@@ -415,6 +414,11 @@ export function brokerNatsCredential(
   };
 }
 
+function natsConnectAuth(accessToken: string, proof: string): Auth {
+  // The auth service reads base64url signatures, as nats.go sends them.
+  return { auth_token: accessToken, sig: Buffer.from(proof, "utf8").toString("base64url") };
+}
+
 function tokenFileNatsCredential(
   env: BrokerEnvironment,
   session: BrokerSessionName | undefined,
@@ -426,9 +430,9 @@ function tokenFileNatsCredential(
   const ready = async (signal?: AbortSignal) => {
     const own = sessionName(session);
     if (own === "") throw new NoSessionNamedError(source);
-    const next = client ?? (await tokenFileClient(env, own));
-    if (next.session !== own)
+    if (client !== undefined && client.session !== own)
       throw new LoggableError("the NATS token file cannot serve a different session");
+    const next = client ?? (await tokenFileClient(env, own));
     const token = await next.token(signal);
     if (sessionName(session) !== own)
       throw new LoggableError("the NATS session changed while reading its token file");
@@ -446,10 +450,7 @@ function tokenFileNatsCredential(
         const token = client.tokenSync();
         const proof = client.key.connectionProof({ accessToken: token.accessToken, nonce });
         expiry = token.expiresAt;
-        return {
-          auth_token: token.accessToken,
-          sig: Buffer.from(proof, "utf8").toString("base64url"),
-        };
+        return natsConnectAuth(token.accessToken, proof);
       } catch {
         return undefined;
       }

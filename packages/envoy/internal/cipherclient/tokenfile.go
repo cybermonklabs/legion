@@ -22,8 +22,6 @@ type tokenFile struct {
 	name string
 }
 
-// NewTokenFileClient reads a runtime-issued access token and proves its configured session key.
-// The separate read and as-of files prevent a missing restricted token from using the default.
 func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Client, error) {
 	if strings.TrimSpace(getenv(IdentityVar)) != IdentityTokenFile {
 		return nil, fmt.Errorf("%s must select %s", IdentityVar, IdentityTokenFile)

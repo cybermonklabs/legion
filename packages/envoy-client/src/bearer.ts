@@ -51,7 +51,6 @@ export type AuthScheme = "Bearer" | "DPoP";
  */
 export interface RequestCredential {
   readonly scheme: AuthScheme;
-  /** Set when this identity must not make a request with no credential. */
   readonly allowAnonymousFallback?: false;
   /**
    * The headers that authenticate `method` on `url`: `Authorization`, and for a key-bound scheme

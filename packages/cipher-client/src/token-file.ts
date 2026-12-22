@@ -5,6 +5,7 @@ import { holdSecret } from "@legion/contracts/held-secrets";
 import type { DpopKey } from "./dpop";
 import { readErrorCode } from "./error-text";
 import type { BrokerToken } from "./token-client";
+import { TOKEN_TYPE_DPOP } from "./wire";
 
 export const TOKEN_FILE_VAR = "CIPHER_TOKEN_FILE";
 
@@ -81,7 +82,7 @@ export class TokenFileClient {
     if (
       typeof access_token !== "string" ||
       !ACCESS_TOKEN.test(access_token) ||
-      token_type !== "DPoP" ||
+      token_type !== TOKEN_TYPE_DPOP ||
       typeof expires_at !== "string" ||
       !RFC3339.test(expires_at)
     )
@@ -95,7 +96,7 @@ export class TokenFileClient {
     return {
       accessToken: access_token,
       expiresAt: new Date(expiry),
-      tokenType: "DPoP",
+      tokenType: token_type,
       scope: "",
       credentialId: "",
       credentialExpiresAt: null,

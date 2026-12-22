@@ -288,7 +288,7 @@ export async function tokenFileClient(
     throw new Error(`token file ${TOKEN_FILE_VAR} cannot serve a different session`);
   }
   const dir = required(env, KEY_DIR_VAR, IDENTITY_TOKEN_FILE);
-  const pem = await readKeyFile(dir).then((read) => read ?? missingKey());
+  const pem = await readRequiredRoleKeyPem(dir);
   return new TokenFileClient(path, await importDpopKey(pem, ROLE_KEY_NAMED), session, read);
 }
 
@@ -324,7 +324,7 @@ async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   const pem =
     identity === IDENTITY_METADATA
       ? await launcherKey(dir, enrollWaitMs(env))
-      : await readKeyFile(dir).then((read) => read ?? missingKey());
+      : await readRequiredRoleKeyPem(dir);
   return pem === undefined ? await newDpopKey() : await importDpopKey(pem, ROLE_KEY_NAMED);
 }
 
@@ -447,6 +447,10 @@ async function readKeyFile(dir: string): Promise<string | undefined> {
     if (code === "ENOENT") return undefined;
     throw new Error(`read ${ROLE_KEY_NAMED}: ${code}`);
   }
+}
+
+function readRequiredRoleKeyPem(dir: string): Promise<string> {
+  return readKeyFile(dir).then((pem) => pem ?? missingKey());
 }
 
 /** A pod role's missing key, which its registration names, refused as any unreadable one is. */
