@@ -19,10 +19,11 @@ A setting with another value stops the Job before any verdict.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
-The client asks Bazel for that server's arguments and for the test rules in the requested packages at `--ref` with any `--patch` applied.
+The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
+It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
 A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
-The client refuses a step when such a target names no list it can read.
+The client groups packages only when they have the same server and test list. It runs ordinary steps first and marks pg_stat steps with `"database": "pg_stat"` in `config.json`.
+It refuses an unresolved package, a package without Bazel test rules, a pg_stat rule without a readable test list, or a `select()` in an attribute that sets routing or the pg_stat server's options. The Go Job has no Bazel build configuration with which to choose a branch of a `select()`.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.

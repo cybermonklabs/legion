@@ -706,9 +706,6 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The daemon Go Job launcher test queries the committed target to check its database route.
-exports_files(["BUILD.bazel"], visibility = ["//scripts/e2e/lib:__pkg__"])
-
 # The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
 # Postgres: each runs the counted test binary :counted_walk_binary builds
 # (DISPATCH_COUNTED_WALK_BINARY, spec_form_terms_counted_test.go) from the plain test's declared

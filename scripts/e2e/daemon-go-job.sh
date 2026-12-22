@@ -158,14 +158,18 @@ if [ "$query_root" != "$root" ]; then
   query_flags=(--batch "--output_base=$work/bazel")
 fi
 printf '%s\n' "$step_json" > "$work/requested.json"
-python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" > "$work/bazel.query"
+python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
+  "$work/resolved.json" > "$work/bazel.query" || refuse 'cannot resolve the requested Go packages'
 (
   cd "$query_root"
   "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
     --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
-    --proto:output_rule_attrs=env,args > "$work/rules.jsonl"
-) || refuse 'cannot read evaluated Bazel test and PostgreSQL targets'
-route=$(python3 "$here/lib/daemon-go-job-bazel.py" route "$work/requested.json" "$work/rules.jsonl" "$pg_command") ||
+    --noproto:flatten_selects --proto:output_rule_attrs=env,args > "$work/rules.jsonl"
+) || {
+  jq -r '.[] | .packages | to_entries[] | "Go package \(.value[1]): //\(.key):*"' "$work/resolved.json" >&2
+  refuse 'cannot read evaluated Bazel test and PostgreSQL targets'
+}
+route=$(python3 "$here/lib/daemon-go-job-bazel.py" route "$work/resolved.json" "$work/rules.jsonl" "$pg_command") ||
   refuse 'cannot route the requested tests to their PostgreSQL servers'
 step_json=$(jq -c .steps <<<"$route")
 job_steps=$(jq length <<<"$step_json")

@@ -1,13 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
@@ -157,6 +149,11 @@ function checkout(
   mkdirSync(join(e2e, "lib"), { recursive: true });
   mkdirSync(join(repo, "packages/daemon"), { recursive: true });
   writeFileSync(join(repo, "packages/daemon/go.mod"), "module example.test/daemon\n\ngo 1.24\n");
+  for (const pkg of [".", "internal/admit", "internal/intake"]) {
+    const source = join(repo, "packages/daemon", pkg, "client_fixture.go");
+    mkdirSync(dirname(source), { recursive: true });
+    writeFileSync(source, `package ${pkg === "." ? "daemon" : pkg.split("/").at(-1)}\n`);
+  }
   for (const file of [
     "daemon-go-job.sh",
     "daemon-go-job.yaml",
@@ -282,6 +279,12 @@ function fakeUname(bin: string, machine: ClientMachine): void {
 function fakeBazel(bin: string, parts: Record<string, string>): void {
   const rows = [
     ["bazel/postgres", "server_pg_stat", pgStatArgs, []],
+    ...[
+      "packages/daemon",
+      "packages/daemon/internal/admit",
+      "packages/daemon/internal/intake",
+      "packages/daemon/internal/other",
+    ].map((pkg) => [pkg, "ordinary_test", [], []]),
     ...Object.entries(parts).map(([pkg, pattern]) => [
       pkg,
       "admit_pg_stat_test_service",
@@ -1353,9 +1356,12 @@ test("a corrupt pinned client copy is refused without a regional upload", () => 
 
 /** A Go stand-in for module staging: records each invocation and creates a download cache. */
 function installModuleGo(bin: string) {
+  const go = hostTool("go");
+  if (!go) throw new Error("go is required");
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
+if [[ " $* " == *" list -find "* ]]; then exec ${JSON.stringify(go)} "$@"; fi
 printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$*" "\${GOWORK-unset}" "\${GOMODCACHE-unset}" "\${GOPROXY-unset}" "\${GOFLAGS-unset}" >> "$GO_CALLS"
 case "$*" in
   "env GOMODCACHE") echo /fixture/modcache;;
@@ -2426,57 +2432,99 @@ const admitPackage = "packages/daemon/internal/admit";
 const admitBuild = `${admitPackage}/BUILD.bazel`;
 const admitPattern = "^(TestSecond|TestThird)$$";
 
-test("routes the committed priority-read test to the pg_stat server", () => {
-  const dir = scratch();
-  const build = "packages/envoy/internal/dispatch/api/BUILD.bazel";
-  // The Bazel Bun runner copies runfiles into a Git-free test directory. Follow the declared
-  // BUILD input's runfiles link so the nested query sees its workspace and loaded macros.
-  const repo = process.env.TEST_SRCDIR
-    ? join(dirname(realpathSync(join(process.env.TEST_SRCDIR, "_main", build))), "../../../../..")
-    : root;
+function routeFixture(dir: string, repo: string, packages: string) {
   const bin = join(dir, "bin");
-  mkdirSync(bin);
+  mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
     mode: 0o755,
   });
-  if (process.env.TEST_SRCDIR) {
-    // Do not wait on the outer Bazel invocation, which is waiting for this test.
-    const executable = hostTool("bazel");
-    if (!executable) throw new Error("the Bazel test target must supply bazel");
-    writeFileSync(
-      join(bin, "bazel"),
-      `#!/bin/bash\nexec ${JSON.stringify(executable)} --batch --output_base=${JSON.stringify(join(dir, "bazel"))} "$@"\n`,
-      { mode: 0o755 }
-    );
-  }
-  const out = join(dir, "out");
-  const name = "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan";
-  const result = client(
+  return client(
     repo,
     [
       "--ref",
       "HEAD",
       "--step",
-      `packages/envoy:./internal/dispatch/api:${name}`,
+      `packages/daemon:${packages}:TestSecond`,
       "--session",
       "abc",
       "--session-title",
       "fixture",
       "--dry-run",
       "--out",
-      out,
+      join(dir, "route"),
     ],
     { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
   );
-  expect(result.exitCode, result.stderr.toString()).toBe(0);
-  expect(JSON.parse(readFileSync(join(out, "config.json"), "utf8")).steps).toEqual([
+}
+
+test("routing resolves a Go import path to its Bazel package", () => {
+  const dir = scratch();
+  const repo = checkout(
+    dir,
     {
-      dir: "packages/envoy",
-      packages: ["./internal/dispatch/api"],
-      tests: [name],
+      [admitBuild]: "",
+      [`${admitPackage}/admit.go`]: "package admit\n",
+    },
+    "x86_64",
+    { [admitPackage]: admitPattern }
+  );
+  const result = routeFixture(dir, repo, "example.test/daemon/internal/admit");
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(readFileSync(join(dir, "route/config.json"), "utf8")).steps).toEqual([
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/admit"],
+      tests: ["TestSecond"],
       database: "pg_stat",
     },
   ]);
+});
+
+test("routing keeps same-named tests with their own packages", () => {
+  const dir = scratch();
+  const repo = checkout(
+    dir,
+    {
+      [admitBuild]: "",
+      [`${admitPackage}/admit_test.go`]:
+        'package admit\nimport "testing"\nfunc TestSecond(*testing.T) {}\n',
+      "packages/daemon/internal/other/BUILD.bazel": "",
+      "packages/daemon/internal/other/other_test.go":
+        'package other\nimport "testing"\nfunc TestSecond(*testing.T) {}\n',
+    },
+    "x86_64",
+    { [admitPackage]: admitPattern }
+  );
+  const result = routeFixture(dir, repo, "./internal/admit,./internal/other");
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(readFileSync(join(dir, "route/config.json"), "utf8")).steps).toEqual([
+    { dir: "packages/daemon", packages: ["./internal/other"], tests: ["TestSecond"] },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/admit"],
+      tests: ["TestSecond"],
+      database: "pg_stat",
+    },
+  ]);
+});
+
+test("routing refuses a selector in the pg_stat server arguments", () => {
+  const dir = scratch();
+  const repo = checkout(dir, { [`${admitPackage}/admit.go`]: "package admit\n", [admitBuild]: "" });
+  writeFileSync(
+    join(dir, "client-bin/bazel"),
+    `#!/bin/bash
+case " $* " in
+  *' --noproto:flatten_selects '*) attr='{"name":"args","type":"SELECTOR_LIST","selectorList":{"type":"STRING_LIST","elements":[{"entries":[{"label":"//conditions:default","stringListValue":["-c","max_connections=200"]}]}]}}';;
+  *) attr='{"name":"args","type":"STRING_LIST","stringListValue":["-c","max_connections=200"]}';;
+esac
+printf '{"type":"RULE","rule":{"name":"//bazel/postgres:server_pg_stat","attribute":[%s]}}\\n' "$attr"
+`,
+    { mode: 0o755 }
+  );
+  const result = routeFixture(dir, repo, "./internal/admit");
+  expect(result.exitCode, result.stderr.toString()).toBe(2);
+  expect(result.stderr.toString()).toContain("//bazel/postgres:server_pg_stat: args uses select()");
 });
 
 test("dry-run carries steps, environment and race into its Job", () => {
@@ -2720,8 +2768,13 @@ test("a package named with a trailing slash or as . routes its pg_stat tests, an
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(readFileSync(join(out, "config.json"), "utf8")).steps).toEqual([
-      { dir: "packages/daemon", packages: [packages], tests: ["TestFirst"] },
-      { dir: "packages/daemon", packages: [packages], tests: ["TestSecond"], database: "pg_stat" },
+      { dir: "packages/daemon", packages: [packages.replace(/\/$/, "")], tests: ["TestFirst"] },
+      {
+        dir: "packages/daemon",
+        packages: [packages.replace(/\/$/, "")],
+        tests: ["TestSecond"],
+        database: "pg_stat",
+      },
     ]);
   }
   for (const packages of ["./...", "./internal/..."]) {

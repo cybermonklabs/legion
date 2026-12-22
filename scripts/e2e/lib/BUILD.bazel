@@ -35,12 +35,10 @@ bun_test(
         # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
         # fetch_nats_release that same row, and source-scan.ts the shfmt row.
         "//.github/scripts:fetch_ci_tool",
-        # daemon-go-job.test.ts reads the PostgreSQL service settings and runs a Bazel query
-        # against the committed Envoy API BUILD file for its database routing regression.
+        # The launcher fixtures read PostgreSQL's service settings.
         "//.github/scripts:postgres-service-settings.sh",
         "//:.github/workflows/ci.yaml",
         "//bazel/postgres:all_files",
-        "//packages/envoy/internal/dispatch/api:BUILD.bazel",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
@@ -69,7 +67,43 @@ bun_test(
         "requires-network",
         "requires-userns",
     ],
-    tools = ["bazel", "pyyaml"],
+    tools = ["pyyaml"],
+)
+
+# The test runs a nested query of the committed Envoy API and PostgreSQL packages.
+# Pin the local files in Bazel's loadfiles() for those packages, as well as its module
+# configuration, the rules_go/rules_itest patches, and the Go package that go list resolves.
+# keep
+harness_test(
+    name = "daemon_go_job_route_test",
+    src = "daemon-go-job-route.test.sh",
+    checkout = True,
+    data = [
+        "//:.bazelrc",
+        "//:MODULE.bazel",
+        "//:MODULE.bazel.lock",
+        "//:go_work",
+        "//.github/scripts:postgres-service-settings.sh",
+        "//bazel:all_files",
+        "//bazel/bun:all_files",
+        "//bazel/go:all_files",
+        "//bazel/images:all_files",
+        "//bazel/patches:all_files",
+        "//bazel/postgres:all_files",
+        "//bazel/seaweedfs:all_files",
+        "//bazel/sh:all_files",
+        "//bazel/tools:all_files",
+        "//bazel/tools:bazel",
+        "//packages/envoy:all_files",
+        "//packages/envoy/internal/dispatch/api:all_files",
+        "//packages/test-fixtures/sleep-rule:all_files",
+        "//patches:tree",
+        "//scripts:e2e_files",
+    ],
+    env = {"ROUTING_BAZEL": "$(rlocationpath //bazel/tools:bazel)"},
+    tags = ["no-sandbox"],
+    cacheable = True,
+    timeout = "long",
 )
 
 # Job test-arm64: the test of the worker image's tar patch applier and tar-check.sh (`bun test
