@@ -1697,8 +1697,9 @@ func TestAReadAtACutReadsItsTablesShadow(t *testing.T) {
 // completes: a route that reads at a cut gains the shadow's reads of each of its sites of a
 // shadowed table, the layers' among them, and none for a conflict's; a route that does not read
 // at a cut gains none; and a route that serves other routes through a mux holds each member's
-// reads, those it reads at a cut among them. As the must-fail controls, a member no route is, and
-// a member that itself serves a mux, which the census reads one mux deep, fail naming it.
+// reads, those it reads at a cut among them. As the must-fail controls, a member no route is, a
+// member that itself serves a mux, which the census reads one mux deep, and a serving route the
+// census does not hold fail naming it.
 func TestARouteHoldsWhatItReadsAtACutAndWhatItsMembersRead(t *testing.T) {
 	list := &siteList{index: map[string]int{}}
 	add := func(st site) int { return list.add(st, review{site: st}) }
@@ -1740,12 +1741,16 @@ func TestARouteHoldsWhatItReadsAtACutAndWhatItsMembersRead(t *testing.T) {
 	if got := shadowed(routes["GET /many"]); !slices.Equal(got, []string{"issues", "projects"}) || !slices.Contains(routes["GET /many"], people) {
 		t.Errorf("a route that serves others through a mux must hold each member's reads, at a cut too: %q %v", got, routes["GET /many"])
 	}
-	for what, members := range map[string]map[string][]string{
-		"a member no route is":              {"GET /many": {"GET /missing"}},
-		"a member that itself serves a mux": {"GET /many": {"GET /present"}, "GET /present": {"GET /member"}},
+	for what, c := range map[string]struct {
+		members map[string][]string
+		named   string
+	}{
+		"a member no route is":                     {map[string][]string{"GET /many": {"GET /missing"}}, "GET /missing"},
+		"a member that itself serves a mux":        {map[string][]string{"GET /many": {"GET /present"}, "GET /present": {"GET /member"}}, "GET /present"},
+		"a serving route the census does not hold": {map[string][]string{"GET /nowhere": {"GET /member"}}, "GET /nowhere"},
 	} {
-		if _, err := cut.completeRoutes(routes, nil, members); err == nil || !strings.Contains(err.Error(), members["GET /many"][0]) {
-			t.Errorf("%s must fail naming it: %v", what, err)
+		if _, err := cut.completeRoutes(routes, nil, c.members); err == nil || !strings.Contains(err.Error(), c.named) {
+			t.Errorf("%s must fail naming %s: %v", what, c.named, err)
 		} else {
 			t.Logf("must-fail control %s: %v", what, err)
 		}
@@ -1754,10 +1759,12 @@ func TestARouteHoldsWhatItReadsAtACutAndWhatItsMembersRead(t *testing.T) {
 
 // TestAMuxOfRoutesIsReadByItsList holds routeMuxes to the mux a function builds of other routes'
 // layers: the field it is stored in serves the routes of the package list it ranges over, and
-// routeHandler, which mounts each route alone, and the router, which mounts it in a mux its caller
-// gives, build none. As the must-fail controls, a builder whose routes are no package list of
-// names, whose mux is stored in no field, that takes routeLayers as a method value or that mounts
-// routeHandler fails naming it, and a server with no routeLayers, or no server, fails naming it.
+// routeHandler, which mounts each route alone, and the router, which mounts each route of the
+// server's route table (routes) in a mux its caller gives, build none. As the must-fail controls,
+// a builder whose routes are no package list of names, whose mux is stored in no field, that takes
+// routeLayers as a method value, that mounts routeHandler, or that mounts routeHandler in a mux its
+// caller gives for routes other than the table's fails naming it, and a server with no
+// routeLayers, or no server, fails naming it.
 func TestAMuxOfRoutesIsReadByItsList(t *testing.T) {
 	const src = `package p
 
@@ -1788,7 +1795,10 @@ func readsMux(s *server, byName map[string]apiRoute) *mux {
 
 func (s *server) register(byName map[string]apiRoute) { s.reads = readsMux(s, byName) }
 
-func route(m *mux, s *server, routes []apiRoute) {
+func (s *server) routes() []apiRoute { return nil }
+
+func (s *server) route(m *mux) {
+	routes := s.routes()
 	for _, r := range routes {
 		m.Handle(r.Method+" "+r.Pattern, s.routeHandler(r))
 	}
@@ -1807,6 +1817,7 @@ func route(m *mux, s *server, routes []apiRoute) {
 		"a mux stored in no field":            {strings.Replace(src, "s.reads = readsMux(s, byName)", "_ = readsMux(s, byName)", 1), "readsMux"},
 		"routeLayers taken as a method value": {src + "\nfunc layers(s *server) func(apiRoute) func() { return s.routeLayers }\n", "layers"},
 		"a mux of routeHandler":               {src + "\nfunc handlers(s *server, r apiRoute) *mux { return &mux{handlers: map[string]func(){\"x\": s.routeHandler(r)}} }\n", "handlers"},
+		"members mounted in a caller's mux":   {src + "\nfunc mountReads(m *mux, s *server, byName map[string]apiRoute) {\n\tfor _, name := range readRoutes {\n\t\tm.Handle(name, s.routeHandler(byName[name]))\n\t}\n}\n", "mountReads"},
 		"a server with no routeLayers":        {strings.ReplaceAll(src, "routeLayers", "layers"), "routeLayers"},
 		"no server":                           {strings.ReplaceAll(src, "server", "srv"), "no server"},
 	} {
@@ -1896,12 +1907,13 @@ func began() string { return "select m.applied_at from schema_migrations m where
 	}
 }
 
-// ssaPackage is src type-checked and built to SSA as one package of the module, so the walk enters
-// its functions (routegraph.Walkable), with the server's method of each name.
-func ssaPackage(t *testing.T, src string) (methods map[string]*ssa.Function, server *types.Struct) {
+// ssaRoutes is src type-checked and built to SSA as the file route_p.go of one package of the
+// module, so the walk enters its functions (routegraph.Walkable) and the census reads its route
+// declarations.
+func ssaRoutes(t *testing.T, src string) (*ssa.Program, *packages.Package) {
 	t.Helper()
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "p.go", src, 0)
+	file, err := parser.ParseFile(fset, "route_p.go", src, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1916,24 +1928,26 @@ func ssaPackage(t *testing.T, src string) (methods map[string]*ssa.Function, ser
 	}
 	prog := ssa.NewProgram(fset, ssa.InstantiateGenerics)
 	prog.CreatePackage(pkg, []*ast.File{file}, info, true).Build()
-	named := pkg.Scope().Lookup("server").Type()
+	return prog, &packages.Package{PkgPath: pkg.Path(), Types: pkg, TypesInfo: info, Syntax: []*ast.File{file}, CompiledGoFiles: []string{"route_p.go"}, Fset: fset}
+}
+
+// ssaPackage is src built as ssaRoutes builds it, with the server's method of each name.
+func ssaPackage(t *testing.T, src string) (prog *ssa.Program, methods map[string]*ssa.Function, server *types.Struct) {
+	t.Helper()
+	prog, p := ssaRoutes(t, src)
+	named := p.Types.Scope().Lookup("server").Type()
 	methods = map[string]*ssa.Function{}
 	set := types.NewMethodSet(types.NewPointer(named))
 	for i := range set.Len() {
 		fn := set.At(i).Obj().(*types.Func)
 		methods[fn.Name()] = prog.FuncValue(fn)
 	}
-	return methods, named.Underlying().(*types.Struct)
+	return prog, methods, named.Underlying().(*types.Struct)
 }
 
-// TestARouteEntersAHandlerItCallsAndReadsTheMuxItServes holds the walk to another route's handler
-// that a route's code calls, whose reads that call makes under the route (walkRoute), and to the
-// mux field a route reads (readsField, routeMembers): reading it, a test of it included, serves
-// the mux's routes, and storing into it does not. As the must-fail controls, a handler the route
-// refers to only as a value, as the route table does, is not entered, and a route that does not
-// read the field serves none.
-func TestARouteEntersAHandlerItCallsAndReadsTheMuxItServes(t *testing.T) {
-	methods, server := ssaPackage(t, `package p
+// handlersSrc is a server whose methods reach its handler called in each way a route can run
+// another route's handler, and read or store its mux field.
+const handlersSrc = `package p
 
 type mux struct{ n int }
 
@@ -1941,39 +1955,213 @@ func (m *mux) serve() { m.n++ }
 
 type server struct{ reads *mux }
 
-func (s *server) calls() { s.called() }
+type caller interface{ called() }
 
 func (s *server) called() { s.reads = nil }
 
+func (s *server) calls() { s.called() }
+
 func (s *server) names() func() { return s.called }
+
+func (s *server) runs() { h := s.called; h() }
+
+func (s *server) thunk() { f := (*server).called; f(s) }
+
+func (s *server) invokes() { var c caller = s; c.called() }
+
+func run[T any](s *server) { s.called() }
+
+func (s *server) generic() { run[int](s) }
+
+func each(yield func(int) bool) { yield(1) }
+
+func (s *server) ranges() {
+	for i := range each {
+		_ = i
+		s.called()
+	}
+}
 
 func (s *server) serves() { s.reads.serve() }
 
 func (s *server) tests() bool { return s.reads == nil }
 
 func (s *server) stores() { s.reads = &mux{} }
-`)
-	handlers := map[*ssa.Function]bool{}
-	for _, name := range []string{"calls", "called", "names", "serves", "tests", "stores"} {
-		handlers[methods[name]] = true
-	}
+`
+
+// TestARouteEntersEveryHandlerItReachesAndReadsTheMuxItServes holds the walk (walkRoute) to
+// another route's handler the route reaches: it enters it whether the route calls it, runs it
+// through a method value, a method expression or an interface, calls it from a generic instance
+// or a range-over-func body, or only names it, so its reads are held on the route. It holds the
+// mux field a route reads to readsField and servedMuxes: reading it, a test of it included, serves
+// the mux's routes, and storing into it does not. As the must-fail control, a route that does not
+// read the field serves none.
+func TestARouteEntersEveryHandlerItReachesAndReadsTheMuxItServes(t *testing.T) {
+	prog, methods, server := ssaPackage(t, handlersSrc)
+	moduleTypes := routegraph.ModuleTypes(prog)
 	walk := func(name string) []*ssa.Function {
-		return walkRoute([]*ssa.Function{methods[name]}, handlers, func(fn *ssa.Function) []*ssa.Function {
-			return routegraph.Successors(fn.Prog, fn, nil)
+		return walkRoute([]*ssa.Function{methods[name]}, func(fn *ssa.Function) []*ssa.Function {
+			return routegraph.Successors(prog, fn, moduleTypes)
 		})
 	}
-	if !slices.Contains(walk("calls"), methods["called"]) {
-		t.Errorf("a route whose code calls another route's handler must enter it: %v", walk("calls"))
-	}
-	if slices.Contains(walk("names"), methods["called"]) {
-		t.Errorf("a route that names another route's handler only as a value must not enter it: %v", walk("names"))
-	} else {
-		t.Logf("must-fail control a handler named as a value: not entered")
+	for _, name := range []string{"calls", "names", "runs", "thunk", "invokes", "generic", "ranges"} {
+		if !slices.Contains(walk(name), methods["called"]) {
+			t.Errorf("a route that reaches another route's handler (%s) must enter it: %v", name, walk(name))
+		}
 	}
 	muxes := map[*types.Var][]string{server.Field(0): {"GET /api/v1/a", "GET /api/v1/b"}}
-	for name, want := range map[string][]string{"serves": {"GET /api/v1/a", "GET /api/v1/b"}, "tests": {"GET /api/v1/a", "GET /api/v1/b"}, "stores": nil, "calls": nil} {
-		if got := routeMembers(walk(name), muxes); !slices.Equal(got, want) {
-			t.Errorf("%s must serve %q: %q", name, want, got)
+	for name, want := range map[string][]string{"serves": {"reads"}, "tests": {"reads"}, "stores": nil, "calls": nil} {
+		var got []string
+		for _, field := range servedMuxes(walk(name), muxes) {
+			got = append(got, field.Name())
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s must serve the muxes of %q: %q", name, want, got)
+		}
+	}
+}
+
+// TestEachPathOfARouteHoldsItsReadsAndMembers holds routeReads to each path a route is mounted at:
+// both paths of a route both versions serve hold the sites of its walk and the routes of the mux
+// it reads, and a path whose declaration names a function beside its handler (extra) holds that
+// function's reads too. As the must-fail controls, extra naming a route no route is, and a mux
+// field no route reads, fail naming it.
+func TestEachPathOfARouteHoldsItsReadsAndMembers(t *testing.T) {
+	prog, methods, server := ssaPackage(t, handlersSrc)
+	reach := func(roots []*ssa.Function) []*ssa.Function {
+		return walkRoute(roots, func(fn *ssa.Function) []*ssa.Function { return routegraph.Successors(prog, fn, nil) })
+	}
+	order := []string{"called", "serves", "stores"}
+	sitesOf := func(fns []*ssa.Function) []int {
+		var out []int
+		for _, fn := range fns {
+			if i := slices.Index(order, fn.Name()); i >= 0 {
+				out = append(out, i)
+			}
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	routes := []routegraph.Route{
+		{Method: "GET", Pattern: "/x", Roots: []*ssa.Function{methods["serves"]}},
+		{Method: "POST", Pattern: "/api/v2/y", Roots: []*ssa.Function{methods["stores"]}},
+	}
+	muxes := map[*types.Var][]string{server.Field(0): {"GET /api/v1/a"}}
+	extra := map[string][]*ssa.Function{"POST /api/v2/y": {methods["calls"]}}
+	sites, members, err := routeReads(routes, extra, muxes, reach, sitesOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"GET /api/v1/x", "GET /api/v2/x"} {
+		if !slices.Equal(sites[name], []int{1}) || !slices.Equal(members[name], []string{"GET /api/v1/a"}) {
+			t.Errorf("each path of a route must hold its walk's sites and its mux's routes: %s %v %q", name, sites[name], members[name])
+		}
+	}
+	if got := sites["POST /api/v2/y"]; !slices.Equal(got, []int{0, 2}) || members["POST /api/v2/y"] != nil {
+		t.Errorf("a path must hold the reads of a function its declaration names beside its handler: %v %q", got, members["POST /api/v2/y"])
+	}
+	for what, c := range map[string]struct {
+		routes []routegraph.Route
+		extra  map[string][]*ssa.Function
+		named  string
+	}{
+		"a declaration's functions of a route no route is": {routes, map[string][]*ssa.Function{"POST /nowhere": {methods["calls"]}}, "POST /nowhere"},
+		"a mux no route reads":                             {routes[1:], nil, "reads"},
+	} {
+		if _, _, err := routeReads(c.routes, c.extra, muxes, reach, sitesOf); err == nil || !strings.Contains(err.Error(), c.named) {
+			t.Errorf("%s must fail naming %s: %v", what, c.named, err)
+		} else {
+			t.Logf("must-fail control %s: %v", what, err)
+		}
+	}
+}
+
+// columnsSrc declares two routes as the route files and the keyed tables of api do: a /api/v2 row
+// whose replay wraps its method in a generic helper and whose reread is a method expression, and
+// a /api/v1 route whose replay an entry of a map keyed by its name gives through a variable.
+const columnsSrc = `package p
+
+type replay func()
+
+type routeRow struct {
+	Method, Pattern string
+	Handler         func()
+	Replay          replay
+	Reread          func(*server)
+}
+
+type keyedRoute struct{ replay replay }
+
+type server struct{ kept replay }
+
+func declareRow(row func(*server) routeRow) bool { return true }
+
+func recovered[T any](s *server, f func(T)) replay { return func() { var v T; f(v) } }
+
+func (s *server) create() {}
+
+func (s *server) replayV2(int) {}
+
+func (s *server) replayV1(string) {}
+
+func (s *server) reread() {}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: "POST", Pattern: "/api/v2/things", Handler: s.create, Replay: recovered(s, s.replayV2), Reread: (*server).reread}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: "POST", Pattern: "/api/v1/things", Handler: s.create}
+})
+
+func (s *server) keyedReplays() map[string]keyedRoute {
+	upload := recovered(s, s.replayV1)
+	return map[string]keyedRoute{"POST /api/v1/things": {replay: upload}}
+}
+`
+
+// TestARouteHoldsWhatItsDeclarationsColumnsName holds routeColumnRoots to the functions a route's
+// declaration names beside its handler, which the route layers call: a keyed write's replay, with
+// the generic helper's instance that wraps it, a reread named as a method expression, and the
+// replay an entry of a map keyed by the route's name gives through a variable. As the must-fail
+// controls, a column whose function the census cannot name, and an entry keyed by a route the
+// census does not hold, fail naming it.
+func TestARouteHoldsWhatItsDeclarationsColumnsName(t *testing.T) {
+	held := map[string]bool{"POST /api/v2/things": true, "POST /api/v1/things": true}
+	read := func(src string) (map[string][]string, error) {
+		prog, p := ssaRoutes(t, src)
+		roots, err := routeColumnRoots(prog, p, held)
+		out := map[string][]string{}
+		for name, fns := range roots {
+			for _, fn := range fns {
+				out[name] = append(out[name], fn.Name())
+			}
+			slices.Sort(out[name])
+		}
+		return out, err
+	}
+	got, err := read(columnsSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"POST /api/v2/things": {"create", "recovered[int]", "replayV2", "reread"},
+		"POST /api/v1/things": {"create", "recovered[string]", "replayV1"},
+	}
+	for name, fns := range want {
+		if !slices.Equal(got[name], fns) {
+			t.Errorf("%s must hold the functions its declaration names: %q, want %q", name, got[name], fns)
+		}
+	}
+	for what, c := range map[string]struct{ src, named string }{
+		"a replay the census cannot name": {strings.Replace(columnsSrc, "Replay: recovered(s, s.replayV2)", "Replay: s.kept", 1), "Replay"},
+		"an entry of a route no route is": {strings.Replace(columnsSrc, `"POST /api/v1/things": {replay`, `"POST /api/v1/nowhere": {replay`, 1), "POST /api/v1/nowhere"},
+		"an entry the census cannot name": {strings.Replace(columnsSrc, "upload := recovered(s, s.replayV1)", "upload := s.kept", 1), "POST /api/v1/things"},
+	} {
+		if _, err := read(c.src); err == nil || !strings.Contains(err.Error(), c.named) {
+			t.Errorf("%s must fail naming %s: %v", what, c.named, err)
+		} else {
+			t.Logf("must-fail control %s: %v", what, err)
 		}
 	}
 }
