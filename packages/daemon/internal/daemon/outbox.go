@@ -112,11 +112,17 @@ type outbox struct {
 	dispatch         dispatch.Client
 	notices          outboxNotices
 	queueWorkerEvent workerEventQueue
-	catchUps         *catchUpPacing
-	supervisor       *supervisor
-	trees            outboxTrees
-	tokens           appauth.Tokens
-	handlers         []intake.Handler
+	// owed holds, by row id, each role notice the listener took whose record on the worker lane
+	// did not commit (recordRoleNotice, oweNotice): the row's finish, retry or end records it, and
+	// a later run of the row by this outbox records it and sends nothing (sentBefore). It lives in
+	// the process: after a restart the row's next run sends its first publish again.
+	owedMu     sync.Mutex
+	owed       map[int64]roleNotice
+	catchUps   *catchUpPacing
+	supervisor *supervisor
+	trees      outboxTrees
+	tokens     appauth.Tokens
+	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
@@ -488,7 +494,9 @@ func (r *outbox) publish(ctx context.Context, row record.OutboxRow, topic, messa
 // answer names none (notify.Publisher.Publish): the one evidence of who was told at the write, which
 // a held message bound to its role's launch reads (deliverHeld). A message the listener took on a
 // role topic of an issue is recorded on the worker lane (recordRoleNotice), its role the first of
-// roles or else the one its topic's claim names.
+// roles or else the one its topic's claim names. A run that sends the first publish of an earlier
+// run of this outbox whose notice is owed sends nothing and answers what the listener answered that
+// run (sentBefore).
 func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string, roles ...claim.Role) (string, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return "", err
@@ -497,9 +505,12 @@ func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, mes
 	if err != nil {
 		return "", err
 	}
+	if before, sent := r.sentBefore(ctx, row); sent {
+		return before.holder, nil
+	}
 	holder, err := r.notices.Publish(ctx, topic, message, payload, dedupeKey)
 	if err == nil {
-		r.recordRoleNotice(ctx, row, topic, message, holder, payload, roles)
+		r.recordRoleNotice(ctx, row, topic, message, holder, false, payload, dedupeKey, roles)
 	}
 	return holder, err
 }
@@ -515,9 +526,12 @@ func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, m
 	if err != nil {
 		return false, err
 	}
+	if before, sent := r.sentBefore(ctx, row); sent {
+		return before.kept, nil
+	}
 	kept, holder, err := r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
 	if err == nil {
-		r.recordRoleNotice(ctx, row, topic, message, holder, payload, roles)
+		r.recordRoleNotice(ctx, row, topic, message, holder, kept, payload, dedupeKey, roles)
 	}
 	return kept, err
 }
@@ -800,11 +814,12 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 	}
 }
 
-// finish deletes row under its lease. An owner-step row's finish also ends its notice, in the same
-// transaction and only where the delete removed the row (finishOwnerStep). A role message's finish
-// also makes the next role message to its role due (expediteNextRoleMessage). A lease no longer
-// held finishes nothing and returns no error, for an owner-step as for every other row
-// (FinishOutbox).
+// finish deletes row under its lease, after the role notice the listener took for it whose record
+// did not commit (recordOwedNotice), so a row is never deleted before its notice is recorded. An
+// owner-step row's finish also ends its notice, in the same transaction and only where the delete
+// removed the row (finishOwnerStep). A role message's finish also makes the next role message to
+// its role due (expediteNextRoleMessage). A lease no longer held finishes nothing and returns no
+// error, for an owner-step as for every other row (FinishOutbox).
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
@@ -813,6 +828,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	}
 	step := ownerStepOfRow(row)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
 		if step != nil {
 			err := r.finishOwnerStep(ctx, tx, row, *step)
 			if errors.Is(err, record.ErrOutboxLeaseLost) {
@@ -1152,6 +1170,9 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 				return err
 			}
 		}
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
 		if step := ownerStepOfRow(row); step != nil {
 			if err := r.finishOwnerStep(ctx, tx, row, *step); err != nil {
 				return err
@@ -1363,6 +1384,9 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		awaitsPodAt = &now
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)

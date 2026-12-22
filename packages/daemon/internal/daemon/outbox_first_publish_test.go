@@ -171,8 +171,8 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 	got := readNotices()
 	if len(got) != 1 || got[0].Kind != "notice" || got[0].Issue != "LEGION-1" || got[0].Role != "architect" ||
 		got[0].Session != "" || got[0].Notice == "" || got[0].Reason == "" ||
-		got[0].TextSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(sent[0].message))) {
-		t.Fatalf("worker lane = %+v, want one notice of the accepted catch-up with the first message digest", got)
+		got[0].TextSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(sent[0].payload))) {
+		t.Fatalf("worker lane = %+v, want one notice of the accepted catch-up with the digest of the first payload, which carries its instructions", got)
 	}
 	if left := catchUpRows(t, d.pool, "LEGION-1"); len(left) != 1 {
 		t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the retry, want its row alone, for the lane's finish", len(left))

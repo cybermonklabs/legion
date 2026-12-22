@@ -986,8 +986,11 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	}
 	next := q
 	next.ForwardDelivered, next.UpdatedAt = true, l.cfg.Now().UTC()
+	// The notice's digest is of the text the agent is given, the question with the tool calls
+	// already run for it (payload.Text), not of the summary, which names only the role, the issue
+	// and the asker.
 	notice := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(q.Role), Session: holder,
-		Notice: payload.Kind, Reason: "question forwarded", TextSHA256: workerevent.TextDigest(summary)}
+		Notice: payload.Kind, Reason: "question forwarded", TextSHA256: workerevent.TextDigest(payload.Text)}
 	if err := l.cfg.Store.DeliverForward(ctx, next, notice, store.QuestionForwarded); err != nil {
 		return err
 	}

@@ -819,7 +819,7 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	publishes := r.listener.posts()
 	delivered := publishes[len(publishes)-1]
 	want := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(claim.RoleTester), Session: "ses_tester",
-		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(fmt.Sprint(delivered.Body["message"]))}
+		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, delivered))}
 	if got := notices(); len(got) != 1 || got[0] != want {
 		t.Fatalf("worker lane = %+v; want the one notice %+v of the delivered forward", got, want)
 	}
@@ -836,6 +836,71 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	}
 	if got := notices(); len(got) != 1 {
 		t.Fatalf("worker lane = %+v; want only the first forward's notice, none for the one the loop answered", got)
+	}
+}
+
+// forwardedText is the text a forward's publish gives the agent: the payload's text field, which
+// holds the question and the tool calls already run for it.
+func forwardedText(t *testing.T, publish request) string {
+	t.Helper()
+	encoded, ok := publish.Body["payload"].(string)
+	if !ok {
+		t.Fatalf("the forward's publish %v carries no payload document", publish.Body)
+	}
+	var payload struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &payload); err != nil || payload.Text == "" {
+		t.Fatalf("the forward's payload %s holds no text: %v", encoded, err)
+	}
+	return payload.Text
+}
+
+// Two questions forwarded to one agent, from one asker on one issue, that differ only in what they
+// ask have one summary, and their notices name one role, holder, kind and reason; each notice's
+// digest is of the text the agent was given (the forward's payload text), so the two digests
+// differ and a reader tells the two forwards apart.
+func TestTwoForwardedQuestionsThatDifferOnlyInWhatTheyAskHaveDifferentDigests(t *testing.T) {
+	r := newRig(t)
+	var lane struct {
+		sync.Mutex
+		events []workerevent.Event
+	}
+	r.st.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
+		lane.Lock()
+		defer lane.Unlock()
+		lane.events = append(lane.events, event)
+		return nil
+	})
+	r.conversation("ses_tester", testerToken, 0)
+	r.gate.set(r.gate.running, "ses_tester", true)
+	r.holder = "ses_tester"
+	for _, m := range []struct{ id, text string }{{"m-1", "Why plum?"}, {"m-2", "Why pear?"}} {
+		r.receive(messageHandoff("ses_tester", m.id, 1, m.text))
+		r.drain()
+	}
+	var forwards []request
+	for _, post := range r.listener.posts() {
+		if post.Path == "/v1/messages/publish" {
+			forwards = append(forwards, post)
+		}
+	}
+	if len(forwards) != 2 || forwards[0].Body["message"] != forwards[1].Body["message"] {
+		t.Fatalf("UNKNOWN: the forwards %v are not two publishes of one summary, so the digests could differ by the summary", forwards)
+	}
+	lane.Lock()
+	got := append([]workerevent.Event(nil), lane.events...)
+	lane.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("worker lane = %+v; want one notice of each delivered forward", got)
+	}
+	if got[0].TextSHA256 == got[1].TextSHA256 {
+		t.Fatalf("the notices of two different questions carry one digest %s; want each the digest of its own question", got[0].TextSHA256)
+	}
+	for i, notice := range got {
+		if want := workerevent.TextDigest(forwardedText(t, forwards[i])); notice.TextSHA256 != want {
+			t.Fatalf("notice %d digest = %s, want %s, the digest of the text the agent was given", i, notice.TextSHA256, want)
+		}
 	}
 }
 

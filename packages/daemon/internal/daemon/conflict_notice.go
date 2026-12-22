@@ -59,6 +59,9 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 				if err := intake.SerializeFacts(ctx, tx); err != nil {
 					return err
 				}
+				if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+					return err
+				}
 				if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 					return err
 				}

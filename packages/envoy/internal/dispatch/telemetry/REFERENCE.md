@@ -174,7 +174,7 @@ Each event of a Legion daemon's worker lane: worker launches, prompts and their 
 | `role` | `LowCardinality(String)` | The worker's role, the recipient role for a notice, or the sending role for a send-back. |
 | `session` | `String` | The session id, which the transcript store keys its sessions by. Empty for a send-back or a notice whose listener response named no session. |
 | `at` | `DateTime64(3, 'UTC')` | When the daemon queued the event. |
-| `event` | `String` | The event as the daemon sent it, JSON. |
+| `event` | `String` | The event as the daemon sent it, JSON. A `notice` or `send_back` carries `text_sha256`, the SHA-256 of what its recipient was given (packages/contracts README, "Legion worker events"), never the text. |
 | `project_key` | `String` | The project the message names, as `project`. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 

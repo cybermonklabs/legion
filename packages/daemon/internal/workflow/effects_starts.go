@@ -144,7 +144,8 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}
-		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
+		return e.tellOwnersAcceptance(ctx, tx, s, pull, begun.StartMovedBack || begun.StepWaitFrom == phase.Held,
+			func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 	}
 	if begun.AgentWaitEffect > 0 {
 		return e.keepStart(ctx, tx, s, begun)
