@@ -1522,6 +1522,11 @@ theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ok_step
 
+theorem Ok.readForward {st : Stepping} {t : Task} {head : String} (h : Ok s e A st) :
+    Ok s e A (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' ok_step
+
 theorem Ok.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Ok s e A st) :
     Ok s e A (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -2661,7 +2666,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
     · split
       · exact Ok.rejoinAttester hp (Or.inr he) hat hal
-      · exact hp
+      · split
+        · exact Ok.readForward hp
+        · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (hin : InputsReturn s e st)

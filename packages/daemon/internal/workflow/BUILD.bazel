@@ -363,6 +363,7 @@ go_test(
         "merge_forward_task_rows_test.go",
         "merge_forward_task_step_test.go",
         "merge_gate_empty_head_test.go",
+        "merge_gate_merges_of_main_test.go",
         "merge_of_the_run_test.go",
         "merge_pull_request_test.go",
         "merge_snapshot_test.go",
