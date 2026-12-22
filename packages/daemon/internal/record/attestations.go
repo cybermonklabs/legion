@@ -92,8 +92,7 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
 // non-implementing needs. Empty heads are not usable join inputs. A need that joins as nothing
-// (JoinsAsNothing) is no input at all: a task that needs it joins only what merged, the base where
-// nothing did, as the workflow core's joinInputs reads it.
+// (JoinsAsNothing) is no input, as the workflow core's joinInputs reads it.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {

@@ -650,7 +650,7 @@ func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // merges.
 func closeWaitsReason(issue record.Issue, applied string, wait record.CloseWait) string {
 	merge := prName(issue.Merge.Repo, issue.Merge.Number)
-	reason := fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal, with the status testing.", merge, issue.Key, issue.Key)
+	var reason string
 	switch {
 	case !issue.Merge.Merged():
 		reason = fmt.Sprintf("The tasks of %s are done, and no task of its plan merges, so no pull request merged. %s now waits in verifying for the checks of its goal, with the status testing.",
@@ -658,6 +658,8 @@ func closeWaitsReason(issue record.Issue, applied string, wait record.CloseWait)
 	case applied != "":
 		reason = fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal at the merge of %s, the newest merge of its pull requests by GitHub's merge time, with the status testing.",
 			applied, issue.Key, issue.Key, merge)
+	default:
+		reason = fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal, with the status testing.", merge, issue.Key, issue.Key)
 	}
 	if len(wait.Beneath) > 0 {
 		reason += " Its close also waits for these issues beneath it:" + bulleted(wait.Beneath) + "\n"
