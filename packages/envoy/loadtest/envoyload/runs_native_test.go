@@ -125,7 +125,7 @@ var (
 	nativeRunKinds = []nativeRunKind{
 		{"broad-follow", nativeRunPhase("broad-follow", "fanout", ""), 1},
 		{"reconnect-all", nativeRunPhase("reconnect-all", "1", "    events:\n      - event: reconnect_all\n        at: 9m\n"), 1},
-		{"kill-delivering-replica", nativeRunPhase("kill-delivering-replica", "1", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        messages_after_move: 200\n"), 0},
+		{"kill-delivering-replica", nativeRunPhase("kill-delivering-replica", "10", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        messages_after_move: 200\n"), 0},
 		{"kill-nats-server", nativeRunPhase("kill-nats-server", "1", "    events:\n      - event: kill_nats_server\n        at: 9m\n        server: nats-2\n        down_for: 1m\n"), 1},
 		{"paused-former-holder", nativeRunPhase("paused-former-holder", "1", "    fault:\n      fault: paused_former_holder\n"), 0},
 	}
@@ -212,8 +212,8 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, 1, []phase{{scale: "1"}, {scale: "10"}}},
 		{"runs/native/scan/broad-follow-p8-s20903.yaml", NativeLayoutScan, 8, 20903, 1, []phase{{scale: "fanout"}}},
 		{"runs/native/router/reconnect-all-p2-s20904.yaml", NativeLayoutRouter, 2, 20904, 1, []phase{{scale: "1", event: "reconnect_all"}}},
-		{"runs/native/scan/kill-delivering-replica-p4-s20903.yaml", NativeLayoutScan, 4, 20903, 0, []phase{{scale: "1", event: "kill_delivering_replica"}}},
-		{"runs/native/router/kill-delivering-replica-p8-s20904.yaml", NativeLayoutRouter, 8, 20904, 0, []phase{{scale: "1", event: "kill_delivering_replica"}}},
+		{"runs/native/scan/kill-delivering-replica-p4-s20903.yaml", NativeLayoutScan, 4, 20903, 0, []phase{{scale: "10", event: "kill_delivering_replica"}}},
+		{"runs/native/router/kill-delivering-replica-p8-s20904.yaml", NativeLayoutRouter, 8, 20904, 0, []phase{{scale: "10", event: "kill_delivering_replica"}}},
 		{"runs/native/router/kill-router-owner-p16-s20905.yaml", NativeLayoutRouter, 16, 20905, 0, []phase{{scale: "1", event: "kill_delivering_replica", owner: killOwnerRouter}}},
 		{"runs/native/router/kill-nats-server-p1-s20903.yaml", NativeLayoutRouter, 1, 20903, 1, []phase{{scale: "1", event: "kill_nats_server"}}},
 		{"runs/native/scan/paused-former-holder-p32-s20904.yaml", NativeLayoutScan, 32, 20904, 0, []phase{{scale: "1", fault: "paused_former_holder"}}},
@@ -300,6 +300,26 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		full := err == nil && seed == nativeFullStoreSeed
 		if holds := strings.Contains(content, "fill_mailboxes"); holds != full {
 			t.Errorf("%s holds the full-store phase %t, want %t: only each load-p<n>-s20903.yaml does", name, holds, full)
+		}
+	}
+	// Each kill-delivering-replica file runs its kill at ten times, where R5 measures a takeover.
+	kills, err := filepath.Glob("runs/native/*/kill-delivering-replica-*.yaml")
+	if err != nil || len(kills) == 0 {
+		t.Fatalf("no committed kill-delivering-replica file (%v)", err)
+	}
+	for _, name := range kills {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rf, err := ParseRunFile(data)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, p := range rf.Phases {
+			if p.Scale != "10" {
+				t.Errorf("%s runs its phase %s at scale %q, want its kill at ten times", name, p.Name, p.Scale)
+			}
 		}
 	}
 }

@@ -15,7 +15,7 @@ programs:
   - program: fanoutproto
 phases:
   - name: kill-delivering-replica
-    scale: "1"
+    scale: "10"
     ramp: 2m
     duration: 15m
     decision_trace: off
