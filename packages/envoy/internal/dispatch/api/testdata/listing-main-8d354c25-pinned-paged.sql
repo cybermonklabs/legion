@@ -194,7 +194,7 @@ with recursive advances_relations as (
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
 	       i.repo, coalesce(repo.owned, repo_default.default_repo), coalesce(repo.too_deep, false),
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at
+	       i.closed_at, null::boolean
 	from listed join issues i on i.key = listed.key
 	left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys

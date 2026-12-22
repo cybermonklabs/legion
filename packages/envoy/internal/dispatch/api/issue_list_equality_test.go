@@ -226,11 +226,12 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 
 // The four listing statements as main wrote them at 8d354c25, the commit the byte order of the
 // listing's component terms (issueComponentsTermsWith) is built on, with the due_date column
-// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows) and the
-// delivery-rank revision after last_seq (store.IssueRankRevisionOf("i.key")'s text) added:
+// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows), the
+// delivery-rank revision after last_seq (store.IssueRankRevisionOf("i.key")'s text) and the
+// unrequested ancestor_in_backlog after closed_at (null::boolean, listingBacklogUnrequested) added:
 // the unpaged walking text (listingTextsV1.walk.unpaged), the paged one (.paged) and the pinned
 // forms of both (.pinned, .pinnedPaged), each frozen in testdata (sha256
-// 00b11757…, 1a1fdd01…, e6e61b1f… and 1f2381a8…) so no change to the package moves them. They take
+// b3146d52…, ef469538…, ebcc6b11… and 8b658ceb…) so no change to the package moves them. They take
 // the arguments today's texts take: $1 to $17, the pinned forms' login at $18, and the paged texts'
 // page after them.
 //
@@ -705,8 +706,8 @@ const advancesColumnsAt = 8
 // for the move, which this function requires, so a row carrying either would be a fixture or a
 // request that outgrew the oracle rather than a silent pass. The resolved priority and its source
 // are read by TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove. The row's last
-// column, ancestor_in_backlog, is main's to answer neither: no request here asks for it
-// (listingBacklogUnrequested), so it must be null.
+// column, ancestor_in_backlog, is null in both texts: no request here asks for it
+// (listingBacklogUnrequested), so a value there is a request that outgrew the oracle.
 func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	t.Helper()
 	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]
@@ -719,7 +720,7 @@ func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	if ancestor := values[len(values)-1]; ancestor != nil {
 		t.Fatalf("a listed row of a request that asked for no ancestor_in_backlog answered %v, want none", ancestor)
 	}
-	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:len(values)-1])
+	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:])
 }
 
 // issueListPage runs a paged listing statement and returns the rows of its page and the count it
