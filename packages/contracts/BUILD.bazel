@@ -171,6 +171,7 @@ filegroup(
         # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
         # imports, which the web lane runs and the dashboard's typecheck compiles.
         "fixtures/agent-stream-stop.json",
+        "fixtures/rendered-answers.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
