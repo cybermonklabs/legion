@@ -52,9 +52,10 @@
 //   - PullRequest: the pull request the record holds for the task the event names (workflow's
 //     scopePullRequestRow, a pull_requests row): State "" (none), "open", "merged" or "closed"; its
 //     Head, Repo, Number and Branch, and the Task whose pull request it is; MergedIntoIssueBase,
-//     whether it merged into another issue's branch (merged_into_issue_base), which is no merge of
-//     the issue; WorkingCopy, the working copy a jj command of a remedy names for Branch (workflow's
-//     Engine.WorkingCopyArg of the issue and Branch); and MergeForward, the record's ask that a role
+//     whether it merged into another issue's branch or a join branch (merged_into_issue_base),
+//     which is no merge of the issue; WorkingCopy, the working copy a jj command of a remedy names
+//     for Branch (workflow's Engine.WorkingCopyArg of the issue and Branch); and MergeForward, the
+//     record's ask that a role
 //     merge Base forward onto Head (record.PullRequest.MergeForward), which the merge-forward fence
 //     reads: the Role asked ("" the implementer's), the Phase it was asked in, Own (asked at the
 //     task's implementation step), Landed (the head the merge left, "" until it lands), Earlier
@@ -81,8 +82,9 @@
 //     re-admission leaves the join wait it carries from a generation the issue left;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
 //     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
-//     pull request merged into another issue's branch, which is no merge of the task's work
-//     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge);
+//     pull request merged into another issue's branch or a join branch, which is no merge of the
+//     task's work (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records
+//     the merge);
 //     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
 //     branch, the fact the loader reads with each task. Its work is on main (onMain) by either of
 //     two ways: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
@@ -723,9 +725,9 @@
 // place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
 // whether a run of the merger given its task stands there, the highest entry (the engine's
 // mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
-// merge. Where T's own pull request merged into another issue's branch (PullMergedIntoIssueBase), a
-// merging place starts no merger and takes nothing (the engine's startStandingStep): the row loses
-// its completion,
+// merge. Where T's own pull request merged into another issue's branch or a join branch
+// (PullMergedIntoIssueBase), a merging place starts no merger and takes nothing (the engine's
+// startStandingStep): the row loses its completion,
 // a task still owed there is mooted, T stands running at its merge with no entry raised and no task
 // owed, and the move's phase-finished notice follows.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
