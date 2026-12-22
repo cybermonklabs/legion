@@ -737,6 +737,17 @@ go_module_proxy_repository(
     srcs = ["@@//tools:pinned_go_licenses"],
 )
 
+# The module lists of the root workspace, the worker image's workspace and each module alone,
+# plus the go.mod files sync and tidy read over the workspace's import skeleton.
+# //bazel/go:check_go_work_sum uses this tree instead of the network.
+go_module_proxy_repository(
+    name = "go_module_proxy_graph",
+    srcs = ["@@//:go_work"],
+    graph = True,
+    skeleton = "@@//bazel/go:workspace_import_skeleton",
+    worker_drops = "@@//bazel/go:worker_workspace_drops",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
@@ -763,14 +774,6 @@ go_deps.gazelle_override(
 go_deps.gazelle_override(
     directives = ["gazelle:proto disable"],
     path = "github.com/pulumi/appdash",
-)
-
-# Export the Storage module's two upstream signing fixtures without replacing its generated Go
-# rules. go_deps still takes the module version and checksum from go.work's modules.
-go_deps.module_override(
-    patch_strip = 1,
-    patches = ["//patches:cloud_storage-conformance-fixtures.patch"],
-    path = "cloud.google.com/go/storage",
 )
 
 # pg_query_go's root package holds libpg_query's generated parse-tree types,
