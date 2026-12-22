@@ -113,7 +113,10 @@ func TestControllerFeedsLive(t *testing.T) {
 	}) {
 		t.Fatalf("release: no new controller took the role from %s", previous)
 	}
-	assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", kept, ""}}, true)
+	t.Run("kept-role-copy", func(t *testing.T) {
+		assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", kept, ""}}, true)
+	})
+	a.awaitInboundIdle(a.controller)
 
 	session := a.controllerSession()
 	launch := a.rt.current(a.controller)
@@ -159,7 +162,9 @@ func TestControllerFeedsLive(t *testing.T) {
 	}) {
 		t.Fatalf("restart: no replacement process made the same holder %s live", session)
 	}
-	assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", waiting, ""}}, true)
+	t.Run("unresponsive-holder-copy", func(t *testing.T) {
+		assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", waiting, ""}}, true)
+	})
 }
 
 func requireControllerFeedPublication(t *testing.T, r *controllerInboundRig, project string) int64 {
@@ -316,8 +321,7 @@ func assertControllerFeedProof(t *testing.T, r *controllerInboundRig, db *pgxpoo
 				return false
 			}
 			if replayed {
-				// A kept copy can join the startup turn before its separate startup prompt.
-				// Verify its text reaches the actual model input, not merely the transcript.
+				// A retained card can be read in the startup turn without starting a separate turn.
 				return r.standin.turnsHolding("id: "+feed.eventID()+`\n`) > 0
 			}
 			return input.StartedTurn
