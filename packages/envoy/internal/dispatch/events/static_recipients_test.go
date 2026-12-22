@@ -2,7 +2,10 @@ package events
 
 import (
 	"context"
+	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,4 +128,55 @@ func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 	}
 	intents, marked = readStaticIntents(t, database.Pool, abandoned.ID, "after its rollback")
 	requireStaticIntents(t, "after its rollback,", intents, marked, nil, false)
+}
+
+// A route that does not parse can only be a row written before routes were checked. The route
+// arm names nobody from it, and the write warns with the event's id, its issue and the route. A
+// person's comment on PP-1, whose route does not parse, warns; the same on PP-2, routed to a
+// session, does not.
+func TestAnEventOnAnIssueWhoseRouteDoesNotParseWarnsAtItsWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	const unparsed = "garbage"
+	if _, err := database.Pool.Exec(ctx, `
+		update issues set route = case key when 'PP-1' then $1 else 'session:session-parsed' end`, unparsed); err != nil {
+		t.Fatalf("route PP-1 to %q and PP-2 to a session: %v", unparsed, err)
+	}
+	logged := &storetest.LockedLog{}
+	broker := NewBroker()
+	broker.logger = slog.New(slog.NewTextHandler(logged, nil))
+
+	var unrouted model.Event
+	for index, issue := range []string{"PP-1", "PP-2"} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the write on %s: %v", issue, err)
+		}
+		appended, err := broker.Append(ctx, tx, model.Event{
+			IssueKey: new(issue), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: map[string]any{"id": "00000000-0000-4000-8000-00000000735" + strconv.Itoa(index), "body": "Who reads this?"},
+		})
+		if err != nil {
+			tx.Rollback(ctx)
+			t.Fatalf("append the comment on %s: %v", issue, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the write on %s: %v", issue, err)
+		}
+		if issue == "PP-1" {
+			unrouted = appended
+		}
+	}
+
+	warnings := logged.Lines("level=WARN")
+	if strings.Count(warnings, "\n") != 1 {
+		t.Fatalf("the two writes logged the warnings %q, want one, for PP-1's comment", warnings)
+	}
+	for _, attribute := range []string{"event_id=" + strconv.FormatInt(unrouted.ID, 10), "issue=PP-1", "route=" + unparsed} {
+		if !strings.Contains(warnings, attribute) {
+			t.Errorf("the warning %q does not hold %s", warnings, attribute)
+		}
+	}
 }

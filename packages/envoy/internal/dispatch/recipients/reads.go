@@ -1,9 +1,14 @@
 package recipients
 
+import "strconv"
+
 // MaxDepth bounds every walk along comments.reply_to, up to a thread's root and down from it, so a
 // malformed cycle (comments.reply_to has no acyclicity constraint) ends at the bound rather than
 // spinning the recursive query.
 const MaxDepth = 32
+
+// maxDepthSQL is MaxDepth as the walks' SQL bounds them.
+var maxDepthSQL = strconv.Itoa(MaxDepth)
 
 // How a session follows a thread: Recipients' third column names the first three, and the API
 // names HowSpec for a row of PrimaryDocumentAuthors that no row of Recipients names.
@@ -52,7 +57,7 @@ const DocumentCreditsSQL = `
 const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id', '') <> ''`
 
 // Recipients reads the sessions a person's reply under each comment of comments (a uuid[]
-// expression) reaches by the comment's thread, depth being MaxDepth. Each row is the comment's id,
+// expression) reaches by the comment's thread, to MaxDepth. Each row is the comment's id,
 // a session's id and how the session follows the thread (HowExplicit, HowWriter, HowDocument). The
 // walk up (up) finds each comment's thread root. comments.reply_to has no acyclicity constraint,
 // so the walk unions on the visited row and stops at the depth bound: a cycle then has no
@@ -73,7 +78,7 @@ const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id'
 //
 // A session that left the thread is still read here: Leaves reads who left. People are left out
 // (SessionCreditSQL), and so is a comment that has no row.
-func Recipients(comments, depth string) string {
+func Recipients(comments string) string {
 	return `
 	with recursive
 	up as (
@@ -84,7 +89,7 @@ func Recipients(comments, depth string) string {
 		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
 		from up u
 		join comments c on c.id = u.reply_to
-		where u.depth < ` + depth + `
+		where u.depth < ` + maxDepthSQL + `
 	),
 	roots as (
 		select key, id, coalesce((anchor->>'artifact_id')::uuid, artifact_id) as artifact_id
@@ -97,7 +102,7 @@ func Recipients(comments, depth string) string {
 		select t.key, c.id, t.depth + 1
 		from thread t
 		join comments c on c.reply_to = t.id
-		where t.depth < ` + depth + `
+		where t.depth < ` + maxDepthSQL + `
 	),
 	members as (
 		select key, id from up
@@ -143,7 +148,7 @@ func Recipients(comments, depth string) string {
 }
 
 // Leaves reads, for each comment of comments (a uuid[] expression), the sessions whose leave of
-// its thread stands, depth being MaxDepth; each row is the comment's id and a session's id. The
+// its thread stands, to MaxDepth; each row is the comment's id and a session's id. The
 // walk up (up) finds each comment's thread root, as Recipients' does, and a leave is a session's
 // choice recorded on that root (comment_thread_follows, the DELETE of
 // /api/v1/comments/{id}/followers/{session_id}) that no comment of the session in the thread, read
@@ -151,7 +156,7 @@ func Recipients(comments, depth string) string {
 // reply to an ask follows the ask. The two times are written on one clock (clock_timestamp()), and
 // a tie keeps the leave, as the API reads it (threadFollowState.leaveStands). It reads no document
 // credit, so no row a credit read refuses can fail it.
-func Leaves(comments, depth string) string {
+func Leaves(comments string) string {
 	return `
 	with recursive
 	up as (
@@ -162,7 +167,7 @@ func Leaves(comments, depth string) string {
 		select u.key, c.id, c.reply_to, u.depth + 1
 		from up u
 		join comments c on c.id = u.reply_to
-		where u.depth < ` + depth + `
+		where u.depth < ` + maxDepthSQL + `
 	),
 	left_thread as (
 		select u.key, u.id as root, f.session_id, f.since
@@ -179,7 +184,7 @@ func Leaves(comments, depth string) string {
 			select c.id, b.depth + 1
 			from below b
 			join comments c on c.reply_to = b.id
-			where b.depth < ` + depth + `
+			where b.depth < ` + maxDepthSQL + `
 		)
 		select 1
 		from below b
@@ -263,11 +268,11 @@ func Followers(asks string) string {
 }
 
 // RootCommentAuthors reads, for each comment of comments (a uuid[] expression), its thread root's
-// author: the walk up its reply_to chain to the comment humans reply under, depth being MaxDepth.
+// author: the walk up its reply_to chain to the comment humans reply under, to MaxDepth.
 // Each row is the comment's id and the root's author JSON. comments.reply_to has no acyclicity
 // constraint, so the walk unions on the visited row and stops at the depth bound: a cycle then
 // finds no reply_to-is-null row and gives no row rather than spinning.
-func RootCommentAuthors(comments, depth string) string {
+func RootCommentAuthors(comments string) string {
 	return `
 		with recursive chain as (
 			select id as start, id, reply_to, author, 0 as depth
@@ -275,7 +280,7 @@ func RootCommentAuthors(comments, depth string) string {
 			union
 			select h.start, c.id, c.reply_to, c.author, h.depth + 1
 			from comments c join chain h on c.id = h.reply_to
-			where h.depth < ` + depth + `
+			where h.depth < ` + maxDepthSQL + `
 		)
 		select start::text, author
 		from chain

@@ -30,9 +30,16 @@ const (
 	staticParty    = "twobuild-static-party"
 )
 
-// staticAnswersWait is how long the row waits for this build's answers view to list each item:
-// two ticks of the catch-up pass and the reads around them.
-const staticAnswersWait = 30 * time.Second
+// staticAnswersWait is how long the row waits, counted from the copies' arrival, for this build's
+// answers view to list each item. This build holds the outbox, so its record of each publish
+// (recordBatch) writes the rows of the previous release's unmarked event, and the view lists the
+// item once that record commits, just after the copies arrive; the catch-up tick, which writes the
+// rows of a publish no outbox of this build recorded, runs within recipientsCatchUpInterval of any
+// moment. staticAnswersReadMargin covers that commit and the reads of the view.
+const (
+	staticAnswersReadMargin = 5 * time.Second
+	staticAnswersWait       = recipientsCatchUpInterval + staticAnswersReadMargin
+)
 
 // staticCopy is a copy of the event, by its id as the envelope's source_event_id carries it, on
 // the subject of session.
@@ -149,10 +156,11 @@ func missingItems(p *dispatchProcess, items []staticItem) string {
 // person's reply in a thread whose root a session wrote, and a person's answer to an ask a session
 // opened, and so follows, that names another session as its party. The previous release marks
 // neither event, so this build's outbox reads their recipients as it reads every event an older
-// build wrote: each static recipient's subject holds exactly one copy of each event. This build's
-// answers view then lists each item for its session within two ticks of the catch-up pass. Where a
-// column default or a trigger marked the previous release's events, this build's outbox would read
-// no recipient for them, and the row names each event and recipient that got no copy.
+// build wrote: each static recipient's subject holds exactly one copy of each event. The outbox's
+// record of each publish writes the event's rows, so this build's answers view lists each item for
+// its session within one tick of the catch-up pass and a read's margin of the copies' arrival.
+// Where a column default or a trigger marked the previous release's events, this build's outbox
+// would read no recipient for them, and the row names each event and recipient that got no copy.
 func TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -230,6 +238,21 @@ func TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy(t *testing.
 	}); missing != "" {
 		t.Fatalf("within %v of the writes, %s", intentRelayWait, missing)
 	}
+	arrived := time.Now()
+
+	items := []staticItem{
+		{staticWriter, "comment", reply, "the person's reply in its thread"},
+		{staticFollower, "answer", ask, "the answer to the ask it follows"},
+		{staticParty, "answer", ask, "the answer that names it"},
+	}
+	itemsBy := arrived.Add(staticAnswersWait)
+	if missing := testwait.Until(t, "this build's answers view to list each item", func() (string, bool) {
+		missing := missingItems(current, items)
+		return missing, missing == "" || !time.Now().Before(itemsBy)
+	}); missing != "" {
+		t.Fatalf("within %v of the copies, %s", staticAnswersWait, missing)
+	}
+
 	testwait.Span(t, 3*intentSweep, "No test state can show that no second copy follows: a second publish of "+
 		"either build's outbox would show only as one more message on the stream, which nothing later in the row "+
 		"waits for. The span gives this build's outbox, which holds the hold, several passes over both events.")
@@ -237,18 +260,5 @@ func TestTheStaticRecipientsOfWhatThePreviousReleaseWritesGetOneCopy(t *testing.
 		if count := copies.count(recipient.staticCopy); count != 1 {
 			t.Errorf("event %s (%s) reached the subject of %s %d times, want once", recipient.event, recipient.what, recipient.session, count)
 		}
-	}
-
-	items := []staticItem{
-		{staticWriter, "comment", reply, "the person's reply in its thread"},
-		{staticFollower, "answer", ask, "the answer to the ask it follows"},
-		{staticParty, "answer", ask, "the answer that names it"},
-	}
-	itemsBy := time.Now().Add(staticAnswersWait)
-	if missing := testwait.Until(t, "this build's answers view to list each item", func() (string, bool) {
-		missing := missingItems(current, items)
-		return missing, missing == "" || !time.Now().Before(itemsBy)
-	}); missing != "" {
-		t.Fatalf("within %v of the copies, %s", staticAnswersWait, missing)
 	}
 }

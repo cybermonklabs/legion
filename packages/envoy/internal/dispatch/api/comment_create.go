@@ -634,8 +634,7 @@ func (s *server) resolveCommentDeliveries(
 // (addFollowerRoutes), or the issue's primary document credits a session
 // (addPrimaryDocumentAuthors, which reads the credits through recipients.DocumentCreditsSQL and
 // recipients.SessionCreditSQL; the query below reads them the same way). Like the route, these
-// are read before the transaction and not rechecked under the lock: the outbox reads them again
-// when it publishes in any case.
+// are read before the transaction and not rechecked under the lock.
 func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *string) (commentRoute, bool, error) {
 	if owner.IssueKey == nil {
 		return commentRoute{}, false, nil

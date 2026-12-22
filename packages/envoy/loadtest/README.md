@@ -2956,7 +2956,7 @@ It exits with the comparison's status. `--base-only` stops after step 3; `--scra
 seed check and no polls; `--compare-only` runs step 5 alone, on the databases and steps the records
 name. Each step's outbox wait lasts at most 15 minutes (`-replay-outbox-wait`, The replay, above),
 for the base and the head alike; at its bound the step goes on, and its `outbox_wait` names what is
-left.
+left, and the comparison fails, since the events the outbox still owed are not held to anything.
 
 **The seed check.** The head's shape rule of `artifact_versions.authors`
 (`public.artifact_versions_authors_refusal(jsonb)`) comes with a migration that reads every stored
@@ -2972,8 +2972,8 @@ as `sql_dispatch`) with its own `-d`.
 
 **`loadgen recipients-parity -base-db NAME -head-db NAME -base-step DIR -head-step DIR [-out FILE]`**
 reads each database through the stack's Postgres URL with the database replaced, and each step
-directory's `meta.json` (`window_start` and `replay.replay_seed_max_event_id`, refused where it
-names none) and `replay-ids.jsonl`.
+directory's `meta.json` (`window_start`, `replay.replay_seed_max_event_id`, refused where it names
+none, and `replay.outbox_wait.ended`) and `replay-ids.jsonl`.
 
 - *Which events.* A run's replayed events are those above its step's
   `replay_seed_max_event_id`; none of the seed's is compared, and the mark plays no part in telling
@@ -2984,8 +2984,10 @@ names none) and `replay-ids.jsonl`.
   `public.loadtest_replay_ids` and the step's `replay-ids.jsonl`, and as themselves otherwise, so
   the objects each run created under ids of its own match.
 - *The base's recipients* are the sessions and roles of the event's `published_destinations` and
-  `refused_destinations`, each subject read in either form (`contracts.TopicForms`): an owner's
-  subject and an `intent:` subject reach neither, so they are none. *The head's* are the
+  `refused_destinations`, each subject read by the first of its forms (`contracts.TopicForms`)
+  that is `notifications.agent.` and one literal session, as the store's catch-up pass reads a
+  session, or `notifications.role.`, a project and one literal role: an owner's subject, an
+  `intent:` subject and a wildcard reach neither, so they are none. *The head's* are the
   addressees of its rows with `at_commit` true. A role reads as its project and name, whichever
   form it was written in.
 - *The mention rule.* On an event that holds a taken attempt of its own mention intents
@@ -3003,25 +3005,33 @@ names none) and `replay-ids.jsonl`.
   the mention rule applied to its own taken attempts, differ from its rows, or that holds a
   `published` row.
 - *The move to commit time.* A difference is listed apart, and counted, not failed, where a change
-  the base committed after the event's `created_at` and by its `published_at` names the addressee:
-  a claim or release (`issue.claimed`, `issue.released`) of the event's issue, a route change
-  (`issue.updated` or `issue.closed` whose `changed` holds `route`, which names its new route and
-  the route the head's row recorded), a follow or a leave (`ask.follower_*`, `thread.follower_*`,
-  `subscription.removed`), a credit (`artifact.created`, `artifact.version`, `artifact.human_edited`
-  by the addressee on the issue), a later comment by the addressee in the event's thread, or a
-  mention intent of the event's comment that settled `failed` or `refused` in that time. So is a
-  difference whose addressee is a credit of a document of the event's issue, its primary document's
-  or its own (by the head's row, or by `artifacts.created_by` and `artifact_versions.authors` in
-  the base's database), where the issue's route or session claim changed in that time.
+  the base committed after the event's `created_at` and by its `published_at` names the addressee
+  and is about what the event's rows read: a claim or release (`issue.claimed`, `issue.released`,
+  which names the session on each side) of the event's issue; a route change of its issue
+  (`issue.updated` or `issue.closed` whose `changed` holds `route`, which names the route it set and
+  the route it left, the route of the issue's latest earlier `issue.created`, `issue.updated` or
+  `issue.closed`); a follow or a leave of the event's ask (`ask.follower_*`, by its `ask_id`) or of
+  its thread (`thread.follower_*`, by its `comment_id`); a credit (`artifact.created`,
+  `artifact.version`, `artifact.human_edited` by the addressee) of the event's document or of its
+  issue's primary document; a later comment by the addressee in the event's thread; or a mention
+  intent of the event's comment that settled `failed` or `refused` in that time. So is a
+  difference whose addressee is a credit of the event's document or of its issue's primary
+  document (by the head's `credit` row, or by `artifacts.created_by` and `artifact_versions.authors`
+  in the base's database), where the issue gained or lost its route or its session claim in that
+  time. A route or a claim that moved from one holder to another gained and lost nothing, and a
+  route change with no earlier event that holds the route names only the route it set, and lost
+  the route only where it set none.
 - *The report* prints the compared events by type and by the head's reasons, the counts taken out
-  and set aside, each differing event, each event moved to commit time with its addressee and the
-  change, the unmatched events, the head events whose sends and rows differ with each addressee,
-  those left unpublished and those with no mark, the head's rows per event, and each write
-  family's (a `POST`, `PUT`, `PATCH` or `DELETE` route) p95 and p99 of server time in both runs,
-  from each step's `dispatch.log` request lines from its window's start, beside the head's limits
-  (p95 500 ms, p99 2 s), then `PASS` or `FAIL`. `-out` writes the same as JSON. It names events by
-  key and ids and addressees by id: no row text.
-- *Exit.* 1 where a counted difference remains.
+  and set aside, how each step's outbox wait ended, each differing event, each event moved to
+  commit time with its addressee and the change, the unmatched events, the head events whose sends
+  and rows differ with each addressee, those left unpublished and those with no mark, the head's
+  rows per event, and each write family's (a `POST`, `PUT`, `PATCH` or `DELETE` route) p95 and p99
+  of server time in both runs, from each step's `dispatch.log` request lines from its window's
+  start, beside the head's limits (p95 500 ms, p99 2 s), then `PASS` or `FAIL`. `-out` writes the
+  same as JSON. It names events by key and ids and addressees by id: no row text.
+- *Exit.* 1 where the comparison compared no event, where either step's outbox wait did not end
+  `quiet` (it reached its bound, the step stopped, it had no connection, or the step recorded no
+  wait), or where a counted difference remains.
 
 With `-remeasure writes|answers -remeasure-base DIR,DIR,DIR -remeasure-head DIR,DIR,DIR` it judges
 a figure measured again instead: for each family (each write family, or the answers poll's route),

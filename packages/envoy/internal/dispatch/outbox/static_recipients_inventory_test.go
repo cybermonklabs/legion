@@ -42,8 +42,9 @@ import (
 // fixture world (seedStaticWorld), and holds the rows each write recorded at its commit to what
 // the lookup path chooses for the same event once its mark and rows are gone: the same session
 // and role addressees in SelectWriteDestinations' answer, each with the reason the lookup path
-// gives it, so a row of the lookup path can carry only a reason that event_recipients admits.
-// Every pair the list names is written by some event of it.
+// gives it, so a row of the lookup path can carry only a reason that event_recipients admits; and
+// the rows' place order is the order of the lookup path's list, since the outbox sends a marked
+// event's rows in place order. Every pair the list names is written by some event of it.
 //
 // A copy that addPostIntentCopy builds, behind a mention intent of an event an older build wrote,
 // carries its arm too, and the batch that publishes that event writes its rows.
@@ -502,7 +503,8 @@ func sortedRecipients[V any](recipients map[recipientKey]V) []recipientKey {
 
 // walkTheWholeSet appends every type by each of worldActors with each of its worldPayloads on both
 // issues of the fixture world, reads the rows each write recorded, takes them and the marks away,
-// and holds the rows to what the lookup path then chooses for each event.
+// and holds the rows, in place order, to what the lookup path then chooses for each event, in the
+// order of its list.
 func walkTheWholeSet(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -542,8 +544,10 @@ func walkTheWholeSet(t *testing.T) {
 	reached := map[staticPair]bool{}
 	for _, item := range appended {
 		rows := map[recipientKey]string{}
+		var inPlace []recipientKey
 		for _, row := range recorded[item.event.ID] {
 			rows[recipientKey{row.kind, row.addressee}] = row.reason
+			inPlace = append(inPlace, recipientKey{row.kind, row.addressee})
 		}
 		named := map[recipientKey]bool{}
 		for _, recipient := range answered[item.event.ID].Items {
@@ -559,12 +563,14 @@ func walkTheWholeSet(t *testing.T) {
 				t.Errorf("%s: the lookup path names the %s, which its write did not record", item.walked, key)
 			}
 		}
+		var inList []recipientKey
 		for _, dest := range chosen[item.event.ID] {
 			kind, addressee, ok := staticAddressee(dest)
 			if !ok {
 				continue
 			}
 			key := recipientKey{kind, addressee}
+			inList = append(inList, key)
 			reason, ok := rows[key]
 			if !ok {
 				continue
@@ -574,6 +580,9 @@ func walkTheWholeSet(t *testing.T) {
 					item.walked, key, reason, dest.route, dest.reason)
 			}
 			reached[staticPair{dest.route, dest.reason, item.event.Type}] = true
+		}
+		if !slices.Equal(inPlace, inList) {
+			t.Errorf("%s: its write recorded its rows in the place order %q, where the lookup path lists them %q", item.walked, inPlace, inList)
 		}
 	}
 	listed := listedPairs()

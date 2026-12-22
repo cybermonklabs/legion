@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -730,36 +731,29 @@ type outcome struct {
 	owedSeq   int
 	// recipients are the rows of a settled event with no mark, which the record writes to
 	// event_recipients (lookupPathRecipients); none for a marked event, whose write recorded them.
-	recipients []lookupRecipient
-}
-
-// lookupRecipient is one event_recipients row of an event the lookups routed: a session or a role,
-// the reason its route gave it, and its place in the event's list.
-type lookupRecipient struct {
-	kind, addressee, reason string
-	place                   int
+	recipients []eventRecipient
 }
 
 // lookupPathRecipients is the rows of event when it has no mark, an older build's that the
 // lookups routed: one for each session or role destination of a route in its list, whoever the
 // batch reached, with that destination's reason and its place in the list, counted from 1. An
 // owner subject and a relay intent get none, and a marked event none at all.
-func lookupPathRecipients(event *batchEvent) []lookupRecipient {
+func lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
 	}
-	var rows []lookupRecipient
+	var rows []eventRecipient
 	for index, dest := range event.destinationsOf {
 		if dest.intent != nil || dest.reason == "" {
 			continue
 		}
-		row := lookupRecipient{kind: model.RecipientKindRole, addressee: dest.role, reason: dest.reason, place: index + 1}
+		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Place: index + 1}
 		if dest.role == "" {
 			session, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix)
 			if !ok {
 				continue
 			}
-			row.kind, row.addressee = model.RecipientKindSession, session
+			row.Kind, row.Addressee = model.RecipientKindSession, session
 		}
 		rows = append(rows, row)
 	}
@@ -1148,10 +1142,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		}
 		for _, row := range result.recipients {
 			recipientIDs = append(recipientIDs, result.id)
-			recipientKinds = append(recipientKinds, row.kind)
-			recipientAddressees = append(recipientAddressees, row.addressee)
-			recipientReasons = append(recipientReasons, row.reason)
-			recipientPlaces = append(recipientPlaces, int64(row.place))
+			recipientKinds = append(recipientKinds, row.Kind)
+			recipientAddressees = append(recipientAddressees, row.Addressee)
+			recipientReasons = append(recipientReasons, row.Reason)
+			recipientPlaces = append(recipientPlaces, int64(row.Place))
 		}
 	}
 	// The store's arms are numbered after this statement's own parameters and bound after
@@ -1640,9 +1634,9 @@ func addRoute(d *destinations, route *string) error {
 	}
 	switch parsed.Kind {
 	case "role":
-		d.addRole(parsed.ID, "publish route", *route, "1", "route")
+		d.addRole(parsed.ID, "publish route", *route, "1", model.RecipientReasonRoute)
 	case "session":
-		d.addWorkingSession(parsed.ID, "publish route", *route, "1", "route")
+		d.addWorkingSession(parsed.ID, "publish route", *route, "1", model.RecipientReasonRoute)
 	default:
 		return fmt.Errorf("unsupported route %q", *route)
 	}
@@ -1661,14 +1655,15 @@ func (d *destinations) addRole(role, label, id, route, reason string) {
 }
 
 // addRecipients adds a marked event's rows, in place order, as the lookups add the same
-// addressees, under the same labels and ids: the session of the route or of the claim as one the
-// owner's own work names (addWorkingSession), every other session through addSession, and a role,
-// an issue's role route or an answer's role party, as its role topic, whose holder the batch
-// resolves when it delivers (resolveRoleHolders). The route row is its route's string, and a
-// comment whose mentions have no intents of #10316, whose attempts mentionDeliveries reads, has it
-// suppressed as an event with no mark has its route (suppressesCurrentRoute). Each carries its
-// row's reason and no route arm, which the row does not record.
-func (d *destinations) addRecipients(event model.Event, rows []model.EventRecipient) {
+// addressees, under the ids the lookups give them and the labels of their reasons
+// (recipientLabels): the session of the route or of the claim as one the owner's own work names
+// (addWorkingSession), every other session through addSession, and a role, an issue's role route
+// or an answer's role party, as its role topic, whose holder the batch resolves when it delivers
+// (resolveRoleHolders). The route row is its route's string, and a comment whose mentions have no
+// intents of #10316, whose attempts mentionDeliveries reads, has it suppressed as an event with no
+// mark has its route (suppressesCurrentRoute). Each carries its row's reason and no route arm,
+// which the row does not record.
+func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
 	for _, row := range rows {
 		label, id := recipientLabels[row.Reason], row.Addressee
 		if row.Kind == model.RecipientKindRole || row.Reason == model.RecipientReasonRoute {
@@ -1688,7 +1683,11 @@ func (d *destinations) addRecipients(event model.Event, rows []model.EventRecipi
 	}
 }
 
-// recipientLabels are the labels the lookups give each reason's copy, which a failure names it by.
+// recipientLabels are what a failure names a marked event's copy by (destination.label), by its
+// row's reason: the label the lookups give the arms of that reason. A row records no arm, and the
+// lookups label the arms of credit two ways, so a marked credit takes the author routes' label
+// (4a, 4b, 4f), also where it is a credit of the issue's primary document, which the lookups label
+// "publish primary document author route to" (addPrimaryDocumentAuthors).
 var recipientLabels = map[string]string{
 	model.RecipientReasonRoute:            "publish route",
 	model.RecipientReasonClaimant:         "publish claimant route to",
@@ -1721,7 +1720,7 @@ func addClaimantRoute(event model.Event, claimant string, d *destinations) {
 	if !takesClaimantRoute(event, claimant) {
 		return
 	}
-	d.addWorkingSession(claimant, "publish claimant route to", claimant, "2", "claimant")
+	d.addWorkingSession(claimant, "publish claimant route to", claimant, "2", model.RecipientReasonClaimant)
 }
 
 // addPreviousClaimant tells a session that lost an issue's claim, on its own topic: a takeover
@@ -1737,7 +1736,7 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
 		return
 	}
-	d.addSessions([]string{sessionID}, "publish claim change to", "7", "previous-claimant")
+	d.addSessions([]string{sessionID}, "publish claim change to", "7", model.RecipientReasonPreviousClaimant)
 }
 
 // payloadPreviousClaimSession reads the session id out of an event payload's previous claim,
@@ -1807,7 +1806,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 		}
 		sessionIDs = append(sessionIDs, follower)
 	}
-	d.addSessions(sessionIDs, "publish follower route to", "5", "follower")
+	d.addSessions(sessionIDs, "publish follower route to", "5", model.RecipientReasonFollower)
 	return nil
 }
 
@@ -1836,9 +1835,9 @@ func addAnswerParties(event model.Event, d *destinations) {
 		}
 		switch route.Kind {
 		case "session":
-			d.addSessions([]string{route.ID}, "publish answer party route to", "6", "answer-party")
+			d.addSessions([]string{route.ID}, "publish answer party route to", "6", model.RecipientReasonAnswerParty)
 		case "role":
-			d.addRole(route.ID, "publish answer party route to", target, "6", "answer-party")
+			d.addRole(route.ID, "publish answer party route to", target, "6", model.RecipientReasonAnswerParty)
 		}
 	}
 }
@@ -1876,7 +1875,7 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 			targets = append(targets, sessionID)
 		}
 	}
-	d.addSessions(targets, "publish primary document author route to", "3", "credit")
+	d.addSessions(targets, "publish primary document author route to", "3", model.RecipientReasonCredit)
 	return nil
 }
 
@@ -1907,17 +1906,7 @@ func failedMentionsOf(event model.Event, look lookup, d *destinations) (map[stri
 // ask's thread is its followers' (addFollowerRoutes), and so does a new comment that heads a
 // thread, which nobody can have left yet.
 func eventThread(event model.Event) string {
-	if payloadString(event.Payload, "ask_id") != "" {
-		return ""
-	}
-	if replyTo := payloadString(event.Payload, "reply_to"); replyTo != "" {
-		return replyTo
-	}
-	switch event.Type {
-	case "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened":
-		return payloadString(event.Payload, "id")
-	}
-	return ""
+	return recipients.EventThread(event.Type, payloadString(event.Payload, "ask_id"), payloadString(event.Payload, "reply_to"), payloadString(event.Payload, "id"))
 }
 
 type threadLeave struct {
@@ -2042,7 +2031,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			return err
 		}
 		if found && author.Kind == "session" {
-			consider(author.ID, "author")
+			consider(author.ID, model.RecipientReasonAuthor)
 		}
 		return nil
 	}
@@ -2089,7 +2078,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		if claimed && !mentionDecides(sessionID) {
 			return
 		}
-		consider(sessionID, "credit")
+		consider(sessionID, model.RecipientReasonCredit)
 	}
 	// addEach hands every session of a read's answer to add: a document's credits under a comment
 	// go to considerCredit, which the claim can leave out, and the same read's answer for a
@@ -2128,7 +2117,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				switch {
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
-					consider(recipient.sessionID, "author")
+					consider(recipient.sessionID, model.RecipientReasonAuthor)
 				default:
 					considerCredit(recipient.sessionID)
 				}
@@ -2172,7 +2161,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				return err
 			}
 			if found && author.Kind == "session" && leave.keeps(author.ID) {
-				consider(author.ID, "author")
+				consider(author.ID, model.RecipientReasonAuthor)
 			}
 		}
 	case "message.created", "message.answered", "message.edited", "message.deleted":
@@ -2188,7 +2177,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		// in the payload — there is no thread or ask to walk to find it.
 		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
 			route = "4e"
-			consider(sessionID, "author")
+			consider(sessionID, model.RecipientReasonAuthor)
 		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {
@@ -2197,7 +2186,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			if err != nil {
 				return err
 			}
-			addEach(authors, func(sessionID string) { consider(sessionID, "credit") })
+			addEach(authors, func(sessionID string) { consider(sessionID, model.RecipientReasonCredit) })
 		}
 	default:
 		return nil

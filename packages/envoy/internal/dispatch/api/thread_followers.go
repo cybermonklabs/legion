@@ -310,11 +310,11 @@ const commentIssueReachQuery = `
 `
 
 // The reads of one thread's followers, each from the thread's root ($1, a one-element uuid[]),
-// $2 being recipients.MaxDepth, and of one issue's spec credits ($1, a one-element text[]): the
-// outbox's own statements (loadCommentRecipients, loadThreadLeaves, loadPrimaryDocumentAuthors).
+// and of one issue's spec credits ($1, a one-element text[]): the outbox's own statements
+// (loadCommentRecipients, loadThreadLeaves, loadPrimaryDocumentAuthors).
 var (
-	threadRecipientsQuery = recipients.Recipients("$1::uuid[]", "$2")
-	threadLeavesQuery     = recipients.Leaves("$1::uuid[]", "$2")
+	threadRecipientsQuery = recipients.Recipients("$1::uuid[]")
+	threadLeavesQuery     = recipients.Leaves("$1::uuid[]")
 	specCreditsQuery      = recipients.PrimaryDocumentAuthors("$1::text[]")
 )
 
@@ -334,7 +334,7 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 	var route *string
 	thread := []string{root}
 	batch := &pgx.Batch{}
-	batch.Queue(threadRecipientsQuery, thread, recipients.MaxDepth).Query(func(rows pgx.Rows) error {
+	batch.Queue(threadRecipientsQuery, thread).Query(func(rows pgx.Rows) error {
 		var follower commentThreadFollower
 		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
 			followers = append(followers, follower)
@@ -342,7 +342,7 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 		})
 		return err
 	})
-	batch.Queue(threadLeavesQuery, thread, recipients.MaxDepth).Query(func(rows pgx.Rows) error {
+	batch.Queue(threadLeavesQuery, thread).Query(func(rows pgx.Rows) error {
 		var sessionID string
 		_, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
 			left[sessionID] = true

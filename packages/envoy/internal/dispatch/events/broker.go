@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -25,6 +26,9 @@ import (
 // stream (api/event_stream_relay.go), which carries the other process's events too.
 type Broker struct {
 	stream *Stream[model.Event]
+	// logger takes the warnings of the broker's writes. A nil logger is slog.Default at the time
+	// of the warning; the package's tests set their own.
+	logger *slog.Logger
 }
 
 // brokerBuffer is how far behind a Broker subscriber may fall before the stream drops it: 64
@@ -36,6 +40,14 @@ const brokerBuffer = 64
 // NewBroker creates an empty in-process broker.
 func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event]()}
+}
+
+// log is the warnings' sink: logger, or slog.Default at the time of the warning when it is nil.
+func (b *Broker) log() *slog.Logger {
+	if b.logger == nil {
+		return slog.Default()
+	}
+	return b.logger
 }
 
 // LockOwners takes the owner locks of every event owner (store.LockOwners), sorted by lock key. A
@@ -337,7 +349,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			return nil
 		})
 	}
-	return queueStaticRecipients(batch, e, payload)
+	return b.queueStaticRecipients(batch, e, payload)
 }
 
 // SessionAccessChannel is the Postgres channel each write of what the session content rule reads

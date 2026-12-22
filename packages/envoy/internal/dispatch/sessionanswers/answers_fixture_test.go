@@ -428,13 +428,14 @@ func (f *answersFixture) writeEarlierNoise() {
 		model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions)
 }
 
-// delivered counts the events the fixture delivered to session since since that the read must
-// read: a person's, of the five types, whose published_destinations hold the session's topic.
-func (f *answersFixture) delivered(session string, since time.Time) int {
+// delivered counts the events the fixture delivered to session from since to until that a read of
+// that window must read: a person's, of the five types, whose published_destinations hold the
+// session's topic.
+func (f *answersFixture) delivered(session string, since, until time.Time) int {
 	count := 0
 	for _, event := range f.events {
 		if event.actor.Kind == "user" && slices.Contains(personWordTypes, event.eventType) &&
-			!event.at.Before(since) && slices.Contains(event.topics, agentTopic(session)) {
+			!event.at.Before(since) && !event.at.After(until) && slices.Contains(event.topics, agentTopic(session)) {
 			count++
 		}
 	}

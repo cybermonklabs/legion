@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -388,7 +389,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		t.Errorf("the schema holds no index %s, which the read finds the session's rows in the window through", recipientsIndex)
 	}
 	since := f.now.Add(-72 * time.Hour)
-	delivered := f.delivered(answersReader, since)
+	delivered := f.delivered(answersReader, since, f.now)
 	t.Logf("the fixture delivered %d events of a person of the five types to %s in the window", delivered, answersReader)
 	connection, err := f.database.Pool.Acquire(ctx)
 	if err != nil {
@@ -455,6 +456,80 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			}
 			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan.plan); len(unkeyed) > 0 {
 				t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
+			}
+		}
+	}
+}
+
+// TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds both answers reads at a cut
+// (cutQuery and commandCutQuery), bound to the cut as the store binds them (asof.Bind), to reading
+// the reader's rows of event_recipients through recipientsIndex from the window's start to the cut
+// and no further: the events shadow bounds its events' created_at by the cut, and the planner does
+// not carry that bound onto a row's event_at. The cut is 45 minutes before the fixture's now, so
+// the reader holds rows of the fixture on both sides of it. The plans are the generic plan and the
+// plan for the read's values, run and measured with sequential scans off, as
+// TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex reads them.
+//
+// Under each plan, the read must read recipientsIndex once, by an Index Cond that names the
+// addressee and bounds event_at from below and from above, and that read must answer exactly the
+// rows the fixture wrote for the reader from the window's start to the cut, removing none.
+func TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	ctx := context.Background()
+	cut := asof.CutAt(f.now.Add(-45 * time.Minute))
+	since := cut.Time().Add(-72 * time.Hour)
+	delivered, after := f.delivered(answersReader, since, cut.Time()), f.delivered(answersReader, cut.Time().Add(time.Microsecond), f.now)
+	if after == 0 {
+		t.Fatalf("the fixture delivered no event of a person of the five types to %s after the cut %s, so no read could reach past it", answersReader, cut)
+	}
+	t.Logf("the fixture delivered %d events of a person of the five types to %s from the window's start to the cut, and %d after it",
+		delivered, answersReader, after)
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+
+	arguments := []any{answersReader, since, cut.Time()}
+	for number, text := range []struct{ name, statement string }{
+		{"the legacy answers read at a cut", cutQuery},
+		{"the command-capable answers read at a cut", commandCutQuery},
+	} {
+		bound, err := asof.Bind(text.statement, cut)
+		if err != nil {
+			t.Fatalf("bind %s to the cut %s: %v", text.name, cut, err)
+		}
+		parameters, literals := benchtime.PreparedArguments(t, text.name, arguments...)
+		for _, plan := range []struct {
+			name string
+			plan json.RawMessage
+		}{
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("cut_answers_read_%d", number),
+				bound, parameters, literals, "set local enable_seqscan = off")},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, bound,
+				[]string{"set local enable_seqscan = off"}, arguments...)},
+		} {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			var reads []explaintest.Node
+			for _, node := range explaintest.Nodes(t, plan.plan) {
+				if node.Index == recipientsIndex {
+					reads = append(reads, node)
+				}
+			}
+			if len(reads) != 1 {
+				t.Errorf("%s reads %s %d times, want once:\n%s", subject, recipientsIndex, len(reads), plan.plan)
+				continue
+			}
+			read := reads[0]
+			if !explaintest.CondNamesFirstKey(read.IndexCond, "addressee") ||
+				!strings.Contains(read.IndexCond, "event_at >=") || !strings.Contains(read.IndexCond, "event_at <=") {
+				t.Errorf("%s reads %s on `%s`, want a condition on the addressee and on event_at from the window's start to the cut:\n%s",
+					subject, read, read.IndexCond, plan.plan)
+			}
+			if read.Loops != 1 || read.Rows != float64(delivered) || read.RowsRemovedByFilter != 0 {
+				t.Errorf("%s reads %v rows through %s in each of %v loops and removes %v by its filter, want once the %d rows the fixture wrote for %s from the window's start to the cut:\n%s",
+					subject, read.Rows, recipientsIndex, read.Loops, read.RowsRemovedByFilter, delivered, answersReader, plan.plan)
 			}
 		}
 	}

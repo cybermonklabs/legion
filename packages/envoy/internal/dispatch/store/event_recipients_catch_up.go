@@ -91,16 +91,7 @@ func (k catchUpKey) after(other catchUpKey) bool {
 //
 // The pass with no previous read in its process, the boot's, logs each batch: its events, its
 // rows, its statements' times and whether a hidden start kept the cursor waiting.
-// Store.RecipientsCatchUpAfterPass, where a test set it, is called with what the pass came to.
 func (s *Store) CatchUpRecipients(ctx context.Context, personWordsTypesSQL string) (CatchUp, error) {
-	pass, err := s.catchUpRecipients(ctx, personWordsTypesSQL)
-	if s.RecipientsCatchUpAfterPass != nil {
-		s.RecipientsCatchUpAfterPass(pass)
-	}
-	return pass, err
-}
-
-func (s *Store) catchUpRecipients(ctx context.Context, types string) (CatchUp, error) {
 	s.recipientsCatchUp.mu.Lock()
 	defer s.recipientsCatchUp.mu.Unlock()
 	var pass CatchUp
@@ -123,7 +114,7 @@ func (s *Store) catchUpRecipients(ctx context.Context, types string) (CatchUp, e
 	}
 
 	read := catchUpRead{
-		types: types, size: cmp.Or(s.RecipientsCatchUpBatch, recipientsCatchUpBatch), tm: tm, bound: pass.Bound,
+		types: personWordsTypesSQL, size: cmp.Or(s.RecipientsCatchUpBatch, recipientsCatchUpBatch), tm: tm, bound: pass.Bound,
 		hidden: pass.Hidden, readEnd: s.recipientsCatchUp.readEnd,
 	}
 	boot := read.readEnd == nil
@@ -144,7 +135,7 @@ func (s *Store) catchUpRecipients(ctx context.Context, types string) (CatchUp, e
 	}
 	s.recipientsCatchUp.readEnd = &end
 
-	written, err := s.catchUpUnpublished(ctx, types)
+	written, err := s.catchUpUnpublished(ctx, personWordsTypesSQL)
 	pass.Written += written
 	return pass, err
 }

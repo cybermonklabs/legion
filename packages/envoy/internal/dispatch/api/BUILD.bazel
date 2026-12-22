@@ -1536,6 +1536,7 @@ go_test(
         "lone_cr_writes_test.go",
         "lostedit_test.go",
         "maintenance_test.go",
+        "maintenance_unlisted_recipients_test.go",
         "markdown_round_trip_test.go",
         "meaning_vectors_fill_integration_test.go",
         "meaning_vectors_fill_test.go",

@@ -14,14 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// catchUpRecipients is the catch-up pass of the recipients' rows over db, as a boot runs it before
-// it serves: it writes a row for each session subject that published_destinations hold of each
-// person's event of the five types. It is nil until a test file of the package sets it, and a test
-// that needs it fails while it is nil.
-var catchUpRecipients func(ctx context.Context, db *store.Store) error
 
 // baseCutQuery is the whole text that cutQuery sent at commit
 // 8e75562e86c73d138d5ff6c1220fc16f7189ec5d, the read at a cut whose S1 reads published_destinations,
@@ -701,10 +694,7 @@ func TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill(t *testing.T) {
 		}
 	}
 
-	if catchUpRecipients == nil {
-		t.Fatal("catchUpRecipients is nil: no test file of the package sets the recipients' catch-up pass")
-	}
-	if err := catchUpRecipients(t.Context(), f.database); err != nil {
+	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
 		t.Fatalf("run the catch-up pass: %v", err)
 	}
 	for _, read := range reads {

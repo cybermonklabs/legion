@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // Rules are the model's rules that the arms read, as SQL text, since this package imports no
@@ -110,14 +111,12 @@ func listOf(raw json.RawMessage) []json.RawMessage {
 }
 
 // Arm is one arm of the write's statement: a row of the route table. Order is its place among the
-// arms, Route its number in the table ("1", "2", "3", "4a" … "4f", "5", "6", "7"), Reasons the
-// reasons its Select can yield, and Select a select of (reason, kind, addressee, rank) that may
-// name the statement's CTEs e and owner.
+// arms, Route its number in the table ("1", "2", "3", "4a" … "4f", "5", "6", "7"), and Select a
+// select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner.
 type Arm struct {
-	Order   int
-	Route   string
-	Reasons []string
-	Select  string
+	Order  int
+	Route  string
+	Select string
 }
 
 // Arms answers the arms of the route table that event's type, notify, target, actor and payload
@@ -143,9 +142,6 @@ func Arms(event Event, rules Rules, bind func(value any) string) []Arm {
 	return a.arms
 }
 
-// maxDepthSQL is MaxDepth as the arms' reads take it.
-var maxDepthSQL = strconv.Itoa(MaxDepth)
-
 // armBuilder collects the arms one event admits. bound holds each value's placeholder, with its
 // cast, so a value that several arms read is one parameter.
 type armBuilder struct {
@@ -156,8 +152,8 @@ type armBuilder struct {
 	arms  []Arm
 }
 
-func (a *armBuilder) add(order int, route string, reasons []string, sql string) {
-	a.arms = append(a.arms, Arm{Order: order, Route: route, Reasons: reasons, Select: sql})
+func (a *armBuilder) add(order int, route string, sql string) {
+	a.arms = append(a.arms, Arm{Order: order, Route: route, Select: sql})
 }
 
 // param is value's placeholder, cast to cast.
@@ -175,20 +171,21 @@ func (a *armBuilder) text(value string) string {
 	return a.param(value, "text")
 }
 
-// uuid is id's placeholder as a uuid, bound in its canonical form, and false where id is no uuid.
+// uuid is id's placeholder as a uuid, bound in its canonical form, and false where id is no uuid
+// in any form the outbox's lookups read as one (canonicalID).
 func (a *armBuilder) uuid(id string) (string, bool) {
-	canonical, ok := canonicalUUID(id)
-	if !ok {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
 		return "", false
 	}
-	return a.param(canonical, "uuid"), true
+	return a.param(parsed.String(), "uuid"), true
 }
 
 // route is arm 1: the route of the event's issue, or of its document's issue, a session row for
 // session:<id> and a role row for role:<name> (addRoute). A route that does not parse writes no
-// row, where the lookup path backs the event off.
+// row, where the lookup path backs the event off, and Statement answers it for the write to name.
 func (a *armBuilder) route() {
-	a.add(1, "1", []string{"route"}, `
+	a.add(1, "1", `
 	select 'route' as reason, routed.kind, routed.addressee, 0 as rank
 	from owner
 	cross join lateral `+a.parsed("owner.route")+` as routed (kind, addressee)
@@ -203,14 +200,16 @@ func (a *armBuilder) parsed(expr string) string {
 		('session', substring(` + expr + ` from ` + a.text(a.rules.SessionRoutePattern) + `)))`
 }
 
-// claims is the Go half of takesClaimantRoute: the event names an issue, its actor is a person,
-// and its type is one a claimant is told about. The other half, that a session claims the issue,
-// is SQL over owner: its claimant is not empty.
-func (a *armBuilder) claims() bool {
-	if a.event.IssueKey == nil || a.event.ActorKind != "user" {
+// TellsClaimant reports whether an event of eventType that an actor of actorKind wrote, on an
+// issue where onIssue, reaches the session that claims the issue, where a session does: a person
+// wrote it, it names an issue, and its type is one of the answers, comments and messages a
+// claimant is told about. The arms and the outbox's takesClaimantRoute both ask it; whether a
+// session claims the issue is the claimant each reads (IssueSessionClaimantSQL).
+func TellsClaimant(eventType, actorKind string, onIssue bool) bool {
+	if !onIssue || actorKind != "user" {
 		return false
 	}
-	switch a.event.Type {
+	switch eventType {
 	case "ask.answered", "ask.handed_back", "ask.resolved",
 		"comment.created", "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened",
 		"message.created", "message.answered", "message.edited", "message.deleted":
@@ -219,37 +218,43 @@ func (a *armBuilder) claims() bool {
 	return false
 }
 
+// claims is TellsClaimant of the event.
+func (a *armBuilder) claims() bool {
+	return TellsClaimant(a.event.Type, a.event.ActorKind, a.event.IssueKey != nil)
+}
+
 // claimant is arm 2: the issue's session claimant, for a person's event of a type a claimant is
 // told about (addClaimantRoute, takesClaimantRoute).
 func (a *armBuilder) claimant() {
 	if !a.claims() {
 		return
 	}
-	a.add(2, "2", []string{"claimant"}, `
+	a.add(2, "2", `
 	select 'claimant' as reason, 'session' as kind, owner.claimant as addressee, 0 as rank
 	from owner
 	where owner.claimant <> ''`)
 }
 
-// commentWrite is whether the event writes a comment: its create, its edit or its delete.
-func (a *armBuilder) commentWrite() bool {
-	switch a.event.Type {
-	case "comment.created", "comment.edited", "comment.deleted":
-		return true
-	}
-	return false
+// TellsSpecCredits reports whether an event of eventType, that notifies where notify, on an issue
+// where onIssue, reaches the sessions the issue's primary document credits, where the issue's
+// routing lets it (ReachesSpecCredits): it is a comment's create, edit or delete, it notifies
+// (only a person's comment does, events.Broker.Notify), and it names an issue. Arm 3 and the
+// outbox's takesPrimaryAuthors both ask it.
+func TellsSpecCredits(eventType string, notify, onIssue bool) bool {
+	return notify && onIssue && (eventType == "comment.created" || eventType == "comment.edited" || eventType == "comment.deleted")
 }
 
-// primaryCredits is arm 3: the sessions the issue's primary document credits, for a comment's
-// write on an issue with no route and no session claimant (addPrimaryDocumentAuthors,
-// takesPrimaryAuthors, ReachesSpecCredits), less the actor and the leavers of the event's thread.
+// primaryCredits is arm 3: the sessions the issue's primary document credits, for an event
+// TellsSpecCredits admits on an issue with no route and no session claimant
+// (addPrimaryDocumentAuthors, ReachesSpecCredits), less the actor and the leavers of the event's
+// thread.
 func (a *armBuilder) primaryCredits() {
-	if a.event.IssueKey == nil || !a.commentWrite() {
+	if !TellsSpecCredits(a.event.Type, a.event.Notify, a.event.IssueKey != nil) {
 		return
 	}
 	const credit = "credited.session_id"
 	conditions := a.stays(a.notActor([]string{"owner.claimant = ''", "coalesce(owner.route, '') = ''"}, credit), credit)
-	a.add(3, "3", []string{"credit"}, `
+	a.add(3, "3", `
 	select 'credit' as reason, 'session' as kind, `+credit+` as addressee, credited.rank
 	from owner
 	cross join `+numbered(PrimaryDocumentAuthors("array["+a.text(*a.event.IssueKey)+"]"), "key, session_id")+` as credited`+
@@ -295,11 +300,11 @@ func (a *armBuilder) threadMembers() {
 	if a.claims() {
 		conditions = append(conditions, "(reached.how <> '"+HowDocument+"' or owner.claimant = ''"+a.orMentioned(member)+")")
 	}
-	a.add(4, "4a", []string{"author", "credit"}, `
+	a.add(4, "4a", `
 	select case when reached.how = '`+HowDocument+`' then 'credit' else 'author' end as reason,
 	       'session' as kind, `+member+` as addressee, reached.rank
 	from owner
-	cross join `+numbered(Recipients("array["+thread+"]", maxDepthSQL), "key, session_id, how")+` as reached`+
+	cross join `+numbered(Recipients("array["+thread+"]"), "key, session_id, how")+` as reached`+
 		where(conditions))
 }
 
@@ -324,7 +329,7 @@ func (a *armBuilder) documentCredits() {
 	if a.claims() {
 		conditions = append(conditions, "(owner.claimant = ''"+a.orMentioned(credit)+")")
 	}
-	a.add(5, "4b", []string{"credit"}, `
+	a.add(5, "4b", `
 	select 'credit' as reason, 'session' as kind, `+credit+` as addressee, credited.rank
 	from owner
 	cross join `+numbered(DocumentSessionAuthors("array["+artifact+"]"), "key, session_id")+` as credited`+
@@ -343,9 +348,9 @@ func (a *armBuilder) rootAuthor() {
 	}
 	const author = "coalesce(root.author->>'id', '')"
 	conditions := a.stays(a.notActor([]string{"root.author->>'kind' = 'session'"}, author), author)
-	a.add(6, "4c", []string{"author"}, `
+	a.add(6, "4c", `
 	select 'author' as reason, 'session' as kind, `+author+` as addressee, 0 as rank
-	from (`+RootCommentAuthors("array["+comment+"]", maxDepthSQL)+`) as root (start, author)`+
+	from (`+RootCommentAuthors("array["+comment+"]")+`) as root (start, author)`+
 		where(conditions))
 }
 
@@ -361,7 +366,7 @@ func (a *armBuilder) repliedAuthor() {
 	}
 	const author = "coalesce(replied.author->>'id', '')"
 	conditions := a.notActor([]string{"replied.author->>'kind' = 'session'"}, author)
-	a.add(7, "4d", []string{"author"}, `
+	a.add(7, "4d", `
 	select 'author' as reason, 'session' as kind, `+author+` as addressee, 0 as rank
 	from (`+MessageAuthors("array["+message+"]")+`) as replied (id, author)`+
 		where(conditions))
@@ -373,7 +378,7 @@ func (a *armBuilder) namedSession() {
 	if session == "" || a.isActor(session) {
 		return
 	}
-	a.add(8, "4e", []string{"author"}, `
+	a.add(8, "4e", `
 	select 'author' as reason, 'session' as kind, `+a.text(session)+` as addressee, 0 as rank`)
 }
 
@@ -388,7 +393,7 @@ func (a *armBuilder) editedDocument() {
 		return
 	}
 	const credit = "edited.session_id"
-	a.add(9, "4f", []string{"credit"}, `
+	a.add(9, "4f", `
 	select 'credit' as reason, 'session' as kind, `+credit+` as addressee, edited.rank
 	from `+numbered(DocumentSessionAuthors("array["+artifact+"]"), "key, session_id")+` as edited`+
 		where(a.notActor(nil, credit)))
@@ -417,7 +422,7 @@ func (a *armBuilder) followers() {
 		return
 	}
 	const follower = "followed.session_id"
-	a.add(10, "5", []string{"follower"}, `
+	a.add(10, "5", `
 	select 'follower' as reason, 'session' as kind, `+follower+` as addressee, followed.rank
 	from `+numbered(Followers("array["+id+"]"), "ask_id, session_id")+` as followed`+
 		where(a.notActor(nil, follower)))
@@ -429,7 +434,7 @@ func (a *armBuilder) answerParties() {
 	if a.event.Type != "ask.answered" || len(a.event.Payload.NamedTargets) == 0 {
 		return
 	}
-	a.add(11, "6", []string{"answer-party"}, `
+	a.add(11, "6", `
 	select 'answer-party' as reason, party.kind, party.addressee, named.rank
 	from unnest(`+a.bind(a.event.Payload.NamedTargets)+`::text[]) with ordinality as named (target, rank)
 	cross join lateral `+a.parsed("named.target")+` as party (kind, addressee)
@@ -443,7 +448,7 @@ func (a *armBuilder) previousClaimant() {
 	if (a.event.Type != "issue.claimed" && a.event.Type != "issue.released") || session == "" || a.isActor(session) {
 		return
 	}
-	a.add(12, "7", []string{"previous-claimant"}, `
+	a.add(12, "7", `
 	select 'previous-claimant' as reason, 'session' as kind, `+a.text(session)+` as addressee, 0 as rank`)
 }
 
@@ -461,20 +466,21 @@ func (a *armBuilder) notActor(conditions []string, column string) []string {
 	return append(conditions, column+" <> "+a.text(a.event.ActorID))
 }
 
-// thread is the comment thread the event is in, for the read of who left it (eventThread): a
-// reply's reply_to, else the event's own comment for its edit, delete, resolution or reopening,
-// and none in an ask's thread or for a new comment heading a thread.
-func (a *armBuilder) thread() string {
-	p := a.event.Payload
+// EventThread is the comment thread an event of eventType is in, for the read of who left it
+// (Leaves): a reply's replyTo, else the event's own comment, id, for its edit, delete, resolution
+// or reopening. An event in an ask's thread (askID) names none, since an ask's thread is its
+// followers', and so does a new comment that heads a thread, which nobody can have left yet. The
+// arms and the outbox's eventThread both read it.
+func EventThread(eventType, askID, replyTo, id string) string {
 	switch {
-	case p.AskID != "":
+	case askID != "":
 		return ""
-	case p.ReplyTo != "":
-		return p.ReplyTo
+	case replyTo != "":
+		return replyTo
 	}
-	switch a.event.Type {
+	switch eventType {
 	case "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened":
-		return p.ID
+		return id
 	}
 	return ""
 }
@@ -483,7 +489,8 @@ func (a *armBuilder) thread() string {
 // (Leaves), unless a mention of the comment keeps it (threadLeave.keeps). A thread that is no uuid
 // names no comment, so nobody left it.
 func (a *armBuilder) stays(conditions []string, column string) []string {
-	thread := a.thread()
+	p := a.event.Payload
+	thread := EventThread(a.event.Type, p.AskID, p.ReplyTo, p.ID)
 	if thread == "" {
 		return conditions
 	}
@@ -491,7 +498,7 @@ func (a *armBuilder) stays(conditions []string, column string) []string {
 	if !ok {
 		return conditions
 	}
-	return append(conditions, "(not exists (select 1 from ("+Leaves("array["+id+"]", maxDepthSQL)+") as gone (key, session_id)"+
+	return append(conditions, "(not exists (select 1 from ("+Leaves("array["+id+"]")+") as gone (key, session_id)"+
 		" where gone.session_id = "+column+")"+a.orMentioned(column)+")")
 }
 
@@ -532,47 +539,4 @@ func where(conditions []string) string {
 		return ""
 	}
 	return "\n\twhere " + strings.Join(conditions, " and ")
-}
-
-// canonicalUUID is id in the canonical text of a uuid, and false where id is no uuid, in each form
-// the outbox's lookups read as one (canonicalID, github.com/google/uuid's Parse): hyphenated, in
-// braces, with the urn:uuid: prefix, or 32 hex digits alone, in either case.
-func canonicalUUID(id string) (string, bool) {
-	var digits string
-	switch len(id) {
-	case 32:
-		digits = id
-	case 36 + 9:
-		if !strings.EqualFold(id[:9], "urn:uuid:") {
-			return "", false
-		}
-		id = id[9:]
-	case 36 + 2:
-		id = id[1:]
-	case 36:
-	default:
-		return "", false
-	}
-	if digits == "" {
-		if id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {
-			return "", false
-		}
-		digits = id[:8] + id[9:13] + id[14:18] + id[19:23] + id[24:36]
-	}
-	canonical := make([]byte, 0, 36)
-	for index := range 32 {
-		digit := digits[index]
-		switch {
-		case '0' <= digit && digit <= '9', 'a' <= digit && digit <= 'f':
-		case 'A' <= digit && digit <= 'F':
-			digit += 'a' - 'A'
-		default:
-			return "", false
-		}
-		if index == 8 || index == 12 || index == 16 || index == 20 {
-			canonical = append(canonical, '-')
-		}
-		canonical = append(canonical, digit)
-	}
-	return string(canonical), true
 }

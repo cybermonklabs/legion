@@ -13,9 +13,9 @@ import (
 )
 
 // The batch's reads of comment recipients and of primary document authors, each over every id of
-// its kind ($1) at once; $2 is recipients.MaxDepth.
+// its kind ($1) at once.
 var (
-	commentRecipientsQuery      = recipients.Recipients("$1::uuid[]", "$2")
+	commentRecipientsQuery      = recipients.Recipients("$1::uuid[]")
 	primaryDocumentAuthorsQuery = recipients.PrimaryDocumentAuthors("$1::text[]")
 )
 
@@ -46,7 +46,7 @@ func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []s
 	if len(commentIDs) == 0 {
 		return map[string][]threadRecipient{}, nil
 	}
-	return loadThreadRecipients(ctx, db, "load comment recipients", commentRecipientsQuery, commentIDs, recipients.MaxDepth)
+	return loadThreadRecipients(ctx, db, "load comment recipients", commentRecipientsQuery, commentIDs)
 }
 
 // loadPrimaryDocumentAuthors reads, in one query for a whole batch, the sessions the primary
@@ -61,11 +61,11 @@ func loadPrimaryDocumentAuthors(ctx context.Context, db store.Queryer, issueKeys
 	return loadKeyedSessions(ctx, db, "load primary document authors", primaryDocumentAuthorsQuery, issueKeys)
 }
 
-// loadKeyedSessions runs query, one statement for a whole batch whose every row is a key and a
-// session id, and returns each key's sessions in the order of its rows. what names the load in its
-// error.
-func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]string, error) {
-	rows, err := db.Query(ctx, query, args...)
+// loadKeyedSessions runs query over keys, one statement for a whole batch whose every row is a key
+// and a session id, and returns each key's sessions in the order of its rows. what names the load
+// in its error.
+func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string, keys []string) (map[string][]string, error) {
+	rows, err := db.Query(ctx, query, keys)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
@@ -80,13 +80,13 @@ func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string
 	return sessions, nil
 }
 
-// loadThreadRecipients runs query, loadCommentRecipients' one statement for a whole batch, whose
-// every row is a key, a session id and how that session follows the thread
+// loadThreadRecipients runs query over keys, loadCommentRecipients' one statement for a whole
+// batch, whose every row is a key, a session id and how that session follows the thread
 // (recipients.Recipients), and returns each key's recipients in the order of its rows. The
 // other two recipient reads carry no such mark and run through loadKeyedSessions. what names the
 // load in its error.
-func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]threadRecipient, error) {
-	rows, err := db.Query(ctx, query, args...)
+func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, keys []string) (map[string][]threadRecipient, error) {
+	rows, err := db.Query(ctx, query, keys)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
@@ -105,40 +105,24 @@ func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query str
 }
 
 // takesPrimaryAuthors reports whether a person's comment event reaches the sessions of its issue's
-// primary document (addPrimaryDocumentAuthors): it is a comment.created, a comment.edited or a
-// comment.deleted, it notifies (only a person's comment does, events.Broker.Notify), it names an
-// issue, and that issue has no route and no session claimant (routing), either of which hears it
+// primary document (addPrimaryDocumentAuthors): the event is one recipients.TellsSpecCredits
+// admits, and its issue has no route and no session claimant (routing), either of which hears it
 // in their place (recipients.ReachesSpecCredits, which the API's list of a thread's followers
 // asks too). The comment's thread does not matter.
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
-	kind := event.Type
-	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted") {
-		return false
-	}
-	return event.IssueKey != nil && recipients.ReachesSpecCredits(routing.route, routing.claimant)
+	return recipients.TellsSpecCredits(event.Type, event.Notify, event.IssueKey != nil) &&
+		recipients.ReachesSpecCredits(routing.route, routing.claimant)
 }
 
 // takesClaimantRoute reports whether an event reaches the session that holds its issue's claim on
-// that session's own topic (addClaimantRoute): it names an issue, its actor is a person, the
-// batch read a session claimant, and its type is one of the answers, comments and messages a
-// claimant is told about. addAuthorRoutes reads the same predicate for its claimed test, so the
-// credits of a document are left out exactly where the claimant was added: the credits of a
-// document are
-// not a second reason to deliver what that claimant already hears on its own topic. This is
-// where that rule is decided, and its one statement among this package's reads; the places that
-// apply it point here.
+// that session's own topic (addClaimantRoute): the batch read a session claimant, and the event is
+// one recipients.TellsClaimant admits, which the write's claimant arm asks too. addAuthorRoutes
+// reads the same predicate for its claimed test, so the credits of a document are left out exactly
+// where the claimant was added: the credits of a document are not a second reason to deliver what
+// that claimant already hears on its own topic. The places in this package that apply the rule
+// point here.
 func takesClaimantRoute(event model.Event, claimant string) bool {
-	// A project document's event names no issue, so there is no claim to read.
-	if event.IssueKey == nil || event.Actor.Kind != "user" || claimant == "" {
-		return false
-	}
-	switch event.Type {
-	case "ask.answered", "ask.handed_back", "ask.resolved",
-		"comment.created", "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened",
-		"message.created", "message.answered", "message.edited", "message.deleted":
-		return true
-	}
-	return false
+	return claimant != "" && recipients.TellsClaimant(event.Type, event.Actor.Kind, event.IssueKey != nil)
 }
 
 // recipientFilter keeps, of the sessions one route of a notifying event reaches on their own

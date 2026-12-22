@@ -3,6 +3,8 @@ package events
 import (
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,8 +25,10 @@ var staticRecipientRules = recipients.Rules{
 // event as store.LatestEventID, so it is queued right after the event's insert, before anything
 // else can append, and it reads the rows that decide the recipients as the transaction's earlier
 // statements left them. payload is the JSON the insert stores, of which the arms read only fields
-// that the insert stores as given. An event that admits no arm queues nothing.
-func queueStaticRecipients(batch *store.WriteBatch, event model.Event, payload []byte) error {
+// that the insert stores as given. An event that admits no arm queues nothing. Where the
+// statement answers that the event's route names nobody, the broker warns with the event's id, its
+// issue and the route.
+func (b *Broker) queueStaticRecipients(batch *store.WriteBatch, event model.Event, payload []byte) error {
 	decoded, err := recipients.DecodePayload(payload)
 	if err != nil {
 		return err
@@ -41,6 +45,17 @@ func queueStaticRecipients(batch *store.WriteBatch, event model.Event, payload [
 	if !ok {
 		return nil
 	}
-	batch.Queue("record the event's static recipients", statement, args...)
+	batch.Queue("record the event's static recipients", statement, args...).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var id int64
+			var issue, route string
+			if err := rows.Scan(&id, &issue, &route); err != nil {
+				return err
+			}
+			b.log().Warn("dispatch: the route of an event's issue does not parse, so the route reaches nobody",
+				"event_id", id, "issue", issue, "route", route)
+		}
+		return nil
+	})
 	return nil
 }

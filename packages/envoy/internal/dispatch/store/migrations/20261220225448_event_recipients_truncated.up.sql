@@ -16,8 +16,8 @@
 -- This migration has only create function and create trigger statements, and reads no row of
 -- events. Each create trigger takes SHARE ROW EXCLUSIVE on events, under the runner's lock_timeout,
 -- waiting only for in-flight writers of events; no read waits. The release before this one writes
--- none of the three tables, which a truncate or a delete then leaves as it finds them. Rolling back
--- past it is an image rollback alone; the .down.sql drops the triggers and their functions.
+-- none of the three tables. Rolling back past it is an image rollback alone; the .down.sql drops
+-- the triggers and their functions.
 create function event_recipients_truncated() returns trigger language plpgsql as $$
 begin
   delete from public.event_recipients;

@@ -37,13 +37,15 @@ const (
 
 // parityStep is what one replay step's directory gives the comparison: the seed's highest event
 // id (meta.json replay.replay_seed_max_event_id), above which the step's own events lie, the
-// window's start, from which its request lines are read, and the ids its actions produced
-// (replay-ids.jsonl).
+// window's start, from which its request lines are read, the ids its actions produced
+// (replay-ids.jsonl), and how its outbox wait ended (meta.json replay.outbox_wait.ended; "" where
+// the step recorded no wait).
 type parityStep struct {
 	Dir            string
 	SeedMaxEventID int64
 	WindowStart    time.Time
 	IDs            []replayIDRow
+	OutboxWait     string
 }
 
 // readParityStep reads a step directory, refusing one whose meta.json names no
@@ -56,7 +58,8 @@ func readParityStep(dir string) (parityStep, error) {
 	var meta struct {
 		WindowStart time.Time `json:"window_start"`
 		Replay      *struct {
-			SeedMaxEventID *int64 `json:"replay_seed_max_event_id"`
+			SeedMaxEventID *int64            `json:"replay_seed_max_event_id"`
+			OutboxWait     *replayOutboxWait `json:"outbox_wait"`
 		} `json:"replay"`
 	}
 	if err := json.Unmarshal(b, &meta); err != nil {
@@ -74,7 +77,11 @@ func readParityStep(dir string) (parityStep, error) {
 	if err != nil {
 		return parityStep{}, fmt.Errorf("step %s: %s: %w", dir, replayIDsFile, err)
 	}
-	return parityStep{Dir: dir, SeedMaxEventID: *meta.Replay.SeedMaxEventID, WindowStart: meta.WindowStart, IDs: ids}, nil
+	step := parityStep{Dir: dir, SeedMaxEventID: *meta.Replay.SeedMaxEventID, WindowStart: meta.WindowStart, IDs: ids}
+	if meta.Replay.OutboxWait != nil {
+		step.OutboxWait = meta.Replay.OutboxWait.Ended
+	}
+	return step, nil
 }
 
 // The kinds of addressee.
@@ -114,21 +121,18 @@ func (r parityRow) addressee() parityAddressee {
 	return paritySessionOf(r.Addressee)
 }
 
-// parityPublishedReason is the reason of a row the catch-up pass writes from an event's
-// published_destinations, which no write of a marked event writes.
-const parityPublishedReason = "published"
-
 // parityEvent is one event a run's database holds, as the comparison reads it: its owner (the
 // issue, the document or the project), the issue it is on (its own, or its document's), the
-// document it names (its own, its comment's anchor, or the payload's artifact), its seq, type and
-// payload id and reply_to, when it was created and published (zero while unpublished), the
-// subjects its outbox published to and those NATS refused for good, and for a head event its mark
-// and rows. Taken is the session of each taken attempt of its own mention intents in its run's
-// database, "" for one that counts under no session (an unpinned role target).
+// document it names (its own, its comment's anchor, or the payload's artifact), the ask it is on
+// (its payload's ask_id, or an ask event's own id), its seq, type and payload id and reply_to, when
+// it was created and published (zero while unpublished), the subjects its outbox published to and
+// those NATS refused for good, and for a head event its mark and rows. Taken is the session of
+// each taken attempt of its own mention intents in its run's database, "" for one that counts
+// under no session (an unpinned role target).
 type parityEvent struct {
 	ID                               int64
 	IssueKey, ArtifactID, ProjectKey string
-	Issue, Document                  string
+	Issue, Document, Ask             string
 	Seq                              int64
 	Type, PayloadID, ReplyTo         string
 	CreatedAt, PublishedAt           time.Time
@@ -251,25 +255,29 @@ func (r parityRun) keys() map[int64]parityKey {
 	return keys
 }
 
-// subjectAddressee reads a destination subject, in whichever form it is (contracts.TopicForms), as
-// the session or the role it reaches. An owner's subject (outbox.OwnerSubjects: the envelope's
-// topic and the project form of an issue's subject) and an intent: subject of the relay reach
-// neither, so they are no addressee.
+// subjectAddressee reads a destination subject as the session or the role it reaches: the first
+// of its forms (contracts.TopicForms) that is contracts.AgentTopicPrefix and one literal session,
+// the rule by which the store's catch-up pass reads a session (store.subjectSession), or
+// contracts.RoleTopicPrefix, a project and one literal role. An owner's subject
+// (outbox.OwnerSubjects: the envelope's topic and the project form of an issue's subject), an
+// intent: subject of the relay and a wildcard reach neither, so they are no addressee.
 func subjectAddressee(subject string) (parityAddressee, bool) {
-	if rest, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix); ok && rest != "" {
-		// The old form names the session alone, the new one a project and then the session; a
-		// session id with a dot in it has no new form, so the subject names it whole.
-		for _, form := range contracts.TopicForms(subject) {
-			if session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix); ok && !strings.Contains(session, ".") {
-				return paritySessionOf(session), true
+	for _, form := range contracts.TopicForms(subject) {
+		if session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix); ok && parityLiteral(session) {
+			return paritySessionOf(session), true
+		}
+		if role, ok := strings.CutPrefix(form, contracts.RoleTopicPrefix); ok {
+			if project, name, legacy := contracts.CanonicalRole(role); !legacy && parityLiteral(name) {
+				return parityAddressee{Kind: parityKindRole, ID: project + "." + name}, true
 			}
 		}
-		return paritySessionOf(rest), true
-	}
-	if rest, ok := strings.CutPrefix(subject, contracts.RoleTopicPrefix); ok && rest != "" {
-		return parityRoleOf(rest), true
 	}
 	return parityAddressee{}, false
+}
+
+// parityLiteral says whether token is one literal token of a subject.
+func parityLiteral(token string) bool {
+	return token != "" && token != "*" && token != ">" && !strings.Contains(token, ".")
 }
 
 // baseRecipients are the addressees an event's outbox sent to: the sessions and roles of its
@@ -338,70 +346,85 @@ const (
 )
 
 // parityChange is one such change: when the base committed it, its kind, the issue it is on, the
-// thread of a comment, the comment of a failed mention attempt, and the addressees it names.
+// root of the thread of a comment or of a thread's follow or leave, the ask of an ask's follow or
+// leave, the document of a credit, the comment of a failed mention attempt, and the addressees it
+// names. GainedOrLost, on a claim or a route, says the issue gained or lost its session claim or
+// its route; a claim or a route that moved from one holder to another did neither.
 type parityChange struct {
-	At                     time.Time
-	Kind                   string
-	Issue, Thread, Comment string
-	Names                  []parityAddressee
+	At                                    time.Time
+	Kind                                  string
+	Issue, Thread, Comment, Ask, Document string
+	Names                                 []parityAddressee
+	GainedOrLost                          bool
 }
 
 func (c parityChange) String() string {
 	where := "on " + c.Issue
-	switch c.Kind {
-	case parityChangeComment:
+	switch {
+	case c.Kind == parityChangeComment:
 		where = "in thread " + c.Thread + " of " + c.Issue
-	case parityChangeMention:
+	case c.Kind == parityChangeMention:
 		where = "of comment " + c.Comment + " failed"
+	case c.Ask != "":
+		where = "of ask " + c.Ask + " on " + c.Issue
+	case c.Thread != "":
+		where = "of thread " + c.Thread + " on " + c.Issue
+	case c.Document != "":
+		where = "of document " + c.Document
 	}
 	return fmt.Sprintf("%s %s at %s", c.Kind, where, c.At.UTC().Format(time.RFC3339Nano))
 }
 
-// concerns says whether the change is about the event's issue, its thread or its comment.
-func (c parityChange) concerns(ev parityEvent) bool {
+// parityInput is everything one comparison reads: both runs, and of the base's database its
+// changes, each issue's primary document and the sessions each document credits.
+type parityInput struct {
+	Base, Head      parityRun
+	Changes         []parityChange
+	PrimaryDocument map[string]string
+	DocumentCredits map[string][]string
+}
+
+// concerns says whether change c is about what event ev's rows read: a claim or a route of its
+// issue, a follow or a leave of its ask or of its thread, a credit of its document or of its
+// issue's primary document (whose credits an event on an issue nobody routes or claims reads), a
+// later comment in its thread, or a failed mention attempt of its comment.
+func (in parityInput) concerns(c parityChange, ev parityEvent) bool {
 	switch c.Kind {
 	case parityChangeMention:
 		return c.Comment != "" && c.Comment == ev.PayloadID && strings.HasPrefix(ev.Type, "comment.")
 	case parityChangeComment:
 		return c.Issue == ev.Issue && ev.thread() != "" && c.Thread == ev.thread()
+	case parityChangeFollow, parityChangeLeave:
+		if c.Ask != "" {
+			return c.Ask == ev.Ask
+		}
+		return c.Thread != "" && c.Thread == ev.thread()
+	case parityChangeCredit:
+		return c.Document != "" && (c.Document == ev.Document || c.Document == in.PrimaryDocument[ev.Issue])
 	}
 	return c.Issue != "" && c.Issue == ev.Issue
 }
 
-// parityInput is everything one comparison reads: both runs, and of the base's database its
-// changes and the sessions each issue's primary document and each document credit.
-type parityInput struct {
-	Base, Head      parityRun
-	Changes         []parityChange
-	PrimaryCredits  map[string][]string
-	DocumentCredits map[string][]string
-}
-
 // apart says whether the difference at addressee a, between base event b and its head event h, is
 // the move to commit time, and names the change: a change the base committed after b's creation
-// and by its publish names a (a route change names the route the head's row recorded too), or a
-// is a credit of the primary document or of the document and b's issue gained or lost its route or
-// its session claim in that time.
+// and by its publish concerns b and names a, or a is a credit of the primary document or of the
+// document (by h's row, or by the base's database) and b's issue gained or lost its route or its
+// session claim in that time.
 func (in parityInput) apart(b, h parityEvent, a parityAddressee) (string, bool) {
 	within := func(at time.Time) bool { return at.After(b.CreatedAt) && !at.After(b.PublishedAt) }
-	reason := ""
-	for _, r := range h.Rows {
-		if r.AtCommit && r.addressee() == a {
-			reason = r.Reason
-		}
-	}
 	for _, c := range in.Changes {
-		if within(c.At) && c.concerns(b) && (slices.Contains(c.Names, a) || (c.Kind == parityChangeRoute && reason == parityChangeRoute)) {
+		if within(c.At) && in.concerns(c, b) && slices.Contains(c.Names, a) {
 			return c.String(), true
 		}
 	}
-	credit := a.Kind == parityKindSession &&
-		(reason == parityChangeCredit || slices.Contains(in.PrimaryCredits[b.Issue], a.ID) || slices.Contains(in.DocumentCredits[b.Document], a.ID))
+	credit := a.Kind == parityKindSession && (slices.ContainsFunc(h.Rows, func(r parityRow) bool {
+		return r.AtCommit && r.Reason == model.RecipientReasonCredit && r.addressee() == a
+	}) || slices.Contains(in.DocumentCredits[in.PrimaryDocument[b.Issue]], a.ID) || slices.Contains(in.DocumentCredits[b.Document], a.ID))
 	if !credit {
 		return "", false
 	}
 	for _, c := range in.Changes {
-		if within(c.At) && c.concerns(b) && (c.Kind == parityChangeRoute || c.Kind == parityChangeClaim) {
+		if within(c.At) && c.GainedOrLost && c.Issue != "" && c.Issue == b.Issue {
 			return c.String() + ", and the addressee is a credit", true
 		}
 	}
@@ -464,6 +487,8 @@ type parityReport struct {
 	RolesTakenOut    int               `json:"roles_taken_out"`
 	SetAsideBase     int               `json:"set_aside_base"`
 	SetAsideHead     int               `json:"set_aside_head"`
+	BaseOutboxWait   string            `json:"base_outbox_wait"`
+	HeadOutboxWait   string            `json:"head_outbox_wait"`
 	Differing        []parityEventDiff `json:"differing"`
 	Moved            []parityEventDiff `json:"moved"`
 	UnmatchedBase    []string          `json:"unmatched_base"`
@@ -476,11 +501,15 @@ type parityReport struct {
 	Failed           bool              `json:"failed"`
 }
 
-// failed says whether a counted difference remains: a differing event, an unmatched one, a head
-// event whose sends and rows differ, one left unpublished whose base event was published, or one
-// with no mark. A difference listed apart, as the move to commit time, fails nothing.
+// failed says whether the run fails: it compared no event, either step's outbox wait did not end
+// quiet, or a counted difference remains: a differing event, an unmatched one, a head event whose
+// sends and rows differ, one left unpublished whose base event was published, or one with no mark.
+// A comparison of no event holds the head to nothing, and a wait that did not end quiet left out
+// the events its outbox still owed. A difference listed apart, as the move to commit time, fails
+// nothing.
 func (r *parityReport) failed() bool {
-	return len(r.Differing)+len(r.UnmatchedBase)+len(r.UnmatchedHead)+len(r.SendsDiffer)+len(r.HeadUnpublished)+len(r.NoMark) > 0
+	return r.Compared == 0 || r.BaseOutboxWait != replayOutboxQuiet || r.HeadOutboxWait != replayOutboxQuiet ||
+		len(r.Differing)+len(r.UnmatchedBase)+len(r.UnmatchedHead)+len(r.SendsDiffer)+len(r.HeadUnpublished)+len(r.NoMark) > 0
 }
 
 // compareParity matches the replayed events of the two runs by key and compares each pair's
@@ -489,6 +518,7 @@ func (r *parityReport) failed() bool {
 func compareParity(in parityInput) *parityReport {
 	r := &parityReport{
 		ByType: map[string]int{}, ByReason: map[string]int{}, RowsPerEvent: map[int]int{},
+		BaseOutboxWait: in.Base.Step.OutboxWait, HeadOutboxWait: in.Head.Step.OutboxWait,
 		Differing: []parityEventDiff{}, Moved: []parityEventDiff{}, UnmatchedBase: []string{}, UnmatchedHead: []string{},
 		SendsDiffer: []parityEventDiff{}, HeadUnpublished: []string{}, NoMark: []string{}, Latency: []parityLatency{},
 	}
@@ -581,7 +611,7 @@ func publishedRows(h parityEvent) []parityDifference {
 		return nil
 	}
 	for _, row := range h.Rows {
-		if row.Reason == parityPublishedReason {
+		if row.Reason == model.RecipientReasonPublished {
 			out = append(out, parityDifference{Addressee: row.addressee(), Side: paritySidePublishedRow})
 		}
 	}
@@ -674,6 +704,8 @@ func (r *parityReport) write(w io.Writer) {
 	p("by reason: %s", cmp.Or(strings.Join(reasons, ", "), "none"))
 	p("taken out for a taken mention attempt: %d sessions, %d roles", r.SessionsTakenOut, r.RolesTakenOut)
 	p("set aside: %d base events left unpublished, %d head events whose base event was also left unpublished", r.SetAsideBase, r.SetAsideHead)
+	baseWait, headWait := cmp.Or(r.BaseOutboxWait, "none"), cmp.Or(r.HeadOutboxWait, "none")
+	p("outbox wait ended: base %s, head %s", baseWait, headWait)
 	diffs("differing events", r.Differing)
 	diffs("moved to commit time", r.Moved)
 	list("unmatched base events", r.UnmatchedBase)
@@ -700,8 +732,8 @@ func (r *parityReport) write(w io.Writer) {
 		p("  %s: base %s; head %s; %s", l.Family, cell(l.Base), cell(l.Head), verdict)
 	}
 	if r.failed() {
-		p("FAIL: %d differing, %d unmatched, %d whose sends and rows differ, %d left unpublished, %d with no mark",
-			len(r.Differing), len(r.UnmatchedBase)+len(r.UnmatchedHead), len(r.SendsDiffer), len(r.HeadUnpublished), len(r.NoMark))
+		p("FAIL: %d compared, %d differing, %d unmatched, %d whose sends and rows differ, %d left unpublished, %d with no mark; outbox wait ended %s at the base and %s at the head",
+			r.Compared, len(r.Differing), len(r.UnmatchedBase)+len(r.UnmatchedHead), len(r.SendsDiffer), len(r.HeadUnpublished), len(r.NoMark), baseWait, headWait)
 	} else {
 		p("PASS")
 	}
@@ -709,14 +741,15 @@ func (r *parityReport) write(w io.Writer) {
 
 // --- reading the databases -------------------------------------------------------------------------
 
-// parityEventsSQL reads the events above $1. An event's issue is its own or its document's, and
-// the document it names is its own, its comment's anchor, its thread root's, or the payload's
-// artifact_id.
+// parityEventsSQL reads the events above $1. An event's issue is its own or its document's, the
+// document it names is its own, its comment's anchor, its thread root's, or the payload's
+// artifact_id, and the ask it is on is the payload's ask_id, or an ask event's own id.
 const parityEventsSQL = `
 select e.id, coalesce(e.issue_key, ''), coalesce(e.artifact_id::text, ''), coalesce(e.project_key, ''),
 	coalesce(e.issue_key, a.issue_key, ''),
 	coalesce(e.artifact_id::text, e.payload->'anchor'->>'artifact_id', root.anchor->>'artifact_id', root.artifact_id::text,
 		e.payload->>'artifact_id', ''),
+	coalesce(e.payload->>'ask_id', case when e.type like 'ask.%' then e.payload->>'id' end, ''),
 	e.seq, e.type, coalesce(e.payload->>'id', ''), coalesce(e.payload->>'reply_to', ''),
 	e.created_at, e.published_at, e.published_destinations,
 	coalesce(array(select jsonb_object_keys(e.refused_destinations) order by 1), '{}')
@@ -737,14 +770,29 @@ where di.event_id > $1 and di.post_kind = 'comment' and di.reason = 'mention' an
 // parityChangeTypes are the event types that make a change the move to commit time can follow.
 var parityChangeTypes = []string{
 	"issue.claimed", "issue.released", "issue.updated", "issue.closed",
-	"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed", "subscription.removed",
+	"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed",
 	"artifact.created", "artifact.version", "artifact.human_edited", "comment.created",
 }
 
+// parityChangesSQL reads the events of parityChangeTypes above $1: each one's issue, the document
+// it is on (its own, the payload's artifact_id, or a created document's id), its actor and payload,
+// and, for an issue update, the issue's route before it, which the latest earlier issue event that
+// carries a route holds (null where none does, and empty where that route is none).
 const parityChangesSQL = `
-select e.created_at, e.type, coalesce(e.issue_key, a.issue_key, ''), coalesce(e.actor->>'kind', ''), coalesce(e.actor->>'id', ''), e.payload
+select e.created_at, e.type, coalesce(e.issue_key, a.issue_key, ''),
+	coalesce(e.artifact_id::text, e.payload->>'artifact_id', e.payload->'artifact'->>'id', ''),
+	coalesce(e.actor->>'kind', ''), coalesce(e.actor->>'id', ''), e.payload,
+	case when before.found then coalesce(before.route, '') end
 from public.events e
 left join public.artifacts a on a.id = e.artifact_id
+left join lateral (
+	select true as found, p.payload->>'route' as route
+	from public.events p
+	where e.type in ('issue.updated', 'issue.closed') and p.issue_key = e.issue_key and p.seq < e.seq
+		and p.type in ('issue.created', 'issue.updated', 'issue.closed') and p.payload ? 'route'
+	order by p.seq desc
+	limit 1
+) before on true
 where e.id > $1 and e.type = any($2)`
 
 // parityFailedMentionsSQL reads each mention intent of a comment above $1 that ended failed or
@@ -785,7 +833,7 @@ func readParityRun(ctx context.Context, conn *pgx.Conn, step parityStep, head bo
 	}
 	var ev parityEvent
 	var published *time.Time
-	if _, err := pgx.ForEachRow(rows, []any{&ev.ID, &ev.IssueKey, &ev.ArtifactID, &ev.ProjectKey, &ev.Issue, &ev.Document, &ev.Seq, &ev.Type,
+	if _, err := pgx.ForEachRow(rows, []any{&ev.ID, &ev.IssueKey, &ev.ArtifactID, &ev.ProjectKey, &ev.Issue, &ev.Document, &ev.Ask, &ev.Seq, &ev.Type,
 		&ev.PayloadID, &ev.ReplyTo, &ev.CreatedAt, &published, &ev.Published, &ev.Refused}, func() error {
 		ev.PublishedAt = time.Time{}
 		if published != nil {
@@ -848,14 +896,13 @@ func forEach(ctx context.Context, conn *pgx.Conn, what, query string, args, dest
 // readParityChanges reads the changes the base committed above its seed's highest event id.
 func readParityChanges(ctx context.Context, conn *pgx.Conn, seedMax int64) ([]parityChange, error) {
 	var changes []parityChange
-	var at time.Time
-	var typ, issue, actorKind, actorID string
-	var payload []byte
-	if err := forEach(ctx, conn, "changes", parityChangesSQL, []any{seedMax, parityChangeTypes}, []any{&at, &typ, &issue, &actorKind, &actorID, &payload}, func() {
-		if c, ok := parityChangeOf(at, typ, issue, actorKind, actorID, payload); ok {
-			changes = append(changes, c)
-		}
-	}); err != nil {
+	var row parityChangeRow
+	if err := forEach(ctx, conn, "changes", parityChangesSQL, []any{seedMax, parityChangeTypes},
+		[]any{&row.At, &row.Type, &row.Issue, &row.Document, &row.ActorKind, &row.ActorID, &row.Payload, &row.RouteBefore}, func() {
+			if c, ok := parityChangeOf(row); ok {
+				changes = append(changes, c)
+			}
+		}); err != nil {
 		return nil, err
 	}
 	var settled time.Time
@@ -874,20 +921,33 @@ func readParityChanges(ctx context.Context, conn *pgx.Conn, seedMax int64) ([]pa
 	return changes, nil
 }
 
+// parityChangeRow is one row of parityChangesSQL. RouteBefore is nil where no earlier issue event
+// holds the issue's route, and "" where the route it holds is none.
+type parityChangeRow struct {
+	At                                        time.Time
+	Type, Issue, Document, ActorKind, ActorID string
+	RouteBefore                               *string
+	Payload                                   []byte
+}
+
 // parityChangeOf reads one event of parityChangeTypes as a change, ok false where it changes no
 // addressee's standing: a claim with no session on either side, an issue update that left its
-// route alone, a version or a comment by no session.
-func parityChangeOf(at time.Time, typ, issue, actorKind, actorID string, payload []byte) (parityChange, bool) {
+// route alone, a follow or a leave of no ask and no thread, a version or a comment by no session.
+// A claim names the session on each side; a route change names the route it left and the route it
+// set. A route change whose earlier route no event holds cannot tell a gain from a move, so it
+// gained or lost the route only where it set none.
+func parityChangeOf(r parityChangeRow) (parityChange, bool) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(payload, &fields) != nil {
+	if json.Unmarshal(r.Payload, &fields) != nil {
 		return parityChange{}, false
 	}
-	c := parityChange{At: at, Issue: issue}
-	bySession := actorKind == parityKindSession && actorID != ""
-	switch typ {
+	c := parityChange{At: r.At, Issue: r.Issue}
+	bySession := r.ActorKind == parityKindSession && r.ActorID != ""
+	switch r.Type {
 	case "issue.claimed", "issue.released":
 		c.Kind = parityChangeClaim
-		for _, side := range []string{"claim", "previous_claim"} {
+		var held [2]bool
+		for i, side := range []string{"claim", "previous_claim"} {
 			var claim struct {
 				Actor struct {
 					Kind string `json:"kind"`
@@ -896,8 +956,10 @@ func parityChangeOf(at time.Time, typ, issue, actorKind, actorID string, payload
 			}
 			if json.Unmarshal(fields[side], &claim) == nil && claim.Actor.Kind == parityKindSession && claim.Actor.ID != "" {
 				c.Names = append(c.Names, paritySessionOf(claim.Actor.ID))
+				held[i] = true
 			}
 		}
+		c.GainedOrLost = held[0] != held[1]
 		return c, len(c.Names) > 0
 	case "issue.updated", "issue.closed":
 		var changed []string
@@ -905,32 +967,54 @@ func parityChangeOf(at time.Time, typ, issue, actorKind, actorID string, payload
 			return c, false
 		}
 		c.Kind = parityChangeRoute
-		route := rawText(fields["route"])
-		if id, ok := strings.CutPrefix(route, "session:"); ok {
-			c.Names = []parityAddressee{paritySessionOf(id)}
-		} else if role, ok := strings.CutPrefix(route, "role:"); ok {
-			c.Names = []parityAddressee{parityRoleOf(role)}
+		set := rawText(fields["route"])
+		left := ""
+		if r.RouteBefore != nil {
+			left = *r.RouteBefore
 		}
+		for _, route := range []string{left, set} {
+			if a, ok := routeAddressee(route); ok {
+				c.Names = append(c.Names, a)
+			}
+		}
+		c.GainedOrLost = set == "" || (r.RouteBefore != nil && left == "")
 		return c, true
-	case "ask.follower_added", "thread.follower_added", "ask.follower_removed", "thread.follower_removed", "subscription.removed":
+	case "ask.follower_added", "thread.follower_added", "ask.follower_removed", "thread.follower_removed":
 		c.Kind = parityChangeLeave
-		if strings.HasSuffix(typ, "_added") {
+		if strings.HasSuffix(r.Type, "_added") {
 			c.Kind = parityChangeFollow
+		}
+		if strings.HasPrefix(r.Type, "ask.") {
+			c.Ask = rawText(fields["ask_id"])
+		} else {
+			c.Thread = rawText(fields["comment_id"])
 		}
 		session := rawText(fields["session_id"])
 		c.Names = []parityAddressee{paritySessionOf(session)}
-		return c, session != ""
+		return c, session != "" && c.Ask+c.Thread != ""
 	case "artifact.created", "artifact.version", "artifact.human_edited":
 		c.Kind = parityChangeCredit
-		c.Names = []parityAddressee{paritySessionOf(actorID)}
-		return c, bySession
+		c.Document = r.Document
+		c.Names = []parityAddressee{paritySessionOf(r.ActorID)}
+		return c, bySession && c.Document != ""
 	case "comment.created":
 		c.Kind = parityChangeComment
-		c.Names = []parityAddressee{paritySessionOf(actorID)}
+		c.Names = []parityAddressee{paritySessionOf(r.ActorID)}
 		c.Thread = cmp.Or(rawText(fields["reply_to"]), rawText(fields["id"]))
 		return c, bySession && c.Thread != ""
 	}
 	return c, false
+}
+
+// routeAddressee reads an issue's route, session:<id> or role:<name>, as the addressee it names.
+func routeAddressee(route string) (parityAddressee, bool) {
+	if id, ok := strings.CutPrefix(route, "session:"); ok && id != "" {
+		return paritySessionOf(id), true
+	}
+	if role, ok := strings.CutPrefix(route, "role:"); ok && role != "" {
+		return parityRoleOf(role), true
+	}
+	return parityAddressee{}, false
 }
 
 // rawText is a JSON string's text, or a number's digits; "" for anything else.
@@ -946,9 +1030,10 @@ func rawText(raw json.RawMessage) string {
 	return ""
 }
 
-// readParityCredits reads the sessions each issue's primary document credits and those each
-// document credits, of the issues and documents the base's events are on.
-func readParityCredits(ctx context.Context, conn *pgx.Conn, events []parityEvent) (primary, document map[string][]string, err error) {
+// readParityCredits reads, of the issues and documents the base's events are on, each issue's
+// primary document and the sessions each document credits; a document that credits no session is
+// in neither.
+func readParityCredits(ctx context.Context, conn *pgx.Conn, events []parityEvent) (primary map[string]string, document map[string][]string, err error) {
 	var issues, documents []string
 	for _, ev := range events {
 		if ev.Issue != "" && !slices.Contains(issues, ev.Issue) {
@@ -958,12 +1043,12 @@ func readParityCredits(ctx context.Context, conn *pgx.Conn, events []parityEvent
 			documents = append(documents, ev.Document)
 		}
 	}
-	primary, document = map[string][]string{}, map[string][]string{}
+	primary, document = map[string]string{}, map[string][]string{}
 	var issue, doc, session string
 	var isPrimary bool
 	err = forEach(ctx, conn, "credits", parityCreditsSQL, []any{issues, documents}, []any{&issue, &doc, &isPrimary, &session}, func() {
 		if isPrimary && issue != "" {
-			primary[issue] = append(primary[issue], session)
+			primary[issue] = doc
 		}
 		document[doc] = append(document[doc], session)
 	})
@@ -1154,7 +1239,7 @@ func runRecipientsParity(args []string) error {
 		run, err := readParityRun(ctx, conn, step, side.head)
 		if err == nil && !side.head {
 			if in.Changes, err = readParityChanges(ctx, conn, step.SeedMaxEventID); err == nil {
-				in.PrimaryCredits, in.DocumentCredits, err = readParityCredits(ctx, conn, run.replayed())
+				in.PrimaryDocument, in.DocumentCredits, err = readParityCredits(ctx, conn, run.replayed())
 			}
 		}
 		conn.Close(context.Background())
@@ -1188,7 +1273,7 @@ func runRecipientsParity(args []string) error {
 		}
 	}
 	if report.failed() {
-		return errors.New("a counted difference remains (above)")
+		return errors.New("the comparison fails (above)")
 	}
 	return nil
 }

@@ -37,7 +37,7 @@ type pendingEvent struct {
 	// (selectEventDestinations). An event with no mark is an older build's, which the lookups route
 	// and whose rows the record writes (recordBatch).
 	marked     bool
-	recipients []model.EventRecipient
+	recipients []eventRecipient
 	// refused is the event's refused_destinations: each subject NATS refused for good, with the
 	// error it was refused with (sendState refused). The event sends nothing to it again.
 	refused map[string]string
@@ -169,14 +169,30 @@ const readBatchSQL = `
 	order by r.first, r.id
 `
 
-// eventRecipientsSQL reads, beside an event e, its mark and its event_recipients rows in place
-// order as one JSON array, null where it has none, each through its table's primary key.
+// eventRecipientsSQL reads, beside an event e, its mark and the addressee and the reason of each of
+// its event_recipients rows, in place order, as one JSON array (eventRecipient), null where it has
+// none, each through its table's primary key.
 const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
-	       (select jsonb_agg(r order by r.place) from event_recipients r where r.event_id = e.id)`
+	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason)
+	                         order by r.place)
+	        from event_recipients r where r.event_id = e.id)`
+
+// eventRecipient is one event_recipients row as the outbox reads it for a marked event
+// (eventRecipientsSQL) and writes it for an event with no mark (lookupPathRecipients, recordBatch).
+// Kind is model.RecipientKindSession or model.RecipientKindRole, Addressee the session's id or the
+// role's name, and Reason one of model.EventRecipientReasons. Place is the row's place among the
+// event's destinations, which the record writes; the read leaves it zero, since it hands the rows
+// over in place order.
+type eventRecipient struct {
+	Kind      string `json:"addressee_kind"`
+	Addressee string `json:"addressee"`
+	Reason    string `json:"reason"`
+	Place     int    `json:"-"`
+}
 
 // decodeRecipients reads eventRecipientsSQL's array of rows into recipients, and nothing where the
 // event has no row.
-func decodeRecipients(raw []byte, recipients *[]model.EventRecipient) error {
+func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
 	if raw == nil {
 		return nil
 	}

@@ -9,11 +9,6 @@ import (
 	"time"
 )
 
-// deleteUnlistedRecipients is the deletion pass of the rows the answers view can never list
-// (DeleteUnlistedRecipients) over pool, for the events created before before. It is nil until a
-// test file of the package sets it, and a test that needs it fails while it is nil.
-var deleteUnlistedRecipients func(ctx context.Context, pool *Pool, before time.Time) (int64, error)
-
 // deletionRow is a row of event_recipients, by the event it belongs to, or, where kind is "", the
 // mark of that event in event_recipients_written.
 type deletionRow struct {
@@ -96,10 +91,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		}
 	}
 
-	if deleteUnlistedRecipients == nil {
-		t.Fatal("deleteUnlistedRecipients is nil: no test file of the package sets the deletion pass")
-	}
-	deleted, err := deleteUnlistedRecipients(ctx, store.Pool, before)
+	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before)
 	if err != nil {
 		t.Fatalf("run the deletion pass for the events created before %s: %v", before, err)
 	}

@@ -450,11 +450,11 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 }
 
 // The batch's reads of ask followers, thread root authors, thread leaves, message authors and
-// document credits, each over every id of its kind ($1) at once; $2 is recipients.MaxDepth.
+// document credits, each over every id of its kind ($1) at once.
 var (
 	followersQuery              = recipients.Followers("$1::uuid[]")
-	rootCommentAuthorsQuery     = recipients.RootCommentAuthors("$1::uuid[]", "$2")
-	threadLeavesQuery           = recipients.Leaves("$1::uuid[]", "$2")
+	rootCommentAuthorsQuery     = recipients.RootCommentAuthors("$1::uuid[]")
+	threadLeavesQuery           = recipients.Leaves("$1::uuid[]")
 	messageAuthorsQuery         = recipients.MessageAuthors("$1::uuid[]")
 	documentSessionAuthorsQuery = recipients.DocumentSessionAuthors("$1::uuid[]")
 )
@@ -485,7 +485,7 @@ func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string,
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, rootCommentAuthorsQuery, ids, recipients.MaxDepth)
+	rows, err := db.Query(ctx, rootCommentAuthorsQuery, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's root comment authors: %w", err)
 	}
@@ -513,7 +513,7 @@ func loadThreadLeaves(ctx context.Context, db store.Queryer, ids []string) (map[
 	if len(ids) == 0 {
 		return map[string][]string{}, nil
 	}
-	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadLeavesQuery, ids, recipients.MaxDepth)
+	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadLeavesQuery, ids)
 }
 
 func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {

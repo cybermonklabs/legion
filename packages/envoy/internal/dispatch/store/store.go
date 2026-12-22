@@ -48,12 +48,10 @@ type Store struct {
 	RecipientsCatchUpBatch  int
 	RecipientsCatchUpMargin time.Duration
 	// RecipientsCatchUpAfterBatch runs in each batch of CatchUpRecipients after its rows and its
-	// cursor's move and before its commit, while the batch holds the pass's lock, and
-	// RecipientsCatchUpAfterPass at the end of each pass with what it came to. Only a test sets
-	// them, to commit a publish between two batches, hold a batch open, or read each pass of the
-	// tick; nil, as Open leaves them, runs nothing.
+	// cursor's move and before its commit, while the batch holds the pass's lock. Only a test sets
+	// it, to commit a publish between two batches or hold a batch open; nil, as Open leaves it,
+	// runs nothing.
 	RecipientsCatchUpAfterBatch func()
-	RecipientsCatchUpAfterPass  func(CatchUp)
 	// recipientsCatchUp is the process's catch-up pass state, which only CatchUpRecipients reads
 	// and sets (recipientsCatchUp).
 	recipientsCatchUp recipientsCatchUp
