@@ -43,7 +43,7 @@ const numberedIssue = "LEGION-2610"
 // the step's agent's, the start reaches `…-implementer` and the launch resumes key a's session.
 func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	t.Parallel()
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	keyA := r.token(numberedIssue, claim.RoleImplementer) // key a holds the name implementer
 	numbered := secondAgentToken(t, numberedIssue, claim.RoleImplementer)
 	architect := r.token(numberedIssue, claim.RoleArchitect)
@@ -52,7 +52,7 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	// The re-admitted root at generation 2, standing at admitted before its first step, its gate
 	// approved.
 	issue := record.Issue{Key: numberedIssue, Tree: numberedIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "numbered", Generation: 2, Rank: "N",
+		GitHubRepo: "acme/widgets", Project: builderProject, Title: "numbered", Generation: 2, Rank: "N",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Admitted}
 
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
@@ -141,7 +141,7 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 
 // completion applies a handoff completion as the completion route does (complete), then
 // admission, in a fact of its own, and answers the refusal it met, nil for one taken.
-func (r *adoptionRig) completion(fact intake.HandoffComplete) *intake.Refusal {
+func (r *builderRig) completion(fact intake.HandoffComplete) *intake.Refusal {
 	r.t.Helper()
 	result, err := complete(r.t, r.ctx, r.pool, "complete-"+string(fact.Claim), fact, r.engine, r.admission)
 	if err != nil {
@@ -153,7 +153,7 @@ func (r *adoptionRig) completion(fact intake.HandoffComplete) *intake.Refusal {
 
 // moveBack applies a backward move through the engine and admission in a fact of its own, and
 // answers the refusal it met, nil for one taken.
-func (r *adoptionRig) moveBack(fact intake.BackwardMove) *intake.Refusal {
+func (r *builderRig) moveBack(fact intake.BackwardMove) *intake.Refusal {
 	r.t.Helper()
 	result, err := intake.ApplyFact(r.ctx, r.pool, "test", "backward-"+string(fact.By), fact, r.engine, r.admission)
 	if err != nil {
@@ -173,13 +173,13 @@ const crossRoleIssue = "LEGION-2611"
 // agent's claim would reach `…-implementer`, abandoning the tester's claim for key a's.
 func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	t.Parallel()
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	keyA := r.token(crossRoleIssue, claim.RoleImplementer) // key a holds the name implementer
 	tester := r.token(crossRoleIssue, claim.RoleTester)
 	architect := r.token(crossRoleIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
 	issue := record.Issue{Key: crossRoleIssue, Tree: crossRoleIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "cross-role", Generation: 1, Rank: "R",
+		GitHubRepo: "acme/widgets", Project: builderProject, Title: "cross-role", Generation: 1, Rank: "R",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Testing}
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
@@ -251,13 +251,13 @@ const carriedIssue = "LEGION-2612"
 // `…-implementer-2` and the start reaches it, a claim no step of this version works.
 func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	t.Parallel()
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	own := r.token(carriedIssue, claim.RoleImplementer)
 	numbered := secondAgentToken(t, carriedIssue, claim.RoleImplementer)
 	architect := r.token(carriedIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
 	issue := record.Issue{Key: carriedIssue, Tree: carriedIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "carried", Generation: 2, Rank: "C",
+		GitHubRepo: "acme/widgets", Project: builderProject, Title: "carried", Generation: 2, Rank: "C",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Admitted}
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
@@ -318,13 +318,13 @@ const ownStepIssue = "LEGION-2613"
 // the refusal is the fence's. A fence that reads no worker would let a numbered claim through.
 func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.T) {
 	t.Parallel()
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	own := r.token(ownStepIssue, claim.RoleImplementer)
 	numbered := secondAgentToken(t, ownStepIssue, claim.RoleImplementer)
 	architect := r.token(ownStepIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
 	issue := record.Issue{Key: ownStepIssue, Tree: ownStepIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "own-step", Generation: 1, Rank: "O",
+		GitHubRepo: "acme/widgets", Project: builderProject, Title: "own-step", Generation: 1, Rank: "O",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Implementing}
 	planType := record.BuiltinDeployment.Roles[string(claim.RolePlanner)].Type
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
@@ -375,7 +375,7 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 
 // putAdmitted seeds issue at admitted over the plan written before it, its one task waiting at no
 // act (seedIssueAt).
-func (r *adoptionRig) putAdmitted(issue record.Issue) {
+func (r *builderRig) putAdmitted(issue record.Issue) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, issue, phase.Admitted)
@@ -388,7 +388,7 @@ func (r *adoptionRig) putAdmitted(issue record.Issue) {
 // enterFirstStep starts the first step of the issue keyed key in a fact of its own
 // (workflow.Engine.StartFirstPhase), as the waiting line starts an admitted issue whose gate is
 // open.
-func (r *adoptionRig) enterFirstStep(key string) {
+func (r *builderRig) enterFirstStep(key string) {
 	r.t.Helper()
 	if err := store.Transact(r.engine.OpenFact(r.ctx), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, key)

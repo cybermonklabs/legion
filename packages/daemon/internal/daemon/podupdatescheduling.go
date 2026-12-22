@@ -437,6 +437,10 @@ const quietReplacedLine = "supervise: this issue's pod on an older image was rep
 // its last word (roundReplaced, yield): the call replaced nothing.
 const quietGoneLine = "supervise: this issue's pod on an older image was gone before the quiet replacement's call, which replaced nothing"
 
+// quietNotDueLine is the line of a quiet replacement its last word refused under the pod's launch
+// turn (quietReplacementDue, replaceForRound): nothing was replaced.
+const quietNotDueLine = "supervise: the quiet replacement of this issue's pod was no longer due when its pod's launch turn came; nothing was replaced"
+
 // quietKeptLine is the line of a quiet replacement whose read of the workspace found work origin
 // does not hold, or failed, which keeps the pod (keepPodForRound).
 const quietKeptLine = "supervise: the read of this issue's pod on an older image found work origin does not hold, or failed; the pod and its roles keep working on the old image, and the next read waits for a role of the issue to start or run a turn, or an hour after a read that failed"
@@ -696,8 +700,8 @@ func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue, rewa
 	if _, held := quietReading(live, deciding, round); held != "" {
 		return retry()
 	}
-	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
-	if err != nil || slices.ContainsFunc(standing, func(r store.PodReplacement) bool { return r.Issue == d.Issue }) {
+	standing, err := s.supervisor.store.PodReplacementStands(ctx, s.plan.project, d.Issue)
+	if err != nil || standing {
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("supervise: read the standing replacement records before the quiet replacement of this issue's pod; the daemon tries again", "issue", d.Issue, "pod", pod, "error", err)
 		}
@@ -760,7 +764,7 @@ func (s *supervision) replaceQuietPod(ctx context.Context, d store.QuietDue, tol
 		s.plan.clock.Now(), told, live, nil, clock, roundCall{
 			process: podKnown(through),
 			name:    "quiet replacement",
-			notDue:  "supervise: the quiet replacement of this issue's pod was no longer due when its pod's launch turn came; nothing was replaced",
+			notDue:  quietNotDueLine,
 			failed:  "supervise: replace this issue's quiet pod on an older image; the finish reads its record, and the row tries again a minute on",
 			due:     s.quietReplacementDue,
 			call: func(ctx context.Context, due func(context.Context) error) error {

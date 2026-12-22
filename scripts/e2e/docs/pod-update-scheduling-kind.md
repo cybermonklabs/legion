@@ -134,8 +134,8 @@ The script removes its fixture namespace's Sandboxes and claims between cases.
 
 | Case | Required observation |
 | --- | --- |
-| `pause` | A real project pause holds replacement across the original bound without moving that bound. Resume clears it; the scheduler must decide within two minutes. |
-| `noprocess` | Both sessions end while the actual pod remains readable; the wrapper exposes read-by-issue but not replacement-by-issue. Restoring a recorded wait on that real pod clears the no-process hold without new grace. |
+| `pause` | A real project pause holds replacement across the original bound without moving that bound; resume clears it, and the scheduler must decide within two minutes. |
+| `noprocess` | Both sessions end while the actual pod remains readable; the wrapper exposes read-by-issue but not replacement-by-issue; restoring a recorded wait on that real pod clears the no-process hold without new grace. |
 | `fallback` | The separate runtime variant exposes valid issue-level replacement; an answered, settled round with no process must decide and actually replace by issue rather than invent a hold. |
 | `split` | Two in-flight claim pod records refer to independently readable real pods, with no other hold; the watch starts before the bound, and the split holds from then past bound plus two minutes; settling to one pod permits the real scheduling decision within two minutes. |
 | `unread` | The wrapper fails a real pod's read while every other input is valid; no decision or replacement crosses it past bound plus two minutes; restoring the read gives the decision two minutes, not a fresh grace. |
@@ -168,7 +168,8 @@ The cases run head-main and head-records first, then the other head cases shorte
 
 - `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
 
-- `holdgate`: exactly `61b8d9f14d8f`, with that version's suspension gates bypassed at the bound in `completePodUpdate` and `replacePodForRound`. Suspension is tested here only because this historical daemon still supports it.
+- `holdgate`: exactly `61b8d9f14d8f`, with that version's suspension gates bypassed at the bound in `completePodUpdate` and `replacePodForRound`.
+  Suspension is tested here only because this historical daemon still supports it.
   The mutant carries the real pod's process through to the attempted replacement, while leaving the runtime's final hold check intact.
 
 - `standing`: exactly `9b6ba5cb924b896dee803de008261bf209a4629a`, before standing-record finishes left the walk's turn, with the `61b8d9f14d8f` fixture.

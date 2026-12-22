@@ -28,21 +28,21 @@ import (
 // names of an earlier one again, so a late row finishes without acting.
 //
 // While a claim holds a pending delivery on the branch (supervise.Delivery.Branch), its turn
-// may still work in the copy, its send may adopt the copy, which makes it again where it is gone,
-// or its next start may deliver there.
-// A queued claim keeps its delivery past the end of its session, and its next start delivers it,
-// so it holds the removal back too. An over claim (the store's mark claims.over, read with the
-// issue's claims, record.Store.IssueClaims, after the machines) is queued with its issue out of the
-// workflow for good, which no start will want again, so its delivery holds nothing back, as a
-// retired claim's held nothing back before every retired claim became an over one; a claim the
+// may still work in the copy, its task may offer its role `legion working-copy`, which makes the
+// copy again where it is gone, or its next start may deliver there. A queued claim keeps its
+// delivery past the end of its session, and its next start delivers it, so it holds the removal
+// back too. An over claim (the store's mark claims.over, read with the issue's claims,
+// record.Store.IssueClaims, after the machines) is queued with its issue out of the workflow for
+// good, which no start will want again, so its delivery holds nothing back, as a retired claim's
+// held nothing back before every retired claim became an over one; a claim the
 // store holds no row of is not over. The claims of the issue are told from the claim each machine
 // last published (supervise.Machine.Published), as claimsOfIssueWhere tells them, so a decision
 // another issue's claim has in flight holds no removal; only theirs is read whole
 // (supervise.Machine.Claim), which waits out a decision of its own in flight.
 //
-// The removal takes the issue's turn, then the clone's store lock, which every provision of a
-// working copy of the clone takes across processes (workspace.CloneLock), as removeWorkspace takes
-// them. A copy that is not there is removed as nothing (workspace.Remove).
+// The removal takes the issue's turn, then the clone's store lock, which a role's `legion
+// working-copy` takes across processes while it makes a task's working copy (workspace.CloneLock),
+// as removeWorkspace takes them. A copy that is not there is removed as nothing (workspace.Remove).
 func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, payload record.TaskCopyRemove) error {
 	if r.supervisor == nil {
 		return errors.New("the removal of a task's working copy has no claim supervisor")
