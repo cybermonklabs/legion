@@ -250,3 +250,43 @@ func TestAFinalTakeOverAPassedSiblingEndsTheOpenChange(t *testing.T) {
 			root.Key, got.NextChange, merged)
 	}
 }
+
+// S5 (INFRA-3570): the core's final take ends the work of every task, so in either tree its one tail
+// (verifyingEntered, the tail of the issue-final move with no take too) drops the merge forward and
+// the forward read the record holds for the pull request of each task of the issue
+// (clearMergeForward). Here b stands done at its merge with its own pull request #45 merged and a
+// forward read still kept on it, and GitHub's merge of a's own pull request at a's merge is the
+// core's final take: the issue stands in verifying and #45 holds no forward read.
+//
+// The fault this catches is a final take whose writer skips the cleanup, as the lingering tree's own
+// writer did before the take had one writer (takeLingering), under which #45 keeps its forward read
+// while the issue verifies.
+func TestAFinalTakeClearsTheMergeForwardOfEachTask(t *testing.T) {
+	t.Parallel()
+	for _, tree := range s5TakeTrees() {
+		t.Run(tree.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			issue, engine := tree.build(t, pool)
+			pulls := s5Merges(t, pool, issue, s5TaskA(record.TaskRunning, s5AtMergePlace), s5Siblings()[1])
+			b := pulls["b"]
+			b.ForwardRead = &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-b", Generation: issue.Generation, Task: "b",
+				Repo: b.Repo, Number: b.Number, BaseBranch: "main", Head: b.HeadSHA}}
+			seedPR(t, pool, b)
+			if kept := pullRequestsOf(t, pool, issue.Key)[b.Number]; kept.ForwardRead == nil {
+				t.Fatalf("premise: b's pull request #%d holds no forward read before a's merge", b.Number)
+			}
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "s5-cleared-merged-a",
+				intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a"}, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply a's merge: %v", err)
+			}
+			if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Verifying {
+				t.Fatalf("premise: after a's last take %s stands %s, want verifying", issue.Key, got.Phase)
+			}
+			if kept := pullRequestsOf(t, pool, issue.Key)[b.Number]; kept.ForwardRead != nil {
+				t.Fatalf("after a's last take b's pull request #%d holds the forward read %+v, want none: the final take ends the work of every task",
+					b.Number, kept.ForwardRead)
+			}
+		})
+	}
+}
