@@ -133,8 +133,12 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 			t.Fatal(err)
 		}
 	}
+	// The shared clone is colocated, as provisioning makes it (workspace's `jj git init
+	// --colocate`): a launcher's read of a workspace that holds work walks it in Git through the
+	// clone's own .git (workspace.ReadWork, gitReadOptions), which a clone with no .git refuses
+	// with "not a git repository".
 	jj := fixturegit.Isolated(t, t.TempDir())
-	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
+	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, true)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
 		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{},
