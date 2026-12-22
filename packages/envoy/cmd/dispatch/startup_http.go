@@ -196,6 +196,9 @@ func (state *startupState) serve() {
 	// Every route's request is timed into the request series as its line is written; the probes
 	// and /metrics write no line, so neither they nor a scrape are timed.
 	server := newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
+	if boot.TestHooksEnabled {
+		server.Handler = accesslog.RecordRequestStart(server.Handler)
+	}
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
 	// the process with 1: a supervisor must not read a port clash as a clean stop.
