@@ -453,9 +453,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		if !found {
 			t.Fatal("the retro's claim has no supervised machine")
 		}
-		if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
-			t.Fatalf("retire the expiring retro's delivery: %v", err)
-		}
+		finishesTurn(t, machine, worker.token)
 		retro := runRetroRow(t, h, worker.issue, run)
 		if retro.BoundAt == nil {
 			t.Fatal("the open retro has no bound")
@@ -471,8 +469,9 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read the expired retro's claim: found %t, error %v", found, err)
 		}
-		if stored.ServingRetro() != supervise.RetroRun(run) {
-			t.Fatalf("expired retro's served marker = %d, want run %d", stored.ServingRetro(), run)
+		if stored.Pending != nil || stored.ServingRetroRun != supervise.RetroRun(run) || stored.ServingRetro() != supervise.RetroRun(run) {
+			t.Fatalf("expired retro's claim holds %+v, stored marker %d and serves run %d, want no pending task and run %d",
+				stored.Pending, stored.ServingRetroRun, stored.ServingRetro(), run)
 		}
 		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 		wantCompletionPhase(t, body, "")
@@ -503,15 +502,14 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 			ID: "outbox:phase-after-retro-report", Task: "the next phase task",
 			Generation: run, Entry: 1, Phase: phase.Implementing,
 		})
-		if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
-			t.Fatalf("retire the confirmed phase delivery: %v", err)
-		}
+		finishesTurn(t, machine, worker.token)
 		stored, found, err := h.store.ReadClaim(context.Background(), worker.token)
 		if err != nil || !found {
 			t.Fatalf("read the claim after its phase task: found %t, error %v", found, err)
 		}
-		if stored.ServingRetroRun != 0 || stored.ServingRetro() != 0 {
-			t.Fatalf("stored retro marker = %d, served retro = %d, want both cleared", stored.ServingRetroRun, stored.ServingRetro())
+		if stored.Pending != nil || stored.ServingRetroRun != 0 || stored.ServingRetro() != 0 {
+			t.Fatalf("claim after its phase task holds %+v, stored retro marker %d and serves retro run %d, want none",
+				stored.Pending, stored.ServingRetroRun, stored.ServingRetro())
 		}
 		// The GET above served true. This POST must take the current done-issue route,
 		// not the retained-marker replay route.
@@ -540,15 +538,14 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 			ID: "outbox:phase-before-record-read", Task: "the preceding phase task",
 			Generation: run, Entry: 1, Phase: phase.Retro,
 		})
-		if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
-			t.Fatalf("retire the preceding phase delivery: %v", err)
-		}
+		finishesTurn(t, machine, worker.token)
 		stored, found, err := h.store.ReadClaim(context.Background(), worker.token)
 		if err != nil || !found {
 			t.Fatalf("read the claim before the record GET: found %t, error %v", found, err)
 		}
-		if stored.ServingRetroRun != 0 || stored.ServingRetro() != 0 {
-			t.Fatalf("claim before the GET serves retro run %d with stored marker %d, want neither", stored.ServingRetro(), stored.ServingRetroRun)
+		if stored.Pending != nil || stored.ServingRetroRun != 0 || stored.ServingRetro() != 0 {
+			t.Fatalf("claim before the GET holds %+v, stored retro marker %d and serves retro run %d, want none",
+				stored.Pending, stored.ServingRetroRun, stored.ServingRetro())
 		}
 		handler := completionMetadataHandler(h, worker.issue)
 		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
