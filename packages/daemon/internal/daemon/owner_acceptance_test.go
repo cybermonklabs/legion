@@ -291,9 +291,9 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	// (workflowRuntime.openRuns).
 	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
 		plan: plan{clock: clock}, supervisor: &supervisor{store: outboxTreeStore(t, pool)},
-		applySweepFacts: func(_ context.Context, facts []sweptFact) (map[string]bool, error) {
+		applySweepFacts: func(_ context.Context, facts []sweptFact) error {
 			minted = append(minted, facts...)
-			return nil, nil
+			return nil
 		},
 		openRuns: (&workflowRuntime{pool: pool, records: records}).openRuns,
 	}
@@ -317,8 +317,7 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	s.tellSilentPhaseWorkers(context.Background(), claims)
 	owner := claims[0]
 	want := sweptFact{ID: ownerSilentEventID(owner.Token, owner.Generation, workflow.OwnerSilentSince(owner.Step.At, runs["LEGION-1"]), runs["LEGION-1"]),
-		Fact:  intake.WorkerSilent{Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: owner.ServingRun(), LastStep: owner.Step.At, Bound: ownerBound},
-		token: owner.Token}
+		Fact: intake.WorkerSilent{Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: owner.ServingRun(), LastStep: owner.Step.At, Bound: ownerBound}}
 	if owners := ownerFacts(); len(owners) != 1 || owners[0] != want {
 		t.Fatalf("the sweep past the bound minted the owners' silences %+v, want LEGION-1's alone, %+v", owners, want)
 	}

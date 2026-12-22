@@ -25,7 +25,7 @@ import (
 var sliceRoundTripVersions = []int{
 	ownerStepsVersion, taskHeldVersion, stepRunWaitsVersion, 20261211130303, savedStartPullVersion,
 	idleReleaseRemovedVersion, suspensionRemovedVersion, backstopWakesRemovedVersion,
-	claimSuspensionRemovedVersion, silenceDeadlinesVersion,
+	claimSuspensionRemovedVersion, quietReplacementsVersion,
 	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
 }
 
@@ -38,7 +38,7 @@ const deliveryShimRecordVersion = 20261215202014
 const (
 	suspensionRemovedVersion    = 20261221101035
 	backstopWakesRemovedVersion = 20261221101036
-	silenceDeadlinesVersion     = 20261221101040
+	quietReplacementsVersion    = 20261221101040
 	stopRuleMarksRemovedVersion = 20261221101042
 )
 

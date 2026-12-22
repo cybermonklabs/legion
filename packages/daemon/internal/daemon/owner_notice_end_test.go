@@ -27,13 +27,13 @@ import (
 func (r *acceptanceRig) sweep(at, stepped time.Time) {
 	r.t.Helper()
 	engine := ownerEngine(r.t, r.st, r.records, at)
-	r.sweepWith(at, stepped, func(ctx context.Context, facts []sweptFact) (map[string]bool, error) {
+	r.sweepWith(at, stepped, func(ctx context.Context, facts []sweptFact) error {
 		for _, fact := range facts {
 			if _, err := intake.ApplyFact(ctx, r.pool, "supervise", fact.ID, fact.Fact, engine); err != nil {
 				r.t.Fatalf("apply the sweep's fact %s: %v", fact.ID, err)
 			}
 		}
-		return nil, nil
+		return nil
 	})
 }
 
@@ -42,9 +42,9 @@ func (r *acceptanceRig) sweep(at, stepped time.Time) {
 func (r *acceptanceRig) minted(at, stepped time.Time) []sweptFact {
 	r.t.Helper()
 	var minted []sweptFact
-	r.sweepWith(at, stepped, func(_ context.Context, facts []sweptFact) (map[string]bool, error) {
+	r.sweepWith(at, stepped, func(_ context.Context, facts []sweptFact) error {
 		minted = append(minted, facts...)
-		return nil, nil
+		return nil
 	})
 	return minted
 }
@@ -52,7 +52,7 @@ func (r *acceptanceRig) minted(at, stepped time.Time) []sweptFact {
 // sweepWith is the real sweep at the moment at over the owner's claim, idle and silent since
 // stepped, handing what it mints to apply. The supervisor's store answers the sweep's read of the
 // issues waiting on another issue (issuesReleasedForWait) from the rig's own store.
-func (r *acceptanceRig) sweepWith(at, stepped time.Time, apply func(context.Context, []sweptFact) (map[string]bool, error)) {
+func (r *acceptanceRig) sweepWith(at, stepped time.Time, apply func(context.Context, []sweptFact) error) {
 	r.t.Helper()
 	w := &workflowRuntime{pool: r.pool, records: r.records}
 	owner := supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key, Role: claim.RoleArchitect, Generation: 1,

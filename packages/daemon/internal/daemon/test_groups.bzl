@@ -972,6 +972,7 @@ GROUPS = [
         "TestReadPluginManifestRefusesSkillsItCannotRead",
         "TestReadinessAttempt",
         "TestReadmissionResumesTheClaimsTheTreesCloseSuspended",
+        "TestReconcileOrphansSweepsForSilentPhaseWorkers",
         "TestReconnectWatchdogResetsAfterReconnecting",
         "TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery",
         "TestRegistrationsAreRenewedBeforeTheyLapse",
