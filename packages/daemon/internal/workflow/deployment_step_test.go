@@ -813,11 +813,11 @@ func TestARefusedStartOfALostModelStartsOnceABootListsTheModelAgain(t *testing.T
 // A boot leaves a refused start owed while the issue is under the plan sinks hold, and hands back
 // another issue's refused start; the plan version that ends the hold hands the held start back on
 // its own obligation. The checker is the plan's role of the type testing on the model m-b, which
-// lostChecker's deployment does not list and returnEngine's lists.
+// lostChecker's deployment does not list and the boot's deployment lists again.
 func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
+	engine := listingModels("m-a", "m-b")
 	held, refused := refusedCheckerAtStep2(t, pool)
 	control, controlRefused := refusedCheckerOn(t, pool, otherStepRoot(t, pool, "LEGION-210", 43, phase.Implementing), "impl-2")
 	seedSecondSink(t, pool, held.Key, held.Generation)

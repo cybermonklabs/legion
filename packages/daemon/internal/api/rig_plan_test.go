@@ -69,13 +69,15 @@ func TestRigPlanCheck(t *testing.T) {
 		// implementation task that no step attests (label-features.ts UNATTESTED_PLAN); the row
 		// above, whose reviewer attests the task, is its control.
 		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
-		// A role a file of the repository defines attests the implementer's work by the type the file
-		// gives it: of the type review it attests, and of the type implementation it attests nothing,
-		// so the same task whose only other step is such a role is refused.
+		// A role a file of the repository defines is judged by the type the file gives it. The same
+		// task shape, the file role right after the implementer, is taken where the file gives the
+		// type review, which attests the implementer's work, and refused where it gives the type
+		// implementation, which this release does not take after the implementer. A reader that
+		// typed every file role as review, or let any file role attest, would take both.
 		{"a file role of the type review attests the implementer's work", []rigPlanBlock{task("rig-a", "implementer rig-critic")},
 			map[string]string{"rig-critic.md": "---\ntype: review\n---\n# Critic\n"}, http.StatusOK, `"id":"rig-a"`},
-		{"a file role of the type implementation attests nothing", []rigPlanBlock{task("rig-a", "rig-coder implementer")},
-			map[string]string{"rig-coder.md": "---\ntype: implementation\n---\n# Coder\n"}, http.StatusConflict, "attests its work"},
+		{"a file role of the type implementation after the implementer is refused", []rigPlanBlock{task("rig-a", "implementer rig-coder")},
+			map[string]string{"rig-coder.md": "---\ntype: implementation\n---\n# Coder\n"}, http.StatusConflict, "a step of the type implementation after the step implementer"},
 		// A step of a role neither Legion nor the plan defines is refused at every label this entry
 		// builds at, where a plan of two tasks is not: a label that runs several tasks of one plan
 		// takes one.
