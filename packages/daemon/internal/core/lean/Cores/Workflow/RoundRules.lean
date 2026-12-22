@@ -640,9 +640,7 @@ example :
     let line : List LineStep := [{ (default : LineStep) with phase := StepPhase, role := "auditor", type := TypeReview }]
     let T : Task := { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line }
     let decision : ReviewDecision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 }
-    let row : Row := {
-      (default : Row) with task := "a", role := "auditor", place := 1,
-        completed := 100, commit := "h2", verdict := VerdictPass, decision }
+    let row : Row := { (default : Row) with task := "a", role := "auditor", place := 1, completed := 100, commit := "h2", verdict := VerdictPass, decision }
     (roundRule default T row 200).1 = .roundApproved ∧
       (roundRule default { T with wait := WaitVerifying } row 200).1 = .roundOpen := by
   decide +kernel

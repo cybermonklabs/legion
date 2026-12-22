@@ -343,7 +343,7 @@ def acceptanceRerun (t : Task) : Int64 :=
 
 def ToldStaleAcceptance : String := "stale-acceptance"
 
-private def tellStaleAcceptance (st : Stepping) (t : Task) (place : Int64) : Stepping :=
+def tellStaleAcceptance (st : Stepping) (t : Task) (place : Int64) : Stepping :=
   let pr := st.s.pullRequest
   let head := if taskOwnsApproval t pr && pr.head != "" then pr.head else t.pullHead
   let mark : Told := { kind := ToldStaleAcceptance, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{place}:{head}" }
@@ -352,15 +352,6 @@ private def tellStaleAcceptance (st : Stepping) (t : Task) (place : Int64) : Ste
     kind := EffectNotice, notice := { (default : Notice) with
       to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place,
       why := s!"New work at head {head} made task {t.id}'s acceptance stale. Read the new work and call sign_off again before the merger proceeds." } }).2
-
-theorem tellStaleAcceptance_effects_prefix (st : Stepping) (t : Task) (place : Int64) :
-    st.effects <+: (tellStaleAcceptance st t place).effects := by
-  unfold tellStaleAcceptance
-  dsimp only
-  rw [apply_ite Stepping.effects]
-  split
-  · exact List.prefix_refl _
-  · exact List.prefix_append _ _
 
 private def clearAcceptanceAt (t : Task) (st : Stepping) (place : Int64) : Stepping :=
   let step := (stepAt t place).1

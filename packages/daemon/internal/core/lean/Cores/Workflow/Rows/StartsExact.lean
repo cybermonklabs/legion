@@ -795,6 +795,20 @@ private theorem ext_enterReady {pre : List Effect} (st : Stepping) (t : Task) (s
     refine ext_takeMerge _ _ _ _ _ ?_
     rerun_ext
 
+theorem tellStaleAcceptance_effects_prefix (st : Stepping) (t : Task) (place : Int64) :
+    st.effects <+: (tellStaleAcceptance st t place).effects := by
+  have prefixNotice (p : Prop) [Decidable p] (tail : List Effect) :
+      st.effects <+: (if p then st.effects else st.effects ++ tail) := by
+    by_cases hp : p
+    · rw [if_pos hp]
+      exact List.prefix_refl _
+    · rw [if_neg hp]
+      exact List.prefix_append _ _
+  unfold tellStaleAcceptance
+  dsimp only
+  rw [apply_ite Stepping.effects]
+  exact prefixNotice _ _
+
 theorem ext_oweRerun {pre : List Effect} (st : Stepping) (ti : Nat) (why : String) (h : pre <+: st.effects) :
     pre <+: (oweRerun st ti why).effects := by
   unfold oweRerun
