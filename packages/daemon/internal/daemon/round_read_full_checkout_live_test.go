@@ -8,16 +8,17 @@
 // folders, 578,480,128 bytes, so the issue's workspace is a checkout of that size.
 //
 // What it holds: a pod update round's read of the workspace (the daemon's readPodWorkspace, made
-// through the implementer's shim) is not bounded by slow_command_timeout_seconds alone, but has at
-// least 30 minutes. The run sets that setting below what this checkout's snapshot takes (the
-// probe), so where the round's read has the setting alone, the read times out in its snapshot, the
-// round keeps the pod, and the run fails at its last step; where it has the 30 minutes, the read
-// finds no work and the round replaces the pod.
+// through the implementer's shim) has a budget of its own, the greater of 30 minutes and
+// slow_command_timeout_seconds, not that setting alone. The run sets the setting below what this
+// checkout's snapshot takes (the probe), so where the round's read has the setting alone, the read
+// times out in its snapshot, the round keeps the pod, and the run fails at its last step; where it
+// has the budget of its own, the read finds no work and the round replaces the pod.
 //
-// The setting also bounds the working-copy adoption before the implementer's phase task, which
-// snapshots the same checkout, at every commit, and a failed adoption is charged to the claim. So
-// the daemon first boots with the setting at an hour (fullCheckoutLargeBudget), the adoption passes, and the
-// run's model stand-in holds the implementer's first turn open from its start to the end of the
+// Where a commit's task send adopts the working copy before the implementer's phase task, the
+// setting also bounds that adoption, which snapshots the same checkout, and a failed adoption is
+// charged to the claim. So the daemon first boots with the setting at an hour
+// (fullCheckoutLargeBudget), any adoption passes, and the run's model stand-in holds the
+// implementer's first turn open from its start to the end of the
 // run (fullCheckoutModel). The run then measures the snapshot as the shim runs it, stops the daemon
 // and boots it again with the small setting on the same held API and worker-stream sockets, so the
 // pod and the turn stay. The held turn keeps the pod busy, so no second task is sent and no idle
@@ -910,16 +911,6 @@ func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, 
 }
 
 // ---- reads ----------------------------------------------------------------------------------------
-
-// awaitLine waits for the first daemon line after the record numbered from that matches want.
-func (f *fullCheckoutRun) awaitLine(s *fullCheckoutStep, bound time.Duration, what string, from int, want func(loggedRecord) bool) loggedRecord {
-	var found *loggedRecord
-	s.await(bound, what, func() (bool, string) {
-		found = f.r.daemon.firstAfter(from, want)
-		return found != nil, fmt.Sprintf("round %+v, the stand-in holding %d turns", f.roundOnRecord(s), f.model.holdingTurns())
-	})
-	return *found
-}
 
 // livePods is every pod of the issue the cluster holds that is not ending.
 func (f *fullCheckoutRun) livePods(s *fullCheckoutStep) []upgradePod {
