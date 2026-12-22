@@ -151,18 +151,14 @@ func proveV87EarlyCohort(t *testing.T) {
 
 	pausedRig, pausedBoard, _ := bootV87Candidate(t, db, db.pausedDaemon, db.pausedDispatch, true)
 	assertV87Pause(t, paused.Pool(), pausedRig, db, "candidate")
+	// No claim launches twice across the two boots. The repeated-launch control reads the first
+	// boot's launches as the second boot's too, the same check on a doubled observation.
+	second := pausedRig.rt.Calls()
 	if control == "v87-repeat-launch" {
-		for _, old := range db.issues {
-			if old.Form != "legacy-implementing" {
-				continue
-			}
-			first := launchesSince(r.rt, claim.Token(old.Claim), 0)
-			observed := launchesSince(pausedRig.rt, claim.Token(old.Claim), 0)
-			if len(first) != 1 || len(observed) != 0 {
-				t.Fatalf("v87 repeated-launch control needs one first launch and zero paused launches, got %d and %d", len(first), len(observed))
-			}
-			assertV87NoSecondLaunch(t, old, first, append(observed, first...))
-		}
+		second = append(second, r.rt.Calls()...)
+	}
+	assertV87LaunchesOnce(t, r.rt.Calls(), second)
+	if control == "v87-repeat-launch" {
 		t.Fatal("v87 repeated-launch control did not detect its duplicate observation")
 	}
 	pausedRig.d.stop()

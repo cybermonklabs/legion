@@ -181,9 +181,20 @@ func assertV87StoredPause(t *testing.T, db earlyV87Databases) {
 	}
 }
 
-func assertV87NoSecondLaunch(t *testing.T, old earlyV87Issue, first, second []fake.Call) {
+// assertV87LaunchesOnce fails when a claim that the first boot launched launches again in the
+// second boot: the claim would then launch two times.
+func assertV87LaunchesOnce(t *testing.T, first, second []fake.Call) {
 	t.Helper()
-	if len(first) == 1 && len(second) > 0 {
-		t.Fatalf("v87 repeated launch of the same entered claim %s: first boot %d, paused boot %d", old.Claim, len(first), len(second))
+	launched := map[string]int{}
+	for _, call := range first {
+		if call.Method == "Spawn" || call.Method == "Resume" {
+			launched[string(call.Spec.Claim)]++
+		}
+	}
+	for _, call := range second {
+		if (call.Method == "Spawn" || call.Method == "Resume") && launched[string(call.Spec.Claim)] > 0 {
+			t.Fatalf("v87 repeated launch of the same entered claim %s: first boot %d, then again in the paused boot",
+				call.Spec.Claim, launched[string(call.Spec.Claim)])
+		}
 	}
 }

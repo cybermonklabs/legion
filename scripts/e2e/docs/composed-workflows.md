@@ -220,7 +220,7 @@ Run each negative case separately with `--control NAME` and a fresh evidence dir
 | `v87-lose-issue-record` | The admitted issue, deleted after the before read, is a record the migrations lost. It is the red of the record check, not one of v-in-flight's nine controls. |
 | `v87-missing-review-entry` | The earlier reviewer's actual report is refused at the missing persisted entry. |
 | `v87-ended-pause` | The earlier controller ended the original pause before the candidate boot. |
-| `v87-repeat-launch` | Reading the first boot's actual launch again fails the paused boot's launch comparison. |
+| `v87-repeat-launch` | The two-boot launch check, which every run makes, reads the first boot's launches as the paused boot's too, so a claim launches two times. |
 | `v87-reject-stored-plan` | Applying the later-plan check at boot stops the grandfathered entry from continuing. |
 | `v87-accept-later-plan` | The invalid text-only version is accepted and stored as version 2. |
 | `v87-drop-owner-hint` | The earlier planner blocks survive, but the continued owner's launch omits the repair instruction. |
