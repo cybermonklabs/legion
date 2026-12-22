@@ -95,13 +95,20 @@ var ReadTokenScopes = []string{ScopeRead, ScopePerson}
 //
 // SessionProven distinguishes a session the credential proved, including a delegation's daemon,
 // from one the request named. Older records carry no mark.
+//
+// Agent and Run identify a command-bar run that acted with the person's credential.
 type ActorAct struct {
 	Session       string   `json:"session,omitempty"`
 	SessionProven bool     `json:"session_proven,omitempty"`
 	TokenID       string   `json:"token_id,omitempty"`
 	TokenName     string   `json:"token_name,omitempty"`
 	Scopes        []string `json:"scopes,omitempty"`
+	Agent         string   `json:"agent,omitempty"`
+	Run           string   `json:"run,omitempty"`
 }
+
+// ActAgentCommandBar identifies an act made by the command bar on a person's behalf.
+const ActAgentCommandBar = "command-bar"
 
 // Holds reports whether the act was made under one scope, as Credential.Holds reports it of the
 // live credential. A nil act is the person themselves acting, who holds every scope, so it holds

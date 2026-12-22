@@ -157,6 +157,7 @@ go_test(
         "github_read_attempts_test.go",
         "github_snippets_test.go",
         "github_token_seal_test.go",
+        "going_run_tables_migration_test.go",
         "graph_edges_block_ref_probe_test.go",
         "graph_edges_restatements_test.go",
         "graph_edges_test.go",
@@ -362,6 +363,7 @@ go_test(
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -372,6 +374,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -383,6 +386,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",

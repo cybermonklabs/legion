@@ -19,6 +19,128 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestDryRunDoesNotRequireCoveringIndexMigrations(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations
+		where version in (20261221100612, 20261221120305, 20261221211037)`); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	url := database.Pool.Config().ConnString()
+	opened, ok := openUnmigrated(ctx, "dry-run control", url, &output)
+	if !ok {
+		t.Fatalf("optional covering indexes blocked the dry run: %s", output.String())
+	}
+	opened.Pool.Close()
+	output.Reset()
+	opened, ok = openMigratedWithoutBlockSchema(ctx, "maintenance control", url, &output)
+	if !ok {
+		t.Fatalf("optional indexes blocked the maintenance command: %s", output.String())
+	}
+	opened.Pool.Close()
+	var optionalRecorded int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from schema_migrations
+		where version in (20261221100612, 20261221120305, 20261221211037)`).Scan(&optionalRecorded); err != nil {
+		t.Fatal(err)
+	}
+	if optionalRecorded != 0 {
+		t.Fatalf("maintenance command ran %d optional migrations", optionalRecorded)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = 20261222072730`); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	opened, ok = openUnmigrated(ctx, "dry-run control", url, &output)
+	if ok {
+		opened.Pool.Close()
+		t.Fatal("the dry run accepted a missing required migration")
+	}
+	if !strings.Contains(output.String(), "20261222072730") {
+		t.Fatalf("the dry run did not name the missing required migration: %s", output.String())
+	}
+}
+
+func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	ctx := testwait.Context(t)
+	database := storetest.OpenFrom(t, "Dispatch v40.50.0 schema before deferred indexes", func(url string) error {
+		db, err := store.Open(ctx, url)
+		if err != nil {
+			return err
+		}
+		defer db.Pool.Close()
+		if err := db.MigrateThrough(ctx, 20261221082654); err != nil {
+			return err
+		}
+		_, err = db.BuildSearchIndexes(ctx)
+		return err
+	})
+	// Name the startup bug immediately instead of waiting for its five-minute timeout.
+	if _, err := database.Pool.Exec(ctx, `
+		create function require_deferred_tree_index() returns event_trigger language plpgsql as $$
+		begin
+			if current_query() ilike '%create index concurrently if not exists legion_current_tree_above%'
+				and current_setting('lock_timeout') <> '0' then
+				raise exception 'legion_current_tree_above still gates startup';
+			end if;
+		end $$;
+		create event trigger require_deferred_tree_index on ddl_command_start when tag in ('CREATE INDEX')
+			execute function require_deferred_tree_index();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	tx, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `select pg_current_snapshot()`); err != nil {
+		t.Fatal(err)
+	}
+	pid := holder.PgConn().PID()
+	url := database.Pool.Config().ConnString()
+	options := dispatchOptions{SigningKey: multiprocessSigningKey}
+	first := startDispatchProcessWith(t, url, options)
+	first.waitHealthy(t)
+	testwait.Until(t, "covering index waiting for the older snapshot", func() (bool, bool) {
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `select exists (
+			select from pg_stat_progress_create_index where datname = current_database()
+			and relid = 'user_threads'::regclass and phase = 'waiting for old snapshots' and current_locker_pid = $1
+		)`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	// A second start must not queue behind the building process's advisory key.
+	second := startDispatchProcessWith(t, url, options)
+	second.waitHealthy(t)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "all three deferred indexes built and recorded", func() (int, bool) {
+		var built int
+		if err := database.Pool.QueryRow(ctx, `select count(*)
+			from (values (20261221100612, 'user_threads_unread_covering'),
+			             (20261221120305, 'user_threads_dismissed_covering'),
+			             (20261221211037, 'legion_current_tree_above')) as wanted(version, name)
+			join schema_migrations using (version)
+			join pg_index i on i.indexrelid = to_regclass(wanted.name)
+			where i.indisvalid and i.indisready and i.indislive`).Scan(&built); err != nil {
+			t.Fatal(err)
+		}
+		return built, built == 3
+	})
+}
+
 // textTreePartitionOf reports whether text_trees has an attached partition named for version.
 func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool {
 	t.Helper()

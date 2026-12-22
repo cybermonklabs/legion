@@ -141,6 +141,14 @@ See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mecha
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
+The Dispatch server starts serving before building the optional unread and dismissed thread indexes and the Legion facts tree-walk index.
+Thread reads can use the narrower indexes, and the tree walk can scan the project's rows, until the new indexes are valid.
+The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
+It logs the session, redacted query and transaction age of a lock holder while waiting.
+It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
+The migration version is recorded only after the index build succeeds.
+A failed build is reported, but the runner still tries the other deferred indexes.
+
 `Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
 An already-applied migration takes no xid at that recheck.
 Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
