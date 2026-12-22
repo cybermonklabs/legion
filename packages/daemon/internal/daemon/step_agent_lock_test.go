@@ -7,20 +7,21 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The engine reads a step's agent inside a fact's transaction, which holds the fact lock
-// (intake.SerializeFacts), while the supervisor's Create holds its own lock across the store's
+// (the project barrier), while the supervisor's Create holds its own lock across the store's
 // AdmitClaim, which waits on that same fact lock. PostgreSQL cannot see the Go lock, so a read of
 // the agent that waited on it would hold the fact's transaction until the store's
 // idle-in-transaction timeout ended it, and every caller of the supervisor's lock would wait with
@@ -52,8 +53,8 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 		t.Fatal(err)
 	}
 	defer fact.Rollback(ctx)
-	if err := intake.SerializeFacts(ctx, fact); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(ctx, fact); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	created := make(chan error, 1)
 	go func() {
@@ -183,8 +184,8 @@ func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fact.Rollback(ctx)
-	if err := intake.SerializeFacts(ctx, fact); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(ctx, fact); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	if got := w.stepAgent(ctx, fact, tester); got != (workflow.StepAgent{}) {
 		t.Fatalf("the step agent of %s, recording ses_taken, which %s holds = %+v, want no session", tester, holder, got)
@@ -219,8 +220,8 @@ func TestTheReadOfAStepsAgentWritesNoHoldUnderTheFactLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fact.Rollback(ctx)
-	if err := intake.SerializeFacts(ctx, fact); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(ctx, fact); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	before := counted.holds.Load()
 	start := time.Now()
