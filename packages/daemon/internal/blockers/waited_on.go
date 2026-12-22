@@ -56,8 +56,6 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		}
 	}
 	parents = record.StartedParents(issues, facts.Owed)
-	slices.Sort(parents)
-	parents = slices.Compact(parents)
 	for _, parent := range parents {
 		for _, child := range facts.StartedParentWaits[parent].Open {
 			add(child.Key)
