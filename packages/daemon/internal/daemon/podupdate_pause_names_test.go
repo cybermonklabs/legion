@@ -41,8 +41,8 @@ func holdInRuntime(t *testing.T) (hold func(context.Context) error, reached <-ch
 // heldStartUntilHeld runs the held start of role (heldStartRequest) where holdInRuntime's hold
 // stops the launch inside the runtime. The machine's handle of that start does not return while
 // the hold stands, so the start runs on its own goroutine, and its error is not read. It waits for
-// the launch to reach the runtime (reached, holdInRuntime's channel) until the test binary's
-// deadline (testwait.Receive), so a launch a loaded machine makes slow is no failure.
+// the launch to reach the runtime (reached, holdInRuntime's channel) with testwait.Receive, so a
+// launch a loaded machine makes slow is no failure.
 func (r *podUpdateRig) heldStartUntilHeld(role claim.Role, reached <-chan struct{}) {
 	r.t.Helper()
 	m, _ := r.sup.Machine(r.tokens[role])

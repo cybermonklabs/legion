@@ -55,18 +55,20 @@ func newFailedDeliveries(kept int, age time.Duration) *failedDeliveries {
 	return &failedDeliveries{kept: kept, age: age, now: time.Now, logged: make(map[failedDelivery]struct{})}
 }
 
-// deliveryFailed answers on's delivery's failure as the package's deliveryFailed does, and logs the
-// counted line (failureLine) only if this is the first time it has logged this failure of this
-// delivery; every later one logs that same line behind a `redelivery <delivery>: ` prefix, which
-// no alarm counts.
 func (f *failedDeliveries) deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn) {
+	status, answer := f.logFailure(action, err, on)
+	http.Error(w, answer, status)
+}
+
+// logFailure also serves a per-record refusal that must not fail the whole delivery.
+func (f *failedDeliveries) logFailure(action string, err error, on failedOn) (status int, answer string) {
 	result, status, answer := failureOutcome(err)
 	line := failureLine(action, result, err, on)
 	if !f.first(failedDelivery{on.delivery, action + " " + result}) {
 		line = "redelivery " + on.delivery + ": " + line
 	}
 	log.Print(line)
-	http.Error(w, answer, status)
+	return status, answer
 }
 
 // first records failure and reports whether it was not already recorded. It first forgets the
