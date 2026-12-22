@@ -456,24 +456,29 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 }
 
 // checkedThrough moves fake through n checks of the sockets open from first, every apart, one at a
-// time as driveHeartbeats moves them, and answers the check after them. After each move it waits
-// until every one of those sockets' checks there has returned, by the server's count of finished
-// checks (server.heartbeatChecks), and every project read a check started has answered
-// (server.roomReadsAnswered against server.roomReadsStarted). driveHeartbeats returns once the
-// check after is armed at its instant, but a broker-issued token's check at its kept answer's end
-// arms its deadline at that same instant (brokerTokenStillLive), so the check may still be waiting
-// on the broker; a project read runs beside the checks and answers later still
-// (whileCallerResolves). A row that moves on before they return has that check's deadline fire
-// and close the sound socket for a reopen, or has the next check due a project read skip it, since
-// one read runs at a time, or has the read meet the row's next change. The counts are read before
-// each move, so the row calls it with no check running.
+// time, each once every one of the sockets has armed it, and answers the check after them. After
+// each move it waits for one socket to arm the check after, for every one of those sockets' checks
+// there to return, by the server's count of finished checks (server.heartbeatChecks), and for
+// every project read a check started to answer (server.roomReadsAnswered against
+// server.roomReadsStarted). The armed check after does not show that the checks returned: a
+// broker-issued token's check at its kept answer's end arms its deadline at that same instant
+// (brokerTokenStillLive), so the check may still be waiting on the broker, and a project read runs
+// beside the checks and answers later still (whileCallerResolves). A row that moves on before they
+// return has that check's deadline fire and close the sound socket for a reopen, or has the next
+// check due a project read skip it, since one read runs at a time, or has the read meet the row's
+// next change. sockets counts the sockets open before each move: one that a check closes, as a
+// read that finds its person no longer reads the project does, arms no check after it. The counts
+// are read before each move, so the row calls it with no check running.
 func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
 	for range n {
 		checked := served.heartbeatChecks.Load()
+		awaitArmedCountAt(t, fake, "the sockets' check", at, sockets)
+		fake.Set(at)
 		moved := at
-		at = driveHeartbeats(t, fake, at, 1, every, sockets)
+		at = at.Add(every)
+		awaitArmedAt(t, fake, "a socket's check after the one the row moved to", at)
 		waitUntil(t, fmt.Sprintf("the %d sockets' checks at %s, and the project reads they started, to return", sockets, moved.Format(time.RFC3339Nano)), func() bool {
 			answered := served.roomReadsAnswered.Load()
 			return served.heartbeatChecks.Load() >= checked+int64(sockets) && answered >= served.roomReadsStarted.Load()
