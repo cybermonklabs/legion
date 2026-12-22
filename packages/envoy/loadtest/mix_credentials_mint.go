@@ -18,9 +18,37 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// brokerIntrospection is the broker's answer to an introspection of one token, as the broker
+// stand-in serves it from introspections.json: the fields of oauthwire.Introspection the mint
+// sets, under their JSON names. The load test may import no Cipher package (dispatch-modules'
+// dispatch-cipher-published-only), so TestTheMintedCredentialsAreTheBrokersEncoding holds these
+// and the names below to oauthwire's.
+type brokerIntrospection struct {
+	Active       bool     `json:"active"`
+	Session      string   `json:"session,omitempty"`
+	Person       string   `json:"person,omitempty"`
+	ProjectScope string   `json:"project_scope,omitempty"`
+	Projects     []string `json:"projects,omitempty"`
+	Scope        string   `json:"scope,omitempty"`
+	ExpiresAt    int64    `json:"exp,omitempty"`
+	ClientID     string   `json:"client_id,omitempty"`
+	Thumbprint   string   `json:"jkt,omitempty"`
+}
+
+const (
+	brokerExchangeClientID          = "dispatch-token-exchange"
+	brokerProjectScopePerson        = "person"
+	brokerProjectScopeNamed         = "named"
+	brokerLegionDaemonSessionPrefix = "legion-daemon:"
+	brokerScopeLegionStatus         = "legion-status"
+)
+
+// mixPersonalTokenScopes are the scopes of the replay's personal token: person, approve, p0 and
+// issue-create.
+var mixPersonalTokenScopes = []string{"person", "approve", "p0", "issue-create"}
 
 func runMixCredentialsCommand(args []string) error {
 	fs := newCommandFlagSet("mix-credentials", "-pg-file <file> -copy <copy.json> -out <directory> -target cloudsql|incluster [flags]", "Creates throwaway replay credentials only after the copy target guard passes. The output directory must be private. Start the broker stand-in with introspections.json before replaying requests.")
@@ -112,9 +140,9 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 		return err
 	}
 	expires := time.Now().Add(lifetime).Unix()
-	introspections := map[string]oauthwire.Introspection{
-		ordinary: {Active: true, Session: "ses_loadgen_replay", Person: owner, ProjectScope: oauthwire.ProjectScopePerson,
-			ExpiresAt: expires, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt},
+	introspections := map[string]brokerIntrospection{
+		ordinary: {Active: true, Session: "ses_loadgen_replay", Person: owner, ProjectScope: brokerProjectScopePerson,
+			ExpiresAt: expires, ClientID: brokerExchangeClientID, Thumbprint: jkt},
 	}
 	daemons := map[string]string{}
 	for _, span := range rec.ProjectSpans {
@@ -126,9 +154,9 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 			return err
 		}
 		daemons[span.Project] = token
-		introspections[token] = oauthwire.Introspection{Active: true, Session: oauthwire.LegionDaemonSessionPrefix + span.Project,
-			Person: owner, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{span.Project}, Scope: oauthwire.ScopeLegionStatus,
-			ExpiresAt: expires, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt}
+		introspections[token] = brokerIntrospection{Active: true, Session: brokerLegionDaemonSessionPrefix + span.Project,
+			Person: owner, ProjectScope: brokerProjectScopeNamed, Projects: []string{span.Project}, Scope: brokerScopeLegionStatus,
+			ExpiresAt: expires, ClientID: brokerExchangeClientID, Thumbprint: jkt}
 	}
 	files := map[string]string{"personal-token": personal, "broker-token": ordinary,
 		"broker-key.pem": string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))}
@@ -147,7 +175,7 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 	defer func() { _ = tx.Rollback(ctx) }()
 	hash := sha256.Sum256([]byte(personal))
 	if _, err := tx.Exec(ctx, `insert into agent_tokens (owner, name, token_hash, prefix, scopes) values ($1, 'loadgen replay', $2, $3, $4)`,
-		owner, hash[:], personal[:12], []string{oauthwire.ScopePerson, oauthwire.ScopeApprove, oauthwire.ScopeP0, oauthwire.ScopeIssueCreate}); err != nil {
+		owner, hash[:], personal[:12], mixPersonalTokenScopes); err != nil {
 		return fmt.Errorf("store the copy's personal replay token: %w", err)
 	}
 	for _, name := range sortedKeys(files) {
@@ -167,8 +195,7 @@ func newMixOpaqueToken(prefix string) (string, error) {
 }
 
 // jwkThumbprint is RFC 7638's thumbprint of pub, base64url without padding: the cnf.jkt a broker
-// token is bound to. It is computed here because loadtest may import no Cipher package but
-// oauthwire.
+// token is bound to. It is computed here because loadtest may import no Cipher package.
 func jwkThumbprint(pub *ecdsa.PublicKey) (string, error) {
 	jwk := jose.JSONWebKey{Key: pub}
 	sum, err := jwk.Thumbprint(crypto.SHA256)
