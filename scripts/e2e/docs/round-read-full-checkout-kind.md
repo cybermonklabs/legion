@@ -1,6 +1,8 @@
 # round-read-full-checkout-kind.sh
 
-This proof shows that a pod update round's read of an issue workspace is not bounded by `slow_command_timeout_seconds` alone: with that setting below what this checkout's snapshot takes, the read still finishes, after the setting's time has passed and within 30 minutes and a sweep of the round's bound, where a commit that bounds the read by the setting alone times it out.
+This proof runs a pod update round's read of an issue workspace with `slow_command_timeout_seconds` set below what this checkout's snapshot takes.
+At a commit that bounds the read by that setting alone, the read times out in its snapshot and the round keeps the pod; at a commit that gives the read a budget of its own, the read finds no work and the round replaces the pod, and the replacement's line comes at least the setting and less than 30 minutes and a sweep after the round's bound.
+The run does not time the read itself: the evidence for the budget is the first commit's timeout in the snapshot against the second's clean read, on the same pod code (see [Arms](#arms)).
 It runs a whole daemon, a listener built from the checkout, scratch Dispatch, NATS and PostgreSQL, and launches one issue in a real Legion Sandbox pod under gVisor on a private kind cluster.
 The issue's repository is the driver's own https git origin, whose default branch holds one commit of 451,940 files in 1,393 folders, 578,480,128 bytes.
 The driver is `TestThePodUpdateRoundReadsAFullCheckoutLive` in `packages/daemon/internal/daemon/round_read_full_checkout_live_test.go`, whose header says what it holds and how; its fixture, the origin, the daemon's boot and the model stand-in, is in `round_read_full_checkout_fixture_test.go` beside it.
