@@ -651,6 +651,7 @@ filegroup(
         "e2e/configurations.ts",
         "e2e/delivery-seed.ts",
         "e2e/expect-timeout.ts",
+        "e2e/fake-broker-account-token",
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-helpers.ts",
         "e2e/fake-broker-launcher.ts",
