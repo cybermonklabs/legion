@@ -266,3 +266,30 @@ func TestTheArchitectsExplicitTakeKeepsTheTakenMergeMark(t *testing.T) {
 		t.Fatalf("the taken merge marks of %s after its architect's done = %v, want %v", waitChild, marks, want)
 	}
 }
+
+// A task that keeps a witness that its work is on main before its architect's explicit take (an
+// earlier merge of its own pull request to main, which the workflow core keeps as its TakenMerge,
+// keepWitness) keeps that one witness through the take: the record keeps one mark per task and
+// generation, the first (workflowcore's keepTakenMerge), and the take writes no second. The fault
+// this catches is an explicit take that marks its merge beside the witness, a record the core's
+// load refuses ("it took both", workflowcore's takenMerges).
+func TestTheArchitectsExplicitTakeKeepsTheWitnessItsTaskHolds(t *testing.T) {
+	t.Parallel()
+	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
+	witness := fmt.Sprintf("%s:%d:a:%s#%d", waitChild, waitGeneration, waitRepo, waitChildNumber-1)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		_, err := rig.engine.store.MarkProcessed(t.Context(), tx, record.TakenMergeSource, witness)
+		return err
+	})
+	architectsDone(rig)
+	rig.stands(waitChild, phase.Verifying, "testing")
+	var marks []string
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		marks, err = record.ProcessedUnder(t.Context(), tx, record.TakenMergeSource, waitChild+":")
+		return err
+	})
+	if want := []string{witness}; !slices.Equal(marks, want) {
+		t.Fatalf("the taken merge marks of %s after its architect's done = %v, want the witness alone %v", waitChild, marks, want)
+	}
+}
