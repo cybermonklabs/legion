@@ -102,6 +102,7 @@ It waits for a new completed judgement before comparing the check-run conclusion
 Thus an old unchanged verdict cannot satisfy the edit check.
 
 The bot step turns the merge bot on in print mode over `acme/widgets`, with a group size N of 2 (`DISPATCH_MERGE_BOT_MODES` and `DISPATCH_MERGE_BOT_GROUP_SIZES`), when it turns the window on.
+Before starting the bot, the fixture records a plan and a passed owner acceptance for each pull request's exact head. The writes use the project's own daemon credential and Dispatch's plan, step and commit-set routes. None of the four heads should be excluded for missing acceptance.
 It reads the bot's newest group from `GET /api/v2/merge-bot/groups` until that group takes two of its four pull requests and leaves the other two out beyond its size.
 The bot's order over the window's admission list is the group's members, then the pull requests it left out.
 The step requires that order to be the real across-project rank answer, which is the order `mergewindow.CompareRank` gives their ranks; where it is not, the step fails naming the first pair the bot puts otherwise, and prints both orders.
