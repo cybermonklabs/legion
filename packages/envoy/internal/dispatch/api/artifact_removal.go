@@ -619,3 +619,5 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 		{what: "window state", statement: `delete from embedding_window_states where kind = 'document_block' and owner_key = $1::text`, args: id},
 	}
 }
+
+func plantedVersionsDelete() string { return versions.DeleteVersionsOf }
