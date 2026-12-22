@@ -158,9 +158,9 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 // Sequence is the order the listener registered this connection in (Listener.register).
 func (c *Conn) Sequence() uint64 { return c.seq }
 
-// GetState asks OMP whether a turn is running. An answer that does not say is an error, never
-// "not streaming": the supervisor ends a turn whose end it did not read on that answer
-// (supervise's askTurnOver).
+// GetState reads the agent's turn and startup state. An answer that does not say whether a turn
+// is running is an error, never "not streaming": the supervisor uses an idle answer to end a
+// turn whose end it did not read (supervise's askTurnOver).
 func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	if err := c.Negotiate(ctx); err != nil {
 		return runtime.ConnState{}, err
@@ -179,7 +179,7 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	if data.IsStreaming == nil {
 		return runtime.ConnState{}, fmt.Errorf("worker-stream: %s get_state answer carries no data.isStreaming", c.claim)
 	}
-	return runtime.ConnState{IsStreaming: *data.IsStreaming}, nil
+	return runtime.ConnState{IsStreaming: *data.IsStreaming, StartupHold: data.StartupHold}, nil
 }
 
 // Compact shortens Oh My Pi's session context with a handoff (shimwire.Handoff), and never with

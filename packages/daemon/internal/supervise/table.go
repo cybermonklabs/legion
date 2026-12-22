@@ -138,8 +138,7 @@ const (
 	// process whose agent never registered, or registered and never said it was ready, is retired.
 	TimerRegistration TimerKind = "registration"
 	// TimerTurn bounds a published task's take while the agent is ready or idle. A running
-	// turn can hold the card until its next step, so only an agent not known to be streaming
-	// is charged for a missed take (noTake).
+	// turn or bridge initialization can postpone a take without charging it (noTake).
 	TimerTurn TimerKind = "turn"
 	// TimerPublishRetry gives the claim's session time to take its role before publishing again.
 	TimerPublishRetry TimerKind = "publish_retry"
@@ -1488,7 +1487,7 @@ func fillTable(t *builder) {
 	t.ignore(onDeadline, "the agent is ready, so the boot watch is over", StateReady, StateWorking, StateIdle)
 	t.ignore(onDeadline, "no boot is being watched", processless...)
 
-	t.row(onTurnTimer, "the take bound ran out: recover a streaming turn or charge a missed take and publish again", noTake,
+	t.row(onTurnTimer, "the take bound ran out: recover a streaming turn, wait for startup, or charge a missed take and publish again", noTake,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
 	t.ignore(onTurnTimer, "the agent reads its cards at its next step, which a long step holds back: the turn's end arms the bound again", StateWorking)
 	t.ignore(onTurnTimer, noSend, unready...)
@@ -1925,7 +1924,7 @@ func (m *Machine) askTurnOver(ctx context.Context) error {
 		// No shim yet (a sweep before its hello): the hello asks.
 		return nil
 	}
-	streaming, answered := m.streaming(ctx, conn)
+	state, answered := m.readAgentState(ctx, conn)
 	if !answered {
 		m.unansweredAsks++
 		level := slog.LevelInfo
@@ -1937,7 +1936,11 @@ func (m *Machine) askTurnOver(ctx context.Context) error {
 		return nil
 	}
 	m.unansweredAsks = 0
-	if streaming {
+	if state.StartupHold {
+		// Startup can clear without a turn end, so the next sweep still needs to ask.
+		return nil
+	}
+	if state.IsStreaming {
 		m.restoredTurn = false
 		return nil
 	}

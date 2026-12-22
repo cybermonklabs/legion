@@ -519,8 +519,9 @@ func (b *bridge) fromDaemon(line []byte) {
 	case shimwire.NegotiateProtocol:
 		b.respond(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 	case shimwire.GetState:
-		// A delivery held for startup must not count as a missed take.
-		data, _ := json.Marshal(map[string]bool{"isStreaming": b.turn != "" || b.holdingStartup()})
+		streaming := b.turn != ""
+		// Only the bounded initialize wait can defer the daemon's take check; seeding has no such deadline.
+		data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming, StartupHold: b.initializeBound != nil})
 		b.respond(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 	default:
 		var request struct {

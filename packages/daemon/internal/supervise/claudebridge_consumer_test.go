@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -492,11 +493,11 @@ func TestClaudeBridgeInitializeHoldDoesNotChargeATake(t *testing.T) {
 	r.waitLogged(t, "Envoy delivery "+event+" waits")
 
 	h.advance(testRPC + time.Nanosecond)
-	if c := h.claim(); c.State != StateWorking || c.Budgets != (Budgets{}) {
-		t.Fatalf("after the take bound while initialize holds: state=%s budgets=%+v, want working with nothing charged", c.State, c.Budgets)
+	if c := h.claim(); c.State != StateReady || c.Budgets != (Budgets{}) {
+		t.Fatalf("after the take bound while initialize holds: state=%s budgets=%+v, want ready with nothing charged", c.State, c.Budgets)
 	}
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the streaming answer took the held task: %+v", p)
+		t.Fatalf("the startup hold took the held task: %+v", p)
 	}
 	h.wantPrompts(1)
 
@@ -516,6 +517,60 @@ func TestClaudeBridgeInitializeHoldDoesNotChargeATake(t *testing.T) {
 	}
 	h.wantBudgets(Budgets{})
 	h.wantPrompts(1)
+}
+
+func TestClaudeBridgeEmptyInitializeHoldChargesTheNextIdleTakeCheck(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
+	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
+	h := r.h
+	// The listener stores the card, but never relays it to the bridge's inbox.
+	h.must(RequestDeliver{Claim: h.token, Task: "consumer task"})
+	h.wantPrompts(1)
+	if !h.armed(TimerTurn) {
+		t.Fatal("the published task has no take bound")
+	}
+	for i := 1; i <= 2; i++ {
+		h.advance(testRPC + time.Nanosecond)
+		if live, stored := h.claim(), h.store.load(h.token); live.State != StateReady || stored.State != StateReady ||
+			live.Budgets != (Budgets{}) || stored.Budgets != (Budgets{}) || !h.armed(TimerTurn) {
+			t.Errorf("take check %d during initialize: state live=%s stored=%s, budgets live=%+v stored=%+v, bound armed=%t; want ready, uncharged and re-armed",
+				i, live.State, stored.State, live.Budgets, stored.Budgets, h.armed(TimerTurn))
+		}
+	}
+	h.wantPrompts(1)
+
+	r.release(t)
+	r.waitLogged(t, "initialize control response: success")
+	h.advance(testRPC + time.Nanosecond)
+	if live, stored := h.claim(), h.store.load(h.token); live.State != StateReady || stored.State != StateReady ||
+		live.Budgets != (Budgets{PromptFailures: 1}) || stored.Budgets != (Budgets{PromptFailures: 1}) {
+		t.Fatalf("next take check after empty initialize release: state live=%s stored=%s, budgets live=%+v stored=%+v; want ready with one missed take charged",
+			live.State, stored.State, live.Budgets, stored.Budgets)
+	}
+}
+
+func TestClaudeBridgeInitializeHoldDefersRestoredTurnCheck(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
+	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
+	h := r.h
+	// The earlier daemon recorded a turn; this bridge is still starting.
+	h.must(StreamTurnStart{Claim: h.token})
+	h.restart()
+
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	h.wantState(StateWorking)
+	h.wantBudgets(Budgets{})
+	h.observe(runtime.Alive)
+	h.wantState(StateWorking)
+	h.wantBudgets(Budgets{})
+
+	r.release(t)
+	r.waitLogged(t, "initialize control response: success")
+	h.observe(runtime.Alive)
+	if live, stored := h.state(), h.store.load(h.token).State; live != StateIdle || stored != StateIdle {
+		t.Fatalf("first sweep after initialize released: state live=%s stored=%s, want idle after answering the restored turn check", live, stored)
+	}
+	h.wantBudgets(Budgets{})
 }
 
 func TestClaudeBridgeSettlesTheFirstTaskWithoutAnAnswer(t *testing.T) {

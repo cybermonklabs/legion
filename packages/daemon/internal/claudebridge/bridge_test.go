@@ -1114,9 +1114,14 @@ func (r *rig) task(id, message string) {
 
 func (r *rig) state(id string) bool {
 	r.t.Helper()
+	return r.stateData(id)["isStreaming"].(bool)
+}
+
+func (r *rig) stateData(id string) map[string]any {
+	r.t.Helper()
 	r.send(shimwire.GetState{ID: id})
 	frame := r.expect("response", map[string]any{"id": id, "command": "get_state", "success": true})
-	return frame["data"].(map[string]any)["isStreaming"].(bool)
+	return frame["data"].(map[string]any)
 }
 
 const sessionID = "11111111-2222-4333-8444-555555555555"
@@ -1168,7 +1173,7 @@ func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
 }
 
 // The result gate keeps the turn open so this checks streaming during a turn apart from the
-// startup hold (TestGetStateSaysStreamingUntilInitializeAnswers).
+// startup hold (TestGetStateSeparatesInitializeHoldFromStreaming).
 func TestGetStateSaysStreamingDuringATurn(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.task("t1", backgroundDuringPrompt)

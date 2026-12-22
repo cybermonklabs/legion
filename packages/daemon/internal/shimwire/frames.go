@@ -837,11 +837,14 @@ type Response struct {
 // StateData is the get_state answer's payload. IsStreaming is absent rather than false when the
 // worker does not report it, which is the difference between "idle" and "unknown"
 // (worker-rpc.ts:476-485).
+// StartupHold is reported by the Claude Code bridge during its bounded initialize wait.
+// An answer that omits it, such as Oh My Pi's, is not holding for startup.
 type StateData struct {
 	IsStreaming *bool `json:"isStreaming"`
+	StartupHold bool  `json:"startupHold,omitempty"`
 }
 
-// GetState asks the worker whether a turn is running.
+// GetState asks the worker whether a turn is running or initialization holds deliveries.
 type GetState struct {
 	ID string `json:"id"`
 }

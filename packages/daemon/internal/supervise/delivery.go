@@ -2292,17 +2292,17 @@ func (m *Machine) putPending(ctx context.Context) error {
 	return m.saved(m.writeFailed("PutDelivery", m.putDelivery(ctx, *m.claim.Pending)))
 }
 
-// streaming asks the agent whether a turn is in flight; answered is false when the agent could not
-// say (the ask failed or timed out), and each caller decides what an unanswered ask means for it.
-func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, answered bool) {
+// readAgentState asks about the agent's turn and startup hold; answered is false when it could
+// not say (the ask failed or timed out).
+func (m *Machine) readAgentState(ctx context.Context, conn runtime.Conn) (state runtime.ConnState, answered bool) {
 	asking, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
 	defer cancel()
 	state, err := conn.GetState(asking)
 	if err != nil {
 		m.log.Warn("supervise: the agent could not say whether it is in a turn", "error", err)
-		return false, false
+		return runtime.ConnState{}, false
 	}
-	return state.IsStreaming, true
+	return state, true
 }
 
 // startSend sends the pending delivery: it writes the task's working copy line from the

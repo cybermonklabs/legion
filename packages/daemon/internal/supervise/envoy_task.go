@@ -382,19 +382,24 @@ func (m *Machine) taskErrored(ctx context.Context) error {
 	return errors.Join(err, m.providerErrorClears(ctx, classifyProviderError(0, "").cause))
 }
 
-// noTake checks whether a turn the daemon missed is keeping a ready or idle agent from reading a
-// card. The agent reads cards at its next step; an open turn is not a missed take. The end of
-// that turn arms a full bound again if the card is still untaken (sendPending). Without an
-// affirmative streaming answer, the missed take is charged and the task goes again. The task
-// stays marked read because its card may still arrive. A bound that runs out after a repeat gives
-// the task a key of its own (Machine.repeatEventID, Delivery.Again).
+// noTake checks whether the agent is in a turn or holding deliveries during startup. An open
+// turn can delay the card until its next step, so the turn's end arms a fresh bound (sendPending).
+// Startup can end without a turn, so re-arm here. Otherwise the missed take is charged and the
+// task goes again. The task stays marked read because its card may still arrive. A bound that
+// runs out after a repeat gives the task a key of its own (Machine.repeatEventID, Delivery.Again).
 func noTake(m *Machine, ctx context.Context, _ Event) error {
+	p := m.claim.Pending
 	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
-		if streaming, answered := m.streaming(ctx, conn); answered && streaming {
-			return turnStarted(m, ctx, nil)
+		if state, answered := m.readAgentState(ctx, conn); answered {
+			switch {
+			case state.IsStreaming:
+				return turnStarted(m, ctx, nil)
+			case state.StartupHold:
+				m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
+				return nil
+			}
 		}
 	}
-	p := m.claim.Pending
 	m.log.Warn("supervise: the agent took no card of the published task within the wait; it is charged as a missed turn and published again",
 		"wait", m.deps.Timeouts.RPC, "delivery", p.ID, "eventID", p.EventID)
 	m.lapsed = p.ID

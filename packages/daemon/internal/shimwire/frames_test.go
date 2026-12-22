@@ -210,7 +210,7 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			}
 		})
 	}
-	// The get_state answer's one field the daemon reads (worker-rpc.ts:476-479).
+	// The Oh My Pi answer states whether a turn is running (worker-rpc.ts:476-479).
 	var state StateData
 	if err := json.Unmarshal(json.RawMessage(`{"isStreaming":true}`), &state); err != nil {
 		t.Fatalf("Unmarshal state data: %v", err)
