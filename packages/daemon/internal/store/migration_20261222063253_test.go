@@ -76,7 +76,11 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 func TestLaunchOriginAndStartRowRoundTripThroughTheClaimAndTheLateGate(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, startFenceVersion)
+	// Every migration, not only through the start fence's: the late gate (AdmitTry) reads the
+	// issue's Dispatch backlog columns, which a later migration adds (20261222085059_dispatch_backlog).
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	c := tmuxClaim(claim.Token("legion-LEGION-209-implementer"))
 	c.State, c.Locator, c.LastStartRow = supervise.StateLaunching, nil, 19
 	owed := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)

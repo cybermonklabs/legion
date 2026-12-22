@@ -91,10 +91,8 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	widened := false
-	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp {
-			break
-		}
+	apply := func(migration migrations.Migration) {
+		t.Helper()
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 				return err
@@ -109,6 +107,21 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 			return err
 		}); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
+	for _, migration := range all {
+		if migration.Version >= legacyWaitConversionStamp {
+			break
+		}
+		apply(migration)
+	}
+	// The fixtures read and write issues through this release's record store, whose issue rows
+	// carry the Dispatch backlog columns (20261222085059_dispatch_backlog, matched by its name,
+	// since its stamp moves above each newer migration it is rebased over). That migration adds
+	// only those columns, so it goes first here, and the deploy then applies every other one.
+	for _, migration := range all {
+		if strings.HasSuffix(migration.Name, "_dispatch_backlog.up.sql") {
+			apply(migration)
 		}
 	}
 	// The release before builds this index while it serves, not in its migrations.

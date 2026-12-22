@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,10 +42,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	widened := false
-	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration {
-			break
-		}
+	apply := func(migration migrations.Migration) {
+		t.Helper()
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 				return err
@@ -61,8 +60,27 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	if err := st.BuildClaimIndexes(ctx); err != nil {
-		t.Fatalf("build the claims' indexes: %v", err)
+	for _, migration := range all {
+		if migration.Version >= legacyAgentWaitsMigration {
+			break
+		}
+		apply(migration)
+	}
+	// The fixtures write issues through this release's record store, whose issue rows carry the
+	// Dispatch backlog columns (20261222085059_dispatch_backlog, matched by its name, since its
+	// stamp moves above each newer migration it is rebased over). That migration adds only those
+	// columns, so it goes first here, and the deploy then applies every other one.
+	for _, migration := range all {
+		if strings.HasSuffix(migration.Name, "_dispatch_backlog.up.sql") {
+			apply(migration)
+		}
+	}
+	// The release before builds this index while it serves, not in its migrations. Its predicate
+	// uses retired; this release's builder (store.Store.BuildClaimIndexes) reads the claims' over
+	// column, which 20261222043505_claims_over adds after the stamp.
+	if _, err := st.Pool().Exec(ctx, `create index claims_architect on claims (tree)
+		with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
+		t.Fatalf("build the release-before claims_architect index: %v", err)
 	}
 	return st
 }

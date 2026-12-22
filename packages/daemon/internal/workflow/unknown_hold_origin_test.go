@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -169,9 +170,26 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	escalatedStands(true)
 
-	// Each way back restores the schema its predecessor needs before that predecessor runs.
-	wayBacks := []int{claimSuspensionRemovedMigration, idleReleaseRemovedMigration, noRoundCountMigration, signOffTimeMigration,
-		generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	// Each way back restores the schema its predecessor needs before that predecessor runs, newest
+	// first: this release's Dispatch backlog migrations, which stand above the others and are named
+	// by their names since their stamps move when the branch is rebased, then the rest.
+	var wayBacks []int
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, suffix := range []string{"_legacy_owner_stop_backlog.up.sql", "_dispatch_backlog.up.sql"} {
+		for _, migration := range all {
+			if strings.HasSuffix(migration.Name, suffix) {
+				wayBacks = append(wayBacks, migration.Version)
+			}
+		}
+	}
+	if len(wayBacks) != 2 {
+		t.Fatalf("the Dispatch backlog migrations found = %v, want both", wayBacks)
+	}
+	wayBacks = append(wayBacks, claimSuspensionRemovedMigration, idleReleaseRemovedMigration, noRoundCountMigration, signOffTimeMigration,
+		generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration)
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
