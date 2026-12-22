@@ -646,14 +646,6 @@ func RoundWaitsOnMergeState(s State, task string, key PullRequestKey) bool {
 	return !conflictRound(pr) && roundWaitsOnMergeState(d, pr, own)
 }
 
-// RoundReadOwed includes already clean heads whose recorded answer has not yet
-// driven the round. The engine may ask for that answer again after a restart.
-func RoundReadOwed(s State, task string, key PullRequestKey) bool {
-	d, pr, own := roundRead(s, task, key)
-	return pr.State == PullRequestOpen && d.State == DecisionApproved &&
-		approvalStands(pr, own, d.Head) && !conflictRound(pr)
-}
-
 func roundRead(s State, task string, key PullRequestKey) (ReviewDecision, PullRequest, bool) {
 	t, found := taskOf(s.Tasks, task)
 	if !found || !roundStands(t) || s.Lingers {
