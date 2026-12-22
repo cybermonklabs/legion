@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -72,7 +73,7 @@ func TestUpgradedPlanStillAttestsItsImplementationInputs(t *testing.T) {
 func storeBeforePlanTaskAttests(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := t.Context()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_attests_upgrade"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_attests_upgrade"))
 	if err != nil {
 		t.Fatal(err)
 	}

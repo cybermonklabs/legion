@@ -12,14 +12,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A need alone attests nothing (R24): an integration task that needs a and b and names no attests
-// list reads their joined work, and its testing step attests neither. It uses only what main
-// already had, so it fails on a daemon that attests each need.
+// A new plan's task with no attests list attests only its own work (R24): an implementing task d
+// that needs a and reviews its own work after its implementer attests d alone, and an integration
+// task that needs a and b and implements nothing attests neither. It uses only what main already
+// had, so it fails on a daemon that attests each need.
 func TestANeedAloneAttestsNothing(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
+	d := needing(taskBlock("d", "implementer reviewer"), childRef("a"))
 	integration := needing(taskBlock("integration", "tester"), childRef("a")+" "+childRef("b"))
-	w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"), integration)
+	w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"), d, integration)
 	if answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
 		t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
 	}
@@ -37,6 +39,9 @@ func TestANeedAloneAttestsNothing(t *testing.T) {
 	}
 	if !p.TaskAttestations {
 		t.Fatal("the run did not start with task attestations")
+	}
+	if got := p.AttestedInputs("d", 2); len(got) != 1 || got[0] != "d" {
+		t.Errorf("d's reviewer attests %q, want only its own work [d]: it names no attests list", got)
 	}
 	if got := p.AttestedInputs("integration", 1); len(got) != 0 {
 		t.Errorf("the integration task's tester attests %q, want nothing: it names no attests list", got)
