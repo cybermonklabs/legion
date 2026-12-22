@@ -98,6 +98,13 @@ CONTAINER_PARTS = {
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
     ],
+    "telemetry_containers_versions_blockers_test": [
+        "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
+        "TestTheHoursIssuesWaitedOnABlocker",
+        "TestThePromptsCountDeliveriesNotSends",
+        "TestTheReleaseAResumedSessionLoaded",
+        "TestTheSpecAndPlanVersionsOfAnIssue",
+    ],
 }
 
 # The parts that need more than telemetry_test's timeout: the stored timeline's case, which waits
@@ -128,6 +135,7 @@ go_test(
         "timeline_stored_test.go",
         "timeline_test.go",
         "timeline_volume_test.go",
+        "versions_blockers_test.go",
         "visit_versions_test.go",
     ],
     # The container cases are the telemetry_containers_*_test parts'.
