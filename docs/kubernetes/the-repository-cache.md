@@ -307,7 +307,6 @@ Kubernetes reports the bytes available on each claim through the kubelet's `kube
 The kube-prometheus alert on that metric is `KubePersistentVolumeFillingUp` ([its runbook](https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepersistentvolumefillingup/)).
 These standard signals see the cache's claim as they see any other claim.
 Legion's own signal is the `repository-cache-room` row of [The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report).
-While the row is open, the controller's `tick` notice names it in `openCapabilities`, and the project's controller names it in the day's report.
 `legion state` shows the room in that row alone: a cache under `repositories` carries no room field.
 
 The remedy is to grow the cache's claim in place ([Expanding Persistent Volumes Claims](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#expanding-persistent-volumes-claims)).

@@ -166,7 +166,7 @@ func TestRigLaunch(t *testing.T) {
 		t.Parallel()
 		listener := newLaunchListener(t)
 		req := rigOwnLaunch(t, listener.URL)
-		controllerNotice := rigTick(t)
+		controllerNotice := rigStalledTree(t)
 		req.Claim = rigLaunchClaim{Role: string(claim.RoleController)}
 		req.Notices = []rigLaunchNotice{controllerNotice}
 		encoded, err := json.Marshal(req)
@@ -206,7 +206,7 @@ func TestRigLaunch(t *testing.T) {
 				t.Errorf("the pane has %s=%q, want no %s in a controller's pane", name, value, name)
 			}
 		}
-		want := rigLaunchPublish{Topic: "notifications.role.legion-rig-controller", Message: "tick on RIG", Key: record.OutboxKey(controllerNotice.Row)}
+		want := rigLaunchPublish{Topic: "notifications.role.legion-rig-controller", Message: "tree-stalled on RIG-1", Key: record.OutboxKey(controllerNotice.Row)}
 		if len(got.Published) != 1 || got.Published[0].Topic != want.Topic || got.Published[0].Message != want.Message ||
 			got.Published[0].Key != want.Key || got.Published[0].Issue != controllerNotice.Issue {
 			t.Errorf("the answer's publishes = %+v, want %+v of issue %s", got.Published, want, controllerNotice.Issue)
@@ -224,10 +224,10 @@ func TestRigLaunch(t *testing.T) {
 		if publishes[0].SourceSession != "" {
 			t.Errorf("the listener's publish names source session %q, want none, as the daemon's does", publishes[0].SourceSession)
 		}
-		var tick markedNotice
-		if err := json.Unmarshal([]byte(publishes[0].Payload), &tick); err != nil || tick.Kind != record.TickNotice ||
-			tick.Origin != noticeOrigin || tick.Class != record.ClassWake || tick.Key != want.Key {
-			t.Errorf("the listener's payload = %q, want the tick notice marked as the outbox marks it: %v", publishes[0].Payload, err)
+		var stalled markedNotice
+		if err := json.Unmarshal([]byte(publishes[0].Payload), &stalled); err != nil || stalled.Kind != record.TreeStalledNotice ||
+			stalled.Origin != noticeOrigin || stalled.Class != record.ClassWake || stalled.Key != want.Key {
+			t.Errorf("the listener's payload = %q, want a tree-stalled notice with the daemon's origin, wake class and outbox key: %v", publishes[0].Payload, err)
 		}
 		if string(got.Published[0].Notice) != publishes[0].Payload {
 			t.Errorf("the answer's notice = %s, want the payload the listener received, %s", got.Published[0].Notice, publishes[0].Payload)
@@ -239,7 +239,7 @@ func TestRigLaunch(t *testing.T) {
 		tree := rigOwnLaunch(t, "http://127.0.0.1:1")
 		controller := tree
 		controller.Claim = rigLaunchClaim{Role: string(claim.RoleController)}
-		controller.Notices = []rigLaunchNotice{rigTick(t)}
+		controller.Notices = []rigLaunchNotice{rigStalledTree(t)}
 		encode := func(t *testing.T, req rigLaunchRequest) []byte {
 			t.Helper()
 			data, err := json.Marshal(req)
@@ -254,7 +254,7 @@ func TestRigLaunch(t *testing.T) {
 			notice rigLaunchNotice
 			want   string
 		}{
-			{"tree with tick", tree.Claim, controller.Notices[0], "tick"},
+			{"tree with a controller wake", tree.Claim, controller.Notices[0], "tree-stalled"},
 			{"controller with catch-up", controller.Claim, tree.Notices[0], "catch-up"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -370,13 +370,13 @@ func rigOwnLaunch(t *testing.T, envoyURL string) rigLaunchRequest {
 	}
 }
 
-func rigTick(t *testing.T) rigLaunchNotice {
+func rigStalledTree(t *testing.T) rigLaunchNotice {
 	t.Helper()
-	payload, err := json.Marshal(record.ControllerNotice{Kind: record.TickNotice})
+	payload, err := json.Marshal(record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rigLaunchNotice{Issue: "RIG", Kind: string(record.TickNotice), Row: 18, Payload: payload}
+	return rigLaunchNotice{Issue: "RIG-1", Kind: string(record.TreeStalledNotice), Row: 18, Payload: payload}
 }
 
 // rigLaunchRequest is texts/launch-request.json (LaunchRequest in
@@ -512,9 +512,8 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 	return req, nil
 }
 
-// The kinds outbox.controllerNotice sends, including those that can also go to an architect.
-// The controller row codec also accepts tree-only kinds, so decoding the row cannot check its
-// audience. The architect row codec still validates the rest of the tree's kinds.
+// The row codecs still decode retired kinds and accept some kinds on both paths.
+// Check the audience independently so a launch cannot publish a notice to the wrong role.
 func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 	switch kind {
 	case record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice,

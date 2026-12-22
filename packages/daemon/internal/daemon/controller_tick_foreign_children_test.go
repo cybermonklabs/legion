@@ -90,7 +90,7 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 		w := tickRuntimeIn(t, pool, client, "LEGION")
 		seedAcceptingParent(t, pool)
 
-		w.applyControllerTick(ctx, time.Now())
+		w.applyReconcileTick(ctx, time.Now())
 
 		if row, held := foreignChildRow(t, pool); !held || row.Project != otherProject || row.Parent != acceptingParent || row.Status != "in_progress" || row.Seq != 1 {
 			t.Fatalf("the copy holds %s as %+v (held %v), want the tick's reading: project %s, in_progress under %s at 1", otherProjectChild, row, held, otherProject, acceptingParent)
@@ -113,7 +113,7 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 			pool, client, w := opened(t)
 			client.serveChild(tc.status, tc.under, 2)
 
-			w.applyControllerTick(ctx, time.Now().Add(time.Second))
+			w.applyReconcileTick(ctx, time.Now().Add(time.Second))
 
 			if row, _ := foreignChildRow(t, pool); row.Status != tc.status || row.Parent != tc.under || row.Seq != 2 {
 				t.Fatalf("the copy holds %s as %+v, want %s under %s at 2", otherProjectChild, row, tc.status, tc.under)
@@ -133,19 +133,19 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 			t.Run(status, func(t *testing.T) {
 				_, client, w := opened(t)
 				client.serveChild(status, acceptingParent, 2)
-				w.applyControllerTick(ctx, time.Now().Add(time.Second))
+				w.applyReconcileTick(ctx, time.Now().Add(time.Second))
 				readsOfChild := func() int {
 					return strings.Count(strings.Join(client.asked(), " "), otherProjectChild)
 				}
 				before := readsOfChild()
 
-				w.applyControllerTick(ctx, time.Now().Add(2*time.Second))
+				w.applyReconcileTick(ctx, time.Now().Add(2*time.Second))
 				if after := readsOfChild(); after != before {
 					t.Fatalf("the tick after the copy took %s %s read it %d more times, want none", otherProjectChild, status, after-before)
 				}
 
 				client.serveChild("in_progress", acceptingParent, 3)
-				w.applyControllerTick(ctx, time.Now().Add(3*time.Second))
+				w.applyReconcileTick(ctx, time.Now().Add(3*time.Second))
 				if after := readsOfChild(); after != before+1 {
 					t.Fatalf("the tick after %s reopened read it %d times, want once", otherProjectChild, after-before)
 				}
@@ -159,7 +159,7 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 	t.Run("a closed child the list shows under another parent", func(t *testing.T) {
 		_, client, w := opened(t)
 		client.serveChild("icebox", acceptingParent, 2)
-		w.applyControllerTick(ctx, time.Now().Add(time.Second))
+		w.applyReconcileTick(ctx, time.Now().Add(time.Second))
 		same, moved := acceptingParent, otherProjectParent
 		if _, skipped := w.closedInMirror(ctx, []dispatch.IssueSummary{{Key: otherProjectChild, Status: "icebox", Parent: &same}})[otherProjectChild]; !skipped {
 			t.Fatalf("%s listed in icebox under %s, where the copy holds it, is read again; want it passed over", otherProjectChild, acceptingParent)
@@ -175,7 +175,7 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 		w.log = slog.New(slog.NewTextHandler(&logs, nil))
 		client.failLists()
 
-		w.applyControllerTick(ctx, time.Now().Add(time.Second))
+		w.applyReconcileTick(ctx, time.Now().Add(time.Second))
 
 		if row, held := foreignChildRow(t, pool); !held || row.Status != "in_progress" || row.Parent != acceptingParent || row.Seq != 1 {
 			t.Fatalf("the copy holds %s as %+v (held %v) after a failed list, want the row as it stood: in_progress under %s at 1", otherProjectChild, row, held, acceptingParent)

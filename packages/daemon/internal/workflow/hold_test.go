@@ -23,11 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A tree's architect is who every notice of its tree reaches that no child's own architect takes,
-// so its own claim failing — its launches or prompts ran out — would reach nobody unless the daemon
-// says so: the failure is a worker-died notice naming the architect and the phase the root is in,
-// written for the architect that owns the issue and for the controller. Nothing is held: a phase
-// is its worker's, and the root's planner here keeps its phase.
+// A root's architect does not own its planner's phase, so its failure must not hold that phase.
 func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -46,8 +42,8 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 		t.Fatalf("root phase = %s held from %v, want planning and not held", gotPhase, heldFrom)
 	}
 	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{died, record.ControllerNotice(died)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
+	if got, want := noticeRows(t, pool), []record.OutboxPayload{died}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("notice rows = %+v, want %+v for the architect alone", got, want)
 	}
 }
 
@@ -265,12 +261,7 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	}
 }
 
-// A lingering tree holds its members where they stood (TestNoFactMovesAMemberOfALingeringTree), so a
-// phase worker's failed claim there holds nothing and tells neither the architect nor the
-// controller. The tree architect's own failed claim holds no phase either, and is still told to the
-// issue's topic, lingering or not. It is not told to the controller: a lingering root is done, and
-// the controller's skill does nothing for a failed architect whose root is done, since the tree is
-// parked or closed already (#4065).
+// A lingering tree holds its members where they stood, but the daemon still queues its root architect's own failure notice.
 func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -845,10 +836,7 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 	}{
 		{
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
-			want: []record.OutboxPayload{
-				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted},
-				record.ControllerNotice(record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted}),
-			},
+			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted}},
 		},
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,

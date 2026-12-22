@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // holderPublisher is the listener as a role publish meets it: a role topic in absent has no live
@@ -480,6 +483,121 @@ func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T
 	_, delivered = publisher.snapshot()
 	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[phase-finished to LEGION-1 pull-request-missing to LEGION-1 design-approved to LEGION-1]" || outboxRows(t, pool) != 0 {
 		t.Fatalf("after the architect returned: delivered %v with %d rows left, want the three notices in the order written and none left", got, outboxRows(t, pool))
+	}
+}
+
+func TestARootArchitectDeathNoticeWaitsForTheSameRunsRecovery(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"recovered", "recheck spent", "no slot", "new tree run", "reused row", "legacy recovered", "another project"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			runner, sup, _, root := podWaitRunner(t, nil)
+			topic := architectTopic(t, root.Key)
+			publisher := &holderPublisher{}
+			publisher.setAbsent(topic)
+			runner.notices = publisher
+			now := time.Now()
+			runner.now = func() time.Time { return now }
+			if _, err := runner.pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 1, $2)`, root.Key, now); err != nil {
+				t.Fatal(err)
+			}
+			const death = "the architect's process exited"
+			failed := supervise.Claim{
+				Token: mustClaimToken(t, root.Key, claim.RoleArchitect), Project: runner.project, Tree: root.Tree,
+				Issue: root.Key, Role: claim.RoleArchitect, Generation: 2, ServingGeneration: root.TreeRun(),
+				State: supervise.StateFailed, FailureCause: supervise.CauseDied, Failure: death, LastDeathCause: death,
+				Budgets: supervise.Budgets{Deaths: 2},
+			}
+			failed, err := sup.store.AdmitClaim(ctx, failed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := workflow.New(runner.records, workflow.Config{Project: root.Project, Clock: runner.now,
+				Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			if result, err := intake.ApplyFact(ctx, runner.pool, "supervise", "root-died", intake.ClaimFailedOf(failed, sup.deps.Limits), engine); err != nil || result.Refusal != nil {
+				t.Fatalf("apply the root architect's death: %v, refusal %+v", err, result.Refusal)
+			}
+			var id int64
+			if err := runner.pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, root.Key).Scan(&id); err != nil {
+				t.Fatalf("find the root architect's death notice: %v", err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, runner.pool) != 1 {
+				t.Fatalf("before the sweep can recheck the failed claim: delivered %+v, %d pending; want the original notice held", delivered, outboxRows(t, runner.pool))
+			}
+
+			switch outcome {
+			case "recheck spent":
+				key := fmt.Sprintf("architect-stall:%s:%s:%d:%s", root.Key, root.Tree, root.TreeRun(), record.ArchitectClaimUnreachable)
+				if _, err := runner.pool.Exec(ctx, `insert into processed_events (source, event_id) values ('architect-stall-recheck', $1)`, key); err != nil {
+					t.Fatal(err)
+				}
+			case "no slot":
+				if _, err := runner.pool.Exec(ctx, `delete from slots where issue = $1`, root.Key); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				switch outcome {
+				case "new tree run":
+					if _, err := runner.pool.Exec(ctx, `update issues set generation = $2, tree_generation = $2 where key = $1`, root.Key, root.TreeRun()+1); err != nil {
+						t.Fatal(err)
+					}
+					failed.ServingGeneration++
+				case "reused row", "legacy recovered":
+					if _, err := runner.pool.Exec(ctx, `update outbox set created_at = created_at + interval '1 microsecond' where id = $1`, id); err != nil {
+						t.Fatal(err)
+					}
+				case "another project":
+					other := root
+					other.Project, other.Key, other.Tree = "OTHER", "OTHER-208", "OTHER-208"
+					putOutboxIssue(t, runner.pool, runner.records, other)
+					if _, err := runner.pool.Exec(ctx, `update outbox set issue = $2 where id = $1`, id, other.Key); err != nil {
+						t.Fatal(err)
+					}
+					otherSupervisor, _ := newOutboxSupervisor(t, "other", t.TempDir())
+					otherSupervisor.store = sup.store
+					runner.supervisor, runner.project, runner.dispatchProject = otherSupervisor, "other", other.Project
+					token, err := record.OwnerClaim(other)
+					if err != nil {
+						t.Fatal(err)
+					}
+					failed.Token, failed.Project, failed.Issue, failed.Tree = token, "other", other.Key, other.Tree
+				}
+				if outcome != "reused row" {
+					failed.State, failed.Failure, failed.FailureCause = supervise.StateIdle, "", ""
+					failed.Generation++
+					if err := sup.store.PutClaim(ctx, failed); err != nil {
+						t.Fatal(err)
+					}
+					publisher.setAbsent()
+				}
+			}
+			now = now.Add(time.Minute)
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := outboxRows(t, runner.pool); got != 0 {
+				t.Fatalf("after %s the notice left %d pending rows; want none", outcome, got)
+			}
+			_, delivered := publisher.snapshot()
+			if outcome != "recovered" && outcome != "legacy recovered" {
+				if len(delivered) != 0 {
+					t.Fatalf("after %s delivered %+v; want none", outcome, delivered)
+				}
+				return
+			}
+			if len(delivered) != 1 || delivered[0].topic != topic {
+				t.Fatalf("after same-run recovery delivered %+v; want exactly one notice to %s", delivered, topic)
+			}
+			got := delivered[0].payload.(record.Notice)
+			if got.Kind != "worker-died" || got.Failure == nil || got.Failure.Cause != "died" ||
+				got.Failure.Detail != death || got.Failure.Death != death ||
+				got.Failure.Deaths != (record.FailureBudget{Count: 2, Limit: 2}) {
+				t.Fatalf("after same-run recovery delivered %+v with failure %+v; want the original structured failure", got, got.Failure)
+			}
+		})
 	}
 }
 

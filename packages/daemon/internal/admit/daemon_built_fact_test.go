@@ -71,7 +71,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 	// A queued root's adoption into the live tree its parent finished in moves every member of
 	// its own tree, and enters each todo member with that member's recorded values (Engine.Adopt,
 	// moveIntoTree): the setting of TestAQueuedRootUnderAFinishedChildOfALiveTreeJoinsTheTree, with
-	// one todo member M of the queued root's own tree, on a controller tick applied as a fact. The
+	// one todo member M of the queued root's own tree, on a reconciliation tick.
 	// row checked is M's: no release read carries M, while the queued root's own row a release's
 	// read can write first.
 	t.Run("Adopt's entry of a queued root's todo members", func(t *testing.T) {
@@ -86,7 +86,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			Tree: child, Parent: record.ParentOf(child), Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 20})
 		want := putCopyRowAt10(t, pool, member)
 
-		if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "tick", intake.ControllerTick{},
+		if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "tick", intake.ReconcileTick{},
 			blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
 			t.Fatalf("ApplyFact tick: %v", err)
 		}

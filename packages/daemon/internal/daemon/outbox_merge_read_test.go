@@ -1180,7 +1180,7 @@ func TestAMergeReadThatCannotTellOpensOneAsk(t *testing.T) {
 			r := newMergeReadRig(t)
 			r.runner.engine = workflow.New(r.records, workflow.Config{Project: "ACME", Clock: r.clock}, quietLogger(), workflowtest.Core)
 			tick := func(id string) {
-				applyFact(t, r.pool, "controller", id, intake.ControllerTick{}, r.runner.engine)
+				applyFact(t, r.pool, "controller", id, intake.ReconcileTick{}, r.runner.engine)
 			}
 			if !tickFirst {
 				r.withWorkflow()

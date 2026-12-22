@@ -403,7 +403,7 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		// startMidPhaseMembers through workflow.StartOrOwe), and that row is written after this
 		// pass read its waiting line, so the slot it waits for is the next pass's to grant. Every
 		// fact and every tick makes such a pass; here the controller's tick is it.
-		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
+		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ReconcileTick{}, engine, admission)
 		// The first run creates the branches the starts wait for; the second runs the starts.
 		tick(0)
 		tick(0)

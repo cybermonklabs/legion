@@ -49,6 +49,13 @@ type controllerInboundRig struct {
 
 func startControllerInboundRig(t *testing.T, script, project string, shared *controllerInboundRig, controllerTopics ...string) *controllerInboundRig {
 	t.Helper()
+	r := prepareControllerInboundRig(t, script, project, shared, phase.Admitted)
+	r.bootControllerInbound(controllerTopics...)
+	return r
+}
+
+func prepareControllerInboundRig(t *testing.T, script, project string, shared *controllerInboundRig, at phase.Phase) *controllerInboundRig {
+	t.Helper()
 	opts := rigOptions{script: script, model: rigModelStandin, project: project}
 	if shared == nil {
 		issuer, identity := firstMessageIdentity(t)
@@ -88,7 +95,7 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 	r.rootIssue = issue.Key
 	r.person.request(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
 	r.architect = r.token(issue.Key, claim.RoleArchitect)
-	r.seed(rigSeed{issue: issue.Key, phase: phase.Admitted, role: claim.RoleArchitect, task: "Acknowledge this root architect assignment."})
+	r.seed(rigSeed{issue: issue.Key, phase: at, role: claim.RoleArchitect, task: "Acknowledge this root architect assignment."})
 	r.cfg.DispatchURL = r.scratch.base
 	r.cfg.DispatchTokenFile = r.rt.dispatchTokenFile
 	r.cfg.DispatchTokenBroker = true
@@ -96,6 +103,12 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 	r.cfg.ControllerP0 = false
 	serveFirstMessageGitHub(t, r.rig, issue.Key, firstMessageLiveRepository)
 	r.controller = claim.ControllerToken(r.project)
+	return r
+}
+
+func (r *controllerInboundRig) bootControllerInbound(controllerTopics ...string) {
+	t := r.t
+	t.Helper()
 	if len(controllerTopics) != 0 {
 		roleTopics, err := json.Marshal(map[string][]string{string(r.controller): controllerTopics})
 		if err != nil {
@@ -144,7 +157,6 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 		}
 		return publication.Revision != nil
 	})
-	return r
 }
 
 func (r *controllerInboundRig) controllerSession() string {

@@ -37,7 +37,7 @@ func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 		records bool
 		fact    intake.Fact
 	}{
-		{name: "the turn's re-read", records: true, fact: intake.ControllerTick{Observed: []intake.IssueStatus{
+		{name: "the tick's re-read", records: true, fact: intake.ReconcileTick{Observed: []intake.IssueStatus{
 			{Key: key, Project: testProject, Status: "todo", Seq: 6, Labels: []string{dispatch.LegionLabel}, Rank: "A"}}}},
 		{name: "an event that recorded nothing", records: false, fact: intake.DispatchIssue{Key: key, ResolvedRepo: "acme/unread", Seq: 6,
 			Type: "issue.updated", Status: "todo", Title: "read", Rank: "A", HandedOver: handed}},

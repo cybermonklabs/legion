@@ -1222,7 +1222,7 @@ func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	tick := &workflowRuntime{pool: rig.pool, records: rig.records, dispatch: rig.client, handlers: []intake.Handler{engine},
 		dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
-	tick.applyControllerTick(context.Background(), time.Now())
+	tick.applyReconcileTick(context.Background(), time.Now())
 
 	rows, err := rig.pool.Query(context.Background(), `select issue, kind, payload from outbox where kind = any($1) order by issue, id`,
 		[]string{string(record.OutboxKindGateSeed), string(record.OutboxKindPendingBasisSeed)})
@@ -1310,7 +1310,7 @@ func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 	}
 
 	for turn := range 3 {
-		tick.applyControllerTick(context.Background(), time.Now().Add(time.Duration(turn)*time.Second))
+		tick.applyReconcileTick(context.Background(), time.Now().Add(time.Duration(turn)*time.Second))
 	}
 	if got, want := seeds(), map[string]int{open: 1}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("gate seeds after three ticks with none run = %v, want %v: one for the running root's step, none for a root out of the workflow or lingering", got, want)

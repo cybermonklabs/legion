@@ -66,8 +66,7 @@ func workerBackgroundEventID(token claim.Token, generation uint64, since time.Ti
 // session has reported background work running for longer than the longer bound
 // (backgroundStalledFact), whatever its last step: a session reports at the end of every turn, so
 // a worker whose agent takes a turn every few minutes while its job runs for hours is never past
-// the silence bound, and the controller's tick names it all the same
-// (workflow.BackgroundStalledWorker).
+// the silence bound.
 //
 // The sweep filters on the live claim and the handler decides: the record can have moved since
 // these claims were read, so each handler re-reads it inside the fact's own transaction and
@@ -134,7 +133,7 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		// A claim whose session reports background work is judged for its background fact
 		// whatever its last step: a session reports at the end of every turn, so a worker whose
 		// agent takes a turn every few minutes while its job runs for hours is never past the
-		// silence bound, and the tick names it all the same (workflow.BackgroundStalledWorker).
+		// silence bound.
 		if !c.ActivityBackground && !workflow.PastBound(c.Step.LastStep(), bound, now) {
 			continue
 		}

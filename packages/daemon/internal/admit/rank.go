@@ -253,7 +253,7 @@ func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.
 		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.RankRevision, f.Status, f.Blockers))
 	case intake.ProjectUpdated:
 		return a.observeRank(ctx, tx, rankInput{project: f.Project, seq: f.Seq, revision: f.RankRevision})
-	case intake.ControllerTick:
+	case intake.ReconcileTick:
 		if len(f.Observed) != 0 {
 			inputs := make([]rankInput, 0, len(f.Observed))
 			for _, o := range f.Observed {

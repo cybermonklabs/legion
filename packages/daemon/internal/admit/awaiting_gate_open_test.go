@@ -372,8 +372,7 @@ func TestAGateWaitAnsweredByTheGateSwitchedOffResumesInThatPass(t *testing.T) {
 
 // An answered root is no root blocked on Dispatch links: its tree already runs (a root in
 // awaiting_person carries its run, record.Issue.CarriesRun), so promotion resumes it whatever its
-// links say, and the state's blocked list and the free-slot count agree with promotion. Round 1's
-// standard P3-2 read this as missing; the run it carries already exempts it, and this pins that.
+// links say. The blocked list must agree with promotion.
 func TestAnAnsweredRootIsNotReportedAsBlocked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -384,15 +383,7 @@ func TestAnAnsweredRootIsNotReportedAsBlocked(t *testing.T) {
 	// slot, so the answered root waits in line.
 	seedMirror(t, pool, "LEGION-208", "in_progress", "LEGION-777")
 	seedMirror(t, pool, "LEGION-777", "in_progress")
-	inTx(t, pool, func(tx pgx.Tx) {
-		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
-			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		})
-		if err != nil {
-			t.Fatalf("read what is blocked: %v", err)
-		}
-		if len(read.blocked) != 0 {
-			t.Fatalf("blocked = %+v, want the answered root left out", read.blocked)
-		}
-	})
+	if got := blockedNow(t, pool, admission); len(got) != 0 {
+		t.Fatalf("blocked = %+v, want the answered root left out", got)
+	}
 }

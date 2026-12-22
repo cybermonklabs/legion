@@ -57,7 +57,7 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		// does may touch it.
 		seedForeignMirror(t, pool, foreignOther, "todo", 3)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if asked, want := client.asked(), []string{foreignBlocker}; !slices.Equal(asked, want) {
 			t.Fatalf("the turn read %v one at a time, want exactly %v: the listing names no issue of another project", asked, want)
@@ -84,7 +84,7 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		// turn asks for a fresh read for the slots reading.
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
-		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
+		w.applyReconcileTick(context.Background(), time.Now().Add(time.Second))
 
 		if unread := tickRankUnread(t, pool); unread != "" {
 			t.Fatalf("the closing turn's rank state is unread %q, want none: the decision read before still ranks the waiting issue", unread)
@@ -113,7 +113,7 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		w := tickRuntime(t, pool, client)
 		seedStartedWaiter(t, pool, "CAPTURE-50", foreignBlocker)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if asked, want := client.asked(), []string{foreignBlocker}; !slices.Equal(asked, want) {
 			t.Fatalf("the turn read %v one at a time, want exactly %v", asked, want)
@@ -131,7 +131,7 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
-		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
+		w.applyReconcileTick(context.Background(), time.Now().Add(time.Second))
 		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
@@ -146,7 +146,7 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		seedStartedWaiter(t, pool, "CAPTURE-50", foreignBlocker)
 		seedForeignMirror(t, pool, foreignBlocker, "in_progress", 5)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		if row := foreignMirrored(t, pool)[foreignBlocker]; row.Project != foreignProject || row.Status != "in_progress" || row.Seq != 5 {
 			t.Fatalf("the mirror holds %s as project %q at %q seq %d after a failed read, want the row as it stood (%s, in_progress, 5)",

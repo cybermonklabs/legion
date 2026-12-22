@@ -1412,9 +1412,9 @@ What each part is for:
   workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
-  `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
-  puts back the Dispatch status of every issue it works whose status is not the status of the
-  phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+  `controller_wake_interval_seconds` sets the daemon's reconciliation interval.
+  Each pass checks blockers and children, promotes waiting work, and repairs Dispatch statuses.
+  The pass does not wake the controller.
 - **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
   already runs. Each wake has its session read its whole context again, which the provider charges
@@ -2260,7 +2260,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   Otherwise it reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
   When an issue starts or stops waiting for a slot alone, the decision is no longer current, and the daemon reads it again.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
-  The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
+  The daemon logs this reading during its reconciliation tick. The `legion` tool's `read_state` summary also prints the line.
 
   An admission pass that gives out or takes back a slot writes one structured `admission: a pass moved slots` log line after its transaction commits.
   The line records `slots`, the slots in use after the pass, `cap`, the configured cap, and three lists:
@@ -2295,7 +2295,7 @@ Closing the terminal leaves the project without one, and the daemon logs
     An ask waits on the person it is asked of, else on its issue's assignee, else on the project's default assignee.
 
   A limit is legal where it is above 0 and at most 1 for `idle`, at most 168 hours for `queue` and at most 10 for `provider`, and where it is a whole number from 1 to 1,000,000 for `kills` and `approvals` (`signals.CheckLimit`).
-  When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no issue below P0.
+  When admission by signals is on, most passes start an issue below P0 only while each signal is below its limit and the counted holders are fewer than the cap. The reconciliation tick's pass starts no issue below P0 (`signals.Decide`).
   A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
 
   The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
@@ -2597,8 +2597,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 - **The daemon's log** (standard error) names every launch, death, refusal and relaunch; the lines
   [Troubleshooting](/legion/legion/troubleshooting/) quotes are the ones to search for, and each
   alert is a `legion alert` line ([Alerts](#alerts)).
-- **Dispatch** shows each issue's status, the architect's questions and messages, and the
-  controller's daily report on the project's `Legion daily report` issue.
+- **Dispatch** shows each issue's status and the architect's questions and messages.
 - **The controller's terminal** is where the controller says what it did each turn. You can type to
   it at any time; a message from you is always handled first.
 - **The cluster** shows each issue as a Sandbox and a pod labelled with its tree and issue, with one

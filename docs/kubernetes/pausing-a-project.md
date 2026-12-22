@@ -20,8 +20,7 @@ The daemon's store keeps one row for each pause (`project_pauses`): when it bega
 Who is the controller, with the session it acted from, or the operator.
 A project has at most one open pause, and either caller may end a pause that the other made.
 The record is in the store, so a pause holds across a daemon restart, and only a resume ends it.
-When the operator pauses or resumes the project, the daemon tells the controller, where one is registered: a `project-paused` notice says who paused, when and why, and a `project-resumed` notice says who resumed and when.
-The controller's own pause or resume sends it no notice.
+Read the open or most recently ended pause in `legion state`. Neither action sends a controller notice.
 
 **What the pause holds.**
 Four gates hold the project's work:
@@ -38,7 +37,7 @@ Four gates hold the project's work:
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
-The pause never stops the controller, and it holds none of the controller's tasks, notices or ticks: the controller is the session that resumes the project and answers people meanwhile.
+The pause does not stop the controller or hold its tasks and notices, so the controller can still resume the project and answer people.
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
 Every outbox row outside the list above runs as before: a stop (a `supervise` row of any other op, `issue_suspend`, `issue_release`), the take-back of a stopped phase's task (a `supervise` row whose op is `retire_task`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
 The reconcile of a tree's news of its approved design (`design_changes`) is such a row: it reads Dispatch and records what changed, and it tells a role only by a news-only start, a `start` row that waits with the other held rows.

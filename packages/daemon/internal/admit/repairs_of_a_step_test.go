@@ -337,7 +337,7 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 						reportedBackground(t, pool, twoStepsKey, reported)
 					}
 					admission := quiet(t, 2)
-					admission.UseWorkerSilence(silenceBound, backgroundBound)
+					admission.UseWorkerSilence(silenceBound)
 					inTx(t, pool, func(tx pgx.Tx) {
 						ctx, records := context.Background(), record.NewStore()
 						issues, err := records.LiveIssues(ctx, tx, testProject)
@@ -356,20 +356,6 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 						facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
 						if err != nil {
 							t.Fatal(err)
-						}
-						silent, err := admission.silentWorkers(ctx, tx, issues, facts)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if tc.covered && len(silent) != 0 || !tc.covered && (len(silent) != 1 || silent[0].Issue != twoStepsKey || silent[0].Role != claim.RoleReviewer) {
-							t.Fatalf("the silent list names %+v with b covered %t; want b's reviewer only when its own reviewing work is missing", silent, tc.covered)
-						}
-						wantReport := time.Time{}
-						if tc.background {
-							wantReport = reported
-						}
-						if !tc.covered && !silent[0].BackgroundSince.Equal(wantReport) {
-							t.Fatalf("the silent list records background report %s, want %s", silent[0].BackgroundSince, wantReport)
 						}
 						_, claims, err := admission.quietTrees(ctx, tx, issues, fixedNow)
 						if err != nil {
@@ -434,7 +420,7 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 	}
 }
 
-// The actual controller tick must keep b's current queued start, not finish and recreate it
+// The reconciliation tick must keep b's current queued start, not finish and recreate it
 // because a keeps the issue in implementing. Stale task/run/generation identities are finished;
 // a replacement run is repaired on its actual claim and entry, and a held task is not restarted.
 func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {

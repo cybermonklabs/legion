@@ -199,7 +199,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 
 	apply("ask", intake.DispatchAskOpened{Key: root, Ask: "ask-person", Kind: record.AskQuestion, AuthorSession: "ses-architect", Mark: record.EventMark{Seq: 10}})
 	apply("hand-back", intake.DispatchAskReply{Key: root, Ask: "ask-person", WaitingOn: "human", Actor: dispatch.Actor{Kind: "session", ID: "ses-architect"}, Mark: record.EventMark{Seq: 11}})
-	apply("awaiting-tick", intake.ControllerTick{})
+	apply("awaiting-tick", intake.ReconcileTick{})
 	var rootAfterWait *record.Issue
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -210,7 +210,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	}
 	assertOpen("awaiting person")
 	apply("answer", intake.DispatchAskClosed{Key: root, Ask: "ask-person", Kind: record.AskQuestion, State: "answered", Actor: dispatch.Actor{Kind: "user", ID: "person"}, Mark: record.EventMark{Seq: 12}})
-	apply("answer-tick", intake.ControllerTick{})
+	apply("answer-tick", intake.ReconcileTick{})
 	assertOpen("answer and re-admission")
 	forwardIssue := issues[1]
 	forwardIssue.Phase, forwardIssue.Status = phase.Planning, "in_progress"
@@ -255,7 +255,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	assertOpen("child re-entry")
 
 	apply("boot", intake.DaemonBooted{Boot: 1})
-	apply("reconcile-tick", intake.ControllerTick{})
+	apply("reconcile-tick", intake.ReconcileTick{})
 	for range 32 {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("drain outbox: %v", err)

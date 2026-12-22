@@ -265,7 +265,7 @@ func TestTheStatusRepairWritesTestingForVerifying(t *testing.T) {
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
 	rig.ranOut(waitRoot, "dispatch_status")
-	rig.fact(intake.ControllerTick{})
+	rig.fact(intake.ReconcileTick{})
 	if got := rig.statusWrites(waitRoot, "testing"); got != 1 || rig.firstID(waitRoot, "dispatch_status", "observedStatus", "retro") == 0 {
 		t.Fatalf("the repair's testing writes = %d, want one over retro", got)
 	}

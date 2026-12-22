@@ -254,7 +254,7 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 // The start of that entry, whether an admission pass's send of it to the claim behind it
 // (workflow's SendOwedEntry) or the operator's retry (workflow's restart), names the branch.
 //
-// Both rows are one pool and one admission pass, the controller tick: the send's claim is
+// Both rows are one pool and one admission pass, the reconciliation tick: the send's claim is
 // suspended by the daemon in a slot its issue holds, so the pass's repair sends it the entry; the
 // retry's claim is retired, as an operator's stop leaves it, so the pass sends it nothing, and the
 // operator's retry follows the pass.

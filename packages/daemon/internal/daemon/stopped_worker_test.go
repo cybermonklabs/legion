@@ -30,11 +30,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stopTickInterval is how often the daemon of the stop's tests applies its controller tick, which
-// is one admission pass each (workflowRuntime.tickController). They drive the daemon's own
-// ticks rather than applying a ControllerTick of their own, as boot_slots_test.go and
-// hold_place_test.go do, because what each test reads is what the outbox did with the rows a pass
-// wrote: a pass of the test's own writes through a store that wakes no outbox lane, so a row it
+// stopTickInterval is how often the daemon applies a ReconcileTick (workflowRuntime.tickReconcile).
+// The tests use the daemon's own ticks because they observe its outbox as well: a test
+// applying the fact directly would write through a store that wakes no lane, so a row it
 // wrote would wait up to one outbox lease (30 seconds) before the daemon ran it, while a row the
 // daemon's own pass writes wakes its lane at the commit. The tick's period is the whole wait in
 // these tests, so it is short; no other timer of the daemon is armed anywhere near as soon.
@@ -64,7 +62,7 @@ func stoppedWorkerDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *
 
 // controllerTicks is how many controller ticks this database has recorded. Each tick's event id
 // is its own — the project, the boot and the tick's time — and every one of them is applied under
-// the source `controller` (workflowRuntime.applyControllerTick), so counting the rows of that
+// the source `controller` (workflowRuntime.applyReconcileTick), so counting the rows of that
 // source counts the admission passes the daemon has actually made, across a restart as well.
 func controllerTicks(t *testing.T, pool *store.Pool) int {
 	t.Helper()

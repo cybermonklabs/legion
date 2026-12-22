@@ -228,7 +228,7 @@ func (r *parentWaitsCloseLive) showAfterMergeCheck(pass bool) {
 	r.board.showResults(dispatch.IssueResults{Issue: r.child, VerificationArtifactID: check.ArtifactID, Checks: []dispatch.CheckBlock{check}})
 }
 
-// readControllerTurn uses the named real controller channel: applyControllerTick does the actual
+// readControllerTurn sends a real tick: applyReconcileTick does the actual
 // listing and event-log HTTP reads before applying the mirror, workflow and admission handlers.
 func (r *parentWaitsCloseLive) readControllerTurn() {
 	r.t.Helper()
@@ -238,7 +238,7 @@ func (r *parentWaitsCloseLive) readControllerTurn() {
 	case <-testwait.Context(r.t).Done():
 		r.t.Fatal("the real controller loop never received its tick")
 	}
-	id := fmt.Sprintf("controller-tick:%s:%%:%d", r.cfg.Project, at.UnixNano())
+	id := fmt.Sprintf("reconcile-tick:%s:%%:%d", r.cfg.Project, at.UnixNano())
 	testwait.Eventually(r.t, "the actual controller reading and deciding transaction to commit", func() bool {
 		var applied bool
 		if err := r.st.Pool().QueryRow(r.t.Context(), "select exists(select 1 from processed_events where source = 'controller' and event_id like $1)", id).Scan(&applied); err != nil {

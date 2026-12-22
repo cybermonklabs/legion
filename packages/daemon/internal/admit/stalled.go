@@ -398,10 +398,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // an idle claim does (the architect's ruling on this change).
 //
 // Why the daemon's own judgement and not one of this measure's: the claim is named silent by
-// workflow.SilentPhaseWorker over the role's run, with the bound the silence handler and the
-// tick's silent list read (UseWorkerSilence, `worker_silence_minutes`), and by no test of
-// silence written here. A second reading would sooner or later name a worker the repair does
-// not, or pass over one it repairs, and the daemon would then say two things of one claim.
+// workflow.SilentPhaseWorker over the role's run, with the same bound as the silence handler.
 //
 // Every other state keeps its reading (record's restingStates). A claim in ready the rule does
 // not name — one that stepped inside the bound, holds a task, has a start on its way, whose own
@@ -419,14 +416,8 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // working states are never read; and a tree another claim keeps at work is at work whatever its
 // worker in ready is, so that worker is not judged either.
 //
-// What it costs: at most one batched read of the runs of those claims' issues' phase workers
-// (phaseWorkers, record.Store.RoleRuns, the read the tick's silent list makes for the same
-// rule), made only where some claim is left to judge, and walks of the pass's own records and
-// of the claims quietTrees already read. It makes no read per tree or per issue, and the caller
-// builds it at most once per pass, at the first of its two readers the pass reaches. The run is
-// read inside the pass's own transaction, as the claims were. It reads no phase row
-// (workflow.PhaseWorkerOwedTurn), which the tick's list adds to leave out a worker owed no turn:
-// such a worker is stopped all the more, and R6 names SilentPhaseWorker alone.
+// The claim check batches phase worker runs and reuses claims from quietTrees so a
+// candidate tree does not add a database round trip.
 func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
 	claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {
@@ -763,8 +754,7 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 //     which is a blocker like one in another project and waits by design for the same reason
 //     (the architect's ruling on cybermonklabs/legion#3715). The controller still sees that
 //     wait: the waiter stands in the state's `admission.waiting`, its `waitingLine` kind
-//     `waiting_on_issue`, in `admission.blocked`, and in the `blocked` list of the controller's
-//     tick notice, which the daily report reads.
+//     `waiting_on_issue` in `admission.blocked`.
 //
 // An issue standing in held — held from a phase that keeps a slot, which gave its slot back
 // because it waits on work outside its tree as above — waits on that work like the three above,

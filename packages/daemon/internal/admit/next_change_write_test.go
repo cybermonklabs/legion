@@ -131,7 +131,7 @@ func (r *ncwRig) changed(key string) {
 	}
 }
 
-// promote is the admission pass of the controller's tick, which promotes key's change into
+// promote is the admission pass of the reconciliation tick, which promotes key's change into
 // planning, the first of the default steps, and writes in_progress for it.
 func (r *ncwRig) promote(key string) {
 	r.t.Helper()

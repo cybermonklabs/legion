@@ -1016,7 +1016,7 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		}); err != nil {
 			t.Fatalf("queue the exact unleased slot-held planner start: %v", err)
 		}
-		result, err := r.apply(context.Background(), "controller", "retire-planner:"+child, intake.ControllerTick{})
+		result, err := r.apply(context.Background(), "controller", "retire-planner:"+child, intake.ReconcileTick{})
 		if err != nil || result.Duplicate || result.Unspent || result.Refusal != nil {
 			t.Fatalf("the full-cap admission pass = %+v, %v, want an applied controller fact", result, err)
 		}

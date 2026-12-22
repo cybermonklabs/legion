@@ -697,17 +697,8 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 	return lets, canMove
 }
 
-// The four readers of the cap in the admission pass — the promotion (its cap half, capLets, and
-// what it does), the free-slot reading (slotFree), and the stall measure's free-slot term
-// (lineCanMove) — and the state's `admission.p0Holders` count the holders record.HoldersOf counts,
-// for one holder of each kind at a cap of one: an explicit P0 holder, an inherited one, one below
-// P0, one lowered below P0 and one raised to P0 by an update of its resolved priority alone. The
-// holder waits on a person, which is a wait by design, so lineCanMove's slot term passes over it
-// and its free-slot term decides. slotFree says whether a slot stands free beyond what the line
-// takes, so it reads the holder alone, before the candidate below P0 joins the line; the three
-// others read that candidate, and the pass then promotes it or not. No reader takes the holder's
-// slot.
-func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
+// Promotion, stall detection, and state reporting must count the same holders of the cap.
+func TestTheReadersOfTheCapCountTheSameHolders(t *testing.T) {
 	t.Parallel()
 	const holder, candidate = "LEGION-1", "LEGION-9"
 	for _, tc := range []struct {
@@ -747,10 +738,6 @@ func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
 				t.Fatalf("record.HoldersOf counts %+v, want the one holder counted as P0 = %t", held, tc.p0)
 			}
 			room := held.Capped < admission.cap
-
-			if got := slotFreeNow(t, pool, admission); got != room {
-				t.Errorf("slotFree = %t, want %t: record.HoldersOf counts %+v under a cap of 1", got, room, held)
-			}
 			p0Queued(t, pool, candidate, "C", record.P2, nil)
 			lets, canMove := capReadings(t, pool, admission, candidate)
 			if lets != room {

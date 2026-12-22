@@ -1,9 +1,5 @@
-// Package pause is a project's pause (dispatch://INFRA-3759): the daemon's flag that says whether
-// its project is paused, and the service that pauses and resumes it. The pause's records and its
-// two transactions are the store's (internal/store/pause.go, and the stop records' operations in
-// internal/store/pause_stops.go). This package refuses a pause the daemon cannot hold, builds the
-// rows those transactions queue, keeps the flag in step with the store, logs each act, and hands
-// what runs after each commit to the daemon (Effects).
+// Package pause keeps the project's launch gate in step with committed pauses and resumes.
+// Its effects run after the gate changes so reconciliation sees the new state.
 package pause
 
 import (
@@ -130,9 +126,7 @@ type Effects interface {
 // Options is what a Service is built with.
 type Options struct {
 	Store *store.Store
-	// Records marks the rows the pause holds with the pause at its resume, and reads them for the
-	// resume's log (record.Postgres.MarkPauseHeldRows), and reads whether a controller is
-	// registered (record.Postgres.ControllerSession).
+	// Records marks and reads the outbox rows the pause held so their wakes retain the pause ID.
 	Records *record.Postgres
 	// Project is the project's Dispatch key ("LEGION"), the spelling of project_pauses and of the
 	// outbox (internal/store/pause.go). The project token is derived from it where one is read.
@@ -262,15 +256,9 @@ func (s *Service) Paused() (int64, bool) {
 	return id, id != 0
 }
 
-// Pause pauses the project for reason, by `by` (decisions 3, 20 and 24). It refuses a blank reason
-// (ErrReasonRequired) and a daemon that cannot hold a pause (*UnavailableError), then runs the
-// store's pause transaction, which refuses a second pause with the *store.AlreadyPausedError it
-// returns unchanged; the flag then holds the pause that stands. The pause's line is a hook of that
-// commit (logPaused). Once the commit returns, Pause sets the flag and runs Effects.Paused with the
-// claims the transaction asked to stop. A pause whose outcome the store could not say returns that
-// error and does neither: the next Refresh finds the flag behind the store and does both. A caller
-// that goes away does not stop an act under way, so no pause commits without its flag and its
-// after-commit steps.
+// Pause opens a pause. A caller's disconnect must not separate the commit from the
+// launch gate change and its effects. If the outcome is unknown, Refresh reconciles
+// them once it reads the committed pause.
 func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error) {
 	if strings.TrimSpace(reason) == "" {
 		return store.Pause{}, ErrReasonRequired
@@ -281,26 +269,19 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tell, err := s.tellsController(ctx, by)
-	if err != nil {
-		return store.Pause{}, err
-	}
 	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
-	if tell {
-		req.Notice = pausedNotice
-	}
 	var (
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err
 		}
 		made, stops := pause, asked
 		pg.OnCommit(ctx, func() {
-			s.logPaused(made, stops, tell)
+			s.logPaused(made, stops)
 			s.owed.pauseCommitted(made, stops)
 		})
 		return nil
@@ -326,33 +307,21 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 // logPaused writes the pause's line: the pause, who made it, why, and how many roles and which
 // claims its transaction asked to stop. It is the hook of the pause's commit, so it states what
 // committed whenever it runs.
-func (s *Service) logPaused(pause store.Pause, asked []store.PauseStopClaim, told bool) {
+func (s *Service) logPaused(pause store.Pause, asked []store.PauseStopClaim) {
 	claims := make([]string, len(asked))
 	for i, stop := range asked {
 		claims[i] = string(stop.Claim)
 	}
 	s.log.Info("pause: the project is paused", "pause", pause.ID, "by", string(pause.By.Kind), "by_session", pause.By.Session,
-		"reason", pause.Reason, "stops", len(asked), "claims", claims, "told_controller", told)
+		"reason", pause.Reason, "stops", len(asked), "claims", claims)
 }
 
-// Resume ends the project's pause, by `by` (decisions 22 and 24). The store's resume transaction
-// marks each row the pause holds with the pause, and reads those rows, before it ends the pause
-// (record.Postgres.MarkPauseHeldRows), so a row that runs after the resume and wakes a released
-// role takes that pause's held wake; it refuses a project that is not paused with the
-// *store.NotPausedError it returns unchanged, and the flag then holds no pause. The resume's line,
-// and one line for each held row it released, are a hook of that commit (logResumed). Once the
-// commit returns, Resume clears the flag and runs Effects.Resumed. A resume whose outcome the store
-// could not say returns that error and does neither: the next Refresh finds the flag behind the
-// store and does both. It answers the ended pause and the rows it released. Resume is never refused
-// for the daemon's configuration: a pause another daemon made is always this one's to end.
+// Resume ends the open pause even if the current configuration could not have opened it.
+// If the outcome is unknown, Refresh reconciles the launch gate and effects with the commit.
 func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause, []record.PauseHeldRow, error) {
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tell, err := s.tellsController(ctx, by)
-	if err != nil {
-		return store.Pause{}, nil, err
-	}
 	at := s.now()
 	var held []record.PauseHeldRow
 	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
@@ -363,18 +332,15 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
 		return err
 	}}
-	if tell {
-		req.Notice = resumedNotice
-	}
 	var resumed store.Resumed
-	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err
 		}
 		ended, rows := resumed.Pause, held
 		pg.OnCommit(ctx, func() {
-			s.logResumed(ended, rows, tell)
+			s.logResumed(ended, rows)
 			s.owed.resumeCommitted(ended)
 		})
 		return nil
@@ -401,9 +367,9 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 // logResumed writes the resume's line, naming the pause, who ended it, who made it and how many
 // rows it held, then one line for each row it held, naming the row, its kind, its issue and its
 // claim. It is the hook of the resume's commit, so it states what committed whenever it runs.
-func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow, told bool) {
+func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow) {
 	s.log.Info("pause: the project is resumed", "pause", ended.ID, "by", string(ended.EndedBy.Kind), "by_session", ended.EndedBy.Session,
-		"paused_by", string(ended.By.Kind), "paused_by_session", ended.By.Session, "held", len(held), "told_controller", told)
+		"paused_by", string(ended.By.Kind), "paused_by_session", ended.By.Session, "held", len(held))
 	for _, row := range held {
 		s.log.Info(HeldRowReleasedMessage, "pause", ended.ID, "row", row.ID, "kind", string(row.Kind), "issue", row.Issue,
 			"claim", string(row.Claim))
@@ -477,31 +443,6 @@ func (s *Service) LastEndedPause(ctx context.Context) (store.Pause, bool, error)
 	return s.store.LastEndedPause(ctx, s.project)
 }
 
-// tellsController is whether an act by `by` queues the controller's notice (decision 24). The
-// operator's act does and the controller's own does not, and only while a controller is
-// registered, which is the rule every wake of the controller keeps (admit.Admission.wakeController):
-// a controller that starts later reads the pause from the state instead (decision 25). A notice
-// queued while one is registered waits, as every controller notice does, for the registered
-// session to hold the controller's role live (the daemon's outbox, controllerNotice). The pause's
-// notice has no rule of a waiting notice of its kind, as that function has: each names its own
-// pause, who acted and why, which the next notice does not repeat. The registration is read just
-// before the act's transaction, which reads it no more firmly: a registration takes neither the
-// fact serializer nor the pause's row.
-func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (bool, error) {
-	if by.Kind != store.PauseByOperator {
-		return false, nil
-	}
-	var registered bool
-	if err := store.TransactWith(ctx, s.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		session, err := s.records.ControllerSession(ctx, tx, s.project)
-		registered = session != ""
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("pause %s: %w", s.project, err)
-	}
-	return registered, nil
-}
-
 // StopRow is the `pause_stop` row of one claim the pause asks to stop (decision 4): a supervise row
 // naming the pause, the claim it acts on where that is not its role's own token
 // (record.SuperviseClaimNamed), the role, tree and generation, and a reason the stopped claim's log
@@ -529,7 +470,11 @@ func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, erro
 	if key != stop.Issue {
 		request.Issue = stop.Issue
 	}
-	return pauseRow(key, request, pause.Since)
+	row, err := record.NewOutboxRow(key, request, pause.Since)
+	if err != nil {
+		return store.PauseRow{}, err
+	}
+	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
 }
 
 // StopKey is the outbox key (record.OutboxRow.Issue) of pause's `pause_stop` row of a claim of
@@ -544,31 +489,4 @@ func StopKey(pause store.Pause, issue string) string {
 		return issue
 	}
 	return pause.Project
-}
-
-// pausedNotice is the controller's project-paused notice: who paused, when, and why.
-func pausedNotice(pause store.Pause) (store.PauseRow, error) {
-	return pauseRow(pause.Project, record.ControllerNotice{Kind: record.ProjectPausedNotice,
-		Pause: &record.ProjectPause{ID: pause.ID, By: actor(pause.By), At: pause.Since, Reason: pause.Reason}}, pause.Since)
-}
-
-// resumedNotice is the controller's project-resumed notice: who resumed, when, and the pause it
-// ended.
-func resumedNotice(ended store.Pause) (store.PauseRow, error) {
-	return pauseRow(ended.Project, record.ControllerNotice{Kind: record.ProjectResumedNotice,
-		Pause: &record.ProjectPause{ID: ended.ID, By: actor(ended.EndedBy), At: ended.EndedAt}}, ended.EndedAt)
-}
-
-// pauseRow encodes payload through record's own constructor, which validates it, as the store's
-// pause transaction takes a row (store.PauseRow), keyed by issue.
-func pauseRow(issue string, payload record.OutboxPayload, at time.Time) (store.PauseRow, error) {
-	row, err := record.NewOutboxRow(issue, payload, at)
-	if err != nil {
-		return store.PauseRow{}, err
-	}
-	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
-}
-
-func actor(a store.PauseActor) record.PauseActor {
-	return record.PauseActor{Kind: string(a.Kind), Session: a.Session}
 }

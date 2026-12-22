@@ -60,7 +60,7 @@ func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 		run  func()
 	}{
 		{name: "the pass a Dispatch fact drives", run: func() { applyMirrored(t, pool, admission, "dispatch-1", elsewhere, admission.engine) }},
-		{name: "the controller tick", run: func() { tick(t, pool, admission, "tick-1") }},
+		{name: "the reconciliation tick", run: func() { tick(t, pool, admission, "tick-1") }},
 		{name: "the boot's read", run: func() { reconcile(t, pool, admission, nil) }},
 	} {
 		pass.run()

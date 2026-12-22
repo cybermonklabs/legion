@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// registerControllerFor is registerController under a Dispatch project key of its own, for the
-// test of two projects below: a controller is recorded under the project token, which is what
-// the wake asks about (wakeController), so a second project's controller is a second record.
+// registerControllerFor registers the controller under the project's role token, not its Dispatch key.
 func registerControllerFor(t *testing.T, pool *pgxpool.Pool, project string) {
 	t.Helper()
 	ctx := context.Background()
@@ -43,46 +42,7 @@ func registerControllerFor(t *testing.T, pool *pgxpool.Pool, project string) {
 	}
 }
 
-// tickNoticeOf is the tick notice the outbox holds for project, decoded and the row's own JSON
-// beside it. The decode is the validator that reads an outbox payload against its kind
-// (record.DecodeOutboxPayload, which the executor does before it publishes), so a payload the
-// rules refused would fail here rather than reach the controller; the JSON is read beside it
-// because a field a notice does not carry is absent from the row, which no decoded value shows.
-func tickNoticeOf(t *testing.T, pool *pgxpool.Pool, project string) (record.ControllerNotice, string) {
-	t.Helper()
-	var row record.OutboxRow
-	err := pool.QueryRow(context.Background(),
-		`select id, kind, issue, payload from outbox where kind = $1 and issue = $2 order by id`,
-		string(record.OutboxKindControllerNotice), project).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload)
-	if err != nil {
-		t.Fatalf("read the controller notice of %s: %v", project, err)
-	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("the controller notice of %s does not pass the validator: %v", project, err)
-	}
-	notice, ok := payload.(record.ControllerNotice)
-	if !ok {
-		t.Fatalf("the controller notice of %s decoded to %T, want a controller notice", project, payload)
-	}
-	if notice.Kind != record.TickNotice {
-		t.Fatalf("the controller notice of %s is a %s, want the tick", project, notice.Kind)
-	}
-	return notice, string(row.Payload)
-}
-
-// The tick notice carries what the project holds: every issue the daemon's own record holds in
-// the workflow that stands in neither the active set nor the waiting line, each with the one
-// word for why, beside the open capabilities and the blocked rows the notice carries already
-// (C3 of dispatch://INFRA-3107). A member of a parked tree, a child under a shut design gate and a
-// member whose tree root the live read leaves out each take a row of their own, and a project holding nothing carries no field at all, as a tick with
-// nothing blocked carries no blocked field.
-//
-// The word the controller is told and the word `legion state` shows are read here from two
-// reads: the notice from the tick's own fact, the state from internal/projection over the same
-// records. They are one judgement (record.HeldList) over two candidate reads, and the point of
-// the comparison is that the two reads agree, so neither answer is copied from the other.
-func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
+func TestAdmissionStateReportsHeldAndBlockedIssues(t *testing.T) {
 	t.Parallel()
 	const parked, parkedMember = "LEGION-PARKED", "LEGION-PARKED-MEMBER"
 	const gated, gatedChild = "LEGION-GATED", "LEGION-GATED-CHILD"
@@ -93,7 +53,6 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	admission := newAdmission(t, 2, log)
-	admission.ReportCapabilities(func() []string { return []string{"secrets"} })
 	registerController(t, pool)
 
 	member := func(key, tree string, at phase.Phase, status string) record.Issue {
@@ -130,72 +89,44 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 		Status: "triage", Rank: "E", HandedOver: true})
 	seedGate(t, pool, record.DesignGate{Issue: triaged, ArtifactID: "artifact-triaged", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
 	putIssue(t, pool, member(triagedMember, triaged, phase.Admitted, "todo"))
-	// A root an unfinished Dispatch issue holds, so that the notice carries blocked rows beside
-	// the held ones: it keeps its place in the waiting line, which is where the state shows it
-	// too, so it is a blocked row and no held row. The two lists answer two questions of one
-	// pass, and nothing stands in both.
+	// An unfinished blocker leaves its root in the queue, not among the held issues.
 	seedWaiting(t, pool, blockedRoot, "D")
 	seedMirror(t, pool, blockedRoot, "todo", blocker)
 	seedMirror(t, pool, blocker, "in_progress")
 
 	tick(t, pool, admission, "tick-held")
 
-	notice, _ := tickNoticeOf(t, pool, testProject)
-	// The tick's slots reading is TestTickNoticeCarriesTheSlotsLine's to hold.
-	notice.Slots = nil
-	want := record.ControllerNotice{
-		Kind:             record.TickNotice,
-		OpenCapabilities: []string{"secrets"},
-		Blocked:          []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}},
-		Held: []record.HeldIssue{
-			{Issue: gatedChild, Reason: record.HeldDesignGate, HeldBy: []string{gated}},
-			{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
-			{Issue: triagedMember, Reason: record.HeldUnclassified},
-		},
+	wantBlocked := []record.BlockedIssue{{Issue: blockedRoot, BlockedBy: []string{blocker}}}
+	wantHeld := []record.HeldIssue{
+		{Issue: gatedChild, Reason: record.HeldDesignGate, HeldBy: []string{gated}},
+		{Issue: parkedMember, Reason: record.HeldTreeParked, HeldBy: []string{parked}},
+		{Issue: triagedMember, Reason: record.HeldUnclassified},
 	}
-	if !reflect.DeepEqual(notice, want) {
-		t.Fatalf("the tick notice = %#v, want %#v: one held row for each issue nothing starts, beside the open capabilities and the blocked rows", notice, want)
-	}
-
-	// The state's own word for each of those issues, read through the projection that builds
-	// `admission.held` over its own candidate read rather than copied from the notice above.
-	var held map[string]record.HeldReason
-	inTx(t, pool, func(tx pgx.Tx) {
-		state, err := projection.Project(context.Background(), projection.Inputs{
-			Tx: tx, Store: record.NewStore(), Project: testProject,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow,
+	assertState := func(admission *Admission, held []record.HeldIssue, blocked []record.BlockedIssue) {
+		t.Helper()
+		inTx(t, pool, func(tx pgx.Tx) {
+			state, err := projection.Project(t.Context(), projection.Inputs{
+				Tx: tx, Store: record.NewStore(), Project: admission.project,
+				Steps: admission.engine.GatedSteps(), Now: fixedNow, Cap: admission.cap,
+			})
+			if err != nil {
+				t.Fatalf("project the state: %v", err)
+			}
+			if !slices.EqualFunc(state.Admission.Held, held, func(got, want record.HeldIssue) bool { return reflect.DeepEqual(got, want) }) ||
+				!slices.EqualFunc(state.Admission.Blocked, blocked, func(got, want record.BlockedIssue) bool { return reflect.DeepEqual(got, want) }) {
+				t.Fatalf("%s state has held %+v and blocked %+v, want held %+v and blocked %+v",
+					admission.project, state.Admission.Held, state.Admission.Blocked, held, blocked)
+			}
 		})
-		if err != nil {
-			t.Fatalf("project the state: %v", err)
-		}
-		held = make(map[string]record.HeldReason, len(state.Admission.Held))
-		for _, row := range state.Admission.Held {
-			held[row.Issue] = row.Reason
-		}
-	})
-	for _, row := range notice.Held {
-		if got := held[row.Issue]; got != row.Reason {
-			t.Fatalf("the state holds %s for %q and the tick for %q: one issue reads one word wherever it is read", row.Issue, got, row.Reason)
-		}
 	}
+	assertState(admission, wantHeld, wantBlocked)
 
-	// A project holding nothing: its one issue stands in the active set, so its tick carries no
-	// held rows at all, and the field is absent from the row as the blocked field is.
 	other := newAdmissionForProject(t, otherProject, 1, nil, log)
 	registerControllerFor(t, pool, otherProject)
 	seedSlottedForProject(t, pool, otherProject, otherRoot, "A")
-
 	tick(t, pool, other, "tick-other")
-
-	otherNotice, otherPayload := tickNoticeOf(t, pool, otherProject)
-	if len(otherNotice.Held) != 0 || len(otherNotice.Blocked) != 0 {
-		t.Fatalf("the tick of a project holding nothing = %#v, want neither held nor blocked rows", otherNotice)
-	}
-	for _, field := range []string{`"held"`, `"blocked"`} {
-		if strings.Contains(otherPayload, field) {
-			t.Fatalf("the tick of a project holding nothing carries %s: %s", field, otherPayload)
-		}
-	}
+	assertState(other, nil, nil)
+	assertControllerNotices(t, pool, nil)
 }
 
 // An issue the record holds in the workflow that no word is true of takes its place in the list
@@ -223,10 +154,9 @@ func TestAnUnclassifiedHeldIssueIsLoggedOnceForTheRun(t *testing.T) {
 
 	tick(t, pool, admission, "tick-1")
 
-	notice, _ := tickNoticeOf(t, pool, testProject)
 	want := []record.HeldIssue{{Issue: stranded, Reason: record.HeldUnclassified}}
-	if !reflect.DeepEqual(notice.Held, want) {
-		t.Fatalf("the tick notice holds %#v, want %#v: an issue no word is true of has a place in the list", notice.Held, want)
+	if got := admissionBlockNow(t, pool, admission).Held; !reflect.DeepEqual(got, want) {
+		t.Fatalf("admission.held = %#v, want %#v", got, want)
 	}
 
 	tick(t, pool, admission, "tick-2")

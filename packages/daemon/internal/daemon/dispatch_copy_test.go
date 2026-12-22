@@ -66,7 +66,7 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 		seedTickMirror(t, pool, "CAPTURE-1", "todo", 1, key)
 		seedTickMirror(t, pool, key, "todo", 1)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		assertLabelsAndRank(t, pool, key, labels, rank, 7)
 	})
@@ -167,7 +167,7 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		seedWaitingRoot(t, pool, blocker, "B")
 		seedTickMirror(t, pool, blocker, "todo", 1)
 
-		w.applyControllerTick(context.Background(), time.Now())
+		w.applyReconcileTick(context.Background(), time.Now())
 
 		got := copied(t, pool, blocker)
 		if got.status != "in_progress" || got.statusSeq != 7 || !slices.Equal(got.blockers, []string{other}) || got.blockersSeq != 7 {
@@ -243,7 +243,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
 
-	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
+	applyCopyFact(t, w, "controller", "tick", intake.ReconcileTick{})
 	if got := recordedPhase(t, w, root); got != phase.Admitted {
 		t.Fatalf("%s after a fact that changes nothing = %s, want it at admitted: %s, open under it, holds its first phase", root, got, child)
 	}
