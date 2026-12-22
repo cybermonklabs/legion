@@ -147,9 +147,16 @@ build() {
 start_postgres() {
   local image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
-  docker run -d --name "$pg_container" --cpus 2 --memory 3g --mount type=tmpfs,destination=/var/lib/postgresql \
-    --env-file "$work/postgres.env" -p "127.0.0.1::5432" "$image" -c pg_textsearch.compress_segments=off -c max_connections=400 >/dev/null ||
-    fail "the Postgres container did not start"
+  # A loaded machine's docker may time out a start: three tries, each from no container.
+  local try
+  for try in 1 2 3; do
+    docker run -d --name "$pg_container" --cpus 2 --memory 3g --mount type=tmpfs,destination=/var/lib/postgresql \
+      --env-file "$work/postgres.env" -p "127.0.0.1::5432" "$image" -c pg_textsearch.compress_segments=off -c max_connections=400 \
+      >>"$evidence/logs/postgres-start.log" 2>&1 && break
+    docker rm -f -v "$pg_container" >/dev/null 2>&1
+    [ "$try" -lt 3 ] || fail "the Postgres container did not start; see $evidence/logs/postgres-start.log"
+    sleep 30
+  done
   port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
   [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
   until_true 180 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
@@ -288,9 +295,11 @@ EOF
 # launches on the Oh My Pi profile PROFILE, on the run's config, store, state directory and kept port.
 daemon_start() {
   local name=$1 legion=$2 profile=$3 pidvar
-  [ -n "${daemon_keeper_pid:-}" ] || keep_port daemon_keeper port_daemon
+  # One port for every build, so a pane's daemon address stays right across the swap: each daemon
+  # binds it itself once the one before it has stopped.
+  [ -n "${port_daemon:-}" ] || port_daemon=$(free_port)
   write_legion_config
-  start_kept "$name" daemon_keeper LEGION_LISTEN_FD -- \
+  start_process "$name" \
     "${scrubbed[@]}" "${dispatch_broker_daemon_env[@]}" HOME="$omp_home" OMP_PROFILE="$profile" \
     PATH="$(legion_path "$state" "$realbin:/usr/bin:/bin")" LEGION_OMP_PATH="$omp_bin" LEGION_TMUX_PATH="$realbin/tmux" \
     LEGION_GH_PATH="$work/bin/ghshim" LEGION_STAGE_FAULTS_FILE="$work/faults.json" \
