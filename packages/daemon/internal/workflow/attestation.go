@@ -405,38 +405,13 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	if err != nil {
 		return false, err
 	}
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return false, err
-	}
 	s.plan = stored
+	ready, read, err := e.coreEvents.MergeGateJudgement(ctx, tx, s.issue.Key, s.walk.Task)
+	if err != nil || !read {
+		return ready, err
+	}
 	task, _ := stored.TaskOf(s.walk.Task)
-	merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, stored, task)
-	if err != nil {
-		return false, err
-	}
-	if !merged {
-		if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task, evidence); err != nil {
-			return false, err
-		}
-	}
-	// The other tasks are every task the one that merges needs, so this decides its inputs too.
-	for _, other := range stored.Tasks {
-		if other.Task == s.walk.Task {
-			continue
-		}
-		if done, err := e.inputDone(ctx, tx, s.issue, stored, other); err != nil || !done {
-			return false, err
-		}
-	}
-	if merged {
-		return true, nil
-	}
-	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
-		!containsAttestationHeads(stored, task, evidence) {
-		return false, nil
-	}
-	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
+	return ready, e.queueTaskAncestryRead(ctx, tx, s.issue, task)
 }
 
 // ownPullRequestMerged is whether task's own pull request merged as the issue's work, whoever merged
@@ -664,6 +639,10 @@ func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue reco
 	if done, err := e.inputsDone(ctx, tx, issue, stored, task); err != nil || !done {
 		return err
 	}
+	return e.queueTaskAncestryRead(ctx, tx, issue, task)
+}
+
+func (e *Engine) queueTaskAncestryRead(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.PlanTask) error {
 	run, own, err := e.ownRun(ctx, tx, issue, task)
 	if err != nil || !own {
 		return err
@@ -815,7 +794,7 @@ func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.
 			continue
 		}
 		for _, a := range evidence {
-			if a.Task != task.Task || a.SourceHead != task.PassedHead || a.Verdict != "pass" {
+			if a.Task != task.Task || !stored.CurrentAttestationPass(a, task.PassedHead) {
 				continue
 			}
 			if err := e.tellInputHead(ctx, tx, issue, stored, task.Task, task.PassedHead, "passed", a.ReadHead); err != nil {

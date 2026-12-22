@@ -11,8 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/steprecord"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -1803,6 +1801,8 @@ type MergeSnapshotRead struct {
 	Merged     bool
 	Branch     string
 	Merge      record.Merge
+	// EarlierTask completes an older actual task merge's pull row, not the issue snapshot.
+	EarlierTask bool
 }
 
 func (f MergeSnapshotRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -2123,16 +2123,10 @@ type HandoffComplete struct {
 	Session        string
 	// PlanRating is the rating of the plan the issue ran, as the completion named it: the route held
 	// it to the scale and to a reason (api's planRatingOf, its one producer), and nil is a
-	// completion that named none. Only the completion that ends the retro carries one, and which
-	// completion that is the workflow judges where it ends the retro, on the issue as the fact's
-	// own transaction reads it (workflow's planRatingRefusal); it writes the rating onto the
-	// retro's record as it stands.
+	// completion that named none. The workflow writes it onto the retro's record where the
+	// completion ends the retro, on the issue as the fact's own transaction reads it, and drops it on
+	// every other completion; a completion that ends the retro with none ends it unrated.
 	PlanRating *record.PlanRating
-	// MustRate is whether the completion that ends the retro must carry PlanRating: the claim's
-	// plugin declared the contract that added the rating (api.PlanRatingContract) or a later one,
-	// whose tool takes it. The route reads it from the claim, which no state of the issue changes;
-	// a plugin before that contract sends no rating, and its retro ends with none.
-	MustRate bool
 	// ReturnTo is the step of the issue's running task that a failed step names as the one the
 	// task returns to: the place of that step in the task, 1 for its first. The route takes
 	// it only on a completion whose verdict is fail, and holds it to 1 or above; which step it may
@@ -2399,7 +2393,7 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (plan.RunningChange; MergeMovedFromRunningTask; StartedBeforePlans for an issue that ran before
+// (plan.RunningChange; StartedBeforePlans for an issue that ran before
 // Legion took plans; or HeldPlanChanged for a plan in force that is no longer the one Held read),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
@@ -3210,19 +3204,19 @@ type CheckBound struct {
 
 func (f CheckBound) namedIssue() (string, bool) { return f.Issue, true }
 
-// RetroReport is the report of the retro Legion runs after issue Issue's close: the `legion`
-// tool's `handoff_complete` on a `done` issue, from the claim that serves the retro, carrying a
-// plan rating and its reason and no verdict and no commit (api/handoff.go). Generation is the
-// run the route read the claim as serving, so a report of a retro that a later run replaced is
-// refused rather than recorded against the newer one. The workflow ends the retro's row as passed
-// and writes the rating onto the retro's step record, and writes no status (workflow's
+// RetroReport is the report of the retro Legion runs after issue Issue's close, or beside its
+// merge: the `legion` tool's `handoff_complete` from the claim that serves the retro, carrying no
+// verdict (api/handoff.go). Generation is the run the route read the claim as serving, so a report
+// of a retro that a later run replaced is refused rather than recorded against the newer one. The
+// workflow ends the retro's row as passed, writes PlanRating onto the retro's step record where the
+// report gives one (nil for a report that gives none), and writes no status (workflow's
 // retroReported).
 type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
 	Task       string
-	PlanRating record.PlanRating
+	PlanRating *record.PlanRating
 }
 
 func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
@@ -3395,36 +3389,14 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange), or one that moves the merge away from a running task
-// (MergeMovedFromRunningTask). The message includes every reason in order.
+// its text (plan.RunningChange). The message holds every reason given, in its order, so a reader of
+// the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
-}
-
-// MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
-// merge away from task, the task that merges (the one task no task needs), while task runs or is
-// held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
-// It started as the task that merges, and its line ends at its retro and its merge.
-func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
-	named := "task " + needers[0]
-	if len(needers) > 1 {
-		named = "tasks " + strings.Join(needers, ", ")
-	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
-		"which moves the merge away from it.", task, named)}
-}
-
-// MergeMovedToPassedTask is the reason a later version of the plan is refused when it makes task,
-// a task that does not merge and whose own steps passed, the task that merges: no task of the
-// version needs it. Its line ended at its last step, which it passed, so nothing would take its
-// work to a merge; a task of the version that needs it keeps the merge where it is.
-func MergeMovedToPassedTask(task string) plan.Refusal {
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
-		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,
@@ -3810,24 +3782,6 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 func InvalidReturnTo(returnTo int64) *Refusal {
 	return &Refusal{Status: 400, Code: "INVALID_RETURN_TO", Message: fmt.Sprintf(
 		"returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo)}
-}
-
-// PlanRatingRequired is the 400 PLAN_RATING_REQUIRED refusal of what, the completion that ends the
-// retro, which carries no rating of the plan though its caller must rate (HandoffComplete.MustRate).
-// The completion route answers it before the fact, and records nothing.
-func PlanRatingRequired(what string) *Refusal {
-	return &Refusal{Status: 400, Code: "PLAN_RATING_REQUIRED", Message: fmt.Sprintf(
-		"%s carries no rating of the plan, and the completion that ends the retro rates it: rate the plan the issue ran from %d (the plan cost the work) to %d (the plan fit the work) in planRating, say why in planReason, and send it again; nothing was recorded", what, steprecord.RatingLeast, steprecord.RatingMost)}
-}
-
-// PlanRatingUnexpected is the 400 PLAN_RATING_UNEXPECTED refusal of what, a completion or a report
-// that names planRating or planReason and does not end the retro, which alone rates the plan.
-// Dropping them unread would let an agent believe it had rated the plan. The completion route
-// answers it, for a report on a look of a production check (api's checkReport) among them, and
-// records nothing.
-func PlanRatingUnexpected(what string) *Refusal {
-	return &Refusal{Status: 400, Code: "PLAN_RATING_UNEXPECTED", Message: fmt.Sprintf(
-		"%s names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded", what)}
 }
 
 // LookIDRule is the rule each refusal of a report's look names: the look id, as the check's opening

@@ -105,8 +105,6 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
-	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)
 	if given.issue != nil {
 		moved, err := e.startedTasksMoved(*given.issue, *fact, *given, running)
 		if err != nil {
@@ -118,63 +116,6 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
-}
-
-// mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
-// stored that merges (record.StoredPlan.MergingTask, the one task no task needs) while that task
-// runs or is held, read as a running task as compareVersion reads it: next keeps that task and
-// makes another task need it, so it would merge no more (intake.MergeMovedFromRunningTask). That
-// task started as the task that merges: its line ends at its retro and its merge (plan.Line,
-// Walk.Merges), and its pull request is the issue's merge (record.Store.MergePullRequest), on the
-// issue's own branch where it needs no task and on its own task branch where it needs others
-// (record.Store.AssignTaskBranch); the version would end its line at its last step
-// and give the merge to a task that started on none of that. A task that waits, and a stopped
-// task that starts again, start on whatever the plan in force gives them then (startReady,
-// startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
-// refused, the reasons compareVersion gives already, names that task (a change of it beyond its
-// text, plan.RunningChange), so no task is named twice.
-func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
-	merging, ok := stored.MergingTask()
-	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
-		return nil
-	}
-	if task, _ := stored.TaskOf(merging); !task.State.RunningOrHeld() && task.State != record.TaskPassed {
-		return nil
-	}
-	var needers []string
-	for _, task := range next.Tasks {
-		if slices.Contains(task.Needs, merging) {
-			needers = append(needers, task.ID)
-		}
-	}
-	if len(needers) == 0 {
-		return nil
-	}
-	slices.Sort(needers)
-	return []plan.Refusal{intake.MergeMovedFromRunningTask(merging, needers)}
-}
-
-// mergeMovedToPassed is the refusal of next where it makes a task of stored whose own steps passed
-// (record.TaskState.StepsPassed: passed, waiting for its attestation, or done) and that does not
-// merge now (record.StoredPlan.MergingTask) the task that merges: next leaves no task needing it,
-// so it is the one task no task needs (plan.Sinks). Its line ended at its last step, which it
-// passed, and no move takes such a task to a merge, and the issue's phase passes over it
-// (tasksPhaseBesides), so the issue would reach done with its work never merged. A running or held
-// task takes the merge, since its walk reads the plan in force and goes on to the retro and the
-// merge after its last step. None where refused, the reasons compareVersion gives already, names
-// that task, so no task is named twice.
-func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
-	sinks := plan.Sinks(next.Tasks)
-	if len(sinks) != 1 || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == sinks[0] }) {
-		return nil
-	}
-	if merging, ok := stored.MergingTask(); ok && merging == sinks[0] {
-		return nil
-	}
-	if task, ok := stored.TaskOf(sinks[0]); !ok || !task.State.StepsPassed() {
-		return nil
-	}
-	return []plan.Refusal{intake.MergeMovedToPassedTask(sinks[0])}
 }
 
 // definesRefusedRole says whether fact's version changes task, a task of stored that runs, in
@@ -191,8 +132,7 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 	if task.State != record.TaskRunning {
 		return false
 	}
-	merging, _ := stored.MergingTask()
-	w := walkOfTask(fact.Issue, stored, task, merging)
+	w := walkOfTask(fact.Issue, stored, task)
 	_, role, lost := w.lostWork(w.Place, e.cfg.Deployment)
 	if !lost {
 		return false
@@ -230,7 +170,7 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		return nil, nil
 	}
 	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
-	next := record.StoredPlan{Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks))}
+	next := record.StoredPlan{PartsOnly: given.partsOnly, Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks))}
 	for i, task := range next.Tasks {
 		if before, ok := given.stored.TaskOf(task.Task); ok {
 			next.Tasks[i].Branch = before.Branch

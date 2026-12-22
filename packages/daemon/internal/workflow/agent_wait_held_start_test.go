@@ -27,10 +27,11 @@ import (
 // A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
-// The current reader needs these plan columns and binding tables even on the legacy rows.
+// The current reader needs these columns and tables even on the legacy rows.
 var seedReadColumns = map[int]bool{
 	20261221042130: true, 20261221042131: true, 20261221181800: true, 20261221211005: true,
-	20261222023602: true, 20261222033750: true, 20261222034520: true, 20261222052603: true,
+	20261222023602: true, 20261222033749: true, 20261222033750: true, 20261222034520: true, 20261222043544: true,
+	20261222052603: true, 20261222053219: true, 20261222060122: true, 20261222064132: true,
 }
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that

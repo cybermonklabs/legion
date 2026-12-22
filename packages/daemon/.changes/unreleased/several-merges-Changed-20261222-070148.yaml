@@ -1,0 +1,22 @@
+kind: Changed
+body: >-
+  A plan may hold several tasks that each merge by themselves: each task no task needs, and each
+  task that says it merges. `register_plan` no longer refuses a plan for the number of such tasks,
+  and each of them merges its own pull request with its own retro and merger. Every reader of a
+  merge reads it for its task: the merge pull request reads take the task, the merges of a run are
+  every such task's taken merge, each task serves its own merge wait, and the issue's `mergeWait`
+  is served only for a plan's one such task (contract entry 20261222070037 several-merges).
+  `legion state` counts one merge wait for each task that waits. A later version of the plan that
+  changes whether a task merges is no longer refused, whatever the task's standing: a task that
+  passed its steps and is made to merge moves to its merge and its merger starts on its own pull
+  request, with no step run again, and a started task whose base the version moves keeps the base
+  its pull request started on (`plan_tasks.started_base`), which its implementer's completion is
+  held to until its attempt ends. A task with no stored step runs the default steps and so counts
+  as implementing for its merge. The hold of a plan whose needs were never recorded now holds only
+  a plan version stored before needs were recorded, which the upgrade marks once
+  (`issue_plans.needs_unrecorded`); a plan of independent tasks taken after it is never held, and a
+  plan-sinks hold of an unmarked plan ends. The migrations `20261222060122` and `20261222064132`
+  add the two columns; each way back is in its header.
+time: 2026-12-22T07:01:48Z
+custom:
+    Issue: INFRA-3570

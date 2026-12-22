@@ -179,7 +179,7 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
 rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
 It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
 registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
-`plan/validate_steps.go:280-284`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+`stepReasons`, cause `joinOff`). The engine's own read covers each step of a join (`stepAgentsForStart`,
 `workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
 `Task` a `JoinReported` for this read first. -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
@@ -1054,11 +1054,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
+  -- Rule 16: a rating refuses nothing; rule 17 writes it only when the report ends the retro.
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row }

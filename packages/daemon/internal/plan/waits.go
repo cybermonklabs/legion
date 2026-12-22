@@ -12,7 +12,9 @@ type WaitStep struct {
 	Type Type
 }
 
-// Attests excludes the owner's acceptance: sign-off must not depend on itself.
+// Attests is whether the step attests the work it reads, by the rule record.AttestingStep reads a
+// stored step with: a step of the type testing or review, but the acceptance and a step of the key
+// owner, so a sign-off never depends on itself.
 func (s WaitStep) Attests() bool {
 	return StepAttests(s.Step, s.Type)
 }

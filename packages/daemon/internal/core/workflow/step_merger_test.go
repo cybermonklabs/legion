@@ -42,8 +42,8 @@ func mergedOnce() State {
 		s.Applied = []Applied{{Key: "merger"}}
 		s.Rows = append(s.Rows, Row{Task: "a", Place: 6, Role: Merger, Claim: cMerger, Commit: "m1", Summary: "merged", Completed: 200})
 		s.MovedAt = 200
-		s.MergerOwed = false
-		s.Receipts = []MergerReceipt{{Claim: cMerger, Commit: "m1", Generation: 3, Entry: 1}}
+		s.MergerOwed = nil
+		s.Receipts = []MergerReceipt{{Claim: cMerger, Commit: "m1", Generation: 3, Entry: 1, Task: "a"}}
 		s.LastEffect = 1
 	})
 }
@@ -92,7 +92,7 @@ func mergerSequences() []sequence {
 	// completion is owed again, and generation 3's receipt is the only one kept.
 	reverified := with(mergedOnce(), func(s *State) {
 		s.Generation = 4
-		s.MergerOwed = true
+		s.MergerOwed = []MergerDebt{{Task: "a", Entry: 1}}
 	})
 	const testerHolds = "the task this claim holds (LEG-7/tester/t-2) is the reviewing phase's, and LEG-7 is in testing"
 	noRunTester := testerReport(func(r *Report) {
@@ -123,8 +123,8 @@ func mergerSequences() []sequence {
 					s.Applied = []Applied{{Key: "merger-no-entry"}}
 					s.Rows = append(s.Rows, Row{Task: "a", Place: 6, Role: Merger, Claim: cMerger, Commit: "m1", Summary: "merged", Completed: 200})
 					s.MovedAt = 200
-					s.MergerOwed = false
-					s.Receipts = []MergerReceipt{{Claim: cMerger, Commit: "m1", Generation: 3, Entry: 2}}
+					s.MergerOwed = nil
+					s.Receipts = []MergerReceipt{{Claim: cMerger, Commit: "m1", Generation: 3, Entry: 2, Task: "a"}}
 					s.LastEffect = 1
 				}), []Effect{judgeClose(1)}},
 			},

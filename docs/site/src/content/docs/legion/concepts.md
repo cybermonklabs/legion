@@ -499,7 +499,7 @@ Every issue that is not working now carries
 also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
 change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
-until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root whose ask a person has
+until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose worker runs, one `held` and a root whose ask a person has
 not answered yet, which `waitingOn` answers for, read nothing. Neither does an issue the record
 does not hold in the workflow. So the daemon says why an issue stands where it does, and nobody has to
 work it out from the order.
@@ -968,12 +968,12 @@ for.
 
 ## The close
 
-After its merge, the issue stands in `verifying`, with the Dispatch status `testing`.
+After all of its tasks finish or are cancelled, a merged issue stands in `verifying`, with the Dispatch status `testing`.
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
-- each check of its Verification document passes at a basis that counts for the recorded merge;
-- its [production check](#the-production-check) of that merge passes, where the project runs one;
+- each check of its Verification document passes at a basis that counts for the recorded merge; a `before_merge` check that names no repository or branch must pass at the final head of each task merge;
+- every required [production check](#the-production-check) of its actual merges passes;
 - no issue beneath it is in the workflow, and no open child beneath it;
 - no defect waits, and no next change is open.
 
@@ -1080,10 +1080,12 @@ To fix a refusal, let the daemon reach GitHub's GraphQL endpoint, and give the i
 
 Each other task of a next change takes a branch name that no earlier generation of the issue gave, so its branch starts at the head of its base now, and not where an earlier generation left a branch of that name.
 
-Each role's start of a next change starts the working copy at the issue's branch with the final head the last pull request merged, which the start reads from the record, or from GitHub where the record names none.
-Where neither gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
-The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role at the branch once the issue's merge is recorded with its head or GitHub answers one.
-`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or the start at the branch has run.
+Each phase task of a next change that works on the issue's own branch, `legion/<KEY>`, tells its role to start its working copy at that branch before it changes a file, with `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`, where `<head>` is the final head the last pull request merged, which the start of the role reads from the record, or from GitHub where the record names none.
+The delivery of the task changes no working copy, and the command refuses to move a working copy that holds work origin does not hold.
+Where neither the record nor GitHub gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
+The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role once the issue's merge is recorded with its head or GitHub answers one.
+`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot).
+A task of the change on a branch of its own, `legion/<KEY>.<part>`, is not told to start its working copy at `legion/<KEY>`: its task offers `legion working-copy --branch legion/<KEY>.<part>`, which makes that task's own working copy, as the task of any change on a branch of its own does.
 
 #### A next change without a pull request
 
@@ -1248,17 +1250,15 @@ runs its tree again as a new generation, from its architect.
 
 ## The production check
 
-Where your project asks for it, the close also waits for a production check:
+Where your project asks for it, the close waits for a production check of each merge:
 `projects.<KEY>.production_check` in `legion.yaml` takes `off` or `tester` and is `tester` by
 default.
-The check opens at the first read of the issue's checks after its merge that counts, where no issue
-beneath it is in the workflow.
-A read counts only when each check's basis counts for the recorded merge under [the close rules](#the-close).
-It opens at no read where a check fails or a defect waits.
+Legion opens the check when it takes the task's merge. Other tasks keep working while the check runs.
+An unfinished issue beneath it holds the check until that issue leaves the workflow.
 A next change opens its own production check when it merges, or when it ends
 [without a pull request](#a-next-change-without-a-pull-request) at the retained merge.
-The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
-one.
+Legion reuses the task's tester unless that agent wrote part of the change or an unfinished task needs it.
+If the task has no eligible tester, Legion starts a fresh one.
 A project that sets `off` opens no check, and its close waits for none.
 In such a project no role runs a check after the merge: at the merge, the owning architect is told
 each such check, and that it must have an eligible agent run it.

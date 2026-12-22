@@ -42,7 +42,7 @@ func TaskBindings(ctx context.Context, tx pgx.Tx, records Store, stored *StoredP
 	for _, binding := range all {
 		if !binding.View {
 			binding.ReportCurrent = binding.ReportCurrent && len(stored.SubWorkflowInputs[binding.Task]) != 0
-			if binding.ReportCurrent && stored.TaskMerges(binding.Task) {
+			if binding.ReportCurrent && stored.MergesTask(binding.Task) {
 				child, err := records.Plan(ctx, tx, binding.Child, binding.ReportedGeneration)
 				if err != nil {
 					return nil, err
@@ -66,7 +66,7 @@ func hasInlineGroups(stored *StoredPlan) bool {
 
 func childMergesReady(stored *StoredPlan) bool {
 	for _, row := range stored.Tasks {
-		if stored.TaskMerges(row.Task) && (row.Place.Kind != PlaceMerge || row.State != TaskDone) {
+		if stored.TaskMerges(row) && (row.Place.Kind != PlaceMerge || row.State != TaskDone) {
 			return false
 		}
 	}

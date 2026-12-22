@@ -69,7 +69,7 @@ func verifyingWaitState(x Task) State {
 		Tasks: []Task{
 			x,
 			{ID: "t", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "LEG-7/reviewer", Attests: true, Type: TypeReview}},
-				At: 1, State: TaskPassed, Needs: []string{"x"}, PassedHead: "t1", JoinedHead: "t1",
+				At: 1, State: TaskPassed, Needs: []string{"x"}, AttestationTargets: []string{"x"}, PassedHead: "t1", JoinedHead: "t1",
 				JoinedInputs: []Input{{Key: "x", Head: "x1"}}},
 			{ID: "m", Line: []LineStep{
 				{Phase: Implementing, Role: Implementer, Claim: "LEG-7/impl-m", Implements: true, Type: TypeImplementation},
@@ -116,7 +116,7 @@ func TestARunningTaskTheVerifyingGuardHoldsWaitsForTheVerifyingAndRejoinsWhenItE
 func verifyingRunningState(m TaskState) State {
 	s := verifyingWaitState(verifyingWaitX("x1"))
 	s.Tasks[1] = Task{ID: "r", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "LEG-7/reviewer", Attests: true, Type: TypeReview}},
-		At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"x"}, JoinedHead: "x1",
+		At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"x"}, AttestationTargets: []string{"x"}, JoinedHead: "x1",
 		JoinedInputs: []Input{{Key: "x", Head: "x1"}}}
 	s.Tasks[2].Needs = []string{"r"}
 	s.Tasks[2].State = m

@@ -1181,8 +1181,12 @@ func (g *stepGen) start() workflow.State {
 	}
 	slices.SortFunc(g.s.Owed, func(x, y workflow.Owed) int { return cmp.Compare(x.Effect, y.Effect) })
 	for _, t := range g.s.Tasks {
-		if t.State == workflow.TaskVerifying && r.IntN(5) != 0 {
-			g.s.MergerOwed = true
+		if t.State == workflow.TaskVerifying && t.At >= 1 && r.IntN(5) != 0 {
+			entry := int64(1)
+			if i, ok := genLatest(g.s.Runs, t.ID, t.At, t.Line[t.At-1].Role); ok {
+				entry = g.s.Runs[i].Entry
+			}
+			g.s.MergerOwed = append(g.s.MergerOwed, workflow.MergerDebt{Task: t.ID, Entry: entry})
 		}
 	}
 	slices.SortFunc(g.s.Runs, func(x, y workflow.Run) int {
@@ -2147,7 +2151,7 @@ func (g *stepGen) report() workflow.Report {
 	}
 	step := t.Line[place-1]
 	rep := workflow.Report{Key: g.key(), Claim: g.claimAt(&t, place), Role: step.Role, Task: t.ID, Generation: s.Generation,
-		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], MustRate: r.IntN(2) == 0}
+		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))]}
 	if i, ok := genLatest(s.Runs, t.ID, place, step.Role); ok {
 		rep.Claim, rep.Entry = s.Runs[i].Claim, s.Runs[i].Entry
 	}
@@ -2371,7 +2375,7 @@ func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 		}
 	case 9:
 		if rep.Rating != 0 {
-			rep.Rating, rep.Reason, rep.MustRate = 0, "", true
+			rep.Rating, rep.Reason = 0, ""
 		} else {
 			rep.Rating, rep.Reason = 3, "fit"
 		}
@@ -2430,7 +2434,6 @@ var stepRules = []string{
 	"refuse FAILED_TASK_INVALID", "refuse FAILED_TASKS_REQUIRED", "refuse FAILED_TASKS_NEED_REJECTION",
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
-	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
 	"refuse SIGNOFF_OUTSIDE_ACCEPTING", "refuse SIGNOFF_CHILD_OPEN", "refuse TASK_NOT_AT_PHASE", "the sign-off event moves its task",
 	"refuse BACKWARD_REFUSED", "refuse BACKWARD_STALE_GENERATION", "refuse BACKWARD_STALE_ENTRY", "refuse PHASE_NOT_RESTARTED",
 	"refuse HELD_FOR_CHILDREN",
@@ -3007,7 +3010,7 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 					seen["an accepting task moves on after its sign-off"] = true
 				}
 			}
-			if before.MergerOwed && !after.MergerOwed {
+			if len(after.MergerOwed) < len(before.MergerOwed) {
 				seen["taken, merger no longer owed"] = true
 			}
 			// isHead (reviewedHead): a commit GitHub never spells as a head, since a head is 40 hex
@@ -3267,7 +3270,7 @@ func caseAttesting() workflow.State {
 func caseVerifying() workflow.State {
 	s := caseAt(6, false)
 	s.Tasks[0].State = workflow.TaskVerifying
-	s.MergerOwed = true
+	s.MergerOwed = []workflow.MergerDebt{{Task: "a", Entry: 1}}
 	s.PullRequest.State = workflow.PullRequestMerged
 	s.Runs[4].Entry = 2
 	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Commit: "h2",
@@ -3817,13 +3820,13 @@ func stepCases() []stepCase {
 			events: []workflow.Event{workflow.NewReport(200, merger), workflow.NewReport(300, repeat)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the merger's completion at verifying", effects[0], workflow.EffectClose, workflow.EffectJudgeClose)
-				want := []workflow.MergerReceipt{{Claim: genClaim(workflow.Merger), Commit: "m1", Generation: 3, Entry: 1}}
+				want := []workflow.MergerReceipt{{Claim: genClaim(workflow.Merger), Commit: "m1", Generation: 3, Entry: 1, Task: "a"}}
 				refused := states[0]
 				refused.LastEffect++
 				words := "this completion of LEG-7 was already received: the daemon recorded it as the merger's completion of generation 3; this call changed nothing"
 				answer := []workflow.Effect{{ID: refused.LastEffect, Kind: workflow.EffectRefuse,
 					Refuse: workflow.Refusal{Status: 409, Code: "HANDOFF_ALREADY_RECORDED", Words: words}}}
-				if s := states[0]; s.MergerOwed || !reflect.DeepEqual(s.Receipts, want) || !reflect.DeepEqual(effects[1], answer) ||
+				if s := states[0]; len(s.MergerOwed) != 0 || !reflect.DeepEqual(s.Receipts, want) || !reflect.DeepEqual(effects[1], answer) ||
 					!reflect.DeepEqual(states[1], refused) {
 					t.Fatalf("the completion left MergerOwed %v and receipts %+v, and its repeat answered %+v; want the merger no longer owed, %+v kept, and the repeat refused 409 HANDOFF_ALREADY_RECORDED %q, unspent",
 						s.MergerOwed, s.Receipts, effects[1], want, words)

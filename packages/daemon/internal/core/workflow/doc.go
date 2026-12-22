@@ -30,12 +30,14 @@
 //   - Issue, Tree: the issue's key and its tree's root key; Generation: the issue's run.
 //   - Owner: the claim every notice of the issue's tasks is told to (the owning architect).
 //   - Lingers: the tree's root left the workflow and the tree lingers.
-//   - MergerOwed: the issue waits in verifying for its merger's completion of the merge.
-//   - Receipts, by (Claim, Commit, Generation, Entry): each merger's completion the step took in
-//     verifying while MergerOwed (rule 17): the Claim that sent it at Commit, the Generation it was
-//     of, and the Entry of the merger's run it was recorded on. The runner reads and writes them as
-//     the processed_events rows of source "merger-completed:<issue>:<claim>:<commit>", event
-//     "<generation>:<entry>" (record.ReadMergerCompletion, record.MarkMergerCompletion), which
+//   - MergerOwed, by Task: each task whose taken merge still owes its merger's completion, with the
+//     Entry of that merger's run (MergerDebt); the issue's other merges owe their own.
+//   - Receipts, by (Claim, Commit, Generation, Entry, Task): each merger's completion the step took
+//     while its task owed it (rule 17): the Claim that sent it at Commit, the Generation it was of,
+//     the Entry of the merger's run it was recorded on, and the Task whose merge it completed. The
+//     runner reads and writes them as the processed_events rows of source
+//     "merger-completed:<issue>:<claim>:<commit>", event "<generation>:<entry>:<task>"
+//     (record.ReadMergerCompletion, record.MarkMergerCompletion), which
 //     nothing deletes; it may load only those of the event's claim and commit: Step reads no other.
 //   - Attests: the issue's plan attests its tasks' inputs (plan_tasks' stored plan,
 //     TaskAttestations).
@@ -244,8 +246,8 @@
 //     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
 //     the report; Record and Version, the record written; Session, the claim's session it was
 //     written under; GitHubUnread, the route could not read GitHub's pull request of an
-//     implementer's completion; Rating and Reason, the plan's rating (0 none); MustRate, whether
-//     the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim of the issue
+//     implementer's completion; Rating and Reason, the plan's rating (0 none); OwnClaim, whether
+//     Claim is the role's own claim of the issue
 //     (claim.NewToken); ClaimHolds, where Serving is 0 (the claim serves no run), what the claim
 //     holds, as the route reads it (api's heldTaskNotCurrent); and Read, the route's ancestry read
 //     of the commit an attesting completion names (intake.AttestationRead: its Task, Position,
@@ -503,7 +505,7 @@
 //     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
 //     says reported is phase(T). 9a: not Placed (below): refuse 409 HANDOFF_NOT_CURRENT_STEP; unspent.
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
-//     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
+//     verifying or done while T's merge owes its merger (MergerOwed), or else at' is not admitted, some role works at' (a running
 //     task's step there, or a step held for its children there) and r.Role is none of them; and in
 //     both cases r ran unreported: r.Claim named, row not completed, entry given and not
 //     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent. So a late report of a run
@@ -580,8 +582,8 @@
 //     and the heads of direct part sinks as joined inputs. Its part fence is kept for this visit.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
-//  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
-//     PLAN_RATING_REQUIRED; any other with a Rating: refuse 400 PLAN_RATING_UNEXPECTED. Unspent.
+//  16. A Rating refuses nothing: r ends the retro (current at retro) with one or with none, and
+//     any other r's Rating is taken and dropped, since rule 17 writes it only where r ends the retro.
 //  17. Taken: before row is written, found is the review round of T as r found it. If the row for
 //     a non-built-in step has ReviewedHead but no Reviews, the row credits it to the highest-entry
 //     given run of that task, role and place whose recorded Reviewed head matches. Applied gains
@@ -591,8 +593,8 @@
 //     current and Attests, the evidence rule 14c read is kept, each attestation replacing the
 //     step's own of no later attempt or entry, and where r.Read read a head, T's JoinedHead is
 //     r.Commit and its JoinedInputs the read's inputs, T's own left out. Not current, the merger's
-//     report at verifying while MergerOwed clears MergerOwed, Receipts gains (r.Claim, r.Commit,
-//     s.Generation, entry's Entry), and judge_close follows; a report of a run a move already ended
+//     report at verifying or done while T's merge owes its merger clears T's debt alone, Receipts gains
+//     (r.Claim, r.Commit, s.Generation, entry's Entry, T), and judge_close follows; a report of a run a move already ended
 //     writes that run's step record (report_step: entry's Task and Place, Role, row's Claim, entry's
 //     Entry, row's Record) where row names a Record; nothing moves. A late review (14b) sends the
 //     review's report to the worker of the last implementing step of each input its evidence of r's
@@ -639,24 +641,32 @@
 // the merge's gate is read: where it is shut T waits for attestation and the move stops there. The
 // wait withdraws the starts still owed at T's place and role (moot, entry superseded); the wait's
 // release owes a fresh entry. A task that moves on leaves its step's Wait behind.
-// The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
-// passed and its work on main, whoever put it there: such a task holds no task, and
-// its needs read it as done too), and T's work is on main (T stands as merged at its
-// gate, also where the read of its own head lacks an input or no read of it stands, so the move into
-// its merge takes the merge already made) or T's attestation is complete:
+// The merge's gate reads only T and the tasks it needs directly or through other tasks. Each of
+// those inputs needs a passed head. An input that merges itself must also have merged. A
+// non-merging input can stay passed while an attester of another input keeps it from done.
+// No extra attestation run of T can be pending. An already-merged T takes its own merge without a
+// fresh ancestry read.
+// Otherwise T's attestation must be complete:
 // T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
 // head stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
 // inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
 // which its inputs were attested by an attester that does not read T, all ready; neither the inputs
 // a pass carried nor a merge of the pull request proves it, and a read answers only for the inputs
-// it compared), its needs are done, its join is current, every attester of
-// T and of each input they co-read covered its inputs, and T's join holds the head at which each
-// input was attested by an attester that does not read T. A merge into another issue's branch is no
-// merge to main. Before the gate is read, each task whose attestation is complete is made done, and,
-// where T's work is not on main, the ancestry read T's attestation waits for is asked
+// it compared), and its join is current. Each listed testing or review
+// step of a task with implementation attests its own task; only an explicit attests edge
+// lets a step attest another task. The built-in acceptance role never attests. T's join holds
+// the current attestation heads for inputs attested by a step that does not read T.
+// A merge into another issue's branch is not a merge to main. The normal settle marks finished
+// tasks done before the gate advances. Where T's work is not on main, it asks for the ancestry read
 // (read_attestations), once in a step, where no read of T's own current head stands for the inputs
 // it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
 // no read can send merged work back.
+// After the settle's ordinary returns, a blocked gate can repair stale evidence of a finished
+// non-merging input at its stored passed head. An off-main attester rejoins once. An attester
+// on main cannot move back: the core owes each stale ordinal its own extra entry, with only the
+// affected input heads needed by the waiting gates. The completion writes only that entry's
+// result. If an input moves or the plan no longer names it, the core discards the report before it
+// can change any input. A lost worker receives the same extra entry again, not a new step.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place ReturnTo; else to the last implementation step
 // before an attesting step, or the first before any other step. If none precedes it, the failed
@@ -720,9 +730,10 @@
 // phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the
 // engine's closeMerged does through tellHolds): its role's row there loses its completion; no
 // entry rises and no task is owed; every task still owed for that
-// place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
-// whether a run of the merger given its task stands there, the highest entry (the engine's
-// mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
+// place and role is mooted as entry superseded; T stands done at its merge, in verifying where no
+// other task is unfinished (lastToFinish); T's merge owes its merger where a run of the merger given
+// its task stands there, the highest entry (MergerDebt; the engine's mergedEntry); the move's
+// phase-finished notice follows; and take_merge asks the runner to take the
 // merge. Where T's own pull request merged into another issue's branch (PullMergedIntoIssueBase), a
 // merging place starts no merger and takes nothing (the engine's startStandingStep): the row loses
 // its completion,

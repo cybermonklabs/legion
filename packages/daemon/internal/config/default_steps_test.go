@@ -129,9 +129,9 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		name, value, refusal string
 	}{
 		{name: "no step", value: "[]", refusal: "projects.ACME.default_steps names no step"},
-		{name: "a role nobody defines", value: "[implementer, checker]",
+		{name: "a role nobody defines", value: "[implementer, checker, reviewer]",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, " + legions},
-		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer]",
+		{name: "a review before the last implementation step", value: "[reviewer, implementer, tester]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet},
 		{name: "a cause of each check", value: "[checker, implementer:owner]",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the key owner." + yet +
@@ -163,13 +163,13 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 	}
 }
 
-func TestDefaultStepsLoadWithoutAnAttester(t *testing.T) {
+func TestDefaultStepsCanRunAnImplementerAlone(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer]}")), noEnv)
 	if err != nil {
 		t.Fatalf("Load([implementer]) = %v, want it taken", err)
 	}
-	if len(cfg.Warnings) != 0 {
-		t.Fatalf("Warnings = %q, want none", cfg.Warnings)
+	if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "no step attests") }) {
+		t.Errorf("Load([implementer]) warned %q, want no warning about attestation", cfg.Warnings)
 	}
 	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, []plan.Step{{Role: "implementer"}}) {
 		t.Fatalf("DefaultSteps = %+v, want the implementer alone", got)
@@ -221,7 +221,7 @@ func TestEachDefaultStepsThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	families = append(families,
 		family{name: "acceptance with no key", value: "[implementer, reviewer, acceptance]"},
 		family{name: "acceptance with another key", value: "[implementer, reviewer, acceptance:x]"},
-		family{name: "a review step before any implementer", value: "[reviewer, implementer]"},
+		family{name: "a review step before any implementer", value: "[reviewer, implementer, tester]"},
 		family{name: "an acceptance with no step before it", value: "[acceptance]"},
 	)
 	for _, tc := range families {

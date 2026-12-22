@@ -28,7 +28,7 @@ func (e *Engine) subWorkflowMergeTaken(ctx context.Context, tx pgx.Tx, s TaskSco
 		var children []string
 		for _, task := range s.plan.Tasks {
 			b, found := bindings[task.Task]
-			if !found || b.View || s.plan.TaskMerges(task.Task) {
+			if !found || b.View || s.plan.TaskMerges(task) {
 				continue
 			}
 			child, err := e.store.Issue(ctx, tx, b.Child)
@@ -350,7 +350,7 @@ func (e *Engine) writeSubWorkflowDefinitions(ctx context.Context, tx pgx.Tx, fac
 			return err
 		}
 		for _, b := range bindings {
-			changed, err := record.SetSubWorkflowPartsOnly(ctx, tx, b.Child, !parent.TaskMerges(b.Task))
+			changed, err := record.SetSubWorkflowPartsOnly(ctx, tx, b.Child, !parent.MergesTask(b.Task))
 			if err != nil {
 				return err
 			}
@@ -457,7 +457,7 @@ func SubWorkflowMilestone(ctx context.Context, tx pgx.Tx, store record.Store, ch
 		last := record.StepPlace{Task: task.Task, Kind: record.PlaceStep, Place: len(steps)}
 		run, found := attempts[last]
 		ready := task.State == record.TaskDone
-		if !ready && !task.Merges && stored.TaskMerges(task.Task) {
+		if !ready && !task.Merges && stored.TaskMerges(task) {
 			ready = task.Place.Kind == record.PlaceRetro || task.Place.Kind == record.PlaceMerge ||
 				task.Place.Kind == record.PlaceStep && task.Place.Position == last.Place && task.StepWait == record.StepWaitAttestation
 			if ready && stored.TaskAttestations {
@@ -777,7 +777,7 @@ func (e *Engine) enterSubWorkflowVerifying(ctx context.Context, tx pgx.Tx, issue
 }
 
 func (e *Engine) takeSubWorkflowTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (bool, error) {
-	if s.plan == nil || !s.plan.PartsOnly || !s.plan.TaskMerges(s.Task()) {
+	if s.plan == nil || !s.plan.PartsOnly || !s.plan.MergesTask(s.Task()) {
 		return false, nil
 	}
 	place := record.TaskPlace{Kind: record.PlaceMerge}

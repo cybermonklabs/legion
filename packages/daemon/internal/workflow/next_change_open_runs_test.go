@@ -158,14 +158,16 @@ func seedGoneTasksRun(t *testing.T, rig *waitRig) {
 
 // seedTasksWaitingOnInputs adds to LEGION-208's plan in force two tasks beside the one that merged,
 // each needing it and with no run, in the states an issue in verifying keeps over its tasks
-// (derivedStanding: a running task would stand the issue in its step): b waits at no act on its
-// input, and c passed its step and waits there for the attestation of its input
-// (record.StepWaitAttestation), the wait a task that implements nothing declares on its inputs.
+// (derivedStanding: a running task would stand the issue in its step): b, which needs c too, waits
+// at no act on its inputs, and c, which b needs and so does not merge by itself, passed its step and
+// waits there for the attestation of its input (record.StepWaitAttestation). A task that merges by
+// itself is never stored passed, so c is one b needs.
 func seedTasksWaitingOnInputs(t *testing.T, rig *waitRig) {
 	t.Helper()
 	if _, err := rig.pool.Exec(t.Context(), `insert into plan_tasks
 		select (jsonb_populate_record(null::plan_tasks, to_jsonb(m) || jsonb_build_object('task', w.task, 'merges', false,
-			'needs', jsonb_build_array(m.task), 'state', w.state, 'running_kind', w.kind, 'position', w.position, 'step_wait', w.wait,
+			'needs', case when w.task = 'b' then jsonb_build_array(m.task, 'c') else jsonb_build_array(m.task) end,
+			'state', w.state, 'running_kind', w.kind, 'position', w.position, 'step_wait', w.wait,
 			'step_wait_since', w.since, 'branch', ''))).*
 		from plan_tasks m, (values ('b', 'waiting', '', 0, '', null::timestamptz), ('c', 'passed', 'step', 1, 'attestation', $3::timestamptz))
 			as w(task, state, kind, position, wait, since)

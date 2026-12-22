@@ -355,11 +355,10 @@ func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 // its own (SourceOf), as RoleOf has it decide every other part of the role, else d's role of the
 // name, which holds a plan's roles where a reader merged them in (RolesOf). A step whose role is of
 // type review — the reviewer and any review role the issue's plan defines — commits nothing in its
-// phase, so its phase task adopts no working copy, though it works in that checkout as every other
-// role does and its turn still holds another claim's adoption. Every other role that works the
-// checkout commits in its phase: a role of any other type, and a role nobody defines. The project
-// controller works no checkout and commits nothing. RoleCommits is the reading of it for a claim of
-// an issue.
+// phase, so it is a review worker (ReviewWorker), told the recorded head it reviews, though it works
+// in that checkout as every other role does. Every other role that works the checkout commits in its
+// phase: a role of any other type, and a role nobody defines. The project controller works no
+// checkout and commits nothing. RoleCommits is the reading of it for a claim of an issue.
 func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	if role == claim.RoleController {
 		return false
@@ -653,9 +652,8 @@ func (p Plan) WriterOf(task string) Giver {
 // step for a role the issue's plan defines, then Legion's own retro and merge where the task
 // merges, which no plan names. Each step of a join has its phase too, so `tester+reviewer` is
 // testing then reviewing on the line, and no phase stands for the join: it stands at the phase of
-// its first step. The work of an issue merges once, at the end of the one task no task needs
-// (Sinks), so that task alone has a retro and a merge, and a task another task needs is done at
-// its last step.
+// its first step. Each task that merges by itself (Merging) ends its line with its own retro and
+// merge, and a task that does not merge is done at its last step.
 func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {

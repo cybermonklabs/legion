@@ -1037,8 +1037,9 @@ export function createLegionTool(deps: {
   readonly onWaitDeclared?: (context: SessionContext, id: string) => void;
   readonly env?: PhaseOpRuntime["env"];
   /** The daemon supplies the completion phase (`completionPhase`), and a record that names none is
-   * refused; the delivered task supplies its working copy. A rated completion with no verdict whose
-   * record says the claim serves a retro of no phase (`completionRetroReport`) asks it nothing. */
+   * refused; the delivered task supplies its working copy. A completion that `handoff_complete`
+   * sends as a retro's report (`@legion/pi-shared/legion-phase-ops`'s rule on retro reports) asks
+   * it nothing. */
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
   /** Resolves to the pane's Dispatch, the one its `dispatch` commands reach, or to undefined where
@@ -1141,14 +1142,12 @@ export function createLegionTool(deps: {
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
-        "the text of a running task is taken, unless no step attests that task: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
+        "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, an implementation task with no tester " +
-        "or reviewer step after its work and no task that needs it, implements nothing and has one, where the plan is new or the " +
-        "version adds the task, changes it (its steps, text, needs or merges, or a role its steps name) or takes away what attested it, removal of a running task, " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a running task, " +
         "a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
@@ -1924,8 +1923,13 @@ export function createLegionTool(deps: {
             const issue = requiredString(parameters, operation, "issue");
             const task = namedTask(parameters, operation);
             const place = parameters.place;
-            if (place !== undefined && (typeof place !== "number" || !Number.isSafeInteger(place) || place < 1)) {
-              throw new Error("sign_off's place is the place of the acceptance step, a whole number from 1");
+            if (
+              place !== undefined &&
+              (typeof place !== "number" || !Number.isSafeInteger(place) || place < 1)
+            ) {
+              throw new Error(
+                "sign_off's place is the place of the acceptance step, a whole number from 1"
+              );
             }
             await retryWhileDaemonRestarts(
               "sign_off",

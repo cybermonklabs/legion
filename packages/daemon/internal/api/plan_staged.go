@@ -79,7 +79,7 @@ func (s *server) planRegistrationContext(w http.ResponseWriter, r *http.Request,
 			if parent == nil {
 				return fmt.Errorf("binding of %s has no declaring plan", issue)
 			}
-			partsOnly = !parent.TaskMerges(binding.Task)
+			partsOnly = !parent.MergesTask(binding.Task)
 		}
 		for _, task := range given.Tasks {
 			child := task.SubWorkflowChild()

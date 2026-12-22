@@ -173,7 +173,7 @@ func TestANextChangeWaitsForTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.
 	}
 	const words = "by its report"
 	late := r.apply("late-retro-report:"+key, intake.RetroReport{Issue: key, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
-		Generation: 1, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
+		Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
 	if refusalCode(late) != "RETRO_NOT_OPEN" || !strings.Contains(late.Refusal.Message, words) {
 		t.Fatalf("a late report of run 1's retro after the next change = %+v, want RETRO_NOT_OPEN naming its end %q", late.Refusal, words)
 	}
@@ -372,7 +372,6 @@ func TestARestartOfATaskStoppedInMergingThatWaitsForANeedEndsItsRetro(t *testing
 
 	needing := givenTask(t, "Build the widget.", "implementer", "reviewer")
 	needing.Needs = []string{"c"}
-	// c's own tester attests its work: the workflow refuses a new task no step attests.
 	needed := plan.Task{ID: "c", Text: "Build the base.", Steps: []plan.Step{{Role: "implementer", Key: "c"}, {Role: "tester", Key: "c"}}}
 	mustTake(t, "version 2", r.apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, needed, needing)))
 	if a := tasksOf(t, r.pool, r.engine, key)["a"]; a.State != record.TaskWaiting || a.Place != (record.TaskPlace{}) {
@@ -410,8 +409,7 @@ func TestALaterVersionRemovingATaskStoppedInMergingEndsItsRetro(t *testing.T) {
 }
 
 // mergeMoved is version 2 of LEGION-208's plan: task a as version 1 gave it, and task d, which
-// needs it, so d is the task that merges and a merges no more. d's own tester attests its work,
-// since the workflow refuses a new task no step attests.
+// needs it, so d is the task that merges and a merges no more.
 func mergeMoved(t *testing.T, key string, gen uint64) intake.PlanGiven {
 	t.Helper()
 	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")

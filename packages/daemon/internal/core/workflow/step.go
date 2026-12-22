@@ -92,12 +92,21 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if r.Role == Architect {
 		return st.refuseSpent(r, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
 	}
+	if run, ok := exactAuxiliaryRun(s, r); ok {
+		if run.Task != r.Task {
+			return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", "the extra attestation belongs to another task")
+		}
+		return st.completeAuxiliary(run, r)
+	}
 	site, found := ReportSiteOf(s, r)
 	if !found {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", noStepOfPlanWords(r.Role, s.Issue))
 	}
 	ti := site.Task
 	t := s.Tasks[ti]
+	if r.Role == Merger && auxiliaryPending(s, t.ID, 0) {
+		return st.refuse(409, "ATTESTATION_WAITING", attestationWaitingWords)
+	}
 	if t.State == TaskPassed {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
 	}
@@ -194,12 +203,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(400, "HANDOFF_REPORT_UNEXPECTED", reportUnexpectedWords(r.Role, reported, s.Issue))
 	}
 	endsRetro := current && stands == Retro
-	if endsRetro && r.Rating == 0 && r.MustRate {
-		return st.refuse(400, "PLAN_RATING_REQUIRED", ratingRequiredWords(completionOfWords(reported, s.Issue)))
-	}
-	if !endsRetro && r.Rating != 0 {
-		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
-	}
 
 	before := reviewRound(s, t, row, at)
 	row.Reviews = reviewHistory(s, t, row)
@@ -226,9 +229,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.keepPartsReport(ti, r)
 	}
 	if !current {
-		if r.Role == Merger && stands == Verifying && s.MergerOwed {
-			st.s.MergerOwed = false
-			st.mergerCompleted(r, entry)
+		if r.Role == Merger && (stands == Verifying || stands == Done) && owesMerger(s, t.ID) {
+			st.mergerCompleted(t, r, entry)
 		}
 		if row.Record != "" {
 			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
@@ -463,7 +465,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 	}
-	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
+	st.mootOwed(func(o Owed) bool { return !o.Auxiliary && o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
 		st.takeMerge(t, step, claim, ended)
 		return
@@ -498,20 +500,23 @@ const EffectAwaitAgent EffectKind = "await_agent"
 
 // agentBusyUnder says whether the step of t at its place waits for the agent identity rather than
 // starts (the engine's waitForAgent): a claim of it works the step of another task, running there
-// with no wait, or another task already waits for it. A task with no plan rows, a merge and a step
-// its owner works reserve no agent (stepAgentsAt). It reads the one step at the task's place: no
-// plan the daemon registers runs two steps together (plan.Refusals refuses every join), and the
-// pull request that turns joins back on gives this read the join's steps first.
+// with no wait (agentHeld), or another task already waits for it. A merge reserves its merger's
+// agent, so a second merge waits for the first to release it (D4); a merge GitHub already made, or
+// one into another issue's branch, starts no merger and so neither waits nor reserves
+// (startsNoMerger). A task with no plan rows and a step its owner works reserve no agent
+// (stepAgentsAt). It reads the one step at the task's place: no plan the daemon registers runs two
+// steps together (plan.Refusals refuses every join), and the pull request that turns joins back on
+// gives this read the join's steps first.
 func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
-	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
+	if t.ID == "" || claim == "" || step.Owner || step.Phase == Merging && startsNoMerger(s, t) {
 		return false
 	}
-	if agentRunning(s, t.ID, identity) {
+	if agentHeld(s, t.ID, step, identity) {
 		return true
 	}
 	if s.RunningAgentsKnown {
 		for _, w := range s.AgentWaiters {
-			if w.Task != t.ID && w.Generation == s.Generation && !w.ChildrenHeld &&
+			if (w.Task != t.ID || w.Start.AuxiliaryRead != nil) && w.Generation == s.Generation && !w.ChildrenHeld &&
 				invalidAgentWait(s, w) == "" && agentsMatch(identity, agentIdentity{planned: w.Agent, claim: w.ClaimAgent}) {
 				return true
 			}
@@ -526,6 +531,43 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 		}
 	}
 	return false
+}
+
+// agentHeld says whether a task other than except holds identity, the agent of step: for a merge,
+// another task's merge whose merger works it (mergerHeld); for any other step, the running agents
+// (agentRunning).
+func agentHeld(s State, except string, step LineStep, identity agentIdentity) bool {
+	if auxiliaryAgentHeld(s, identity) {
+		return true
+	}
+	if step.Phase == Merging {
+		return mergerHeld(s, except, identity)
+	}
+	return agentRunning(s, except, identity)
+}
+
+// mergerHeld says whether a task other than except stands at its merge with its merger at work, on
+// identity's agent: running or held there, waiting for nothing, and a merge that starts a merger
+// (startsNoMerger). The task's move out of its merge, its take included, releases the agent.
+func mergerHeld(s State, except string, identity agentIdentity) bool {
+	for _, u := range s.Tasks {
+		step, ok := stepAt(u, u.At)
+		if u.ID == except || !ok || step.Phase != Merging || u.State != TaskRunning && u.State != TaskHeld || u.Wait != "" ||
+			startsNoMerger(s, u) {
+			continue
+		}
+		if agentsMatch(identity, agentOfStep(step, claimOf(s, u, u.At))) {
+			return true
+		}
+	}
+	return false
+}
+
+// startsNoMerger says whether t's merge starts no merger: GitHub already merged t's own pull
+// request, which its move into the merge takes (takesMergeAtMove), or merged it into another
+// issue's branch, where t stands with no worker (enterReady).
+func startsNoMerger(s State, t Task) bool {
+	return takesMergeAtMove(s, t) || t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase
 }
 
 // agentBusy is the busy read of a move's own entry, under the agents the line gives the step: enter
@@ -550,19 +592,41 @@ func takesMergeAtMove(s State, t Task) bool {
 	return onMainByOwnPullRequest(t) && !s.CloseHeld
 }
 
-// takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:
-// no merger is owed, t stands in verifying at its merge, the merger's completion is owed only where a
-// run of the merger given its task stands there (the engine's mergedEntry), and the runner takes the
-// merge after the owner is told of the step the move ended.
+// takeMerge takes, at t's move into its merge, or at the hand-off of the start of the merger of t
+// already at its merge (awaitAgent), the merge GitHub already made of t's own pull request: no
+// merger is owed, the merger's completion is owed for t's merge alone and only where a run of the
+// merger given its task stands there (the engine's mergedEntry), and the runner takes the merge
+// after the owner is told of the step the move ended. t's running agent is forgotten: no merger
+// starts, and the record reads the occupant of a task at its merge from no step. t stands done at
+// its merge, and the issue goes on with its other tasks; the take that leaves no other task
+// unfinished (lastToFinish) stands t in verifying, the issue's final phase.
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
-	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
-	st.s.MergerOwed = ran && entry.Given
+	st.forgetRunningAgent(t.ID)
+	st.s.MergerOwed = slices.DeleteFunc(slices.Clone(st.s.MergerOwed), func(d MergerDebt) bool { return d.Task == t.ID })
+	if len(st.s.MergerOwed) == 0 {
+		st.s.MergerOwed = nil
+	}
+	if entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role); ran && entry.Given {
+		st.oweMerger(t.ID, entry.Entry)
+	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	t.State = TaskVerifying
+	t.State = TaskDone
+	if lastToFinish(st.s.Tasks, t.ID) {
+		t.State = TaskVerifying
+	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.tellEnded(ended)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
 		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
+}
+
+// lastToFinish says whether every task of tasks but task has its steps passed (stepsPassed: passed,
+// verifying or done), so the take of task's merge is the issue's last and the issue enters verifying
+// (D2), as the engine's derivation of the issue over its tasks reads it (ownStateAfter): a task that
+// merges by itself stands at its merge until its own take, and it, or any task still working,
+// waiting or held, keeps the issue running.
+func lastToFinish(tasks []Task, task string) bool {
+	return !slices.ContainsFunc(tasks, func(u Task) bool { return u.ID != task && !stepsPassed(u) })
 }
 
 // tellEnded tells the owner of the step a move ended, where the move ended one: a task an
@@ -579,7 +643,8 @@ func (st *stepping) owe(kind EffectKind, o Owe) {
 	id := st.emit(Effect{Kind: kind, Owe: o})
 	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.DeliverBound}})
-	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
+	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role,
+		Entry: o.Entry, Auxiliary: o.AuxiliaryRead != nil})
 }
 
 // closeOwed closes, with outcome, the obligation of each owed task match takes, in Owed's order, and
@@ -815,7 +880,7 @@ func ranUnreported(row Row, entry Run, claim string) bool {
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
 	at := stoodAt(t)
-	if r.Role == Merger && at == Verifying && s.MergerOwed {
+	if r.Role == Merger && (at == Verifying || at == Done) && owesMerger(s, t.ID) {
 		return ranUnreported(row, entry, r.Claim)
 	}
 	if at == Admitted {
@@ -853,13 +918,13 @@ func reportedRun(s State, r Report) (Run, bool) {
 	if r.Claim == "" {
 		return Run{}, false
 	}
-	if found := exactReportRun(s.Runs, r); found != nil {
+	if found := exactReportRun(s.Runs, r); found != nil && found.AuxiliaryRead == nil {
 		return *found, true
 	}
 	var found *Run
 	for i := range s.Runs {
 		run := &s.Runs[i]
-		if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
+		if run.AuxiliaryRead == nil && run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
 			found = run
 		}
 	}
@@ -956,6 +1021,13 @@ type ReportSite struct {
 // ReportSiteOf reads the task and place of a report and the latest row and run there.
 // For a role its task gives no place, it reads the row and run of the role's highest entry.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
+	if run, ok := exactAuxiliaryRun(s, r); ok {
+		if i, found := taskIndex(s.Tasks, r.Task); found && run.Task == r.Task {
+			return ReportSite{Task: i, Place: run.Place, Row: Row{Task: run.Task, Place: run.Place, Role: run.Role},
+				Entry: run, Ran: true}, true
+		}
+		return ReportSite{}, false
+	}
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
 		return ReportSite{}, false
@@ -980,7 +1052,7 @@ func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 
 func exactReportPlace(runs []Run, t Task, r Report) int64 {
 	run := exactReportRun(runs, r)
-	if run == nil || run.Task != t.ID {
+	if run == nil || run.AuxiliaryRead != nil || run.Task != t.ID {
 		return 0
 	}
 	step, found := stepAt(t, run.Place)
@@ -994,7 +1066,7 @@ func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {
 	var found Run
 	ran := false
 	for _, run := range runs {
-		if run.Task == task && run.Place == place && run.Role == role && (!ran || run.Entry > found.Entry) {
+		if run.AuxiliaryRead == nil && run.Task == task && run.Place == place && run.Role == role && (!ran || run.Entry > found.Entry) {
 			found, ran = run, true
 		}
 	}
@@ -1007,7 +1079,7 @@ func roleEntryRun(runs []Run, role string) (Run, bool) {
 	var found Run
 	ran := false
 	for _, run := range runs {
-		if run.Role == role && (!ran || cmp.Or(cmp.Compare(run.Entry, found.Entry), cmp.Compare(run.Task, found.Task), cmp.Compare(run.Place, found.Place)) > 0) {
+		if run.AuxiliaryRead == nil && run.Role == role && (!ran || cmp.Or(cmp.Compare(run.Entry, found.Entry), cmp.Compare(run.Task, found.Task), cmp.Compare(run.Place, found.Place)) > 0) {
 			found, ran = run, true
 		}
 	}

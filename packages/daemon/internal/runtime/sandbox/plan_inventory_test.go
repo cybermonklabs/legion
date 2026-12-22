@@ -121,3 +121,38 @@ func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *te
 		})
 	}
 }
+
+func TestAnIssuePodCanStartACheckerWithoutReplacingTheImplementersPod(t *testing.T) {
+	t.Parallel()
+	st := keptPodStore(t)
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.ProductionCheckRole = claim.RoleTester
+		o.Store = inventoryStore{Store: o.Store, plans: st}
+	}))
+	if err := store.Transact(g.ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPlan(ctx, tx, record.PlanVersion{Issue: testTree, Generation: 1, Version: 1,
+			ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-208-architect", GivenAt: rigNow},
+			[]record.PlanTask{
+				{Issue: testTree, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Make A.", State: record.TaskWaiting},
+				{Issue: testTree, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Make B.", State: record.TaskWaiting},
+			}, []record.PlanStep{
+				{Issue: testTree, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+				{Issue: testTree, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-2"},
+			})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	impl := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	const slot claim.Agent = "chk-1-1"
+	if _, lack := g.r.PodLacks(testTree, slot, claim.RoleTester); lack.Any() {
+		t.Fatalf("the running implementer's pod lacks the production checker's slot: %+v", lack)
+	}
+	token, err := claim.AgentToken(testProject, testTree, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := g.spawn(testSpec(t, token, claim.RoleTester, testTree))
+	if checker.Sandbox.PodUID != impl.Sandbox.PodUID {
+		t.Fatalf("the checker started in pod %s, want the existing pod %s", checker.Sandbox.PodUID, impl.Sandbox.PodUID)
+	}
+}

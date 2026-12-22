@@ -30,8 +30,8 @@ func TestSubOwnerPlanRowsRoundTripAndCarry(t *testing.T) {
 		write(1)
 		first, err := records.Plan(ctx, tx, issue.Key, gen)
 		must(t, err)
-		if merging, ok := first.MergingTask(); !ok || merging != "g" {
-			t.Errorf("the unbound version merges %q, %t; want g", merging, ok)
+		if merging := first.MergingTasks(); !slices.Equal(merging, []string{"g"}) {
+			t.Errorf("the unbound version merges %q; want g", merging)
 		}
 		tasks[0].Owner = "lead"
 		write(2)
@@ -46,7 +46,7 @@ func TestSubOwnerPlanRowsRoundTripAndCarry(t *testing.T) {
 			if got := stored.Sinks(); !slices.Equal(got, []string{"g"}) {
 				t.Errorf("generation %d sinks = %v, want only g", g, got)
 			}
-			if got, ok := stored.MergingTask(); ok {
+			if got := stored.MergingTasks(); len(got) != 0 {
 				t.Errorf("generation %d implicitly merges %q; parts-only plan must merge through its parent", g, got)
 			}
 			if got, held := SinksHold(issue, stored); held {
@@ -164,19 +164,19 @@ func TestSubOwnerWorkMergesButAnAcceptanceOnlyTaskDoesNot(t *testing.T) {
 	t.Parallel()
 	acceptance := PlanStep{Role: "acceptance", AgentKey: "owner"}
 	p := StoredPlan{Tasks: []PlanTask{{Task: "group"}}, Steps: map[string][]PlanStep{"group": {acceptance}}}
-	if id, ok := p.MergingTask(); ok || p.TaskMerges("group") {
-		t.Errorf("an acceptance alone merges as %q", id)
+	if ids := p.MergingTasks(); len(ids) != 0 || p.MergesTask("group") {
+		t.Errorf("an acceptance alone merges as %q", ids)
 	}
 	p.Tasks[0].Owner = "builder"
 	p.Steps["group"] = []PlanStep{{Role: "sub-owner"}, acceptance}
 	p.Tasks = append(p.Tasks, PlanTask{Task: "part", PartOf: "group"})
-	if id, ok := p.MergingTask(); !ok || id != "group" || !p.TaskMerges("group") || p.TaskMerges("part") {
-		t.Errorf("the group with a part merges as %q, %t; want group only", id, ok)
+	if ids := p.MergingTasks(); !slices.Equal(ids, []string{"group"}) || !p.MergesTask("group") || p.MergesTask("part") {
+		t.Errorf("the group with a part merges as %q; want group only", ids)
 	}
 	p.Tasks = p.Tasks[:1]
 	p.Steps["group"] = []PlanStep{acceptance}
 	p.SubWorkflowInputs = map[string]map[string]string{"group": nil}
-	if id, ok := p.MergingTask(); !ok || id != "group" || !p.TaskMerges("group") {
-		t.Errorf("the bound child supplies no merge work: %q, %t", id, ok)
+	if ids := p.MergingTasks(); !slices.Equal(ids, []string{"group"}) || !p.MergesTask("group") {
+		t.Errorf("the bound child supplies no merge work: %q", ids)
 	}
 }

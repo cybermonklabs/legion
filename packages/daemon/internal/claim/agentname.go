@@ -33,6 +33,12 @@ func NumberedAgentName(role Role, n int) Agent {
 	return Agent(name + suffix)
 }
 
+// CheckAgentName is the name of a check-only claim. A later generation can open
+// a check in the same slot number without inheriting the earlier worker's session.
+func CheckAgentName(generation uint64, slot int) Agent {
+	return Agent("chk-" + strconv.FormatUint(generation, 36) + "-" + strconv.FormatInt(int64(slot), 36))
+}
+
 // agentNumber is the role prefix before name's last dash and the number after it, read from
 // FirstAgentNumber, and ok false where name is no numbered agent name (NumberedAgentName): no
 // dash, a tail that is no number, or a number below FirstAgentNumber. NumberedAgentRole parses a

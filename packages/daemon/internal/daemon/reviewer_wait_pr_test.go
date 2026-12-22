@@ -165,7 +165,7 @@ func failsAsOnMain(t *testing.T, sup *supervisor, machine *supervise.Machine, la
 func noReviewPullRequest(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if err := store.TransactWith(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := record.NewStore().MergePullRequestRow(ctx, tx, "LEGION-208")
+		pr, err := record.NewStore().MergePullRequestRow(ctx, tx, "LEGION-208", "")
 		if err == nil && pr != nil {
 			err = fmt.Errorf("the record holds #%d on %s, %s", pr.Number, pr.Branch, pr.State)
 		}

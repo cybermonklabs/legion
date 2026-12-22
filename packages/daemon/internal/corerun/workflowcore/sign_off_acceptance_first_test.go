@@ -19,10 +19,10 @@ import (
 // putAcceptanceFirstPlan writes version 1 of the plan of the issue's generation 7: the one task
 // default, waiting at no act, whose first step is the owner's acceptance (the role acceptance under
 // the key owner, as plan.Supported takes it) and whose second is the implementer's, with no
-// attestation. The task implements, so its work merges, and the loader ends its line with the retro
-// and the merge (linesOf): its first step is the owner's acceptance and its last place is the
-// merge. A task whose one step is the owner's acceptance has no work and no merge
-// (record.StoredPlan.NoWork).
+// attestation. A task merges by itself only where it does work of the type implementation
+// (plan.TaskMerges), so the implementer's step makes the task one that merges, and the loader ends
+// its line with the retro and the merge (linesOf): its first step is the owner's acceptance and its
+// last place is the merge.
 func putAcceptanceFirstPlan(ctx context.Context, tx pgx.Tx) error {
 	records, roles := record.NewStore(), plan.BuiltinRoles()
 	version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
@@ -116,7 +116,8 @@ const decidedForm = noRowNoPhase
 
 // The owner's sign-off of a task whose first step is the owner's acceptance accepts no step's
 // report, so the core's sign-off pass moves the task on with an empty report (core/workflow's
-// acceptedReport) and owes the start of its next place, the implementer's, with that report and no reason.
+// acceptedReport) and owes the start of its next place, the implementer's step, with that report
+// and no reason.
 // The core's retry of that same place where no run of it was entered owes its start with an empty
 // report too, and the retry's reason. The carrier tells both starts no row and no phase, a start no
 // step reported (carry.go's reportOf reads unreported before it reads any report), which is what
@@ -126,12 +127,11 @@ const decidedForm = noRowNoPhase
 // the implementer's as its second, the line the loader gives it ending with the retro and the merge
 // (putAcceptanceFirstPlan), each through the real runner and store. The sign-off's side: the issue
 // seeded at accepting, the task running there, signed off (workflow.NewSignOff). The retry's side:
-// the issue seeded at implementing,
-// the task running there on a run the seed opened with no entry, retried by its worker with the
-// engine's reason (workflow.NewRetry, operatorRetryReason). Each start's report is read through the
-// store as the carrier composes it (StartReportOf). On the sign-off, each form is a named case:
-// decidedForm must be the start's, and the other must not; on the retry, the start must carry no
-// row and no phase.
+// the issue seeded at implementing, the task running there on a run the seed opened with no entry,
+// retried by its worker with the engine's reason (workflow.NewRetry, operatorRetryReason). Each
+// start's report is read through the store as the carrier composes it (StartReportOf). On the
+// sign-off, each form is a named case: decidedForm must be the start's, and the other must not; on
+// the retry, the start must carry no row and no phase.
 //
 // The faults it catches: a reportOf that reads the acceptance-first move before the start no step
 // reported (the merge's provisional firstAcceptanceMove clause, or a literal reorder of

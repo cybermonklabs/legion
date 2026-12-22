@@ -94,14 +94,12 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).
 
 - The plan is the issue's `plan.md`.
-  The plan may name tasks and their parts, with at most one top-level sink and at most one task that merges.
+  Independent tasks may merge separately. A part merges through its declaring task unless the plan explicitly gives the part a merge.
   A task can name a sub-owner for its inline parts or bind a child issue's workflow with `issue`; a binding without `owner` uses the child's architect.
   Tasks written under a binding belong to the declaring plan, which records the binding in the same transaction as the plan version.
   A task may repeat a role; steps with no key start their own agents, and those with the same role and key reuse one agent.
-  A task that implements work includes an `implementer` step to open its pull request.
   Testing and review follow the last implementation step; `acceptance:owner` may stand at any place, including in a task with no pull request.
-  An implementation task needs an attesting step after its last implementation step, or a testing or review step of a non-implementing task that needs it.
-  The workflow refuses new or newly unattested work under the fact lock, using stored types for steps carried forward, and warns about unchanged unattested work.
+  A plan may omit testing and review. When it names them, their stored types determine what they attest; the owner's sign-off does not attest.
   An unnamed return from a test or review of its own task goes to the last prior implementation step; an unnamed return from a non-attesting step goes to the first step.
   The last implementation step's agent does the retro, or the owner if the task has no implementation step.
 
@@ -161,9 +159,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
-  Each adoption provisions the task's working copy again, so a checkout an interruption cut short finishes before the step runs.
+  The daemon's delivery of a task changes no working copy.
+  The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
+  Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
-  jj holds one lock of the clone through each walk of a tree, so the daemon runs one adoption, or one start at the branch, per clone at a time: the issue's clone on a pod runtime, the repository's clone on the tmux runtime; a task that waits for it is charged nothing and is sent when that adoption ends.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.

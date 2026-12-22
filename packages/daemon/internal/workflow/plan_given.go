@@ -100,6 +100,12 @@ func (e *Engine) applyGivenVersion(ctx context.Context, tx pgx.Tx, fact intake.P
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.keepStartedBases(ctx, tx, fact.Issue, given.stored); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.oweVersionMerges(ctx, tx, fact.Issue, given.stored, fact.Plan.Version); err != nil {
+		return intake.Result{}, err
+	}
 	verifies, err := e.coreEvents.TaskVerifies(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
@@ -345,9 +351,10 @@ func (g givenVersion) writesAnew(task string) bool {
 // running task whose text alone it changes, which it takes (plan.RunningChange), and a running task
 // whose refused step's role it alone defines (definesRefusedRole): every other change
 // of a running task, a held one among them, is refused, one reason for each, and so is a version
-// that moves the merge away from a running task (mergeMovedFromRunning), one that moves a running
-// task's base or runs the step it stands at as another agent (startedTasksMoved), and any change of
-// a task that is done or left the workflow. A refusal of one task refuses the version whole, so a
+// that runs the step a running task stands at as another agent, or moves its base while its merge
+// decision stays (startedTasksMoved), and any change of a task that is done or left the workflow. A
+// version that changes whether a task merges by itself is taken, whatever the task's standing. A
+// refusal of one task refuses the version whole, so a
 // version that changes the text of one running task and the steps of another writes nothing. A plan
 // given in a lingering tree is refused too, the version in force among them.
 //
@@ -359,7 +366,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // own instead (`<role>-2`, the first free number), which runs on a claim and in a session of its
 // own. The effective slots are then checked for pod-volume and tmux GitHub-directory collisions.
 // A task the version keeps keeps its stored steps with the names they hold, so a version that
-// changes only the text of a running task is taken, unless no step attests that task; and the
+// changes only the text of a running task is taken; and the
 // version in force given again (taken) is named and refused nothing, since nothing of it is written
 // but its giver.
 //
@@ -414,7 +421,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if err != nil {
 			return givenVersion{}, nil, err
 		}
-		given.partsOnly = !parent.TaskMerges(binding.Task)
+		given.partsOnly = !parent.MergesTask(binding.Task)
 	}
 	refusal, err := e.compareVersion(ctx, tx, &fact, &given)
 	if err != nil {
@@ -579,9 +586,14 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	// Before DeleteTasks and PutPlan: the end of a retro is named on its task's retro place, which
-	// the task removed here no longer has once its rows go (nameRetroEnd).
+	// the task removed here no longer has once its rows go (nameRetroEnd). Each task that merged by
+	// itself and merges no more under the version ends its retro beside its merge.
 	if given.recorded && given.stored != nil {
-		if merging, ok := given.stored.MergingTask(); ok && !slices.Contains(plan.MergingIn(fact.Plan.Tasks, given.partsOnly), merging) {
+		next := plan.MergingOf(fact.Plan, e.cfg.Deployment, given.partsOnly)
+		for _, merging := range given.stored.MergingTasks() {
+			if slices.Contains(next, merging) {
+				continue
+			}
 			key := record.TaskRetroKey{Issue: given.issue.Key, Generation: given.issue.Generation, Task: merging}
 			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, key, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err

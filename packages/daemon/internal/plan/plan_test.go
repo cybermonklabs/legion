@@ -126,10 +126,9 @@ func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
 	}
 }
 
-// The work of an issue merges once, at the end of the task no task needs, so only the task that
-// merges walks Legion's retro and merge after its steps: a task another task needs ends at its
-// last step. The fault it catches is a task that does not merge running a retro and a merge of its
-// own (its control: Line appending them whatever merges says).
+// Each task that merges walks Legion's retro and a merge of its own after its steps, and a task
+// that does not merge ends at its last step. The fault it catches is a task that does not merge
+// running a retro and a merge of its own (its control: Line appending them whatever merges says).
 func TestALineOfATaskThatDoesNotMergeEndsAtItsLastStep(t *testing.T) {
 	steps, _ := ParseSteps("implementer reviewer")
 	if got, want := Line(steps, false), []phase.Phase{phase.Implementing, phase.Reviewing}; !reflect.DeepEqual(got, want) {
@@ -459,8 +458,8 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 // line, and implementing to testing or reviewing, since testing and review steps follow the last
 // implementation. Among the 42: a move back of another order than today's (testing-reviewing, on
 // implementer reviewer tester), a planner's move back to the implementer (planning-implementing,
-// on implementer planner), the merge's move back to the retro, a move back to an owner's
-// acceptance before the implementation (implementing-accepting, on acceptance:owner implementer),
+// on implementer tester planner), the merge's move back to the retro, a move back to an owner's
+// acceptance before the implementation (implementing-accepting, on acceptance:owner implementer tester),
 // and the moves of a step of a role the issue's plan defines, which may stand before the
 // implementer or after it: step-implementing (implementer checker), implementing-step (checker
 // implementer tester) and step-step (implementer checker linter).
