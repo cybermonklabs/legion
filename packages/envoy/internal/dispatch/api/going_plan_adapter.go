@@ -19,11 +19,20 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
+	var park *goingrun.Used
+	if used := request.ParkPlan; used != nil {
+		if a.private == nil || used.Calls < 0 || used.WorkingMS < 0 || used.Tokens < 0 ||
+			used.ModelMS < 0 || used.PaceMS < 0 || used.ToolMS < 0 {
+			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "parking a plan requires a private worker and valid usage")
+		}
+		park = &goingrun.Used{Calls: used.Calls, WorkingMS: used.WorkingMS, Tokens: used.Tokens,
+			ModelMS: used.ModelMS, PaceMS: used.PaceMS, ToolMS: used.ToolMS}
+	}
 	var (
 		body []byte
 		plan *goingplan.Plan
 	)
-	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, park, func(tx pgx.Tx) (int, error) {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return 0, refused
@@ -32,6 +41,18 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		run, err := goingrun.Read(ctx, tx, request.Run, login)
 		if err != nil {
 			return 0, err
+		}
+		if park != nil {
+			if !caller.hasGoingSignIn() || run.Line == nil || *run.Line != agentwire.LineDo {
+				return 0, goingAgentRefusal(agentwire.CodeCallRefused, "only a signed-in Do run can park its draft")
+			}
+			var exists bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from going_plans where run_id = $1::uuid)`, run.ID).Scan(&exists); err != nil {
+				return 0, err
+			}
+			if exists {
+				return 0, goingAgentRefusal(agentwire.CodeCallRefused, "this run already has a plan")
+			}
 		}
 		backend, err := a.s.goingPlanBackend(ctx, tx, caller.actor)
 		if err != nil {
@@ -61,6 +82,11 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		}
 		if err := reader.release(ctx, plan); err != nil {
 			return err
+		}
+		if park != nil {
+			if refused := holdPlannerSignIn(ctx, tx, request.Run, caller); refused != nil {
+				return refused
+			}
 		}
 		body, err = json.Marshal(goingPlanCallAnswer(plan))
 		return err

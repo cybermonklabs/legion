@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -62,6 +63,8 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 				refusal = goingAgentFailed(agentwire.CallCall, err)
 			}
 		}
+	case agentwire.KindIssueCandidates, agentwire.KindPeopleCandidates:
+		answer, refusal = a.plannerCandidates(ctx, request, caller)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
@@ -184,8 +187,8 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 func goingAgentReadRoute(pattern string) bool {
 	switch pattern {
 	case "/api/v1/whoami", "/api/v1/limits", "/api/v2/priorities", "/api/v1/agents",
-		"/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
-		"/api/v2/projects/{key}/architecture":
+		goingtools.Issue, goingtools.IssueResolve, goingtools.People,
+		"/api/v2/projects/{key}/issues", "/api/v2/projects/{key}/architecture":
 		return true
 	}
 	return false

@@ -38,11 +38,20 @@ func newCommandWitness(t *testing.T) commandWitness {
 
 func newCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) commandWitness {
 	t.Helper()
+	return newCommandWitnessWithMembership(t, db, testHooks, nil)
+}
+
+func newCommandWitnessWithMembership(t *testing.T, db *store.Store, testHooks bool, wrap func(auth.PeopleStore) auth.PeopleStore) commandWitness {
+	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
+	var membership auth.PeopleStore = people
+	if wrap != nil {
+		membership = wrap(people)
+	}
 	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db, testHooks: testHooks, identity: identity.CookieIdentity{
 		SigningKey: testSigningKey, Sessions: sessions,
-		Membership: &identity.Membership{People: people, Sessions: sessions},
+		Membership: &identity.Membership{People: membership, Sessions: sessions},
 	}})
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
