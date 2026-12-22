@@ -1445,9 +1445,9 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ ...comment, mentions: people }).success).toBe(true);
     expect(schema.safeParse({ ...comment, mentions }).success).toBe(true);
     expect(
-      schema.safeParse({ ...comment, mentions: [...mentions, "role:controller"] }).error?.issues.map(
-        (issue) => issue.message
-      )
+      schema
+        .safeParse({ ...comment, mentions: [...mentions, "role:controller"] })
+        .error?.issues.map((issue) => issue.message)
     ).toEqual(["mentions allow at most 10 targets"]);
   });
 
