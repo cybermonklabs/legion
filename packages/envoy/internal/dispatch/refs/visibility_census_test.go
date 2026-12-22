@@ -183,6 +183,11 @@ var readsWithoutAViewer = map[string]string{
 		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
 		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
+	"IssueStopDescendantRows": "its caller is a rule of a write - a move of an issue into backlog or out of it, or a " +
+		"reparent across that boundary, which tells each issue in the workflow under it whose stop the write moves, " +
+		"each with no issue in backlog between the two, in whatever project it is in - and a walk that skipped an issue " +
+		"its writer may not see would leave that issue's agents running under the stop, or stopped after the return; it " +
+		"names none of them to the writer",
 	"IssueRepository":     noNode,
 	"ItemBlockAt":         nodeDetail,
 	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
