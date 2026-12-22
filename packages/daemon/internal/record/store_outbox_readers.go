@@ -485,12 +485,13 @@ func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string,
 // MarkPauseHeldRows is PauseHeldRows for the resume of pause, the project's open pause, run in
 // the resume's own transaction before it ends that pause (store's ResumeRequest.MarkHeld): the
 // one statement that lists the rows the pause holds writes pause on each of them
-// (OutboxRow.HeldByPause), and the raises it holds take the same mark
-// (message_raises.held_by_pause), so the rows it marks are the rows the resume logs as released,
-// and each carries the pause when it runs after the resume, whatever its kind or due time. No lane
-// runs a held row before that statement or between it and the resume's commit: the pause stands
-// until that commit, and its rule holds every such row. A restart while the project is paused
-// changes nothing of it, since the marks are written by the resume alone.
+// (OutboxRow.HeldByPause), and the raises it holds take the same mark in the book once the
+// resume commits (raises.Entry.HeldByPause, never stored), so the rows it marks are the rows the
+// resume logs as released, and each carries the pause when it runs after the resume, whatever
+// its kind or due time. No lane runs a held row before that statement or between it and the
+// resume's commit: the pause stands until that commit, and its rule holds every such row. A
+// restart while the project is paused changes nothing of it, since the marks are written by the
+// resume alone.
 func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, now time.Time) ([]PauseHeldRow, error) {
 	held, err := pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause)
 	if err != nil {
