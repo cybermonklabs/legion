@@ -3208,7 +3208,10 @@ test("state preserves a quiet pod update wait", () => {
   };
   const current = LegionStateResponse.parse({ ...older, podUpdateWaits: [wait] });
   expect(current.podUpdateWaits).toEqual([wait]);
-  const withoutDetails = LegionStateResponse.parse({ ...older, podUpdateWaits: [{ pod: "pod-a" }] });
+  const withoutDetails = LegionStateResponse.parse({
+    ...older,
+    podUpdateWaits: [{ pod: "pod-a" }],
+  });
   expect(withoutDetails.podUpdateWaits).toEqual([{ pod: "pod-a" }]);
 });
 
