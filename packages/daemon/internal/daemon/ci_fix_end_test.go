@@ -98,7 +98,7 @@ func TestCIFixReturnsToAdmissionWhenTheCapIsFull(t *testing.T) {
 		got := state.Issues[r.key]
 		line := got.WaitingLine
 		return state.Admission.Cap == 1 && state.Issues[holder.Key].Slot != nil && got.Slot == nil &&
-			line != nil && line.Kind == "returning" && line.Reason != "" && line.Since != nil
+			line != nil && line.Kind == "returning" && strings.Contains(line.Reason, "The CI fix needs an admission slot.") && line.Since != nil
 	})
 	r.assertNoPendingFix(implementer)
 

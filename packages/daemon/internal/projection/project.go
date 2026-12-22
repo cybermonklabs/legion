@@ -723,6 +723,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		default:
 			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
 		}
+		if entry.Kind == record.LineReturning && !entry.Holds && slices.ContainsFunc(entry.Issue.Running, func(step record.RunningStep) bool {
+			return step.CIFix
+		}) {
+			view.WaitingLine.Reason = "The CI fix needs an admission slot. " + view.WaitingLine.Reason
+		}
 		// A root whose tree the operator holds is passed over until the operator's close, whatever
 		// its place says, so its sentence names that hold (operatorHeldReason).
 		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
