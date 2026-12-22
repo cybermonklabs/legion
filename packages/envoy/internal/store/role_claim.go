@@ -83,7 +83,7 @@ type RoleClaimRequest struct {
 	// lands always has its record first.
 	BeforeTry func(ctx context.Context, read RoleClaim) error
 	// Sent is the series the caller counts the claim's interest-bucket writes on, nil for none:
-	// each write of its role topic onto the claimant's record (UpsertWithin), the topic's removal
+	// each write of its role topic onto the claimant's record (mergeStoredRow), the topic's removal
 	// from the former holder's record, the rollback's removal and its restore (restoreClaimTopic),
 	// each counted as it is sent. The claim record's own writes are the role bucket's, and are not.
 	Sent bus.Sent

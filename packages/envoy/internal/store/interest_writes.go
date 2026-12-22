@@ -801,11 +801,12 @@ type InterestRemoval struct {
 }
 
 // deregisterInterests ends sessionID's interests for a deregistration that read topics, the
-// record's topics, and whose release refused the roles of superseded: it deletes the whole
-// record (removeInterestTopics with no topics), as a deregistration always has, unless the record
-// carries the lane topic of a refused role, which is the interest half of a claim the release did
-// not touch. Then it removes the record's other topics and keeps those lane topics. Its writes are
-// counted on sent, as Remove's are.
+// record's topics, and whose release refused the roles of superseded: it empties the record
+// (removeInterestTopics with no topics, which stores the session's row with no topics and deletes
+// only a record this build cannot decode), unless the record carries the lane topic of a refused
+// role, which is the interest half of a claim the release did not touch. Then it removes the
+// record's other topics and keeps those lane topics. Its writes are counted on sent, as Remove's
+// are.
 func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string, sent kvchunk.Sent) error {
 	if len(superseded) == 0 {
 		return r.removeInterestTopics(ctx, sessionID, nil, sent)
@@ -916,10 +917,10 @@ var ErrInterestTopicsNotMerged = errors.New("the interest record changed under e
 // leaves no chunk behind. A first read that finds no record is made again from the stream's leader
 // before it is believed: a direct get can reach a copy of the bucket that has not applied the
 // write that stored the row a moment ago, and believing it would leave a deregistered session
-// following every topic it had. So is a first read the cache answers at revision 0: the copy holds
-// that row from a bucket a watch has since moved off, before the new bucket's read began
-// (kvwatch.Copy.FenceFor), and a write at revision 0 creates the key, which only a registration
-// does.
+// following every topic it had. So is a first read the cache answers at revision 0: from a
+// recreated bucket's read beginning until that read delivers or sweeps the key, the copy holds the
+// row it took from the bucket the watch moved off at a fence of 0 (kvwatch.Copy.FenceFor), and a
+// write at revision 0 creates the key, which only a registration does.
 //
 // A write ctx abandoned may still land after this answer, and that is safe for the reason a
 // registration's conditional write is: it stores over the one revision it read, so it cannot
