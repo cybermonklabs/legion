@@ -218,11 +218,12 @@ jobs:
           mkdir -p "$out/"{shard-blobs,blob-report,rows,dispatch-e2e-record,test-results}
           for shard in 1 2; do
             src="$logs/e2e_layout_shard_$shard/test.outputs"
+            # Keep the shared destinations writable when Bazel's output directories are read-only.
             if [[ -d "$src/blob-report" ]]; then
-              cp -a -- "$src/blob-report/." "$out/shard-blobs/"
+              cp -R -- "$src/blob-report/." "$out/shard-blobs/"
             fi
             if [[ -d "$src/rows" ]]; then
-              cp -a -- "$src/rows/." "$out/rows/"
+              cp -R -- "$src/rows/." "$out/rows/"
             fi
             for dir in dispatch-e2e-record test-results; do
               if [[ -d "$src/$dir" ]]; then
