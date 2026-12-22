@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The anchors are the live records the rig's project boots over, one on each repository the rig's
@@ -113,7 +115,7 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	records := projectRecords{Store: record.NewStore(), project: "LEGION", live: w.wakeLive}
 	w.records = records
 	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, NoteUnread: w.noteUnread, HearRepository: w.hearRecorded,
-		FollowIssue: w.requestFollowOf, Steps: config.DesignGateOff.Steps()}, quietLogger())
+		FollowIssue: w.requestFollowOf, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	w.engine, w.admission = engine, admit.New(w.records, engine, 3, "LEGION", quietLogger())
 	// The daemon's handlers, in its order (workflowRuntime's boot): the copy of Dispatch's issues
 	// first, so each event applied writes its row before the engine and admission read it.
@@ -232,7 +234,7 @@ func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *test
 	if err := w.republishHeard(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.orbit.gadgets.>") {
+	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.orbit.gadgets.pr.>") {
 		t.Fatalf("GitHub filters = %v after the heard set was published again, want orbit/gadgets heard: a closed root is recorded on it", filters)
 	}
 	heard, err := w.heardAtBoot(ctx)
@@ -249,7 +251,7 @@ func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *test
 	if reopened, err = w.prepareRepository(ctx, reopened); err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
 	if _, err := intake.ApplyFact(ctx, w.pool, "test", "reopen", reopened, engine, admission); err != nil {
 		t.Fatal(err)
@@ -257,7 +259,7 @@ func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *test
 	if got := recordedIssue(t, w, "LEGION-300"); got == nil || got.Phase != phase.Admitted || got.Repo != "orbit/gadgets" {
 		t.Fatalf("LEGION-300 = %+v, want it re-admitted on orbit/gadgets", got)
 	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.orbit.gadgets.>") {
+	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.orbit.gadgets.pr.>") {
 		t.Fatalf("GitHub filters = %v, want orbit/gadgets heard for the re-admitted root", filters)
 	}
 }
@@ -312,10 +314,10 @@ func TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled(t *testin
 			t.Fatalf("%s recorded on %v, entry %+v; want nothing recorded on it and its review App named missing", repo, recordsOn(w, repo), entry)
 		}
 	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.acme.widgets.>") || !slices.Contains(filters, "notifications.github.zeta.tools.>") {
+	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.acme.widgets.pr.>") || !slices.Contains(filters, "notifications.github.zeta.tools.pr.>") {
 		t.Fatalf("GitHub filters = %v, want both repositories the records name heard", filters)
 	}
-	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
 	handOver := func(seq int64) {
 		t.Helper()
@@ -341,7 +343,7 @@ func TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled(t *testin
 	if got := recordedIssue(t, w, "LEGION-301"); got == nil || got.Repo != "acme/widgets" {
 		t.Fatalf("LEGION-301 = %+v once the App is installed, want it recorded on acme/widgets", got)
 	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.acme.widgets.>") {
+	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.acme.widgets.pr.>") {
 		t.Fatalf("GitHub filters = %v, want acme/widgets heard", filters)
 	}
 }
@@ -373,7 +375,7 @@ func TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, HearRepository: w.hearRecorded, Steps: config.DesignGateOff.Steps()}, quietLogger())
+			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, HearRepository: w.hearRecorded, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
 			if _, err := intake.ApplyFact(ctx, w.pool, "test", "handover", prepared, engine, admission); err != nil {
 				t.Fatal(err)
@@ -388,7 +390,7 @@ func TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt(t *test
 			if got == nil || got.Repo != tc.wantOn {
 				t.Fatalf("LEGION-302 = %+v, want it recorded on %s", got, tc.wantOn)
 			}
-			if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github."+strings.ReplaceAll(tc.wantOn, "/", ".")+".>") {
+			if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github."+strings.ReplaceAll(tc.wantOn, "/", ".")+".pr.>") {
 				t.Fatalf("GitHub filters = %v, want %s heard", filters, tc.wantOn)
 			}
 		})
@@ -428,7 +430,7 @@ func TestAnAdmissionWhosePreparationFailedIsPreparedAsDispatchNowShowsIt(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
 			if _, err := intake.ApplyFact(ctx, w.pool, "test", "handover", prepared, engine, admission); err != nil {
 				t.Fatal(err)
@@ -448,7 +450,7 @@ func TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt(t *t
 	t.Parallel()
 	ctx := context.Background()
 	w, client, _, _ := repositoryRig(t, map[string]bool{})
-	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
 	client.issue = dispatch.Issue{Key: "LEGION-307", Status: "backlog", Title: "new", Rank: "A", ResolvedRepo: "acme/widgets", LastSeq: 2}
 	withdrawal := intake.DispatchIssue{Key: "LEGION-307", Seq: 2, Status: "backlog", Title: "new", Rank: "A", ResolvedRepo: "acme/widgets"}
@@ -488,7 +490,7 @@ func TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			w, client, _, _ := repositoryRig(t, map[string]bool{})
-			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
 			apply := func(id string, fact intake.DispatchIssue) {
 				t.Helper()
@@ -638,7 +640,7 @@ func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *test
 	if bad := w.badAnswers(); len(bad) != 1 || !strings.HasPrefix(bad[0], "acme/widgets: ") {
 		t.Fatalf("bad answers = %q, want acme/widgets alone", bad)
 	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.zeta.tools.>") || !slices.Contains(filters, "notifications.github.acme.widgets.>") {
+	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.zeta.tools.pr.>") || !slices.Contains(filters, "notifications.github.acme.widgets.pr.>") {
 		t.Fatalf("GitHub filters = %v, want acme/widgets and zeta/tools heard", filters)
 	}
 	testwait.Eventually(t, "LEGION-301 admitted on zeta/tools with no one moving it", func() bool {
@@ -2338,7 +2340,7 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(server.Close)
-	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)),
+	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)),
 		dispatchProject: "LEGION", repositories: newRepositories("LEGION", ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets"))), log: quietLogger()}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []record.Issue{anchorOn("LEGION-1", "acme/widgets"), doneOn("LEGION-2", "LEGION", "orbit/gadgets", "main")} {
@@ -2439,7 +2441,7 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 			t.Fatalf("LEGION-1470 = %+v, want it recorded on orbit/gadgets", got)
 		}
 		testwait.Eventually(t, "orbit/gadgets heard once the heard set is published again", func() bool {
-			return refused.Load() && !w.heardPending.Load() && slices.Contains(githubFilterSubjects(t, stream), "notifications.github.orbit.gadgets.>")
+			return refused.Load() && !w.heardPending.Load() && slices.Contains(githubFilterSubjects(t, stream), "notifications.github.orbit.gadgets.pr.>")
 		})
 	})
 	t.Run("job 5 reads a default branch held through a rate limit again after the limit", func(t *testing.T) {

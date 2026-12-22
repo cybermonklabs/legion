@@ -8,12 +8,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // projectRecords scopes the shared daemon database to the daemon's configured project without
@@ -56,8 +53,9 @@ import (
 // DropOutboxRows deletes by id, which only its caller's own write or read hands it. The state
 // rows that internal/record and internal/store queue inside their own writes (package
 // stateevent's comment names them) are not among those writes: each is keyed by the bare
-// Dispatch project key of what its write names. The boot row goes in through Enqueue
-// (workflowRuntime.queueStateBoot), and its key is the project's own. The rest act on a row by its
+// Dispatch project key of what its write names. The boot row, with the design-gate changes of the
+// boot's reset, goes in through Enqueue (workflowRuntime.queueStateBoot), and their key is the
+// project's own. The rest act on a row by its
 // id under a lease this daemon holds of a row its own scope gave it (ClaimRow, RenewOutboxLease,
 // FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
 //
@@ -65,11 +63,16 @@ import (
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
 // (outbox.wake) once the transaction has committed, through the transaction's commit hooks
 // (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
-// row the store queues itself — the write of an issue, a slot or the admission block that moved
-// what Dispatch observes — wakes the project's state lane the same way, through the call the store
+// row the store queues itself — the write of an issue, a slot, a design gate or the admission
+// block that moved what the state lane carries (record.Postgres.PublishState lists them) — wakes
+// the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
+// A gateway_class row that record.Postgres.PutStanding queues when a write moves an issue's gateway
+// class wakes that key's LaneGatewayClass on commit here too (PutStanding and
+// PutStandingNotingGatewayClass, which answers the row's key), only when the write actually queued
+// a row, so no other issue write wakes a lane.
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutStanding, which writes an issue's status
@@ -81,12 +84,20 @@ import (
 // commits (live, the workflow's wakeLive, which holds one request at most), so the repository
 // caches and legion state follow the records without a timer. live is nil where no refresher
 // runs.
+//
+// With publishGates, PutStanding also queues the issue's design-gate publication with its tree's
+// evaluated gate (record.QueueGatePublication) when the record is new, moves to another tree or
+// comes back from done, and a new root's publication for each unfinished member already recorded
+// under it: the merge bot reads that verdict, and only a change of the rows or of the tree moves
+// it. gateSteps is the deployment's gated steps that verdict is evaluated over.
 type projectRecords struct {
 	record.Store
-	project  string
-	wake     func(issue string, kind record.OutboxKind)
-	live     func()
-	catchUps *catchUpPacing
+	project      string
+	wake         func(issue string, kind record.OutboxKind)
+	live         func()
+	catchUps     *catchUpPacing
+	gateSteps    []record.DesignStep
+	publishGates bool
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -101,11 +112,49 @@ func ProjectRecords(project string) record.Store {
 }
 
 func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
-	if err := s.Store.PutStanding(ctx, tx, issue, stands); err != nil {
-		return err
+	_, err := s.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
+	return err
+}
+
+// PutStandingNotingGatewayClass writes issue through the records it wraps and, once tx commits,
+// wakes the lane of the gateway_class row the write queued, where it queued one, and asks for a
+// read of the live records. PutStanding writes through it, so a caller of either method runs both.
+func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (string, error) {
+	var before *record.Issue
+	if s.publishGates {
+		var err error
+		if before, err = s.Store.Issue(ctx, tx, issue.Key); err != nil {
+			return "", err
+		}
+	}
+	gatewayKey, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
+	if err != nil {
+		return "", err
+	}
+	if gatewayKey != "" {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
+	}
+	if s.publishGates && issue.Project == s.project && issue.DispatchStatus != record.DoneStatus &&
+		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus) {
+		if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, issue, time.Now().UTC()); err != nil {
+			return "", err
+		}
+	}
+	if s.publishGates && before == nil && issue.Project == s.project && issue.Tree == issue.Key {
+		members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
+		if err != nil {
+			return "", err
+		}
+		for _, member := range members {
+			if member.Key != issue.Key && member.DispatchStatus != record.DoneStatus {
+				if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, member, time.Now().UTC()); err != nil {
+					return "", err
+				}
+			}
+		}
 	}
 	s.liveOnCommit(ctx)
-	return nil
+	return gatewayKey, nil
 }
 
 func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
@@ -476,19 +525,4 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 	s.logger().Error("outbox row written outside a commit scope; its lane is woken at once",
 		"kind", row.Kind, "issue", row.Issue, "file", file, "line", line)
 	s.wake(row.Issue, row.Kind)
-}
-
-// serializedTx runs write in one Transact under the lock every fact applies under
-// (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
-// or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
-// (renamePass.write) and the refresher's read of the live records (refreshLive). write runs on the
-// transaction's context, where its commit hooks register (pg.OnCommit). A lock not taken is the
-// error what names, wrapping the lock's own.
-func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		return write(ctx, tx)
-	})
 }

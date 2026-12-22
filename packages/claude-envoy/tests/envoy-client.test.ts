@@ -2,13 +2,17 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
-import { SignInEndedError } from "@legion/cipher-client/token-errors"
-import { MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
+import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
+import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { holdDeadlines } from "@legion/test-fixtures/held-deadlines"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { type SentEnvoyMessage, sendEnvoyMessage } from "../src/envoy-client"
 import { shellWord } from "../src/send-arguments"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -68,10 +72,16 @@ function storedSend(result: SentEnvoyMessage | KeyTakenResult): SentEnvoyMessage
 const requests: Sent[] = []
 /** What the stand-in listener answers each send, in order; past the end it stores the send. */
 const answers: (() => Response)[] = []
+// Every stand-in of this file listens at an address of its own, out of reach on Linux of a client
+// of another test that still dials its port at 127.0.0.1 (`loopbackHost`), and each URL a case
+// dials is built from the address its server reports. This one, the listener, refuses by name a
+// POST body that is no JSON object before it records the request (`readStandinBody`).
 const server = Bun.serve({
   port: 0,
+  hostname: loopbackHost(),
   fetch: async (request) => {
-    const body = JSON.parse(await request.text()) as Record<string, unknown>
+    const { body, refusal } = await readStandinBody(request)
+    if (refusal !== undefined) return refusal
     requests.push({
       path: new URL(request.url).pathname,
       authorization: request.headers.get("authorization"),
@@ -92,7 +102,7 @@ const MINTED_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9
 test("sends a direct message through Envoy's HTTP API under an idempotency key, with no bearer for a listener that asks for none", async () => {
   requests.length = 0
   await sendEnvoyMessage({
-    baseUrl: `http://127.0.0.1:${server.port}`,
+    baseUrl: server.url.origin,
     credential: undefined,
     targetSession: "ses_receiver",
     message: "adapter send proof",
@@ -116,7 +126,7 @@ test("a send whose first attempt got no answer is sent again under the same key"
   requests.length = 0
   answers.push(() => Response.json({ error: "listener restarting" }, { status: 503 }))
   await sendEnvoyMessage({
-    baseUrl: `http://127.0.0.1:${server.port}`,
+    baseUrl: server.url.origin,
     credential: undefined,
     targetSession: "ses_receiver",
     message: "sent once",
@@ -133,7 +143,7 @@ test("a send no attempt of which was answered says it may have arrived, naming t
     answers.push(() => Response.json({ error: "listener restarting" }, { status: 503 }))
   }
   const refused = await sendEnvoyMessage({
-    baseUrl: `http://127.0.0.1:${server.port}`,
+    baseUrl: server.url.origin,
     credential: undefined,
     targetSession: "ses_receiver",
     message: "maybe sent",
@@ -150,7 +160,7 @@ test("a send whose key another sender's message holds answers key taken, not a s
   answers.push(() => Response.json(keyTaken("ses_receiver")))
   expect(
     await sendEnvoyMessage({
-      baseUrl: `http://127.0.0.1:${server.port}`,
+      baseUrl: server.url.origin,
       credential: undefined,
       targetSession: "ses_receiver",
       message: "bob's words",
@@ -172,7 +182,11 @@ test("envoy-send whose key another sender's message holds says it was not delive
   expect(requests).toHaveLength(1)
 })
 
-function waitingCredential(words: string, ready: () => string | undefined = () => undefined) {
+function waitingCredential(
+  words: string,
+  ready: () => string | undefined = () => undefined,
+  refusal: (words: string) => Error = (said) => new Error(said),
+) {
   const given: (AbortSignal | undefined)[] = []
   return {
     given,
@@ -183,7 +197,7 @@ function waitingCredential(words: string, ready: () => string | undefined = () =
         const token = ready()
         if (token !== undefined) return { Authorization: `DPoP ${token}` }
         const { promise, reject } = Promise.withResolvers<Readonly<Record<string, string>>>()
-        signal?.addEventListener("abort", () => reject(new Error(words)), { once: true })
+        signal?.addEventListener("abort", () => reject(refusal(words)), { once: true })
         return promise
       },
       stale: () => {},
@@ -199,7 +213,7 @@ test("a send whose credential waits on a pod's missing registration goes without
     registered ? "registered-token" : undefined,
   )
   const options = {
-    baseUrl: `http://127.0.0.1:${server.port}`,
+    baseUrl: server.url.origin,
     credential,
     targetSession: "ses_receiver",
     message: "sent while the registration is pending",
@@ -215,19 +229,41 @@ test("a send whose credential waits on a pod's missing registration goes without
   expect(requests.map((one) => one.authorization)).toEqual([null, "DPoP registered-token"])
 }, 20_000)
 
-test("a send whose credential's trade never answers goes without it, and a listener that asks for none takes it", async () => {
-  // The credential waits the attempt's 5 s less the request's 1 s reserve (`credentialDeadline`),
-  // then the send goes without it, as envoy-client's transport does.
+test("a send whose credential's trade never answers sends nothing on its first attempt, and goes without the credential on its last", async () => {
+  // Each attempt's credential waits the attempt's 5 s less the request's 1 s reserve
+  // (`credentialDeadline`). A trade still unanswered then holds the first attempt back; the last
+  // goes without it, and a listener that asks for none takes it. The row holds each 4 s share.
   requests.length = 0
-  const started = Date.now()
-  await sendEnvoyMessage({
-    baseUrl: `http://127.0.0.1:${server.port}`,
-    credential: waitingCredential("the secrets broker has not yet answered the trade").credential,
-    targetSession: "ses_receiver",
-    message: "sent without a credential",
-  })
-  expect(Date.now() - started).toBeLessThan(5_000)
-  expect(requests.map((one) => one.authorization)).toEqual([null])
+  const share = holdDeadlines(
+    LISTENER_CALL_TIMEOUT_MS - Math.min(1_000, LISTENER_CALL_TIMEOUT_MS / 2),
+  )
+  try {
+    const sending = sendEnvoyMessage({
+      baseUrl: server.url.origin,
+      credential: waitingCredential(
+        "this machine",
+        undefined,
+        (identity) =>
+          new TradeUnansweredError(
+            `the trade of ${identity} has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker 4.0 s ago`,
+          ),
+      ).credential,
+      targetSession: "ses_receiver",
+      message: "sent without a credential",
+    })
+    await until("the first attempt's share armed", () => share.held.length > 0)
+    share.end()
+    await until(
+      "the last attempt's share armed, or a request sent",
+      () => share.held.length > 1 || requests.length > 0,
+    )
+    expect(requests, "the first attempt went without the credential").toEqual([])
+    share.end()
+    await settled("the send once its last share ended", sending)
+    expect(requests.map((one) => one.authorization)).toEqual([null])
+  } finally {
+    share.restore()
+  }
 }, 20_000)
 
 // A listener that wants a credential refuses a request without one at its auth gate, before any
@@ -236,18 +272,19 @@ test("a send whose credential's trade never answers goes without it, and a liste
 test("a listener that wants a credential answers 401, and the send's error names both halves and no resend", async () => {
   const wanting = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: () => Response.json({ error: "this listener wants a credential" }, { status: 401 }),
   })
   try {
     const refused = await sendEnvoyMessage({
-      baseUrl: `http://127.0.0.1:${wanting.port}`,
-      credential: waitingCredential("the secrets broker has not yet answered the trade").credential,
+      baseUrl: wanting.url.origin,
+      credential: waitingCredential("the trade had no answer").credential,
       targetSession: "ses_receiver",
       message: "refused",
     }).catch((error: unknown) => error)
     expect(refused).not.toBeInstanceOf(EnvoySendUnconfirmedError)
     expect((refused as Error).message).toBe(
-      `POST http://127.0.0.1:${wanting.port}/v1/messages/send answered 401, and this machine's Envoy credential could not be minted: the secrets broker has not yet answered the trade`,
+      `POST ${wanting.url.origin}/v1/messages/send answered 401, and this machine's Envoy credential could not be minted: the trade had no answer`,
     )
   } finally {
     wanting.stop(true)
@@ -261,7 +298,7 @@ test("envoy-send sends to the listener and with the bearer its envoy.json names"
   writeFileSync(
     file,
     JSON.stringify({
-      envoy: { enabled: true, url: `http://127.0.0.1:${server.port}`, token: listenerToken },
+      envoy: { enabled: true, url: server.url.origin, token: listenerToken },
     }),
   )
   const send = Bun.spawn(
@@ -296,14 +333,15 @@ test("envoy-send sends to the listener and with the bearer its envoy.json names"
 })
 
 /** The envoy.json `runEnvoySend` writes, naming the stand-in listener and `token` as its bearer. */
-function envoyConfig(token: string, port = server.port): string {
-  const file = join(scratch, `envoy-${port}.json`)
-  writeFileSync(
-    file,
-    JSON.stringify({ envoy: { enabled: true, url: `http://127.0.0.1:${port}`, token } }),
-  )
+function envoyConfig(token: string): string {
+  const file = join(scratch, `envoy-${server.port}.json`)
+  writeFileSync(file, JSON.stringify({ envoy: { enabled: true, url: server.url.origin, token } }))
   return file
 }
+
+// A printed resend command starts `bun` by name, under a HOME of this file's own, where a version
+// manager's shim of bun exits 1, so the running bun's directory goes first on its PATH.
+const bunFirstPath = runningBunFirst()
 
 /**
  * Runs `envoy-send` as a person does, against the stand-in listener, with a bearer file: with
@@ -328,8 +366,7 @@ async function runEnvoySend(
       env: {
         ...NO_TRANSPILER_CACHE,
         ...(options.env ?? {
-          // A printed resend starts `bun` by name.
-          PATH: runningBunFirst(),
+          PATH: bunFirstPath,
           HOME: scratch,
           ENVOY_CONFIG_FILE: file,
         }),
@@ -365,7 +402,7 @@ function credentialOf(answer: () => Readonly<Record<string, string>>): RequestCr
 // error the credential threw for the attempt the listener stored, and nothing where that attempt
 // carried the credential, a credential that failed an earlier attempt included.
 test("a send says what credential it went without, and nothing where it carried one", async () => {
-  const baseUrl = `http://127.0.0.1:${server.port}`
+  const baseUrl = server.url.origin
   const base = { baseUrl, targetSession: "ses_receiver", message: "sent" }
   const ended = new SignInEndedError("https://issuer.test", "person@example.test")
   requests.length = 0
@@ -439,10 +476,7 @@ async function signedInEnvironment(
   const projected = join(home, "token")
   writeFileSync(projected, `${fixtureSecret("proj")}\n`, { mode: 0o600 })
   const config = join(home, "envoy.json")
-  writeFileSync(
-    config,
-    JSON.stringify({ envoy: { enabled: true, url: `http://127.0.0.1:${server.port}` } }),
-  )
+  writeFileSync(config, JSON.stringify({ envoy: { enabled: true, url: server.url.origin } }))
   return {
     PATH: process.env["PATH"] ?? "",
     HOME: home,
@@ -470,14 +504,14 @@ test("envoy-send whose sign-in the issuer ended says it sent, and on one stderr 
   let traded = 0
   const broker = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       traded += 1
       return new Response("this row trades nothing", { status: 500 })
     },
   })
   try {
-    const env = await signedInEnvironment(issuer.url, `http://127.0.0.1:${broker.port}`)
+    const env = await signedInEnvironment(issuer.url, broker.url.origin)
     const sent = await runEnvoySend(["ses_receiver", "sent", "without"], { env })
     expect(sent.stdout).toBe("Sent Envoy message to ses_receiver.\n")
     expect(sent.stderr).toBe(
@@ -501,11 +535,11 @@ test("envoy-send whose broker is down says it sent, and on one stderr line that 
   requests.length = 0
   const broker = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => new Response("the broker is away", { status: 503 }),
   })
   try {
-    const env = await signedInEnvironment("http://127.0.0.1:9", `http://127.0.0.1:${broker.port}`)
+    const env = await signedInEnvironment("http://127.0.0.1:9", broker.url.origin)
     for (const name of Object.keys(env))
       if (name.startsWith("AGENT_SECRETS_SIGNIN_")) delete env[name]
     const sent = await runEnvoySend(["ses_receiver", "sent", "without"], { env })
@@ -571,11 +605,14 @@ test("the printed resend goes to the send's listener from a shell whose settings
   const other: Sent[] = []
   const elsewhere = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
+      const { body, refusal } = await readStandinBody(request)
+      if (refusal !== undefined) return refusal
       other.push({
         path: new URL(request.url).pathname,
         authorization: request.headers.get("authorization"),
-        body: JSON.parse(await request.text()) as Record<string, unknown>,
+        body,
       })
       return Response.json(stored("ses_receiver"), { status: 202 })
     },
@@ -595,14 +632,14 @@ test("the printed resend goes to the send's listener from a shell whose settings
       JSON.stringify({
         envoy: {
           enabled: true,
-          url: `http://127.0.0.1:${elsewhere.port}`,
+          url: elsewhere.url.origin,
           token: fixtureSecret("other"),
         },
       }),
     )
     const again = await runEnvoySend([], {
       command: resend,
-      env: { PATH: runningBunFirst(), HOME: scratch, XDG_CONFIG_HOME: xdg },
+      env: { PATH: bunFirstPath, HOME: scratch, XDG_CONFIG_HOME: xdg },
     })
     expect(again.code).toBe(0)
     expect(other).toEqual([])
@@ -689,7 +726,7 @@ test("an unconfirmed send whose ENVOY_URL has short user info prints none of it"
       HOME: scratch,
       ENVOY_CONFIG_FILE: file,
       // Built from parts: the push's leak check refuses a literal URL with user info.
-      ENVOY_URL: `http://${["ab", "x7q"].join(":")}@127.0.0.1:${server.port}`,
+      ENVOY_URL: `http://${["ab", "x7q"].join(":")}@${server.url.host}`,
     },
   })
   expect(first.code).toBe(75)
@@ -706,7 +743,7 @@ test("a send whose only attempt was answered with an unreadable 2xx names that o
   requests.length = 0
   answers.push(() => new Response("stored, but not as JSON", { status: 202 }))
   const refused = await sendEnvoyMessage({
-    baseUrl: `http://127.0.0.1:${server.port}`,
+    baseUrl: server.url.origin,
     credential: undefined,
     targetSession: "ses_receiver",
     message: "one attempt",

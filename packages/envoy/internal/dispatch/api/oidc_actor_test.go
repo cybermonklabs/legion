@@ -24,7 +24,7 @@ const (
 
 // serviceTokenIssuer is the shared local issuer plus the two conveniences these
 // tests want: a token for one audience, and a verifier for the audience
-// Dispatch runs with.
+// Dispatch runs with, as Dispatch builds it for one bare issuer URL.
 type serviceTokenIssuer struct {
 	*oidctest.Issuer
 	signing *oidctest.Key
@@ -43,13 +43,9 @@ func (ti *serviceTokenIssuer) mint(t *testing.T, audience string) string {
 	return ti.Mint(t, ti.signing, ti.Claims(serviceTokenSubject, audience))
 }
 
-func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.Verifier {
+func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.VerifierSet {
 	t.Helper()
-	verifier, err := oidc.New(context.Background(), ti.URL(), serviceTokenAudience)
-	if err != nil {
-		t.Fatalf("build verifier for %s: %v", ti.URL(), err)
-	}
-	return verifier
+	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: ti.URL()}}, serviceTokenAudience)
 }
 
 // seedServiceTokenIssue gives a service-token test an issue to write on.
@@ -174,11 +170,11 @@ func TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken(t *testing.T) {
 }
 
 // issuerDownVerifier is a service-account token verifier whose issuer cannot be reached, as
-// *oidc.LazyVerifier answers before its issuer is discovered.
+// *oidc.VerifierSet answers before a token's issuer is discovered.
 type issuerDownVerifier struct{}
 
-func (issuerDownVerifier) Verify(context.Context, string) (oidc.Claims, error) {
-	return oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
+func (issuerDownVerifier) Verify(context.Context, string) (string, oidc.Claims, error) {
+	return "", oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
 }
 
 // signInDownIdentity is a person whose lapsed confirmation the sign-in issuer could not renew,
@@ -249,8 +245,9 @@ func TestSuppliedServiceIsIgnored(t *testing.T) {
 // token are strings an unauthenticated caller chose. The class is what an
 // operator acts on; writing the caller's own strings into the operator's log on
 // every request is a log-injection surface bounded only by the header limit.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestRejectionLogOmitsTheTokensUnverifiedClaims(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
 

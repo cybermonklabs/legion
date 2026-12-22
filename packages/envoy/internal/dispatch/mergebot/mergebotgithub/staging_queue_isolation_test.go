@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func summarySetupEvidence(t *testing.T) mergebotgithub.Reads {
@@ -22,8 +23,8 @@ func summarySetupEvidence(t *testing.T) mergebotgithub.Reads {
 		switch r.URL.Path {
 		case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
-				map[string]any{"name": mergebot.StagingCIOKCheck, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Set up job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.StagingPrivateNamesCheck, "status": "completed", "conclusion": "success"},
+				map[string]any{"name": mergebot.CIOKCheck, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Set up job", "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"},
 			}})
 		case "/repos/" + repo + "/actions/runs/101/attempts/1/jobs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "jobs": []any{
@@ -34,7 +35,7 @@ func summarySetupEvidence(t *testing.T) mergebotgithub.Reads {
 		case "/repos/" + repo + "/actions/runs/100/artifacts", "/repos/" + repo + "/actions/runs/101/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-failed-502", "size_in_bytes": len(zipped), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped))}}})
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/1":
 			_, _ = w.Write(zipped)
@@ -52,7 +53,7 @@ func TestStagingFailedTargetsKeepsCIOKSetupClassification(t *testing.T) {
 	t.Parallel()
 	reads := summarySetupEvidence(t).ForStaging(nil)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
-	if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].Name != mergebot.StagingCIOKCheck || !failures.Jobs[0].SetupOnly || failures.Jobs[0].TargetsFile != nil {
+	if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].Name != mergebot.CIOKCheck || !failures.Jobs[0].SetupOnly || failures.Jobs[0].TargetsFile != nil {
 		t.Fatalf("ci-ok setup evidence was dropped or treated as test work: %+v %v", failures, err)
 	}
 }

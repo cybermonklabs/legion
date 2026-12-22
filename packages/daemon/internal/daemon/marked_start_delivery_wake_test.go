@@ -73,7 +73,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		}
 		if held {
 			at, until := wait.UntilAt(err)
-			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !routineWait(err) {
+			if !until || !at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) || !wait.OnlyRoutine(err) {
 				r.t.Fatalf("row %d returned %v, want a routine wait for the marked start or launch", row.ID, err)
 			}
 		}
@@ -113,7 +113,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			Reason: "the retro missed a finding"}, engine)
 		r.wantPhase(key, phase.Retro, "the merger's move back")
 		if enterAgain {
-			applyFact(r.t, r.pool, "api", "retro-again-"+key, intake.HandoffComplete{Generation: 1, Issue: key,
+			applyCompletion(r.t, r.pool, "retro-again-"+key, intake.HandoffComplete{Generation: 1, Issue: key,
 				Role: claim.RoleImplementer, Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "retro done again", Commit: "sha-" + key}, engine)
 			r.wantPhase(key, phase.Merging, "the unsigned re-entry into merging")
 		}
@@ -308,7 +308,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.st = outboxTreeStore(t, r.pool)
-			claims, err := r.st.EveryClaimOfProject(t.Context(), "legion")
+			claims, err := snapshotClaims(t.Context(), r.st, "legion")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -349,7 +349,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 
 			err = r.runner.execute(t.Context(), wake)
 			at, until := wait.UntilAt(err)
-			if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !until ||
+			if !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) || !until ||
 				!at.Equal(r.clock.Now().Add(deliveryWakeInRelease)) ||
 				!strings.Contains(err.Error(), "waits for the marked merger start to finish its launch") {
 				t.Fatalf("the wake of the %s launch returned %v, want a routine wait for the marked launch", wantState, err)
@@ -555,7 +555,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		}
 		second := own.Claim()
 		second.Token = token
-		if _, _, err := r.sup.Create(t.Context(), second, ""); err != nil {
+		if _, _, err := createPinnedForTest(t, r.sup, t.Context(), second, ""); err != nil {
 			t.Fatal(err)
 		}
 		runDelivery(r, queueDelivery(r, key, token), false)
@@ -582,7 +582,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, _, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
+		m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
 			Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Locator: &locator,
 			Session: "ses-merger", SessionFile: "/sessions/merger.jsonl", PluginContract: r.sup.deps.PluginContract}, "")
 		if err != nil {

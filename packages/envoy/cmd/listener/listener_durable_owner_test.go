@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -35,7 +37,7 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDurableRig(t, consumernames.ModeFresh)
 			ctx := context.Background()
-			js, err := r.conn.JetStream()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,7 +50,7 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Current: name, Start: 1}, 0); err != nil {
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Current: name, Start: 1}, 0); err != nil {
 				t.Fatal(err)
 			}
 			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -102,8 +104,7 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDurableRig(t, consumernames.ModeFresh)
-			ctx := context.Background()
-			js, err := r.conn.JetStream()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +117,7 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 				t.Fatal(err)
 			}
 			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: name, ReservedAt: time.Now().Add(-time.Minute)}
-			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
 			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -171,7 +172,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newDurableRig(t, consumernames.ModeFresh, tc.edge.connectOptions()...)
 			ctx := context.Background()
-			js, err := r.conn.JetStream()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +189,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "the listener before its crash", Candidate: name, ReservedAt: time.Now().Add(-time.Minute)}
-			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
 			current, err := ensureFreshDurable(ctx, r.client, r.durable, bus.StreamSubjects())
@@ -220,9 +221,9 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 // the paused durable was bound and delivered nothing, and the headers-only one was refused. The
 // control is that correction (correctListenerDurable) applied to each such candidate and bound,
 // over which the listener receives nothing whole.
+//
+//nolint:paralleltest // it requires the adopted candidate's message within 3 s of the bind, and holds a 3 s quiet window in which the control's corrected candidate must deliver nothing whole.
 func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
-	// Not parallel: it requires the adopted candidate's message within 3 s of the bind, and holds
-	// a 3 s quiet window in which the control's corrected candidate must deliver nothing whole.
 	dayAhead := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	for _, tc := range []struct {
 		name    string
@@ -239,12 +240,11 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 			}
 			t.Run(name, func(t *testing.T) {
 				r := newDurableRig(t, consumernames.ModeFresh)
-				ctx := context.Background()
-				js, err := r.conn.JetStream()
+				js, err := r.conn.JetStream(testnats.MaxWait(t))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload")); err != nil {
+				if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload"), natsgo.Context(testwait.Context(t))); err != nil {
 					t.Fatal(err)
 				}
 				candidate := r.durable + "~PRECREATEDUPDATABLE"
@@ -269,7 +269,7 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 					sub, err = r.client.Subscribe("", handler, natsgo.Bind(bus.Stream, candidate), natsgo.ManualAck())
 				} else {
 					op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
-					if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+					if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 						t.Fatal(err)
 					}
 					sub, err = startListenerSubscription(t.Context(), r.client, r.durable, handler)
@@ -333,7 +333,7 @@ func createRawConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, err := conn.Request("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+config.Durable, request, 5*time.Second)
+	reply, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+config.Durable, request)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -26,34 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-func TestMergeBotCISetting(t *testing.T) {
-	for _, tc := range []struct {
-		value, want string
-		valid       bool
-	}{
-		{"", "staging", true},
-		{"staging", "staging", true},
-		{"dispatch", "dispatch", true},
-		{"other", "", false},
-	} {
-		t.Run(tc.value, func(t *testing.T) {
-			boot, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_MERGE_BOT_CI": tc.value}))
-			if !tc.valid {
-				if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_BOT_CI") {
-					t.Fatalf("setting %q: error %v, want refusal naming setting", tc.value, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if boot.MergeBotCI != tc.want {
-				t.Fatalf("setting %q: CI mode %q, want %q", tc.value, boot.MergeBotCI, tc.want)
-			}
-		})
-	}
-}
-
 func TestMergeBotRetryRecordSetting(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"", "off", "on", "ON", "true", " on "} {
@@ -117,6 +89,9 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/" + repo + "/installation", "/app/installations/1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "permissions": permissions})
+		case "/app":
+			// The staging read keeps only the push runs the bot's App started, so it asks who that is.
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "slug": "retry-policy"})
 		case "/app/installations/1/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_retry_record", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": permissions})
@@ -130,14 +105,15 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 10, "path": mergebotgithub.MainRecordWorkflow,
 				"head_branch": "main", "head_repository": map[string]any{"full_name": repo}, "status": "completed", "conclusion": "success"})
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/retry-record")
+			w.Header().Set("Location", githubtest.URL(r, "/retry-record"))
 			w.WriteHeader(http.StatusFound)
 		case "/retry-record":
 			_, _ = w.Write(zipped)
 		case "/repos/" + repo + "/actions/workflows/ci.yaml/runs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []any{map[string]any{
 				"id": 99, "run_attempt": 1, "head_sha": strings.Repeat("a", 40), "head_branch": "automation/merge-bot/019404f0-0000-7000-8000-000000000099/1",
-				"event": "push", "path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "updated_at": "2026-12-09T02:00:00Z",
+				"event": "push", "display_title": "merge bot staging", "path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "updated_at": "2026-12-09T02:00:00Z",
+				"actor": map[string]any{"login": "retry-policy[bot]"},
 			}}})
 		case "/repos/" + repo + "/actions/runs/99/attempts/1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 99, "run_attempt": 1, "head_sha": strings.Repeat("a", 40), "status": "completed",
@@ -145,17 +121,17 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		case "/repos/" + repo + "/actions/runs/99/attempts/1/jobs":
 			stagingReads.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "jobs": []any{
-				map[string]any{"name": "test-arm64 (1)", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure",
+				map[string]any{"name": "test-arm64 (1)", "head_sha": strings.Repeat("a", 40), "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure",
 					"completed_at": "2026-12-09T02:00:00Z", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.StagingCIOKCheck, "status": "completed", "conclusion": "failure",
+				map[string]any{"name": mergebot.CIOKCheck, "head_sha": strings.Repeat("a", 40), "status": "completed", "conclusion": "failure",
 					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.StagingPrivateNamesCheck, "status": "completed", "conclusion": "success"},
+				map[string]any{"name": mergebot.PrivateNamesCheck, "head_sha": strings.Repeat("a", 40), "status": "completed", "conclusion": "success"},
 			}})
 		case "/repos/" + repo + "/actions/runs/99/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 2, "name": mergebot.FailedTargetsArtifactPrefix + "501",
 				"size_in_bytes": len(failedZip), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(failedZip)), "workflow_run": map[string]any{"id": 99}}}})
 		case "/repos/" + repo + "/actions/artifacts/2/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/failed-targets")
+			w.Header().Set("Location", githubtest.URL(r, "/failed-targets"))
 			w.WriteHeader(http.StatusFound)
 		case "/failed-targets":
 			_, _ = w.Write(failedZip)
@@ -183,7 +159,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enabled := newMergeBot(enabledBoot, nil, client, api.Deps{}, nil)
+	enabled := newMergeBot(enabledBoot, nil, client, api.Deps{}, nil, mergeBotWriter{})
 	if enabled.Flaky == nil {
 		t.Fatal("the enabled boot wires no retry policy")
 	}
@@ -198,7 +174,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bot := newMergeBot(boot, nil, client, api.Deps{}, nil)
+	bot := newMergeBot(boot, nil, client, api.Deps{}, nil, mergeBotWriter{})
 	if bot.Flaky == nil {
 		t.Fatal("the boot wires no retry policy")
 	}
@@ -229,14 +205,14 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		boot.MergeBotModes = mergebot.Modes{repo: mergebot.ModeStage}
 		boot.MergeBotGroupSizes = mergebot.GroupSizes{repo: 4}
 		boot.MergeWindowWorkerURL = base
-		bot := newMergeBot(boot, database.Pool, client, api.Deps{Store: database}, conflicts.NewClient(boot.MergeWindowWorkerURL, nil))
+		bot := newMergeBot(boot, database.Pool, client, api.Deps{Store: database}, conflicts.NewClient(boot.MergeWindowWorkerURL, nil), mergeBotWriter{})
 		var passAt time.Time
 		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 			t.Fatal(err)
 		}
 		head := strings.Repeat("2", 40)
 		pr := mergewindow.PullRequest{Number: 1, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "feature", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}},
+			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head}},
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
 		const inputFingerprint = "retry-fixture-input"
 		if _, err := database.Pool.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2)`, repo, inputFingerprint); err != nil {

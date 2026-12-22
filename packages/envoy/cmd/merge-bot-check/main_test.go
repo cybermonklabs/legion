@@ -17,12 +17,13 @@ type fixtureCase struct {
 func checkFixture(t *testing.T, sub string, tc fixtureCase) {
 	t.Helper()
 	args := []string{sub, "--from-file", filepath.Join("testdata", sub, tc.name+".json")}
-	if strings.HasPrefix(tc.name, "control-") {
-		args = append(args, "--last-group-differs")
-	}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), args, &stdout, &stderr)
-	text := stdout.String() + stderr.String()
+	checkResult(t, tc, code, stdout.String()+stderr.String())
+}
+
+func checkResult(t *testing.T, tc fixtureCase, code int, text string) {
+	t.Helper()
 	if code != tc.code {
 		t.Fatalf("exit = %d, want %d: %s", code, tc.code, text)
 	}
@@ -52,9 +53,9 @@ func TestEveryLiveReadThatFindsNothingIsUnknown(t *testing.T) {
 
 func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 	t.Parallel()
-	for _, sub := range []string{"staging", "github-groups", "required-set", "writer", "goal"} {
+	for _, sub := range []string{"staging", "required-set", "writer", "goal"} {
 		t.Run(sub, func(t *testing.T) {
-			names := map[string]string{"staging": "synthetic-pass", "github-groups": "all-merge", "required-set": "cutover", "writer": "day-pass", "goal": "week-pass"}
+			names := map[string]string{"staging": "synthetic-pass", "required-set": "cutover", "writer": "day-pass", "goal": "week"}
 			path := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{sub, "--from-file", filepath.Join("testdata", sub, names[sub]+".json"), "--record", path}, &stdout, &stderr)
@@ -78,7 +79,7 @@ func TestTopLevelHelpListsEverySubcommand(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit=%d, want 0: %s", code, text)
 			}
-			for _, want := range []string{"usage:", "staging", "github-groups", "required-set", "writer", "goal"} {
+			for _, want := range []string{"usage:", "staging", "github-stack", "required-set", "writer", "goal"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("help omits %q: %s", want, text)
 				}
@@ -96,11 +97,10 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 		name  string
 		facts []string
 	}{
-		{"staging", []string{"staging", "SHA", "jobs", "cache", "native", "invocation"}},
-		{"github-groups", []string{"earlier groups", "scratch", "trees", "merge times"}},
-		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Legion verification", "App", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
-		{"writer", []string{"queue", "journal", "bypass", "RepositoryRole 5", "timelines"}},
-		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
+		{"staging", []string{"staging", "SHA", ".github/workflows/ci.yaml", "actor", "jobs", "cache", "native", "invocation"}},
+		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Dispatch verification", "App", "5341305", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
+		{"writer", []string{"first-parent history", "journal", "legion-implementer[bot]", "merge-bot", "App 5341240", "found done", "day's end", "bypass", "RepositoryRole 5", "check runs"}},
+		{"goal", []string{"top-ranked 10%", "2 hours", "4 hours", "merges a day", "cancelled", "failed test", "cutover", "RFC 3339", "main record", "job-minutes"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, helpFlag := range []string{"--help", "-h"} {
@@ -113,6 +113,9 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 				evidence, flags := strings.Index(text, "Evidence:"), strings.Index(text, "Flags:")
 				if evidence < 0 || flags < evidence {
 					t.Errorf("description does not precede flags: %s", text)
+				}
+				if tc.name == "required-set" && strings.Contains(text, "Legion verification") {
+					t.Errorf("%s still advertises Legion verification: %s", helpFlag, text)
 				}
 				for _, want := range append(tc.facts, "0 PASS", "1 FAIL", "3 UNKNOWN", "from-file", "record") {
 					if !strings.Contains(text, want) {

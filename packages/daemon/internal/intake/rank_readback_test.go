@@ -16,7 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -86,12 +88,12 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		t.Parallel()
 		r := newRankReadBack(t, "ACME")
 		subject, envelope := capturedProjectEnvelope(t)
-		now := readBackNow
-		r.run.spec.Now = func() time.Time { return now }
+		clock := clocktest.New(readBackNow)
+		r.run.spec.Clock = clock
 		r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, time.Second
 		first := r.deliver(r.message(subject, envelope, 10, readBackStored))
 		requireAsked(t, first, 0, 0, 1)
-		now = now.Add(time.Second)
+		clock.Advance(time.Second)
 		last := r.deliver(first.deliveredAgain(2))
 		requireAsked(t, last, 0, 1, 0)
 		r.requireNothingHandled(t)
@@ -322,7 +324,7 @@ func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankRead
 		_, _ = w.Write(answer)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, server.Client().Transport)
+	client := dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport)
 	r.run.spec.ReadDispatchProjectEvent = func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error) {
 		r.mu.Lock()
 		r.projectReads = append(r.projectReads, feedRead{project, id})

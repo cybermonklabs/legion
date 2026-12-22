@@ -181,20 +181,26 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	})
 	t.Run("a start again waits for its join, and its step is told why and moves back", func(t *testing.T) {
 		t.Parallel()
+		// z, needing a, c and x and never started, is each version's one task that no task needs,
+		// as intake requires (record.HoldPlanSinks).
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)})
+			planTask{id: "c", steps: []string{"implementer:c", "tester:c"}, agents: []claim.Agent{"impl-c", "impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "c", "x"}, state: record.TaskWaiting})
 		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
+		// c's own tester attests it, so the version's change of c's text is no change of a task no
+		// step attests (plan.UnattestedSince).
 		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", ""))))
+			roleBlock("a", "reviewer", ""), keyed(t, "c", " Again.", []string{"implementer:c", "tester:c"}, "x"), roleBlock("x", "tester", ""),
+			roleBlock("z", "reviewer", "", "a", "c", "x"))))
 
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"c at 1"}) {
 			t.Fatalf("the task_branch rows of %s after version 2 = %v, want c's one", root.Key, rows)
@@ -263,12 +269,12 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 // step, which waits for its join, and the task_branch row of its join at generation 1 has not run.
 // The re-admission of the issue carries its run to generation 2, d's wait among it, and the row of
 // generation 1 will finish without acting (the outbox's taskBranch), so the settle of the
-// re-admission's fact queues d's join at generation 2, and d keeps its wait: nothing of its step
-// starts. The end of the join of generation 1 changes nothing; the end of the join of generation 2
-// starts d's step.
+// re-admission's fact queues d's join at generation 2 (the workflow core's joinCarried), and d
+// keeps its wait: nothing of its step starts. The end of the join of generation 1 changes nothing;
+// the end of the join of generation 2 starts d's step.
 //
 // The fault it catches is a join that nothing queues again, so its task waits for ever (its
-// control: the settle without joinAgain: no row at generation 2, and the test fails).
+// control: the settle without the core's joinCarried: no row at generation 2, and the test fails).
 func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -4,6 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "cipherclient",
     srcs = [
+        "accountsession.go",
         "brokerclient.go",
         "connproof.go",
         "detect.go",
@@ -13,6 +14,7 @@ go_library(
         "github_actions.go",
         "githubactions.go",
         "lifetimebound.go",
+        "policy_retry.go",
         "pool.go",
         "remedy.go",
         "signinauthority.go",
@@ -25,6 +27,8 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/dpopproof",
@@ -45,6 +49,8 @@ go_library(
 go_test(
     name = "cipherclient_test",
     srcs = [
+        "accountsession_policy_retry_test.go",
+        "accountsession_test.go",
         "airlock_placeholder_test.go",
         "connproof_test.go",
         "detect_test.go",
@@ -62,7 +68,6 @@ go_test(
         "machine_identities_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
-        "parallel_rule_test.go",
         "pool_printed_test.go",
         "pool_test.go",
         "printed_test.go",
@@ -92,6 +97,8 @@ go_test(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/cipherclient/repeatprobe",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
@@ -103,7 +110,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@com_google_cloud_go_auth//credentials",

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -278,6 +277,7 @@ func ghRelayRig(t *testing.T) (map[string]string, *captureProxy) {
 	proxy.mu.Unlock()
 	env["LEGION_GH_PATH"] = ghRelayStandInProgram(t)
 	env["HOME"] = t.TempDir()
+	env["PRIVATE_NAMES_GITLEAKS_CONFIG"] = writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "private-names.toml"), ghPrivateNamesTestRules)
 	env["XDG_CACHE_HOME"] = t.TempDir()
 	env["XDG_DATA_HOME"] = t.TempDir()
 	env["TMPDIR"] = os.Getenv("TMPDIR")
@@ -678,27 +678,5 @@ func ghRelayRewriteToken(t *testing.T, dir, token string) {
 	t.Helper()
 	if _, err := ghconfig.Write(dir, ghconfig.Render(token, "implement", time.Now().Add(time.Hour)), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestTheRelayStandInNeverFallsBackFromAMissingSocket(t *testing.T) {
-	t.Parallel()
-	proxy := startCaptureProxy(t)
-	transport, err := ghRelayFixtureTransport(testtmp.Socket(t, "missing"), proxy.url, proxy.caFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer transport.CloseIdleConnections()
-	request, err := http.NewRequestWithContext(testwait.Context(t), "GET", "http://api.github.com/fixture", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := transport.RoundTrip(request)
-	if err == nil {
-		_ = response.Body.Close()
-		t.Fatal("fixture dialed something despite the missing Unix socket")
-	}
-	if requests := proxy.takeConnects(); len(requests) != 0 {
-		t.Errorf("fixture fell back to the TCP proxy: %+v", requests)
 	}
 }

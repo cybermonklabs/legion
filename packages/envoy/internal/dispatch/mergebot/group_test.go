@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -21,29 +22,39 @@ const (
 	botBaseSHA = "base00000000000000000000000000000000000a"
 )
 
-// botRequired are the repository's required checks as the cutover leaves them, with the bot's
-// own check among them: no readiness read before a group counts that one.
-var botRequired = []string{"pr-title", "legion-verdict", mergewindow.BotCheckRunName}
+var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", mergewindow.BotCheckRunName}
 
 // botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
 
-// readyPull is #number at head-<number>, ready by every required fact: read at its head, approved
-// there, a success there for
-// ci-ok and for every required check but the bot's own, GitHub's MERGEABLE answer, no draft, and
-// an issue at the given priority whose board rank orders it among its project's pull requests.
-func readyPull(number, priority int) mergewindow.PullRequest {
+// readyPull is #number at place on the board, ready at its head: approved there, mergeable, and
+// each of its checks a success, a run of GitHub Actions (actionsApp), the App the rules after the
+// cutover take ci-ok and pr-title from alone (cutOverRules).
+func readyPull(number, place int) mergewindow.PullRequest {
 	head := botHead(number)
+	priority := 2
+	own := deliveryrank.Base{Issue: fmt.Sprintf("INFRA-%d", number), Project: "INFRA",
+		Board: fmt.Sprintf("r%03d-%03d", place, number), CreatedAt: botPassAt}
 	return mergewindow.PullRequest{
 		Number: number, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: botBranch,
 		ChecksHead:       head,
-		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour), Proof: mergewindow.Readiness{Ready: true}}},
-		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
+		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour)}},
+		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 		Mergeable:        mergewindow.MergeableYes,
-		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("INFRA-%d", number),
-			Project: "INFRA", Priority: &priority, BoardRank: fmt.Sprintf("r%03d", number)},
+		CheckRuns: []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, Conclusion: "success", App: actionsApp}, {Name: "pr-title", Conclusion: "success", App: actionsApp},
+			{Name: "private-names", Conclusion: "success", App: actionsApp}, {Name: "legion-verdict", Conclusion: "success", App: actionsApp}},
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue,
+			Project: own.Project, Priority: &priority, BoardRank: own.Board,
+			Ranked: deliveryrank.Ranked{Own: own, Effective: own}},
 	}
+}
+
+func setBoardRank(p *mergewindow.PullRequest, project, board string) {
+	own := p.Rank.Ranked.Own
+	own.Issue, own.Project, own.Board = fmt.Sprintf("%s-%d", project, p.Number), project, board
+	p.Rank.IssueKey, p.Rank.Project, p.Rank.BoardRank = own.Issue, project, board
+	p.Rank.Ranked = deliveryrank.Ranked{Own: own, Effective: own}
 }
 
 // botHead is the head of #number in these tests.
@@ -54,9 +65,9 @@ func botHead(number int) string {
 // freeAdmission is the window's admission of p at its head, which every rule of the window but
 // the queue cap frees.
 func freeAdmission(p mergewindow.PullRequest) mergewindow.Admission {
-	rank := "none"
-	if p.Rank.Priority != nil {
-		rank = "P" + fmt.Sprint(*p.Rank.Priority)
+	rank := "no Dispatch issue"
+	if p.Rank.HasIssue {
+		rank = "board rank " + p.Rank.Ranked.Own.Board
 	}
 	return mergewindow.Admission{Number: p.Number, Head: p.Head, Kind: mergewindow.Free,
 		Reason: botRepo + " has no queue cap", Rank: rank, Readiness: "approved at " + p.Head[:7]}
@@ -112,8 +123,8 @@ func leftOutText(rows []mergebot.LeftOut) string {
 		if r.Rank.Priority != nil {
 			priority = fmt.Sprint(*r.Rank.Priority)
 		}
-		lines = append(lines, fmt.Sprintf("  #%d %s check=%q behind=%d fact=%q rank={known=%t issue=%s P%s board=%s}",
-			r.Number, r.Reason, r.Check, r.Behind, r.Fact, r.Rank.Known, r.Rank.IssueKey, priority, r.Rank.BoardRank))
+		lines = append(lines, fmt.Sprintf("  #%d %s own_readiness=%q check=%q behind=%d fact=%q rank={known=%t issue=%s P%s board=%s ranked=%+v}",
+			r.Number, r.Reason, r.OwnReadiness, r.Check, r.Behind, r.Fact, r.Rank.Known, r.Rank.IssueKey, priority, r.Rank.BoardRank, r.Rank.Ranked))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -143,29 +154,27 @@ func TestMergeBotBuildLeavesOutAnExcludedHead(t *testing.T) {
 	}
 }
 
-func TestMergeBotBuildSetsTheLowerLayerFromHeadRefs(t *testing.T) {
+func TestMergeBotBuildSetsTheLowerLayerFromTheStackRun(t *testing.T) {
 	t.Parallel()
-	prs := []mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 1), readyPull(3, 1)}
-	prs[1].BaseRef, prs[2].BaseRef = prs[0].HeadRef, prs[1].HeadRef
-	got := mergebot.Build(botInput(prs, 4))
+	got := mergebot.Build(botInput(githubStack(1, 3), 4))
 	if len(got.Members) != 3 {
 		t.Fatalf("stack members = %+v; want all three", got)
 	}
 	for i, want := range []int{0, 1, 2} {
 		if got.Members[i].Lower != want {
-			t.Errorf("member #%d Lower = %d; want %d from head refs without WaitsForLayer verdicts", got.Members[i].Number, got.Members[i].Lower, want)
+			t.Errorf("member #%d Lower = %d; want %d from the stack's run without WaitsForLayer verdicts", got.Members[i].Number, got.Members[i].Lower, want)
 		}
 	}
 }
 
 func TestMergeBotBuildRecordsAChangedLowerLayer(t *testing.T) {
 	t.Parallel()
-	in := botInput([]mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 1)}, 4)
+	in := botInput(plainPulls(1, 2), 4)
 	before := mergebot.Build(in)
-	in.Snapshot.PullRequests[1].BaseRef = in.Snapshot.PullRequests[0].HeadRef
+	in.Snapshot.PullRequests = githubStack(1, 2)
 	after := mergebot.Build(in)
-	if mergebot.SameGroup(before, after) {
-		t.Fatal("a changed lower layer was deduplicated, losing the staging builder's new parent")
+	if len(after.Members) != 2 || after.Members[1].Lower != 1 || mergebot.SameGroup(before, after) {
+		t.Fatalf("a changed lower layer was deduplicated, losing the staging builder's new parent: %+v", after)
 	}
 }
 

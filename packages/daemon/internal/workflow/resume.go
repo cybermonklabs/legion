@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// booted is the daemon's boot (intake.DaemonBooted). It does three things, in this order.
+// booted is the daemon's boot (intake.DaemonBooted). It does four things, in this order.
 //
 // First, the upgrade's sweep (sweepMerged): an issue of this project that awaits its merge on a
 // pull request already merged is one a release before left there, and the merge will never come
@@ -47,30 +47,52 @@ import (
 // before its consumers start, owes a start to each merger the `awaiting_merge` cutover left
 // released with no wake to come.
 //
-// The claims it weighs are the suspended owners of the project's unfinished phases in running
-// trees (suspendedPhaseOwners), the read the cutover's repair picks its mergers from too, and it
-// starts each of them whose claim a ByRule source suspended. Each is given the start
-// admission gives a re-admitted tree's mid-phase child, built where every start of a phase worker
-// is built (Engine.started) and so written through the outbox's start like every other
-// (StartOrOwe), and what that start carries is decided by the entry the role's run names,
-// read here as the ready of such a claim reads it (catch_up.go's readyWorkerTask) and admission
-// reads it for the same decision (admit's owedEntryRoles). A claim behind that entry is sent the
-// work of that entry at that entry (startSuspendedOwner: OwedEntry, sendOwedEntry), which is the
-// task the transition wrote when it raised the number: the resume says to carry the existing phase
-// work on, and the work of an entry this claim was never given is work it does not have, so the
-// resume would spend the claim's first turn after the boot on the wrong prompt and the completion
-// it answered with would be refused as behind that entry. A claim level with that entry is sent
-// the task that takes its phase on (ResumeTask), which the outbox does not deliver to a claim
-// still holding its phase's task. Either start resumes the claim by rule and takes the slot mark
-// the slot rule gives its phase (StartOrOwe), as every start of a phase worker does, so it waits
-// for the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging. A role a start
-// already covers (StartFor) gets no second.
+// The claims it weighs are the suspended owners of the project's unfinished phases in running trees
+// (suspendedPhaseOwners), the read the cutover's repair picks its mergers from too, and it starts
+// each of them whose claim a ByRule source suspended. Each is given the start admission gives a
+// re-admitted tree's mid-phase child, built where every start of a phase worker is built
+// (Engine.started) and so written through the outbox's start like every other (StartOrOwe), and
+// what that start carries is decided by the entry the role's run names, read here as the ready of
+// such a claim reads it (catch_up.go's readyWorkerTask) and admission reads it for the same
+// decision (admit's owedEntryRoles). A claim behind that entry is sent the work of that entry at
+// that entry (startSuspendedOwner: OwedEntry, sendOwedEntry), which is the task the transition
+// wrote when it raised the number: the resume says to carry the existing phase work on, and the
+// work of an entry this claim was never given is work it does not have, so the resume would spend
+// the claim's first turn after the boot on the wrong prompt and the completion it answered with
+// would be refused as behind that entry. A claim level with that entry is sent the task that takes
+// its phase on (ResumeTask), which the outbox does not deliver to a claim still holding its phase's
+// task. Either start resumes the claim by rule and takes the slot mark the slot rule gives its
+// phase (StartOrOwe), as every start of a phase worker built through started does, so it waits for
+// the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging;
+// the fourth step's start of a phase owner level with its entry is enqueued directly and takes none
+// (startStoppedClaim). A role a start already covers (StartFor) gets no second.
+//
+// Fourth, the start of every claim the project release stopped (startReleaseStopped), of every
+// role: the release holds every start until this boot, and the claims it stopped are read by
+// their source alone, `project_release` (supervise.SuspendedByProjectRelease), since nothing
+// else records them for the boot. It runs after the resume by rule, which acts on none of them,
+// and after the two other boot steps that can start such a claim, which write their starts
+// before this fact: admission's first pass, the listing's reconcile, which sends a claim behind
+// its entry that entry's work (admit's owedEntryRoles), and the cutover's repair. A claim one of
+// them started is covered by that queued start (StartFor) and gets none here. Of an issue the
+// workflow has taken out it starts only the claims that issue still runs, by the one rule of them
+// (OutOfWorkflowStartOf): the role of an open production-check look, the agent of the issue's open
+// retro after its close, and a closed tree root's own architect while its tree takes a retro's
+// wake. Of an issue the stop of its task holds it leaves the claim of the stopped step's role to
+// the task's restart (LeftToTaskRestart). A phase owner level with its entry starts with its
+// phase's resume task, so its ready writes no second start (readyWorkerTask); a claim behind its
+// entry gets that entry's work, the role of an open look that look, and any other claim no task.
 //
 // The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
 // that still has to run a step no role may start, of a role neither the deployment nor the plan in
 // force defines or of a role the plan defines on a model the deployment no longer lists
 // (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
-// role works, on a person or on its children, and starts no such role. The owners' read
+// role works, on a person or on its children, and starts no such role. The hold of each issue not
+// at done whose plan of two or more tasks records no needs follows (holdSinksAtBoot), so the
+// resume starts no role of one either, and its line counts it. Boot then retries refused starts
+// whose role or model the deployment restores (handBackRefusedStarts), except on issues under
+// the plan sinks hold. Those starts stay owed until a plan version ends the hold. A start that
+// stopLostRoles stopped does not resume. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
@@ -83,6 +105,12 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		return intake.Result{}, err
 	}
 	if err := e.stopLostRoles(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	owners, err := e.suspendedPhaseOwners(ctx, tx)
@@ -113,7 +141,51 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		e.logOnCommit(ctx, "workflow: the boot starts a suspended claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
 			"phase", at, "suspendedBy", held.SuspendedBy)
 	}
+	if err := e.startReleaseStopped(ctx, tx, owners); err != nil {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, nil
+}
+
+// handBackRefusedStarts has the workflow core start again each start of a step of the project's
+// issues in the workflow that the engine refused because the deployment no longer defined the
+// step's role or model (refuseLostStart), and that the core still owes (CoreEvents.HandBack): the
+// deployment is set when the engine is built, so a boot is where a role or a model comes back.
+// Each starts once on its own obligation if the deployment restores the role or model and the
+// issue is not under the plan sinks hold. A held issue's start stays owed until the plan version
+// that ends the hold retries it (endSinksHold, afterVersion). OpenUncountedRuns opens no run for
+// a refused start, and a start that stopLostRoles stopped does not resume.
+//
+// Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
+// kept effect that does not decode or a start whose run holds another entry than the one the core
+// owes (CoreEvents.HandBack), is rolled back whole and logged at ERROR once the boot commits, and
+// the pass goes on to the next issue: that one issue's start stays refused, and a boot fact that
+// failed instead would retry without end while AwaitBoot holds every merge, close and check
+// opening of the project.
+func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
+	issues, err := e.store.Issues(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, issue := range issues {
+		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
+			continue
+		}
+		// Read the recorded hold after holdSinksAtBoot has run in this transaction.
+		// Keep the owed start for the plan version that ends the hold.
+		if record.HeldFor(issue, record.HoldPlanSinks) {
+			continue
+		}
+		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			return e.coreEvents.HandBack(ctx, tx, issue.Key)
+		}); err != nil {
+			pg.OnCommit(ctx, func() {
+				e.log.Error("workflow: the boot hands back no refused start of an issue, since its hand-back failed; the boot goes on with the project's other issues",
+					"issue", issue.Key, "error", err)
+			})
+		}
+	}
+	return nil
 }
 
 // AwaitBoot holds, until the fact of this process's boot, applied under source and eventID
@@ -177,20 +249,13 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 	var updated []string
 	for _, key := range slices.Sorted(maps.Keys(boot.Issues)) {
 		booted := boot.Issues[key]
-		issue, err := e.store.Issue(ctx, tx, key)
+		took, err := e.takeLinksOfRead(ctx, tx, key, booted, false, true)
 		if err != nil {
 			return err
 		}
-		if issue == nil || !InWorkflow(*issue) {
-			continue
+		if took {
+			updated = append(updated, key)
 		}
-		if booted.Seq != 0 && booted.Seq < issue.LastDispatchSeq {
-			continue
-		}
-		if _, err := e.takeLinks(ctx, tx, *issue, booted.Links, false); err != nil {
-			return err
-		}
-		updated = append(updated, key)
 	}
 	if err := e.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
 		for _, r := range boot.Reads {
@@ -236,6 +301,66 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 		}
 	}
 	return nil
+}
+
+// TakeRead applies to a record what a Dispatch event of its issue applies past the sequence fence
+// (dispatchIssue, engine_dispatch.go:108-208) that the issue reconcile's listing path does not,
+// from the row that reconcile read: the links the row showed (takeLinks, with the reads of new
+// links queued) and the refresh of a request that waits for its merge read, which any newer event
+// of the issue refreshes (pendingRequestEvent, merge_read.go:467-475). The listing records the
+// row's sequence, which fences the very events this carries, so without it a link a person added
+// and the wait that person's link ends would both be lost until the issue's next event or the next
+// boot.
+//
+// It runs for every record that took the read's sequence, in the workflow or out of it, as the
+// event path does: a root at done whose request waits for its merge read is out of the workflow,
+// and a person's link of the merged pull request is what ends that wait. A record the daemon does
+// not hold, one admission held behind the read, and one a newer event moved past take nothing. The
+// movement mark, the ancestors' read and the status moves stay with the listing and admission,
+// which the listing documents.
+func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) error {
+	issue, err := e.store.Issue(ctx, tx, read.Key)
+	if err != nil || issue == nil {
+		return err
+	}
+	// Only a record that took this read's sequence takes what the read carries. A record still
+	// behind it is one admission held for the Dispatch consumer to catch up (admit's applySummary
+	// with hold): the events the stream holds for it apply after this, and each names the links
+	// whole as of its own sequence, so links taken from a later read here would be set back by an
+	// older event and judged for its merge in between (takeLinks, judgeMergeWait). A record past
+	// it took a newer event, which carried its own.
+	if read.Seq == 0 || issue.LastDispatchSeq != read.Seq {
+		return nil
+	}
+	if err := e.pendingRequestEvent(ctx, tx, *issue, read); err != nil {
+		return err
+	}
+	if !read.LinksKnown {
+		return nil
+	}
+	// The refresh above may have written the issue's row, so its record is read again below.
+	_, err = e.takeLinksOfRead(ctx, tx, read.Key, intake.IssueLinks{Seq: read.Seq, Links: read.Links}, true, false)
+	return err
+}
+
+// takeLinksOfRead is the one body TakeRead and takeBootLinks share for a read's links: it answers
+// whether it wrote them as key's. inWorkflowOnly is the boot's rule, which reads the links of the
+// issues it resumes.
+func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, read intake.IssueLinks, queueReads bool, inWorkflowOnly bool) (bool, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return false, err
+	}
+	if issue == nil || inWorkflowOnly && !InWorkflow(*issue) {
+		return false, nil
+	}
+	if read.Seq != 0 && read.Seq < issue.LastDispatchSeq {
+		return false, nil
+	}
+	if _, err := e.takeLinks(ctx, tx, *issue, read.Links, queueReads); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // suspendedOwner is a claim that owns its issue's unfinished phase in a running tree and stands
@@ -340,8 +465,10 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		// role's own claim's), so a suspended agent on a step of another task or another role is
 		// found under its own claim, and one claim that works two steps is answered once, for the
 		// first. The open runs and the plan are read only for an issue that holds a suspended claim
-		// of the role of one of those steps, and each owner's run is the one read of that claim
-		// (suspendedRuns).
+		// (suspendedRuns). Each owner's run is read under its step's role: a claim stored with the
+		// role of its earlier step, such as a keyed agent the project release stopped before the
+		// start of its next step ran, has its run of the step it works read again under that step's
+		// role.
 		suspended, err := e.suspendedRuns(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
@@ -371,9 +498,15 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 				continue
 			}
 			answered = append(answered, token)
-			run, ok := suspended[token]
+			held, ok := suspended[token]
 			if !ok {
 				continue
+			}
+			run := held.run
+			if held.role != step.Role {
+				if run, err = e.store.RoleRun(ctx, tx, token, issue, step.Role); err != nil {
+					return phaseOwners{}, err
+				}
 			}
 			scope, err := scopeOfStepOn(issue, stored, step)
 			if err != nil {
@@ -385,12 +518,20 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	return owners, nil
 }
 
-// suspendedRuns is the run of each stored claim of issue (record.Store.IssueClaims) of the role of
-// one of its open steps (OpenStepsOf) whose claim stands suspended, by token, read in one batch of
-// their runs (record.Store.RoleRuns). Only a stored claim stands suspended, so an issue with none
-// here has no suspended owner, and the boot's read of the owners (suspendedPhaseOwners) reads no
-// open runs and no plan of it.
-func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[claim.Token]record.RoleRun, error) {
+// suspendedRun is one suspended claim's run as suspendedRuns reads it: the run under role, the
+// role the claim is stored with.
+type suspendedRun struct {
+	run  record.RoleRun
+	role claim.Role
+}
+
+// suspendedRuns is the run of each stored claim of issue (record.Store.IssueClaims) whose claim
+// stands suspended, by token, each under the role the claim is stored with, read in one batch of
+// their runs (record.Store.RoleRuns). A claim of any role is read, since a claim stored with the
+// role of its earlier step can work an open step of another role. Only a stored claim stands
+// suspended, so an issue with none here has no suspended owner, and the boot's read of the owners
+// (suspendedPhaseOwners) reads no open runs and no plan of it.
+func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[claim.Token]suspendedRun, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return nil, err
@@ -399,24 +540,26 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return nil, err
 	}
-	open := OpenStepsOf(issue)
-	var keys []record.RoleRunKey
-	for _, held := range claims {
-		if slices.ContainsFunc(open, func(step record.RunningStep) bool { return step.Role == held.Role }) {
-			keys = append(keys, record.RunKey(held.Token, issue, held.Role))
-		}
-	}
-	if len(keys) == 0 {
+	if len(claims) == 0 {
 		return nil, nil
+	}
+	keys := make([]record.RoleRunKey, 0, len(claims))
+	roles := make(map[claim.Token]claim.Role, len(claims))
+	for _, held := range claims {
+		keys = append(keys, record.RunKey(held.Token, issue, held.Role))
+		roles[held.Token] = held.Role
 	}
 	runs, err := e.store.RoleRuns(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}
-	maps.DeleteFunc(runs, func(_ claim.Token, run record.RoleRun) bool {
-		return run.Claim == nil || run.Claim.State != supervise.StateSuspended
-	})
-	return runs, nil
+	suspended := make(map[claim.Token]suspendedRun, len(runs))
+	for token, run := range runs {
+		if run.Claim != nil && run.Claim.State == supervise.StateSuspended {
+			suspended[token] = suspendedRun{run: run, role: roles[token]}
+		}
+	}
+	return suspended, nil
 }
 
 // startSuspendedOwner owes owner the start the boot gives a claim the daemon itself suspended,
@@ -461,8 +604,8 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // boot's fact (AwaitBoot); the boot moves it into verifying, whose close
 // waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
 // child's close may have moved the merged issues above it. An issue it moves is told close-waits
-// once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
-// pull requests (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
+// once, at that move. The sweep skips merges recorded as merges into other issues' branches
+// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
 // merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // firstMessageRow is the first-message start of the rig issue's reviewer as the workflow queues it
@@ -36,13 +37,12 @@ func TestAFirstMessageStartWaitsUntilItsMessageStartsATurn(t *testing.T) {
 	t.Parallel()
 	rig := newAgentStartRig(t, false)
 	putTwoStepPlan(t, rig)
-	rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger())
+	rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
 	token := mustClaimToken(t, rig.issue.Key, claim.RoleReviewer)
 	row := firstMessageRow(t, rig, token, time.Now())
 	row.ID = 903
 	row.CreatedAt = time.Now().UTC()
-	var waiting routineWaiting
-	if err := rig.runner.execute(context.Background(), row); !errors.As(err, &waiting) || !errors.Is(err, wait.ErrWaiting) {
+	if err := rig.runner.execute(context.Background(), row); !wait.OnlyRoutine(err) || !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("start before the message's turn = %v, want a routine wait (wait.ErrWaiting)", err)
 	}
 	machine, found := rig.runner.supervisor.Machine(token)
@@ -94,7 +94,7 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 			ctx := context.Background()
 			rig := newAgentStartRig(t, false)
 			putTwoStepPlan(t, rig)
-			rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger())
+			rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
 			var logs syncBuffer
 			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			if tc.pullRequestWait {

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The board of the boot listing's preparation of a recorded issue's write (listedWrite): the root
@@ -167,7 +169,7 @@ func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, wr
 	repos.fill(ghrepo.MustParse("acme/widgets"))
 	branches := newDefaultBranches(roleTokens{}, repos, "", defaultBranchTTL, time.Now)
 	branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger, workflowtest.Core)
 	admission := admit.New(records, engine, 2, "CAPTURE", logger)
 	return &workflowRuntime{
 		pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
@@ -803,7 +805,7 @@ func TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange(t *testi
 	board.retainStatusChange(writeChild, 2, "testing", writeRoot, false)
 	board.retainIssueUpdate(writeChild, 3, "testing", writeRoot, false, "title")
 	board.listing()
-	w.dispatch = dispatch.New(board.url, nil)
+	w.dispatch = dispatch.New(board.url, api.DaemonAPIVersion(), nil)
 
 	if err := w.reconcile(t.Context()); err != nil {
 		t.Fatalf("reconcile the HTTP listing and event history: %v", err)
@@ -1166,7 +1168,7 @@ func TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary(t *testing.T) 
 		board.retainStatusChange(writeChild, 202, "testing", writeRoot, true)
 		board.retainIssueUpdate(writeChild, 203, "testing", writeRoot, false, "title")
 		board.listing()
-		w.dispatch = dispatch.New(board.url, nil)
+		w.dispatch = dispatch.New(board.url, api.DaemonAPIVersion(), nil)
 
 		if err := w.reconcile(t.Context()); err != nil {
 			t.Fatalf("reconcile across page boundary: %v", err)
@@ -1192,7 +1194,7 @@ func TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary(t *testing.T) 
 		board.retainStatusChange(writeChild, 203, "in_progress", writeRoot, false)
 		board.retainStatusChange(writeChild, 204, "testing", writeRoot, false)
 		board.listing()
-		w.dispatch = dispatch.New(board.url, nil)
+		w.dispatch = dispatch.New(board.url, api.DaemonAPIVersion(), nil)
 
 		if err := w.reconcile(t.Context()); err != nil {
 			t.Fatalf("reconcile person round trip across page boundary: %v", err)

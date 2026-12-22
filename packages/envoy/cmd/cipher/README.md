@@ -118,7 +118,7 @@ final line feed, which it has always done, so `echo` and a file that ends in a n
 value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
-is: `github-app`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
+is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
 or `anthropic-federation`, or `none` for a stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
@@ -259,7 +259,8 @@ it, so a grant a person approved lasts to its own end and a request waits for it
 long the session waits between commands. It records its use, and a request it leaves waiting for a
 person, in the sign-in's renewal directory beside its record (a 0700 `<hash>.renewal` in the
 sign-in store), and starts `agent-secrets renew --sign-in` where no renewer holds that directory's
-`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there. It
+`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there and
+naming itself by its pid in `renewers` there while it runs. It
 renews at a third of the lease while a command used the sign-in less than one lease ago, a recorded
 request is still pending, or a grant of the enrollment that has an end is still live, and stops
 once none holds, once the record names no enrollment or is gone, once the broker refuses the
@@ -319,11 +320,11 @@ and the line ends `(a helper from before this release; its binary is /proc/<pid>
 
 A Kubernetes pod an operator launches by hand needs no credential a person installs and no machine
 login a person approves: it logs in and enrols itself with the projected ServiceAccount token its
-own kubelet mounts. Its ServiceAccount must be one the broker's service logins name, and the token
-must be the pod's own projection, not one `kubectl create token` minted, since a login bound to no
-pod enrols nothing. It then holds a session key and its enrollment id in its key dir, as a box
-does, and a machine login, which Dispatch's machine-login page lists; each `enroll --pod` run logs
-in again with a launcher key it keeps only in memory.
+own kubelet mounts. Its ServiceAccount must be one the broker's service logins name, or a person's
+pod's (below), and the token must be the pod's own projection, not one `kubectl create token`
+minted, since a login bound to no pod enrols nothing. It then holds a session key and its
+enrollment id in its key dir, as a box does, and a machine login, which Dispatch's machine-login
+page lists; each `enroll --pod` run logs in again with a launcher key it keeps only in memory.
 
 ```sh
 export AGENT_SECRETS_URL=https://broker.example AGENT_SECRETS_KEY_DIR=/run/agent-secrets
@@ -365,6 +366,16 @@ Dispatch says the person may see every project on it. A restricted member's pod 
 whatever it names (`RESTRICTED_MEMBER_ENROLLS_NOTHING`). Any other pod names no project: the
 broker refuses its list `PROJECTS_NEED_A_PERSON`.
 
+A pod of a role namespace that the broker's `BROKER_PERSON_ROSTER_GROUPS` names, running as an
+account no setting names, is a person's pod: it runs `enroll --pod` with no `--service`, logs in as
+`person`, and acts as above for the person its `agent-session/owner` label names, while the
+namespace's roster group lists them, under a session the broker names for the pod's UID
+(`pod/<UID>`). The broker asks the pod's cluster about the pod at its login, its enrolment and each
+renewal, so `renew` must name the pod's token file. A refusal names its cause: `POD_UNOWNED`,
+`PERSON_NOT_ENTITLED`, `POD_GONE` (`TOKEN_INVALID` at the login), or `503 CLUSTER_UNAVAILABLE`,
+which `enroll --pod` waits out as above. Without `--service`, a pod of any other account is refused
+`ACCOUNT_NOT_LISTED`, and the line says to name its service with `--service`.
+
 **Nothing in the pod ends its enrollment.** `unenroll` goes through the machine's
 `agent-secrets-helper`, which a pod has not, so a pod cannot end its own; and the broker is never
 told the pod is gone, so a pod that dies leaves its enrollment until its lease lapses —
@@ -396,8 +407,11 @@ the job the same way, with `dispatch result --issue KEY --check c1 --verdict pas
 placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`),
 proving the trade with a key it makes in memory and never writes. It needs
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` (or a run's token in
-`AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, and
-nothing when `DISPATCH_URL` names a host the grant does not bind, or is not `https` on port 443,
+`AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, nothing
+when the placeholder it answers is not of the form the broker mints a result grant's in
+(`agent-secrets-placeholder-result-` and 32 letters and digits), since it goes into the child's
+environment and, in a GitHub job, into the job's log, and nothing when `DISPATCH_URL` names a host
+the grant does not bind, or is not `https` on port 443,
 since the command's writes would then go around the proxy with the placeholder in them: the
 child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone. In a GitHub job
 (`GITHUB_ACTIONS=true`) it first prints `::add-mask::<placeholder>`, so the job's log shows `***`
@@ -453,6 +467,9 @@ tag=legion-envoy-$(curl -fsSL 'https://github.com/cybermonklabs/legion.git/info/
 export PATH="$HOME/.local/bin:$PATH"
 agent-secrets --version
 ```
+
+Broker API requests carry `User-Agent: legion-cipher/<version>` so operators can identify the
+client release. A container build reports `legion-cipher/commit-<sha>` instead.
 
 `sha256sum -c` (`shasum` on macOS) prints `<asset>: OK`; any other result stops the subshell.
 If `~/.local/bin` is not already on your `PATH`, add the `export PATH=...` line to your shell
@@ -706,9 +723,57 @@ The hidden value prompt is available on Linux and macOS for amd64 and arm64. Oth
 including Windows, FreeBSD and other Linux architectures, build without a prompt and require
 the value on stdin, for example `agent-secrets secret set DEMO_API_KEY < value.txt`.
 
+## Read-only GitHub CLI sessions
+
+An observation launcher can run stock `gh` through the broker without giving `gh` a GitHub token.
+Start this foreground process inside the launcher's authenticated broker session:
+
+```sh
+agent-secrets github-session --runtime-dir "$dir" --profile "$profile" \
+  --target "$owner/$repository" --ready-fd 3
+```
+
+Pass an empty canonical absolute directory with mode `0700`, owned by the supervisor's user.
+No ancestor may let another user replace part of the path. Keep the path short enough for the
+Unix socket: on Linux the full path including `/github.sock` must be at most 107 bytes.
+The observer must see the directory at the same path. The launcher selects one broker profile which grants
+`GET` and `HEAD` on the target repository through Airlock. The profile must release a single
+token placeholder for `api.github.com`, not a token or an installation list.
+
+Pass a dedicated pipe on file descriptor 3 (or specify another descriptor at least 3). Read
+one `ready\n` line, followed by end of file, before starting `gh`. The relay gives startup
+20 seconds to read the launcher's existing identity and release the grant. Use a supervisor
+deadline and stop the child on timeout. End of file without that line also means startup
+failed. Set `GH_CONFIG_DIR` to `"$dir"` for `gh`. That directory contains
+`config.yml`, `hosts.yml` and `github.sock`; the value in `hosts.yml` is valid only as a
+marker for this socket. Do not give `gh` any inherited GitHub tokens. Keep the launcher
+enrollment alive outside the observer. Run the observer without direct network access,
+operator configuration, a keyring, or broker identity files or sockets.
+
+Keep the write end of a different pipe in the supervisor only and attach its read end to
+the relay's standard input. Close that pipe (or send `SIGTERM`) to stop the relay. The relay
+closes its listener and removes the three files. The launcher owns the directory and removes
+it after the process exits, including if the process is killed without cleanup.
+
+The relay accepts only GitHub REST reads bearing its marker. Cipher enforces the repository
+scope. A redirected read may reach a storage URL recently returned by GitHub; the relay
+does not send a GitHub credential to storage.
+The relay asks the broker for a successor to a finite grant before it expires. It keeps the
+current grant during a temporary failure to obtain a successor. It stops with an error
+after a permanent grant refusal or at the current deadline if no later grant is available.
+It does not change profiles, try a direct GitHub connection, or swap tokens for other callers.
+
 ## Test
 
 ```sh
 cd packages/envoy
 go test ./cmd/cipher/... ./cmd/cipher-helper/...
+```
+
+To exercise the pilot socket with both stock clients on Linux, set
+`GH_PILOT_TEST_BIN=/path/to/gh-2.98.0:/path/to/gh-2.106.0` and
+`BROKER_TEST_DATABASE_URL` to a test PostgreSQL server, then run:
+
+```sh
+go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
 ```

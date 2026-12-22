@@ -84,6 +84,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -136,13 +137,11 @@ type retroLive struct {
 	tree, r2, r3, r4 string
 	root             *retroAgent
 	// seq is the Dispatch sequence the next envelope the driver publishes carries; number is the
-	// next pull request number; issues numbers the issues the steps make; reviews numbers the
-	// reviews the driver submits.
-	mu      sync.Mutex
-	seq     int64
-	number  int
-	issues  int
-	reviews int
+	// next pull request number; issues numbers the issues the steps make.
+	mu     sync.Mutex
+	seq    int64
+	number int
+	issues int
 	// agents is the process of each claim the driver plays now, and registrations counts every
 	// process it has played, so a mark says which came after it.
 	agents        map[claim.Token]*retroAgent
@@ -167,8 +166,9 @@ type retroLive struct {
 // then the parked roots (12, 22 on R2, and 13), then 23 on R4. Steps 15 and 16 are the plan's after
 // INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
 // review rounds 1 to 4, which the architect made steps of the proof.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRetroLive(t)
 	r.run("grandchild-closed", r.grandchildClosed)
@@ -219,7 +219,7 @@ func newRetroLive(t *testing.T) *retroLive {
 	}
 	p.js = workflowJetStream(t, natsURL)
 	ctx := context.Background()
-	if p.st, err = store.Open(ctx, p.cfg.PostgresDSN); err != nil {
+	if p.st, err = testpg.OpenStore(ctx, p.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)
@@ -1766,8 +1766,10 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
 			reviewer := r.registerTask(key, tree, claim.RoleReviewer)
+			if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved."}); submitted.Head != stepRecordsHead {
+				r.fail("the daemon posted %s's reviewer's approval at %s, want %s", key, submitted.Head, stepRecordsHead)
+			}
 			reviewer.endTurn()
-			r.publishReviewBy(r.pullRequestOf(key), reviewAppLogin, legionFooter(reviewer.session, stepRecordsHead))
 		}},
 		{phase.Accepting, phase.Retro, func() { r.signOff(key) }},
 	} {
@@ -1801,13 +1803,13 @@ func (r *retroLive) registerTask(key, tree string, role claim.Role) *retroAgent 
 	return agent
 }
 
-// complete plays role's turn on key: it takes the task, writes its handoff record of word to
-// Dispatch under its own session (none for word ""), completes, and ends its turn.
+// complete plays role's turn on key: it takes the task, completes with its handoff report of word
+// (none for word ""), which the daemon writes to Dispatch under its session, and ends its turn.
 func (r *retroLive) complete(key, tree string, role claim.Role, word string, req api.HandoffCompleteRequest) {
 	r.t.Helper()
 	agent := r.registerTask(key, tree, role)
 	if word != "" {
-		req.HandoffID, req.HandoffVersion = r.board.handoff(key, word, agent.session), 1
+		req.Report = handoffReport(key, agent.session, word)
 	}
 	if status, body := agent.complete(req); status != http.StatusOK {
 		r.fail("the %s's completion of %s's %s = %d %s, want 200", role, key, word, status, strings.TrimSpace(body))
@@ -1844,25 +1846,6 @@ func (r *retroLive) pullRequestOf(key string) int {
 	}
 	r.fail("GitHub holds no pull request on %s", claim.IssueBranch(key))
 	return 0
-}
-
-// publishReviewBy is author approving pull request number at stepRecordsHead, the body naming the
-// review's round and ending with footer, as Envoy relays GitHub's review.
-func (r *retroLive) publishReviewBy(number int, author, footer string) {
-	r.t.Helper()
-	r.mu.Lock()
-	r.reviews++
-	round := r.reviews
-	r.mu.Unlock()
-	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "state": "approved",
-		"commit_id": stepRecordsHead, "head_sha": stepRecordsHead, "author": author, "body": "round " + strconv.Itoa(round) + footer,
-		"review_id": strconv.Itoa(number*10 + round), "submitted_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		r.fail("encode the review: %v", err)
-	}
-	r.publish(fmt.Sprintf("%s.pr.%d.review", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("review-%d-%d", number, round), string(payload))
 }
 
 // signOff is the test root's architect answering in a turn of its own and signing off issue, a

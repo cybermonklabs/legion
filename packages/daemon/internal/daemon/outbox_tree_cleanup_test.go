@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,9 +24,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -49,7 +54,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -85,6 +90,8 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 				}},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+				now: time.Now,
 			}
 			start := func(issue record.Issue, role claim.Role, task string) *supervise.Machine {
 				t.Helper()
@@ -149,7 +156,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			if err != nil || opened.Epoch != 2 {
 				t.Fatalf("re-admission after the closes = %+v, %v; want the tree's epoch 2 opened", opened, err)
 			}
-			claims, err := st.EveryClaimOfProject(ctx, "legion")
+			claims, err := snapshotClaims(ctx, st, "legion")
 			if err != nil {
 				t.Fatalf("read claims: %v", err)
 			}
@@ -203,7 +210,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: child.Key, Role: claim.RolePlanner,
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: child.Key, Role: claim.RolePlanner,
 				Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner", SessionFile: "/legion/sessions/planner.jsonl"}, "")
 			if err != nil {
 				t.Fatal(err)
@@ -228,6 +235,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-209"}, nil
 				}},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 			}
 			start := mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Key, Role: claim.RolePlanner, Generation: 2, Phase: phase.Planning, Task: "Plan it."}, time.Now())
 			if err := runner.execute(ctx, start); err != nil {
@@ -272,7 +280,7 @@ func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "legion", quietLogger())
 	var logs bytes.Buffer
 	runner := &outbox{
@@ -280,7 +288,8 @@ func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
 		pool:            pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: slog.New(slog.NewJSONHandler(&logs, nil)),
-		acts: outboxActs{},
+		acts:          outboxActs{},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Hour) },
 	}
 
 	// A person moves the waiting root to backlog: it leaves the line and lingers.
@@ -335,7 +344,7 @@ func newCarryFixture(t *testing.T, now time.Time, root, child record.Issue, root
 	trees := outboxTreeStore(t, pool, roots...)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	fixture := &carryFixture{ctx: ctx, pool: pool, records: records, trees: trees, sup: sup, rt: rt, engine: engine, admission: admission, clock: now}
 	fixture.runner = &outbox{
@@ -349,6 +358,7 @@ func newCarryFixture(t *testing.T, now time.Time, root, child record.Issue, root
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + child.Key}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return fixture.clock },
 	}
 	return fixture
 }
@@ -784,7 +794,7 @@ func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION",
-		pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
+		pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	second, err := claim.AgentToken("legion", root.Key, "implementer-2")
 	if err != nil {
 		t.Fatal(err)
@@ -807,6 +817,114 @@ func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	if err != nil || opened.Epoch != 2 {
 		t.Fatalf("re-admission after the close = %+v, %v; want the tree's epoch 2 opened: the cleanup confirmed", opened, err)
 	}
+}
+
+// The close rows of a tree whose linger ended come due together, one for each claim of the tree,
+// and each drives the tree's one cleanup reservation. One of them releases the tree and confirms
+// the cleanup; each other ends without a second release and without a failure. One that reaches
+// the cleanup while the first is releasing waits for it, and runs again to find the cleanup
+// confirmed; one whose reservation the first confirmed between its reservation and its cleanup is
+// decided by the ordinary fences then and there.
+func TestTheCloseRowsOfOneTreeReleaseItOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	until := time.Now().Add(-time.Minute)
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
+		Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}
+	putOutboxIssue(t, pool, records, root)
+	parent := root.Key
+	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key,
+		Parent: &parent, Title: "child", Phase: phase.Done, Generation: 1, Status: "done", Rank: "V"}
+	putOutboxIssue(t, pool, records, child)
+	st := outboxTreeStore(t, pool, root.Key)
+	trees := &reserveThen{Store: st}
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	held := &heldTreeRelease{Runtime: rt, held: make(chan struct{}), letGo: make(chan struct{})}
+	sup.deps.Store, sup.deps.Runtime = st, held
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION",
+		pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
+	closeOf := func(issue record.Issue, role claim.Role) record.OutboxRow {
+		return mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: role, Generation: 1, Linger: 1}, time.Now())
+	}
+	releases := func() int { return len(rt.CallsOf("CleanupTree")) }
+
+	// The architect's close reserves the cleanup and releases the tree, and its release holds.
+	var firstErr error
+	firstDone := make(chan struct{})
+	go func() {
+		firstErr = runner.execute(ctx, closeOf(root, claim.RoleArchitect))
+		close(firstDone)
+	}()
+	var letGo sync.Once
+	finishFirst := func() {
+		letGo.Do(func() { close(held.letGo) })
+		<-firstDone
+	}
+	t.Cleanup(finishFirst)
+	select {
+	case <-held.held:
+	case <-firstDone:
+		t.Fatalf("the architect's close ended (%v) before it released the tree", firstErr)
+	}
+
+	// The tester's close reaches the cleanup while the architect's releases.
+	if err := runner.execute(ctx, closeOf(child, claim.RoleTester)); !errors.Is(err, wait.ErrWaiting) || releases() != 0 {
+		t.Fatalf("the tester's close while the architect's releases = %v after %d other releases; want a wait and no second release", err, releases())
+	}
+
+	// The implementer's close takes the reservation before the architect's confirms it, and
+	// reaches the cleanup after.
+	trees.then = finishFirst
+	if err := runner.execute(ctx, closeOf(child, claim.RoleImplementer)); err != nil || releases() != 1 {
+		t.Fatalf("the implementer's close after the architect's confirmed = %v after %d releases; want it finished, and one release", err, releases())
+	}
+	if firstErr != nil {
+		t.Fatalf("the architect's close = %v, want it to release the tree and confirm the cleanup", firstErr)
+	}
+
+	// The tester's close runs again on its backoff and ends.
+	if err := runner.execute(ctx, closeOf(child, claim.RoleTester)); err != nil || releases() != 1 {
+		t.Fatalf("the tester's close again = %v after %d releases; want it finished, and one release", err, releases())
+	}
+	opened, err := st.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
+	if err != nil || opened.Epoch != 2 {
+		t.Fatalf("re-admission after the closes = %+v, %v; want the tree's epoch 2 opened: the cleanup confirmed", opened, err)
+	}
+}
+
+// heldTreeRelease is the fake runtime whose first release of a tree holds until the test lets it
+// go (letGo), having said so (held), so that other close rows of the tree run during it. The fake
+// records that release once it is let go.
+type heldTreeRelease struct {
+	*fake.Runtime
+	held, letGo chan struct{}
+	first       atomic.Bool
+}
+
+func (r *heldTreeRelease) CleanupTree(ctx context.Context, tree string) error {
+	if r.first.CompareAndSwap(false, true) {
+		close(r.held)
+		<-r.letGo
+	}
+	return r.Runtime.CleanupTree(ctx, tree)
+}
+
+// reserveThen is the daemon's store with then, where set, run once after the next workflow
+// reservation of a tree's cleanup answers and before its close row goes on to the cleanup.
+type reserveThen struct {
+	*store.Store
+	then func()
+}
+
+func (s *reserveThen) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {
+	lifecycle, reserved, err := s.Store.ReserveWorkflowTreeCleanup(ctx, project, tree, rootGeneration)
+	if then := s.then; then != nil {
+		s.then = nil
+		then()
+	}
+	return lifecycle, reserved, err
 }
 
 // A left-tree suspend that names a second agent `…-implementer-2` suspends that agent's claim where
@@ -856,7 +974,7 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 	st := outboxTreeStore(t, pool, root.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	logs := &syncBuffer{}
 	admission := admit.New(records, engine, 2, "legion", slog.New(slog.NewJSONHandler(logs, nil)))
 	client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}
@@ -915,10 +1033,27 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 	settleOwedPasses(t, pool, w.handlers...)
 
 	// The close runs again on its backoff and confirms the cleanup. That confirmation owes the pass
-	// that admits the waiting root, with no fact and no timer of its own.
+	// that admits the waiting root, with no fact and no timer of its own, and owes it only once the
+	// old tree's pods have ended, so the pass it starts cannot admit the root during their end.
 	rt.FailCleanupTree(nil)
+	podEnded := runner.podEnded
+	var podEnds int
+	var owedDuringPodEnd []string
+	runner.podEnded = func(ctx context.Context, issues []string) {
+		podEnds++
+		if owed, paid, _ := admission.OwedPasses(); owed > paid {
+			owedDuringPodEnd = append(owedDuringPodEnd, fmt.Sprintf("owed %d, paid %d at the end of %v", owed, paid, issues))
+		}
+		podEnded(ctx, issues)
+	}
 	if err := runner.execute(ctx, closeRow); err != nil {
 		t.Fatalf("the close's retry: %v", err)
+	}
+	if podEnds == 0 {
+		t.Fatal("the close's retry ended no pod of the old tree, so the order of its tell was not seen")
+	}
+	if len(owedDuringPodEnd) > 0 {
+		t.Fatalf("the confirmed cleanup owed admission its pass while the old tree's pods were still ending (%s): that pass could admit the root during their end", strings.Join(owedDuringPodEnd, "; "))
 	}
 	if got := lifecycle(); got.CleanupConfirmedAt.IsZero() {
 		t.Fatalf("the tree's lifecycle after the close's retry = %+v, want its cleanup confirmed", got)

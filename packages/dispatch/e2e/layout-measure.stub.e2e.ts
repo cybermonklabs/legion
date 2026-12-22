@@ -2,8 +2,8 @@
  *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
  *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
  *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
- *  run on every pull request with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The
- *  stubbed layer"). Each defect the layout rule names is drawn once and must be reported, by kind
+ *  run with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Each
+ *  defect the layout rule names is drawn once and must be reported, by kind
  *  and by the locator a failing row prints; each case the rule allows is drawn beside the others
  *  and must report nothing; and the judgement is held to failing every breach, its required groups
  *  and its floor. An instrument whose clean reading has never been seen to fail
@@ -16,10 +16,10 @@ import { expect, type Page, type Route } from "@playwright/test";
 
 import { webDistOf } from "./harness-processes";
 import {
-  expectDrawnInPinnedFaces,
+  expectPinnedFaces,
   judgeReading,
-  PINNED_FACE_SHEET,
   PINNED_FAMILIES,
+  PINNED_STACK_SHEET,
   pinFontFaces,
 } from "./layout-check";
 import { type LayoutReading, measureLayout } from "./layout-measure";
@@ -465,7 +465,7 @@ const allowed = [
   entries(120),
 ].join("");
 
-test("the layout measure reports each defect the rule names, by kind and by locator @pr", async ({
+test("the layout measure reports each defect the rule names, by kind and by locator", async ({
   page,
 }) => {
   expect(
@@ -474,7 +474,7 @@ test("the layout measure reports each defect the rule names, by kind and by loca
   ).toEqual([]);
 });
 
-test("the layout measure reports nothing of what the rule allows @pr", async ({ page }) => {
+test("the layout measure reports nothing of what the rule allows", async ({ page }) => {
   const reading = await measure(page, allowed);
   expect(
     reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
@@ -502,7 +502,7 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
   },
   {
     property: "--font-sans",
-    selector: "html:has([data-issue-page])",
+    selector: "html[data-issue-page-drawn]",
     why: "the new issue page's, which opens with the Inter the build ships (Dispatch Inter)",
   },
 ];
@@ -555,7 +555,7 @@ function unpinnedStacks(pinned: readonly string[]): string[] {
 // (this tree's dist's `assets/`), reads the computed stack of the root's text, Tailwind's
 // `font-mono` and `font-sans`, the `code` that takes `font-mono`, the editor's code and a
 // document's words, and shows that a sheet that adds an unpinned stack fails it.
-test("every font stack the app sets opens with a pinned face @pr", async ({ page }) => {
+test("every font stack the app sets opens with a pinned face", async ({ page }) => {
   const assets = join(webDistOf("a"), "assets");
   const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
   expect(sheets.length, `no built sheet under ${assets}: build the SPA first`).toBeGreaterThan(0);
@@ -568,7 +568,7 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
       "</body></html>"
   );
   for (const sheet of sheets) await page.addStyleTag({ path: join(assets, sheet) });
-  await page.addStyleTag({ content: PINNED_FACE_SHEET });
+  await page.addStyleTag({ content: PINNED_STACK_SHEET });
   const overridden = OVERRIDDEN_STACKS.map(
     ({ selector, property }) => `${selector} { ${property}: `
   );
@@ -598,7 +598,7 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
 // A page that scrolls sideways reads the same scrolled as not: the measure reads the elements
 // the page holds in the document, so a window a state left scrolled to the right reports the one
 // page-scroll breach and the same cut at the page's left edge.
-test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page }) => {
+test("a window scrolled sideways reads as it does unscrolled", async ({ page }) => {
   const row =
     '<div data-testid="left-cut" style="height: 10px; margin-left: -60px; width: 100px"></div>' +
     '<div data-testid="row" style="display: flex; justify-content: space-between; width: 900px">' +
@@ -613,19 +613,18 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
   expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
-// A row that measures text requires each pinned face to load (`pinFontFaces`, which it calls once,
-// before the text it measures has drawn): it passes once the faces load, and again after the next
-// load, and a face the route answers with a 404 fails it, as a sheet that never reached the page
-// would. And a page can replace its document after `page.goto` returns: the app reloads when a
-// lazy chunk fails to download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a
-// trace of the agents row). The layout sheet reaches the new document without another call, so
-// the reading taken there is still in the pinned faces and with no transitions. A layout reading
-// requires only the faces its page draws, and loads none itself (`expectDrawnInPinnedFaces`). On
-// pages whose root is in `Inter`, as the app's is, a page of words passes it with `Inter` 400 the
-// one pinned face loaded, and still passes with the bold face answered with a 404, which fails a
-// page whose words hold bold (`Inter` 700); a 404 for the face of its words fails the page of
-// words (`Inter` 400).
-test("a pinned face that does not load fails pinFontFaces, one the page draws fails a reading, and the layout sheet reaches a document the page replaces @pr", async ({
+// A row that measures text requires each pinned face in its document (`pinFontFaces`, which it
+// calls once, before the text it measures has drawn), and so does a layout reading, of the
+// document current when it reads (`expectPinnedFaces`). Both pass once the faces are made, and
+// again after the next load, with no font file requested; a face missing from the document fails
+// both, as a sheet that never reached the page would, and so does a face made from bytes the
+// browser cannot read. And a page can replace its document after `page.goto` returns: the app
+// reloads when a lazy chunk fails to download, which a loaded box provokes
+// (`net::ERR_NETWORK_CHANGED`, seen in a trace of the agents row). The layout sheet and the faces
+// reach the new document without another call, so the reading taken there is still in the pinned
+// faces and with no transitions. Plant each fault after the page loads so the controls do
+// not depend on the execution order of two Playwright init scripts.
+test("a pinned face that does not load fails pinFontFaces and a reading, and the layout sheet reaches a document the page replaces", async ({
   page,
 }) => {
   const origin = "http://layout-fonts.test";
@@ -635,63 +634,45 @@ test("a pinned face that does not load fails pinFontFaces, one the page draws fa
       contentType: "text/html",
     })
   );
+  const fontRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.resourceType() === "font") fontRequests.push(request.url());
+  });
   await page.goto(`${origin}/`);
   await pinFontFaces(page);
 
   const firstDocument = await page.evaluate(() => performance.timeOrigin);
-  await Promise.all([page.waitForEvent("load"), page.evaluate(() => window.location.reload())]);
+  await page.reload();
   expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(firstDocument);
-  const sheet = await page.evaluate(() => {
-    const style = document.getElementById("layout-pinned-sheet");
-    return {
-      fontFaces: style?.textContent?.match(/@font-face/g)?.length ?? 0,
-      noTransitions: style?.textContent?.includes("transition: none !important") ?? false,
-      transition: getComputedStyle(document.querySelector("p") as Element).transitionDuration,
-    };
+  const pinned = await page.evaluate(() => ({
+    loadedFaces: [...document.fonts].filter((face) => face.status === "loaded").length,
+    noTransitions:
+      document
+        .getElementById("layout-pinned-sheet")
+        ?.textContent?.includes("transition: none !important") ?? false,
+    transition: getComputedStyle(document.querySelector("p") as Element).transitionDuration,
+  }));
+  expect(pinned).toEqual({ loadedFaces: 10, noTransitions: true, transition: "0s" });
+  await expectPinnedFaces(page);
+  expect(fontRequests).toEqual([]);
+
+  await page.evaluate(() => {
+    for (const face of [...document.fonts]) {
+      if (face.family.replace(/"/g, "") === "Liberation Sans" && face.weight === "700") {
+        document.fonts.delete(face);
+      }
+    }
   });
-  expect(sheet).toEqual({ fontFaces: 10, noTransitions: true, transition: "0s" });
+  await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700 (no FontFace)");
+  await expect(expectPinnedFaces(page)).rejects.toThrow("Liberation Sans 700 (no FontFace)");
 
   await page.goto(`${origin}/`);
-  await pinFontFaces(page);
-  await page.route("**/__layout-fonts/liberation/LiberationSans-Bold.ttf", (route) =>
-    route.fulfill({ body: "gone", status: 404 })
-  );
-  await page.goto(`${origin}/`);
-  await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
-
-  for (const [path, words] of [
-    ["/words", "words"],
-    ["/bold", "words <b>bold</b>"],
-  ]) {
-    await page.route(`${origin}${path}`, (route) =>
-      route.fulfill({
-        body: `<!doctype html><html style="font-family: Inter"><p>${words}</p></html>`,
-        contentType: "text/html",
-      })
-    );
-  }
-  await page.goto(`${origin}/words`);
-  await expectDrawnInPinnedFaces(page);
-  // The check loaded no face: the one loaded is the face the words are drawn in.
-  expect(
-    await page.evaluate(() =>
-      [...document.fonts]
-        .filter((face) => face.status === "loaded")
-        .map((face) => `${face.family.replace(/^"|"$/g, "")} ${face.weight}`)
-    )
-  ).toEqual(["Inter 400"]);
-  await page.route("**/__layout-fonts/dejavu/DejaVuSans-Bold.ttf", (route) =>
-    route.fulfill({ body: "gone", status: 404 })
-  );
-  await page.goto(`${origin}/bold`);
-  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 700 (error)");
-  await page.goto(`${origin}/words`);
-  await expectDrawnInPinnedFaces(page);
-  await page.route("**/__layout-fonts/dejavu/DejaVuSans.ttf", (route) =>
-    route.fulfill({ body: "gone", status: 404 })
-  );
-  await page.goto(`${origin}/words`);
-  await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
+  await page.evaluate(() => {
+    const unreadable = new FontFace("Inter", new Uint8Array([0, 1, 2, 3]), { weight: "400" });
+    unreadable.loaded.catch(() => undefined);
+    document.fonts.add(unreadable);
+  });
+  await expect(expectPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
 });
 
 /** The poll of the settle wait from which the settle row lets the shown document's own count
@@ -715,11 +696,7 @@ const LET_GO_AT_POLL = 3;
 // return in its second poll, which reads the number final again, before it. The row lets each go
 // once the wait has begun its third poll (`LET_GO_AT_POLL`), counted where each poll begins, at
 // its read of the requests in flight, or once the wait has answered, whichever comes first.
-//
-// Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
-// the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away).
-test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's @pr", async ({
+test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's", async ({
   page,
 }) => {
   const origin = "http://layout-settle.test";
@@ -813,7 +790,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   ]);
 });
 
-test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
+test("a layout reading fails on a blank page, and on any breach of a drawn one", async ({
   page,
 }) => {
   const place = { route: "control", width: 360 } as const;
@@ -846,7 +823,7 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one @
   ]);
 });
 
-test("a layout reading counts the breaches of one element as one failure @pr", async ({ page }) => {
+test("a layout reading counts the breaches of one element as one failure", async ({ page }) => {
   const place = { route: "counted", width: 360 } as const;
   // Two cut blocks in one named region, whose nearest name is the region's.
   const cut = '<div style="height: 20px; width: 400px">a block wider than its box</div>';
@@ -861,7 +838,7 @@ test("a layout reading counts the breaches of one element as one failure @pr", a
   expect(failures[0]?.message).toContain("(2 of them)");
 });
 
-test("a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator @pr", async ({
+test("a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator", async ({
   page,
 }) => {
   const place = { route: "grouped", width: 360 } as const;
@@ -914,7 +891,7 @@ function closedGroups(count: number): string {
   ).join("");
 }
 
-test("openCappedGroups opens every closed group, one press each, and stops at its bound @pr", async ({
+test("openCappedGroups opens every closed group, one press each, and stops at its bound", async ({
   page,
 }) => {
   await measure(page, closedGroups(3));

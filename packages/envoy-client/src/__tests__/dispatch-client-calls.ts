@@ -52,11 +52,12 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueArtifact: (client) => client.getIssueArtifact("DSP-1", "notes", AT),
   search: (client) => client.search("notes", {}, AT),
   related: (client) => client.related("DSP", { title: "A title", text: "Some text." }),
+  deliveryRankAcross: (client) => client.deliveryRankAcross({ issues: ["DSP-1"] }),
   deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),
   getIssue: (client) => client.getIssue("DSP-1", AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
   changeIssueStatus: (client) =>
-    client.changeIssueStatus("DSP-1", { status: "in_progress", include_parent: true, actor }),
+    client.changeIssueStatus("DSP-1", { status: "in_progress", unlink_children: true, actor }),
   dryRunStatusChange: (client) =>
     client.dryRunStatusChange("DSP-1", { status: "done", include_children: true, actor }),
   claimIssue: (client) => client.claimIssue("DSP-1", { actor }),

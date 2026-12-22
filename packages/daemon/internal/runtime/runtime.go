@@ -96,19 +96,8 @@ type Runtime interface {
 	// processes only by the locators it is given, then ends nothing at all. The sandbox deletes no
 	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
 	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
+	// Repository caches are maintained separately by RepositoryCacheSweeper.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
-	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
-	// issue's own) the git identity its commits are authored with, in the place the working copy
-	// actually lives (which under a sandbox is not a directory the daemon can see). The daemon
-	// sends the branch of the delivery's task (supervise.Delivery.Branch), and the shim adopts the
-	// issue's own working copy for "" and the issue's branch, makes or brings up to date the
-	// working copy of a task's own branch beside it and adopts there, and refuses a branch of
-	// another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
-	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
-	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
-	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
-	// refusal of the shim's own is ErrStartAtRefused.
-	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
 	// provisions and removes none on its own host.
@@ -197,6 +186,15 @@ type Runtime interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
+// RepositoryCacheSweeper is implemented by runtimes that keep repository caches.
+// The daemon runs a pass after boot reconciliation and after each periodic orphan
+// reconciliation. A pass logs individual cache failures for retry at the next pass
+// and returns the context's error if it is cut short. Each launch still ensures
+// its own repository's cache.
+type RepositoryCacheSweeper interface {
+	SweepRepositoryCaches(ctx context.Context) error
+}
+
 // ErrSessionFileMissing is a Resume whose session, named by spec.ResumeSessionFile or by the id
 // spec.ResumeSession, is held by no store the runtime can resume it from: no folder the tmux
 // runtime searched holds that session, or the session table the Kubernetes launcher reads has no
@@ -213,6 +211,18 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 // again every minute until the store answers (supervise's startWaitsForStore). Nothing was
 // started.
 var ErrSessionStore = errors.New("the session store could not be asked")
+
+// ErrProjectReleased is an act the runtime refused because the daemon's project release holds
+// every pod of the project until the daemon's next boot: the Sandbox
+// runtime creates no Sandbox, patches none to Running, makes no repository cache or image probe
+// and replaces no pod while it holds. Nothing was started. It is no fault of the claim's: a launch
+// that raced the release's mark past the launch check meets it here, and the caller charges
+// nothing for it (supervise's start), as it charges nothing for ErrSessionStore.
+var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
+
+// ErrPreviousTreeInUse means another role still runs in the issue's previous Sandbox.
+// Only a launch for the issue's current home waits for those roles to stop.
+var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
 // ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
 // until the pod's update round replaces it, and a launch never replaces a pod a round covers (the
@@ -290,8 +300,7 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
 // mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod, or the task-branch adoption it was built without, for which a start on a task's own branch
-// waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
@@ -441,6 +450,12 @@ type ActReader interface {
 // be under way, so nothing is decided of it.
 var ErrTurnBusy = errors.New("another holds the pod's launch turn")
 
+// ActRead is what the cluster's API holds now of a recorded act on an issue's pod (ActState), read
+// as ActReader reads it, under the pod's launch turn that the runtime already holds: the runtime
+// hands it to a hook it runs under that turn (IssueSuspender's settle), where ActReader would
+// answer ErrTurnBusy, since it takes the turn again. A read that fails is its error.
+type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
+
 // ErrPodGone is PodDrift asked about a place that is not there, or on its way out for an act
 // that is not its round's: the Sandbox the locator records is gone, no pod of it is running, the
 // pod running now is not the one the locator records, or the pod is being ended under it — the
@@ -501,11 +516,8 @@ type CallerPod struct {
 // nothing and answers this; the pod's update round, which asks each role in it to push first and
 // replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
 // its release replaces it, and the claim starts in the new pod (IssuePodRoles). A runtime refuses
-// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod. A start of
-// a step on a task's own branch whose issue's live pod was made by a daemon whose shim cannot adopt
-// that branch waits for the pod the same way, on its row (IssuePodTaskBranches, internal/daemon's
-// taskBranchWaitsForItsPod).
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it")
+// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod.
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
 
 // AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
 // without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
@@ -600,14 +612,6 @@ type IssuePodRoles interface {
 // drift read. A runtime with no pods (tmux) does not implement it.
 type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
-}
-
-// IssuePodTaskBranches answers whether the issue's Sandbox holds a live pod whose shim cannot
-// adopt the working copy of a task's own branch, since the pod records a maker below the first
-// contract whose shim does, or records none, and that pod's uid; the image the pod runs decides
-// nothing. A runtime with no pods (tmux) does not implement it.
-type IssuePodTaskBranches interface {
-	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
 // IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role would
@@ -769,8 +773,16 @@ var ErrLaunchRecordMovedOn = errors.New("the launch record names another generat
 // already gone is success, so a retried close finishes. A close keeps nothing: the issue has left
 // the workflow, and its next launch, if a person sets it todo again, makes the Sandbox again.
 // Process-only runtimes have no shared issue resources to suspend.
+//
+// settle is what the caller has run under the same lock once the runtime has found a Sandbox of
+// the issue to stop, just before its first write to that Sandbox or what it owns: each in order,
+// handed the read of a recorded act on the issue's pod (ActRead), and the first error ends the
+// suspension before any write. The project release passes one, which settles the records of the
+// replacements of the issue's pod before it deletes the pod (internal/daemon's
+// settleReplacements); every other caller passes none.
 type IssueSuspender interface {
-	SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error
+	SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) error
 }
 
 // IssueReleaser stops an issue's pod for a release, which leaves the issue in the workflow: the
@@ -815,6 +827,199 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
+// GatewayClassWriter writes the gateway-class mark (the pod-template label
+// `legion.dev/gateway-class: high` and its fencing counter annotation) on one Sandbox's pod
+// template, and finds at a daemon's boot every Sandbox of the project whose mark differs from what
+// its target wants. The daemon's run of a gateway_class outbox row calls WriteGatewayClass and acts
+// on its answer in the transaction that finishes the row: a refused write queues a follow-up naming
+// the uid the write read, and an unpinned one a row naming the uid it read, so every patch of a row
+// is fenced to one Sandbox. The daemon's boot calls SetGatewayClassBoot before its listing, so its
+// runner of the rows runs while the listing applies, and GatewayClassDifferences once its listing
+// has applied, queuing one row per difference. The Sandbox runtime implements it; tmux, whose
+// processes run in no pod, implements nothing here, and under it a row finishes with no act.
+type GatewayClassWriter interface {
+	// WriteGatewayClass makes one write of target's mark: it reads target's Sandbox from the API
+	// server, then what target wants (the record of its issue, or the boot's id for the
+	// controller), and writes the mark that rule asks for in one patch fenced to the uid and the
+	// counter it read. It takes no pod turn. A target that names no uid makes no patch and
+	// answers GatewayClassUnpinned with the uid it read. A read of the Sandbox that Kubernetes
+	// refused or whose answer was lost answers GatewayClassRefused for the uid target names, and a
+	// write whose own bound ends, in a patch's retry or in a read of the record or a raise of its
+	// counter, answers GatewayClassRefused for the uid it read. The error is a read of the record
+	// or a raise of its counter that failed otherwise, or a read of the Sandbox that ctx ended,
+	// never Kubernetes' answer to the patch, which the answer carries.
+	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
+	// SetGatewayClassBoot sets bootID as the running boot's id, the counter every write of the
+	// controller's mark carries from then on. A bootID not above 0 is an error and sets nothing.
+	SetGatewayClassBoot(bootID int64) error
+	// GatewayClassDifferences lists the project's Sandboxes and pods through the API server: it
+	// answers one target for each Sandbox whose template's mark differs from what its target wants
+	// (for the controller, the boot's id SetGatewayClassBoot set, an error where none is set), each
+	// naming the uid read, and logs each pod whose own label differs from its Sandbox template's.
+	// It writes nothing and raises no record's counter.
+	GatewayClassDifferences(ctx context.Context) ([]GatewayClassTarget, error)
+}
+
+// GatewayClassTarget is the Sandbox one write of the gateway-class mark is for: exactly one of an
+// issue key (the Sandbox its claims share, of this project's issue or of another project's, an
+// operator's spawn), the project controller's Sandbox, or a Sandbox named by its name (an issue
+// Sandbox that maps to no key, or a repository cache's or the image probe's). SandboxUID, where
+// set, is the uid of the Sandbox the target's writer read: a write finds a Sandbox of another uid
+// under the name gone, so a write prepared from one Sandbox never lands on its replacement.
+type GatewayClassTarget struct {
+	Issue      string
+	Controller bool
+	Sandbox    string
+	SandboxUID string
+}
+
+// Validate is an error unless t names exactly one target.
+func (t GatewayClassTarget) Validate() error {
+	named := 0
+	for _, set := range []bool{t.Issue != "", t.Controller, t.Sandbox != ""} {
+		if set {
+			named++
+		}
+	}
+	if named != 1 {
+		return fmt.Errorf("a gateway-class target names %d of an issue (%q), the controller (%t) and a Sandbox (%q), want exactly one",
+			named, t.Issue, t.Controller, t.Sandbox)
+	}
+	return nil
+}
+
+// GatewayClassOutcome is what one write of the gateway-class mark did (GatewayClassWrite), a closed
+// set the daemon's run of a row switches on.
+type GatewayClassOutcome int
+
+const (
+	// GatewayClassWritten is a write Kubernetes accepted: the template carries the mark its target
+	// wants.
+	GatewayClassWritten GatewayClassOutcome = iota + 1
+	// GatewayClassNothingToWrite is a template that already carried the mark its target wants, or a
+	// newer one: no patch was sent.
+	GatewayClassNothingToWrite
+	// GatewayClassGone is a target whose Sandbox is gone: none of its name, one being deleted, or
+	// one of another uid than the target names. Nothing was written.
+	GatewayClassGone
+	// GatewayClassRefused is a patch Kubernetes refused, or whose answer was lost: the write is
+	// still due, and the caller's follow-up, naming GatewayClassWrite.SandboxUID, is its fresh
+	// write.
+	GatewayClassRefused
+	// GatewayClassUnpinned is a target that named no uid: no patch was made, and the caller queues
+	// a write naming GatewayClassWrite.SandboxUID, the uid read.
+	GatewayClassUnpinned
+)
+
+func (o GatewayClassOutcome) String() string {
+	switch o {
+	case GatewayClassWritten:
+		return "written"
+	case GatewayClassNothingToWrite:
+		return "nothing to write"
+	case GatewayClassGone:
+		return "gone"
+	case GatewayClassRefused:
+		return "refused"
+	case GatewayClassUnpinned:
+		return "unpinned"
+	}
+	return fmt.Sprintf("GatewayClassOutcome(%d)", int(o))
+}
+
+// GatewayClassWrite is the answer of one write of the gateway-class mark: what it did, and the uid
+// of the Sandbox it read, which a refused or unpinned write's next row names. A gone write names
+// the uid the target named, the Sandbox it was for.
+type GatewayClassWrite struct {
+	Outcome    GatewayClassOutcome
+	SandboxUID string
+}
+
+// ProjectPods is what a project release needs of a runtime that runs the project's pods: every
+// Sandbox of the project as the runtime watches it and as the
+// API server lists it now, a read of an issue workspace's unpushed work through one role's shim,
+// the read through the pod's launcher (PodWorkspaceReader) of a pod in which no role process runs,
+// or only the reviewer's, which an earlier own-clone deployment may have started in a private
+// clone of the issue, and the deletes of the
+// Sandboxes that are no issue's. The issue pods themselves go through IssueSuspender. A runtime
+// that runs no pod implements none of it, so the daemon on it refuses a release, and the assertion
+// is made where the release is built, as IssueSuspender's is.
+//
+// Both deletes here refuse a Sandbox written since the delete was decided, where the runtime's own
+// deletes keep it for the next orphan sweep: the release holds that sweep, and the sweep takes no
+// cache or probe, so a Sandbox kept so would stand while the release reported it deleted.
+type ProjectPods interface {
+	IssueSuspender
+	PodWorkspaceReader
+	// ProjectSandboxes is every Sandbox of the project the runtime's store holds, in name order,
+	// not counting one already being deleted.
+	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
+	// ProjectSandboxesFromAPI is ProjectSandboxes as the API server lists them now rather than
+	// as the runtime's store holds them, so a Sandbox the store has not heard of yet is in it.
+	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
+	// ReadUnpushed has token's shim read the issue's unpushed work in the workspace of read.Issue
+	// (Conn.ReadUnpushed), under UnpushedReadTimeout. A read through the reviewer is refused: a
+	// reviewer an earlier own-clone deployment started may still work in its private clone of the
+	// issue, not the issue workspace.
+	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
+	// DeleteProjectSandbox deletes the repository cache's or the image probe's Sandbox name, as
+	// the runtime's own deletes of those do: under the pod's launch turn, fenced to the Sandbox
+	// as the API holds it when the delete reads it, behind the session-volume guard, whose refusal
+	// is the error. A Sandbox already gone is deleted. A Sandbox of any other kind is refused, and
+	// so is one written between the read and the delete.
+	DeleteProjectSandbox(ctx context.Context, name string) error
+	// ReleaseProjectController is Runtime.Release of the controller's claim token, which deletes
+	// the controller's Sandbox behind that delete's own volume guard, except that it reads the
+	// Sandbox from the API server under the pod's launch turn and fences the delete to that copy,
+	// and a Sandbox written since the delete was decided is refused rather than kept.
+	ReleaseProjectController(ctx context.Context, token claim.Token) error
+}
+
+// ProjectSandboxKind is what one Sandbox of a project is for (ProjectSandbox.Kind).
+type ProjectSandboxKind string
+
+const (
+	// ProjectSandboxIssue is an issue's pod, which runs the roles of that issue.
+	ProjectSandboxIssue ProjectSandboxKind = "issue"
+	// ProjectSandboxController is the project's controller pod.
+	ProjectSandboxController ProjectSandboxKind = "controller"
+	// ProjectSandboxCache is a repository cache's pod.
+	ProjectSandboxCache ProjectSandboxKind = "cache"
+	// ProjectSandboxProbe is an image probe's pod.
+	ProjectSandboxProbe ProjectSandboxKind = "probe"
+	// ProjectSandboxUnknown is a Sandbox of the project whose labels name none of the four, which
+	// no act of the daemon made and none of them deletes.
+	ProjectSandboxUnknown ProjectSandboxKind = "unknown"
+)
+
+// ProjectSandbox is one Sandbox of a project as the runtime's store holds it: its name and kind,
+// the issue and tree its labels name (an issue pod's alone), the uid of the pod it owns now (""
+// when it owns none that runs), and whether that pod runs the image the daemon's configuration
+// names, every container of it included (false for a Sandbox with no such pod).
+type ProjectSandbox struct {
+	Name            string
+	Kind            ProjectSandboxKind
+	Issue           string
+	Tree            string
+	PodUID          string
+	ConfiguredImage bool
+}
+
+type workspaceReadBudgetKey struct{}
+
+// WithWorkspaceReadBudget gives a workspace read its own minimum command budget.
+func WithWorkspaceReadBudget(ctx context.Context, budget time.Duration) context.Context {
+	return context.WithValue(ctx, workspaceReadBudgetKey{}, budget)
+}
+
+// WorkspaceReadBudget is the larger of the read's requested budget and the runtime's default.
+func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.Duration {
+	if budget, ok := ctx.Value(workspaceReadBudgetKey{}).(time.Duration); ok {
+		return max(budget, defaultBudget)
+	}
+	return defaultBudget
+}
+
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
@@ -857,14 +1062,15 @@ type WorkspaceWorkReader interface {
 // The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
-// through. A launch's own replacement reads through a launcher of the pod it names
-// (internal/runtime/sandbox's launchTaken), with the heads its spec carries
-// (SpawnSpec.MergedHeads). The pod read
-// is the one the runtime holds for the issue now. A pod whose connected launchers all said nothing
-// of reading a workspace has no reader: that is a *NoWorkspaceReaderError. A pod with no
-// connected, ready launcher, a pod the runtime cannot name, and a launcher that refuses are each
-// an ordinary error. None of them is an answer of no work. A runtime whose processes run in no pod
-// implements nothing here.
+// through. The project release reads so, before it deletes the pod, a pod no read through a role's
+// shim reached, where no role process runs or only the reviewer's does (internal/daemon's
+// launcherRead, ProjectPods). A launch's own replacement reads through a launcher of the pod it
+// names (internal/runtime/sandbox's launchTaken), with the heads its spec carries
+// (SpawnSpec.MergedHeads). The pod read is the one the runtime holds for the issue now. A pod whose
+// connected launchers all said nothing of reading a workspace has no reader: that is a
+// *NoWorkspaceReaderError. A pod with no connected, ready launcher, a pod the runtime cannot name,
+// and a launcher that refuses are each an ordinary error. None of them is an answer of no work.
+// A runtime whose processes run in no pod implements nothing here.
 type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
@@ -922,11 +1128,11 @@ func (e *NoWorkspaceReaderError) Error() string {
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
-// PodWorkspaceReader). Work is a commit under a workspace's working copy or a local bookmark that
-// no branch or tag on origin holds, and that is none of the merged heads the read was given nor an
-// ancestor of one. A commit with no change and no description is no work, and
-// neither is a commit a fetch left visible or a side head that no working copy and no bookmark
-// reaches (workspace.WorkRevset says why).
+// PodWorkspaceReader). Work is a commit under a workspace's working copy, a local bookmark, a
+// local tag or a side head the clone made that no branch or tag on origin holds, and that is none
+// of the merged heads the read was given nor an ancestor of one. A commit with no change and no
+// description is no work. An otherwise-unreferenced side head origin held when it entered the clone
+// is not counted either (workspace.ReadWork).
 type WorkspaceWork struct {
 	// Head is the commit id of the working copy the read was made in.
 	Head string
@@ -949,60 +1155,39 @@ type WorkspaceWork struct {
 	// so a line that names what the read found names the heads it was weighed against too
 	// (declineReason and workspaceRead.attrs); no reader sets them.
 	MergedHeads []string
-}
-
-// StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
-// at its branch (Runtime.StartAtBranch): a fetch of two branches and up to seven more jj commands
-// (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
-// that cannot finish in this long fails, since the shim ends its commands at the budget and the
-// stream waits no longer than the budget and the RPC timeout for the answer
-// (stream.Conn.StartAtBranch).
-const StartAtBranchTimeout = 2 * time.Minute
-
-// StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
-// Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
-// (the newest merge of the run in the issue's own repository), and MergedHead, the final head of
-// that merge's pull request, not the merge or squash commit GitHub writes on the base. The start
-// subtracts MergedHead's ancestry from the work a move would leave behind, so the merged head, a
-// commit the branch no longer reaches once a fetch has moved the branch off it, is not named as
-// work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the merged head:
-// without it the start cannot tell that pull request's commits from work only the workspace holds,
-// so an empty MergedHead is refused, and a caller that holds no merged head sends no start.
-type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead"`
-}
-
-// StartedAt is what the shim did with the working copy (Runtime.StartAtBranch): whether it started
-// a new working copy on the branch (Moved), the working copy's commit before (From), the branch's
-// commit the working copy stands on now (At), and whether origin's base holds a commit the branch
-// does not (BehindBase). From and At are commit ids: the shim's answer is held to that shape
-// (shimwire.StartAtBranchResult.Validate).
-type StartedAt struct {
-	Moved      bool   `json:"moved"`
-	From       string `json:"from"`
-	At         string `json:"at"`
-	BehindBase bool   `json:"behindBase"`
+	// OriginHeld are the commits the read's first answer listed as work that a branch or a tag on
+	// origin names as the runtime read origin after it, in the order it found them: the pod clone's
+	// own view of origin is its last fetch, which misses a ref pushed since, so the runtime read the
+	// workspace again leaving each of them out with its ancestors, beside MergedHeads (the Kubernetes
+	// runtime's leaveOutOriginHeld). nil where it left nothing out.
+	OriginHeld []string
 }
 
 // HoldsWork is whether the read found work: a change in the working copy, or a commit origin does
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
+// ErrWorkspaceSideHeadsNotRead means an older reader answered clean without affirming that its read
+// included side heads. Its answer cannot establish that the pod holds no work.
+var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
+
 // WorkspaceWorkOf is the read that a reader's answer to a `workspace-work` request carries, for
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
 // internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
 // the wire refuses (shimwire.WorkspaceWorkResult.Validate) is err; a reader's refusal is refused,
-// its reason, which the wire requires to be set; otherwise the answer is the work read. A refusal
-// is a read that could not be made, and never the empty read: the caller names it as an error. The
-// caller names the pod where it knows it (WorkspaceWork.PodUID).
+// its reason, which the wire requires to be set. A clean ordinary answer from a reader that did not
+// affirm side-head coverage is ErrWorkspaceSideHeadsNotRead, never an answer of no work. An older
+// reader's work-bearing answer is still work. The caller names the pod where it knows it
+// (WorkspaceWork.PodUID).
 func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, refused string, err error) {
 	if err := answer.Validate(); err != nil {
 		return WorkspaceWork{}, "", err
 	}
 	if !answer.OK {
 		return WorkspaceWork{}, answer.Error, nil
+	}
+	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
+		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
 	}
 	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count}, "", nil
 }

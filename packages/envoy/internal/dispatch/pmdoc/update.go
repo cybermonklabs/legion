@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Update writes want into frag with the same element and rich-text layout that
@@ -71,7 +72,8 @@ func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, h
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}
-	return updateChildren(txn, frag, want.Children)
+	var buffers writeBuffers
+	return updateChildren(txn, frag, want.Children, &buffers)
 }
 
 // heldInFragment is the document frag holds, read inside the write's transaction: what a write
@@ -86,13 +88,28 @@ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 	})
 }
 
+// writeBuffers holds the attribute entries a write reads for each element it writes. A write
+// consumes an element's entries before it writes the element's children, so one buffer serves the
+// whole write.
+type writeBuffers struct {
+	attrs []attrEntry
+}
+
+func (b *writeBuffers) attributes(node *Node) []attrEntry {
+	b.attrs = node.Attrs.appendEntries(b.attrs[:0], node.Type, true)
+	slices.SortFunc(b.attrs, compareAttrEntries)
+	return b.attrs
+}
+
 type normalizedChild struct {
 	element *Node
 	text    []*Node
 }
 
-func normalizePNodeContent(nodes []*Node) []normalizedChild {
-	out := make([]normalizedChild, 0, len(nodes))
+// appendPNodeContent appends nodes to out as updateChildren reads them: each element alone, and
+// each run of text nodes as one child.
+func appendPNodeContent(out []normalizedChild, nodes []*Node) []normalizedChild {
+	out = slices.Grow(out, len(nodes))
 	for index := 0; index < len(nodes); {
 		node := nodes[index]
 		if node.Type != "text" {
@@ -114,8 +131,9 @@ func (child normalizedChild) isText() bool {
 	return len(child.text) > 0
 }
 
-func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node) error {
-	pchildren := normalizePNodeContent(want)
+func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node, buffers *writeBuffers) error {
+	var childBuffer [8]normalizedChild
+	pchildren := appendPNodeContent(childBuffer[:0], want)
 	ychildren := frag.Children()
 	updateWork.Add(uint64(len(ychildren)))
 	left, right := 0, 0
@@ -162,12 +180,12 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 
 		switch {
 		case leftMatches:
-			if err := updateElement(txn, leftElement, leftP.element); err != nil {
+			if err := updateElement(txn, leftElement, leftP.element, buffers); err != nil {
 				return err
 			}
 			left++
 		case rightMatches:
-			if err := updateElement(txn, rightElement, rightP.element); err != nil {
+			if err := updateElement(txn, rightElement, rightP.element, buffers); err != nil {
 				return err
 			}
 			right++
@@ -188,7 +206,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			}
 			frag.Delete(txn, left, run)
 			updateWork.Add(uint64(run))
-			if err := insertPChildren(txn, frag, left, pchildren[left:left+run]); err != nil {
+			if err := insertPChildren(txn, frag, left, pchildren[left:left+run], buffers); err != nil {
 				return err
 			}
 			left += run
@@ -208,7 +226,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		frag.Delete(txn, left, deleteCount)
 		updateWork.Add(uint64(deleteCount))
 	}
-	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right])
+	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right], buffers)
 }
 
 // sameKind reports whether updateChildren can keep ychild for pchild: a text for a text, or an
@@ -224,12 +242,12 @@ func sameKind(ychild any, pchild normalizedChild) bool {
 	}
 }
 
-func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node) error {
+func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node, buffers *writeBuffers) error {
 	if element.NodeName != want.Type {
 		return fmt.Errorf("%w: Yjs element %q does not match %q", ErrSchema, element.NodeName, want.Type)
 	}
 	current := element.GetAttributeValues()
-	for _, attr := range want.Attrs.entries(want.Type, true) {
+	for _, attr := range buffers.attributes(want) {
 		value, exists := current[attr.name]
 		delete(current, attr.name)
 		if attr.value == nil {
@@ -243,7 +261,7 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node)
 	for _, key := range slices.Sorted(maps.Keys(current)) {
 		element.DeleteAttribute(txn, key)
 	}
-	return updateChildren(txn, &element.YXmlFragment, want.Children)
+	return updateChildren(txn, &element.YXmlFragment, want.Children, buffers)
 }
 
 func sameYjsAttribute(value, current any) bool {
@@ -266,7 +284,8 @@ func sameYjsAttribute(value, current any) bool {
 // be to pass to YXmlFragment.Insert. It comes from Children of a detached element, which returns
 // its buffered children, none, without walking any document; Children of the fragment being
 // written would walk every item it holds. The element is never inserted anywhere, so its type name
-// is never read. It is built once, so a batch allocates only its own nodes.
+// is never read. It is built once, so a batch allocates only its own nodes, and a single child
+// none.
 var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 
 // insertPChildren creates the Yjs type of each of children and inserts them into frag at index in
@@ -277,12 +296,17 @@ var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 // the child that stood at index. It is how y-prosemirror writes a fragment's new children
 // (updateYFragment's tail insert, and createTypeFromElementNode's). The pinned fork's leftChildAt
 // finds index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a
-// call costs its distance from that marker as well as its children.
-func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild) error {
+// call costs its distance from that marker as well as its children. A single child is inserted
+// alone, without a batch.
+func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild, buffers *writeBuffers) error {
 	if len(children) == 0 {
 		return nil
 	}
-	nodes := slices.Grow(slices.Clip(emptyChildren), len(children))
+	single := len(children) == 1
+	nodes := emptyChildren
+	if !single {
+		nodes = slices.Grow(slices.Clip(nodes), len(children))
+	}
 	updateWork.Add(uint64(len(children)))
 	for _, child := range children {
 		if child.isText() {
@@ -290,16 +314,26 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 			if err != nil {
 				return err
 			}
-			nodes = append(nodes, text)
+			if single {
+				frag.InsertText(txn, index, text)
+			} else {
+				nodes = append(nodes, text)
+			}
 			continue
 		}
-		element, err := createTypeFromElementNode(txn, child.element)
+		element, err := createTypeFromElementNode(txn, child.element, buffers)
 		if err != nil {
 			return err
 		}
-		nodes = append(nodes, element)
+		if single {
+			frag.InsertElement(txn, index, element)
+		} else {
+			nodes = append(nodes, element)
+		}
 	}
-	frag.Insert(txn, index, nodes...)
+	if !single {
+		frag.Insert(txn, index, nodes...)
+	}
 	return nil
 }
 
@@ -320,17 +354,18 @@ func createTypeFromTextNodes(txn *crdt.Transaction, nodes []*Node) (*crdt.YXmlTe
 	return text, nil
 }
 
-func createTypeFromElementNode(txn *crdt.Transaction, node *Node) (*crdt.YXmlElement, error) {
+func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *writeBuffers) (*crdt.YXmlElement, error) {
 	if node.Type == "text" {
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
-	for _, attr := range node.Attrs.entries(node.Type, true) {
+	for _, attr := range buffers.attributes(node) {
 		if attr.value != nil && attr.name != "ychange" {
 			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
-	if err := insertPChildren(txn, &element.YXmlFragment, 0, normalizePNodeContent(node.Children)); err != nil {
+	var childBuffer [8]normalizedChild
+	if err := insertPChildren(txn, &element.YXmlFragment, 0, appendPNodeContent(childBuffer[:0], node.Children), buffers); err != nil {
 		return nil, err
 	}
 	return element, nil
@@ -349,7 +384,7 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 
 // equalYElementPNode reports whether element already holds what node says, attributes and whole
 // subtree. It is the predicate that decides what every write rewrites, so it runs over every block
-// a write leaves alone: it groups node's children into the runs normalizePNodeContent would make
+// a write leaves alone: it groups node's children into the runs appendPNodeContent would make
 // as it walks them, rather than building that slice at each level of the tree. It compares
 // raw attributes without building a temporary tree's typed fields or carried maps.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
@@ -537,7 +572,8 @@ func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
 func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 	children := element.Children()
 	updateWork.Add(uint64(len(children)))
-	normalized := normalizePNodeContent(node.Children)
+	var childBuffer [8]normalizedChild
+	normalized := appendPNodeContent(childBuffer[:0], node.Children)
 	limit := len(children)
 	if len(normalized) < limit {
 		limit = len(normalized)
@@ -552,7 +588,7 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 	return left + right
 }
 
-// updateYText writes want's text and marks into text: the characters by one diff of what the Y
+// updateYText writes want's text and marks into ytext: the characters by one diff of what the Y
 // text holds against what want says, and the marks of every run that differs by one delta of
 // retains, as y-prosemirror's own updateYText writes them.
 //
@@ -562,8 +598,8 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 // walked it from its first operation every time, and a format per run resolved its position in
 // the Y text from an index every time: a write of 20,000 one-character runs, each wanting a mark
 // the text does not hold, cost 72 seconds of that (A7).
-func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error {
-	operations, err := yTextDeltaInTransaction(text)
+func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {
+	operations, err := yTextDeltaInTransaction(ytext)
 	if err != nil {
 		return err
 	}
@@ -590,15 +626,15 @@ func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error
 	}
 	index, remove, insert := simpleDiff(current.String(), desired.String())
 	if remove > 0 {
-		text.Delete(txn, index, remove)
+		ytext.Delete(txn, index, remove)
 		updateWork.Add(uint64(remove))
 	}
 	if insert != "" {
-		text.Insert(txn, index, insert, nil)
+		ytext.Insert(txn, index, insert, nil)
 		updateWork.Add(uint64(len(insert)))
 	}
 
-	actual, err := yTextDeltaInTransaction(text)
+	actual, err := yTextDeltaInTransaction(ytext)
 	if err != nil {
 		return err
 	}
@@ -611,7 +647,7 @@ func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error
 	var format []crdt.Delta
 	retain, offset := 0, 0
 	for _, node := range want {
-		length := len16(node.Text)
+		length := text.Units16(node.Text)
 		attributes, matches, err := walk.run(offset, length, node.Marks)
 		if err != nil {
 			return err
@@ -632,7 +668,7 @@ func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error
 		offset += length
 	}
 	if len(format) > 0 {
-		text.ApplyDelta(txn, format)
+		ytext.ApplyDelta(txn, format)
 	}
 	return nil
 }
@@ -667,7 +703,7 @@ func (w *textRunMarks) measure() error {
 	if !ok {
 		return fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, w.operations[w.index].Insert)
 	}
-	w.end = w.offset + len16(value)
+	w.end = w.offset + text.Units16(value)
 	return nil
 }
 
@@ -853,7 +889,7 @@ func simpleDiff(current, want string) (index, remove int, insert string) {
 		currentEnd--
 		wantEnd--
 	}
-	return units16(left[:start]), units16(left[start:currentEnd]), string(right[start:wantEnd])
+	return text.RunesUnits16(left[:start]), text.RunesUnits16(left[start:currentEnd]), string(right[start:wantEnd])
 }
 
 // yjsAttributeValue returns the Yjs "Any" encoding of a tree attribute value. The tree keeps

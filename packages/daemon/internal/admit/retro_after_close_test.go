@@ -18,7 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // retroAdmission is the engine and the admission the tests of the retro after a close drive, on
@@ -27,7 +30,7 @@ import (
 func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	clock := func() time.Time { return *now }
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
-		ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil)
+		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 3, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.now = clock
 	return engine, admission
@@ -39,7 +42,7 @@ func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, admission *Admission, key string) {
 	t.Helper()
 	stored := issue(t, pool, key)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		if err := engine.StartFirstPhase(ctx, tx, stored, nil); err != nil {
 			return err

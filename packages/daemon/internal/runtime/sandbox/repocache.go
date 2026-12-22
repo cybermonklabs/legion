@@ -20,13 +20,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -345,13 +345,16 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 	deadline := r.clock.Now().Add(r.bootTimeout)
 	for {
 		u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+			if err := r.releaseHolds("create sandbox " + name + ", the repository cache of " + repo.String()); err != nil {
+				return nil, err
+			}
 			manifest, err := encodeSandbox(r.cacheManifest(repo))
 			if err != nil {
 				return nil, err
 			}
 			created, err := r.sandboxClient().Create(ctx, manifest, metav1.CreateOptions{})
-			if apierrors.IsAlreadyExists(err) && r.clock.Now().Before(deadline) {
+			if fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 				continue
 			}
 			if err != nil {
@@ -381,7 +384,7 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 		uid := u.GetUID()
 		gone := func(ctx context.Context) (bool, error) {
 			current, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) {
+			if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 				return true, nil
 			}
 			return err == nil && current.GetUID() != uid, err
@@ -416,7 +419,7 @@ func (r *Runtime) writeCacheSecret(ctx context.Context, s *sandbox, repo ghrepo.
 		return fmt.Errorf("mint the token for %s: %w", repo, err)
 	}
 	existing, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, cacheSecretName(s.Name), metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	if err != nil && fault.Kubernetes(fault.KubeSecretGet, err).Class != fault.Gone {
 		return err
 	}
 	bearer := ""
@@ -519,6 +522,12 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 			return nil
 		}
 	}
+	// A pod made again is refused while the project release holds every pod, before the running
+	// one is suspended: the cache keeps serving, or keeps its Suspended Sandbox, for the release
+	// to delete, rather than lose its pod to a replacement that can never be made.
+	if err := r.releaseHolds("start sandbox " + s.Name + "'s repository cache pod"); err != nil {
+		return err
+	}
 	if s.mode() != modeSuspended {
 		suspended, err := r.suspend(ctx, s)
 		if err != nil {
@@ -528,6 +537,9 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	}
 	if _, err := r.awaitPodGone(ctx, s, true); err != nil {
 		return fmt.Errorf("wait out sandbox %s's pod: %w", s.Name, err)
+	}
+	if err := r.releaseHolds("set sandbox " + s.Name + " running"); err != nil {
+		return err
 	}
 	if _, err := r.patch(ctx, s,
 		jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: r.cachePodTemplate(s.Name, repo)},
@@ -714,24 +726,11 @@ func (r *Runtime) RepositoryCache(repo ghrepo.Repository) (CacheStatus, bool) {
 		}
 		return CacheStatus{}, false
 	}
-	status := CacheStatus{Repo: held, Sandbox: name, State: cacheStarting}
+	status := CacheStatus{Repo: held, Sandbox: name}
 	pod := r.storedPod(name)
-	switch {
-	case !ownedBy(pod, s.UID) || pod.DeletionTimestamp != nil:
-	case pod.Status.Phase == corev1.PodFailed:
-		status.State, status.Reason = cacheFailing, fmt.Sprintf("pod %s Failed: %s %s", pod.Name, pod.Status.Reason, pod.Status.Message)
-	default:
-		ready := podCondition(pod, corev1.PodReady)
-		container := containerStatus(pod, cacheContainer)
-		switch {
-		case ready != nil && ready.Status == corev1.ConditionTrue:
-			status.State, status.Ready, status.Address = cacheReady, true, r.cacheURL(name)
-		case container != nil && container.State.Waiting != nil && slices.Contains(cacheFailures, container.State.Waiting.Reason):
-			status.State = cacheFailing
-			status.Reason = fmt.Sprintf("container %s %s: %s (restarted %d times)", cacheContainer, container.State.Waiting.Reason, container.State.Waiting.Message, container.RestartCount)
-		case pod.Status.Phase == corev1.PodRunning:
-			status.State = cacheCloning
-		}
+	status.State, status.Reason = cachePodState(pod, ownedBy(pod, s.UID))
+	if status.State == cacheReady {
+		status.Ready, status.Address = true, r.cacheURL(name)
 	}
 	switch refusal, made := r.cacheServiceRefusal(name, s.UID); {
 	case refusal != "":
@@ -743,6 +742,31 @@ func (r *Runtime) RepositoryCache(repo ghrepo.Repository) (CacheStatus, bool) {
 		status.RetainedUntil = at.Add(r.cacheConfig.Retain)
 	}
 	return status, true
+}
+
+// cachePodState is the state RepositoryCache gives a cache from its pod alone, before its Service
+// is read: starting while the cache's Sandbox owns no live pod (owned false, or the pod is going)
+// or the pod is not yet running; failing, with the kubelet's reason, while the pod has failed or
+// its container waits on one of cacheFailures; ready once the pod's Ready condition is True (the
+// readiness probe passed); and cloning otherwise.
+func cachePodState(pod *corev1.Pod, owned bool) (state, reason string) {
+	if !owned || pod.DeletionTimestamp != nil {
+		return cacheStarting, ""
+	}
+	if pod.Status.Phase == corev1.PodFailed {
+		return cacheFailing, fmt.Sprintf("pod %s Failed: %s %s", pod.Name, pod.Status.Reason, pod.Status.Message)
+	}
+	ready := podCondition(pod, corev1.PodReady)
+	container := containerStatus(pod, cacheContainer)
+	switch {
+	case ready != nil && ready.Status == corev1.ConditionTrue:
+		return cacheReady, ""
+	case container != nil && container.State.Waiting != nil && slices.Contains(cacheFailures, container.State.Waiting.Reason):
+		return cacheFailing, fmt.Sprintf("container %s %s: %s (restarted %d times)", cacheContainer, container.State.Waiting.Reason, container.State.Waiting.Message, container.RestartCount)
+	case pod.Status.Phase == corev1.PodRunning:
+		return cacheCloning, ""
+	}
+	return cacheStarting, ""
 }
 
 // RepositoryCaches is every cache the stores hold whose repository parses, sorted by repository,
@@ -881,12 +905,16 @@ func (r *Runtime) storedCaches() []*unstructured.Unstructured {
 	var caches []*unstructured.Unstructured
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
-		if u.GetLabels()[labelCache] != "" && u.GetDeletionTimestamp() == nil {
+		if isStoredCache(u) {
 			caches = append(caches, u)
 		}
 	}
 	slices.SortFunc(caches, func(a, b *unstructured.Unstructured) int { return strings.Compare(a.GetName(), b.GetName()) })
 	return caches
+}
+
+func isStoredCache(u *unstructured.Unstructured) bool {
+	return u.GetLabels()[labelCache] != "" && u.GetDeletionTimestamp() == nil
 }
 
 // refreshCacheTokens runs on the gh refresher's tick, after the walk of the role and boot Secrets:
@@ -916,9 +944,15 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 	}
 }
 
-// sweepCaches is ReconcileOrphans' pass over the repository caches (the claim path, sweep, never
-// sees one), against the cache set (Options.CacheRepositories: the repositories of the project's
-// live issue records and of the launches since the daemon last read them). For each stored cache
+type cacheSweepWork struct {
+	name   string
+	stored *unstructured.Unstructured
+	repo   ghrepo.Repository
+}
+
+// SweepRepositoryCaches judges each stored repository cache separately from claim
+// reconciliation. The cache set (Options.CacheRepositories) is the repositories of the project's
+// live issue records and of the launches since the daemon last read them. For each stored cache
 // Sandbox: a repository that does not parse, or a shape this runtime does not build, is logged
 // and kept, as sweep keeps a Sandbox it cannot judge (the next boot's census refuses it by name);
 // a repository the set holds has its cache's annotationCacheUnusedAt and
@@ -932,33 +966,78 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 // retention old or more, and otherwise has that time written under annotationCacheUnusedAt in the
 // patch that removes the old annotation, so it retires one retention after its first mark; one
 // none of whose marks parses is marked with now in that patch, with a warning naming each value,
-// and kept one retention. Then every member's cache is ensured (EnsureRepositoryCache): one
-// missing is made — at boot, whose reconciliation runs this, and after a launch's own ensure
-// failed — and a drifted or dead cache pod is replaced, all on the sweep's schedule. While the
-// project is paused (Options.Paused) the pass keeps no cache: it reads no cache set, ensures none,
-// and retires every stored cache it can judge, its marks and its retention aside, once no launch
-// begun before the pause still reads it (retirePausedCache), so the first pass after the resume
-// makes the set's caches again. Each runs under the cache's launch turn, fenced to the Sandbox as
-// the store held it. Every failure is logged, as a warning naming the cache, and tried at the next
-// sweep; none is ReconcileOrphans' error, which holds the claims' launches back at boot
-// (reconcileBootOrphans): each launch ensures its own repository's cache and fails, naming why,
-// when it cannot be made, so one repository's cache never stops another's launches.
-func (r *Runtime) sweepCaches(ctx context.Context) {
+// and kept one retention. For each repository in the set the pass also ensures its cache:
+// it creates one that is missing and replaces a drifted or dead pod. The daemon schedules this pass
+// after boot reconciliation and periodically thereafter. While the project is paused
+// (Options.Paused) it reads no cache set, ensures none, and retires every stored cache it can
+// judge, its marks and its retention aside, once no launch begun before the pause still reads
+// it (retirePausedCache). The first pass after resume makes the set's caches again. Each cache
+// runs under its launch turn, fenced to the Sandbox as the store held it. Individual cache
+// failures are logged and retried on later passes. If the pass runs out of time, the next
+// starts after the Sandbox it last attempted and wraps around, so that Sandbox cannot hold
+// later ones back every time.
+func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	pause, paused := r.projectPaused()
 	var cached []ghrepo.Repository
 	if !paused {
 		cached = r.cacheRepositories()
 	}
-	for _, u := range r.storedCaches() {
-		if err := r.sweepCache(ctx, u, cached, pause, paused); err != nil && ctx.Err() == nil {
-			r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", u.GetName(), "err", err)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	work := make([]cacheSweepWork, 0, 2*len(cached))
+	for _, obj := range r.sandboxes.GetStore().List() {
+		if u := obj.(*unstructured.Unstructured); isStoredCache(u) {
+			work = append(work, cacheSweepWork{name: u.GetName(), stored: u})
 		}
 	}
 	for _, repo := range cached {
-		if err := r.EnsureRepositoryCache(ctx, repo); err != nil && ctx.Err() == nil {
-			r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", CacheSandboxName(r.project, repo), "repo", repo.String(), "err", err)
+		work = append(work, cacheSweepWork{name: CacheSandboxName(r.project, repo), repo: repo})
+	}
+	// Within a Sandbox name, judge its stored marks before ensuring the cache.
+	slices.SortStableFunc(work, func(a, b cacheSweepWork) int { return strings.Compare(a.name, b.name) })
+
+	r.mu.Lock()
+	after := r.cacheSweepAfter
+	r.mu.Unlock()
+	start := 0
+	if after != "" {
+		if next := slices.IndexFunc(work, func(w cacheSweepWork) bool { return w.name > after }); next >= 0 {
+			start = next
 		}
 	}
+	var last string
+	for range work {
+		if ctx.Err() != nil {
+			break
+		}
+		w := work[start]
+		start++
+		if start == len(work) {
+			start = 0
+		}
+		last = w.name
+		if w.stored != nil {
+			if err := r.sweepCache(ctx, w.stored, cached, pause, paused); err != nil && ctx.Err() == nil {
+				r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", w.name, "err", err)
+			}
+			continue
+		}
+		if err := r.EnsureRepositoryCache(ctx, w.repo); err != nil && ctx.Err() == nil {
+			r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", w.name, "repo", w.repo.String(), "err", err)
+		}
+	}
+	err := ctx.Err()
+	if err == context.DeadlineExceeded && last != "" {
+		r.mu.Lock()
+		r.cacheSweepAfter = last
+		r.mu.Unlock()
+		return fmt.Errorf("repository cache pass ran out of time; last attempted Sandbox %s: %w", last, err)
+	}
+	return err
 }
 
 // projectPaused is the project's pause flag (Options.Paused): the open pause and true while the
@@ -970,9 +1049,9 @@ func (r *Runtime) projectPaused() (int64, bool) {
 	return r.paused()
 }
 
-// sweepCache is sweepCaches' judgement of one stored cache Sandbox, u. While the project stands
-// paused under pause, every cache is retirePausedCache's. While it runs, the cache is judged
-// against cached, the cache set, with one of four outcomes. In the set, a cache that carries
+// sweepCache is the judgement of one stored cache Sandbox, u. While the project stands paused
+// under pause, every cache is retirePausedCache's. While it runs, the cache is judged against
+// cached, the cache set, with one of four outcomes. In the set, a cache that carries
 // annotationCacheUnusedAt loses it. Outside the set, a cache with no mark is marked with now; one
 // whose mark is not a time is logged and kept; and one whose mark is a time is retired once now
 // minus that mark reaches the retention, and kept until then. A cache an earlier release marked

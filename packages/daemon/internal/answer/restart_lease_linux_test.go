@@ -41,6 +41,7 @@ func holdLease(t *testing.T, home, session string) {
 // call), the process has ended, and the store holds the agent's one session, under its id, and no
 // session with a new id.
 func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	holdLease(t, filepath.Join(r.dir, "engine", "home"), r.session)
 	before := len(r.stand.requests())

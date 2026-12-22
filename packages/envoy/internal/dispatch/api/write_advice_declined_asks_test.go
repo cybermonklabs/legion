@@ -58,6 +58,23 @@ func declineTheAsk(t *testing.T, handler http.Handler, askID, note string) {
 	}
 }
 
+// issueWithADeclinedAsk is the issue a write's advice reads the declined asks of: an issue in
+// triage of a new project, holding one ask a person declined, with their note, and one open ask
+// of the same session. The open ask is the session's first write since the decline, which is the
+// human event the count of its writes runs from, and your_open_asks has it to lose. It answers
+// the issue's key, the declined ask as the advice names it, and the open ask's id.
+func issueWithADeclinedAsk(t *testing.T, handler http.Handler, project, session string) (issueKey string, declined adviceDeclinedAsk, open string) {
+	t.Helper()
+	createAdviceProject(t, handler, project)
+	spec := "# A declined ask\n"
+	issueKey = createAdviceIssue(t, handler, project, "An issue with a declined ask", &spec).Key
+	declined = adviceDeclinedAsk{Question: "Which queue should the importer read from?", Note: "Not mine to say."}
+	declined.ID = openAskAs(t, handler, issueKey, session, declined.Question)
+	declineTheAsk(t, handler, declined.ID, declined.Note)
+	open = openAskAs(t, handler, issueKey, session, "Which region holds the replica?")
+	return issueKey, declined, open
+}
+
 // addAnAskBlock is the edit a session makes when it puts a question into a document: one more ask
 // block at the end of it.
 func addAnAskBlock(t *testing.T, handler http.Handler, artifactID string, actor map[string]any, blockID, question string) string {
@@ -256,16 +273,9 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 	// answered as ever, because what the session asked about is not this reminder.
 	t.Run("a failed read leaves the rest of the advice standing", func(t *testing.T) {
 		handler, _ := newFailingAdviceHandler(t, "declined_asks", 0)
-		createAdviceProject(t, handler, "STANDS")
-		spec := "# Standing advice\n"
-		issue := createAdviceIssue(t, handler, "STANDS", "A failed declined-asks read", &spec)
-		declinedID := openAskAs(t, handler, issue.Key, "session-standing", question)
-		declineTheAsk(t, handler, declinedID, note)
-		// An open ask of the same session, so your_open_asks has something to lose. It is the
-		// first write since the person's decline, which is the human event the count runs from.
-		blocker := openAskAs(t, handler, issue.Key, "session-standing", "Which region holds the replica?")
+		issueKey, _, blocker := issueWithADeclinedAsk(t, handler, "STANDS", "session-standing")
 
-		asked := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		asked := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
 			"question": "Which store should the exporter write to?", "actor": adviceSessionActor("session-standing"),
 		})
 		if asked.Code != http.StatusCreated {

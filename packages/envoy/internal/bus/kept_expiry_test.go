@@ -1,12 +1,47 @@
 package bus
 
 import (
+	"reflect"
 	"testing"
+	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+// TestAKeepCarriesItsReceiptsInItsHeaders: a keep's ask for receipts, the receipt a forward owes
+// and the time its message was first kept are written to a stored message's headers under the
+// wire names another release's listener reads (Envoy-Keep-Receipts, Envoy-Receipt-Id, -Key and
+// -Role, Envoy-Keep-Since), and read back whole. A receipt that names fewer than its three fields
+// reads as none, and a keep that asks for, owes and names nothing writes no header.
+func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
+	t.Parallel()
+	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true,
+		Receipt: KeptReceipt{ID: "envoy.receipt.architect.m-1", Key: "legion-outbox:13", Role: "architect"}}
+	header := keep.header()
+	for name, want := range map[string]string{
+		"Envoy-Keep-Receipts": "true", "Envoy-Receipt-Id": "envoy.receipt.architect.m-1", "Envoy-Receipt-Key": "legion-outbox:13",
+		"Envoy-Receipt-Role": "architect", "Envoy-Keep-Since": "1797606912632",
+	} {
+		if got := header.Get(name); got != want {
+			t.Errorf("header %s is %q, want %q", name, got, want)
+		}
+	}
+	if got := KeepOf(header); !reflect.DeepEqual(got, keep) {
+		t.Fatalf("the keep read back is %+v, want %+v", got, keep)
+	}
+	partial := nats.Header{}
+	partial.Set(KeptReceiptIDHeader, "envoy.receipt.architect.m-1")
+	partial.Set(KeptReceiptKeyHeader, "legion-outbox:13")
+	if got := KeepOf(partial).Receipt; got != (KeptReceipt{}) {
+		t.Fatalf("a receipt with no role reads as %+v, want none", got)
+	}
+	if header := (Keep{}).header(); header != nil {
+		t.Fatalf("the default keep writes %v, want no header", header)
+	}
+}
 
 // The attempt a kept copy was kept for is read back from the message id it was stored under
 // exactly as Dispatch's outbox wrote it: the first keep is the id the listener keeps the same

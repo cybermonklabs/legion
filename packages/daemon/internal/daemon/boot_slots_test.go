@@ -21,9 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // bootProject is the Dispatch project every issue of these tests is filed under. The starts a
@@ -49,7 +51,7 @@ func bootIssue(key, tree, status string, stands phase.Phase) record.Issue {
 // admission, whose pass releases and grants the slots.
 func bootHandlers(t *testing.T, records record.Store, cap int) []intake.Handler {
 	t.Helper()
-	engine := workflow.New(records, workflow.Config{Project: bootProject, Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: bootProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	return []intake.Handler{engine, admit.New(records, engine, cap, bootProject, quietLogger())}
 }
 
@@ -118,7 +120,7 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -238,7 +240,7 @@ func preReleaseStore(t *testing.T) *store.Store {
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store of %s: %v", database, err)
 	}

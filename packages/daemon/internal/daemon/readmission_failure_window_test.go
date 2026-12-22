@@ -21,8 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A person's re-admission of an issue, a
@@ -86,11 +89,11 @@ func newTodoMoveRig(t *testing.T, root record.Issue, members ...record.Issue) *t
 		t.Fatalf("put slot: %v", err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key),
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "in_progress"}}, log: quietLogger(), now: time.Now}
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "in_progress"}}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return &todoMoveRig{t: t, ctx: ctx, pool: pool, records: records, sup: sup, rt: rt, engine: engine, admission: admission,
 		runner: runner, root: root, seq: root.LastDispatchSeq}
 }
@@ -100,7 +103,7 @@ func newTodoMoveRig(t *testing.T, root record.Issue, members ...record.Issue) *t
 func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.Token, *supervise.Machine) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: r.root.Key, Issue: issue, Role: role,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: r.root.Key, Issue: issue, Role: role,
 		State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatal(err)
@@ -142,7 +145,7 @@ func (r *todoMoveRig) readmitRoot() {
 // is made.
 func (r *todoMoveRig) onTheStore() *todoMoveRig {
 	r.t.Helper()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		r.t.Fatalf("open the store: %v", err)
 	}
@@ -229,14 +232,14 @@ func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint
 }
 
 // startFirstPhase starts issue's first phase as the waiting line's promotion does
-// (workflow.Engine.StartFirstPhase), under the fact lock.
+// (workflow.Engine.StartFirstPhase), under the project barrier held exclusive.
 func (r *todoMoveRig) startFirstPhase(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
 	if issue == nil || issue.Phase != phase.Admitted {
 		r.t.Fatalf("%s stands %+v, want it admitted for its first phase", key, issue)
 	}
-	if err := store.Transact(r.engine.OpenFact(r.ctx), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
 			return err
 		}
@@ -645,7 +648,7 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	rig.drain()
 
 	called := len(rig.rt.Calls())
-	rig.apply("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
+	rig.complete("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
 		Generation: child.Generation, Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Implementing || got.Generation != child.Generation {
 		t.Fatalf("the child after its planner's completion stands %s at generation %d, want implementing at generation %d", got.Phase, got.Generation, child.Generation)

@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/token"
-	"go/types"
 	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -32,12 +29,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -142,13 +139,24 @@ func searchStepNames(steps []searchStep) []string {
 }
 
 // requireStepsWithinTotal fails what when record's steps take more than its total time, or a step
-// a negative one: the steps never overlap, so their sum is at most the whole.
+// a negative one: no two steps overlap but the embedding of a search of the present (one whose
+// filters name no as_of), which runs beside the rest of the search from before its BM25 read,
+// whether the search then waited for it (embed_wait) or ended it uncollected, as where its read
+// failed or ran out of time. So the other steps' sum is at most the whole, and that embedding alone
+// is too. A search at a cut embeds before its statement, so its embedding counts with the rest.
 func requireStepsWithinTotal(t *testing.T, what string, record storedSearchRecord) {
 	t.Helper()
+	beside := record.Filters.AsOf == ""
 	var sum int64
 	for _, step := range record.Steps {
 		if step.US < 0 {
 			t.Errorf("%s: the step %s took %d us", what, step.Name, step.US)
+		}
+		if beside && step.Name == searchStepEmbed {
+			if step.US > record.TotalUS {
+				t.Errorf("%s: the embedding took %d us, past the search's total_us %d", what, step.US, record.TotalUS)
+			}
+			continue
 		}
 		sum += step.US
 	}
@@ -432,8 +440,8 @@ func renameMessages(t *testing.T, database *store.Store) {
 // searchEntryPoints is each function of this package that calls runSearch, with the source of each
 // search that reaches runSearch through it: the three routes searchAnswer answers, and the answerer
 // goingSearch searches for. TestEverySearchEntryPointWritesOneRecord drives a search of each source,
-// and TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives holds the list to the package's
-// source, so each new caller of runSearch is a search the record test must drive.
+// and the code-rule analyzer searchcallers (internal/lint/searchcallers) holds the list to the
+// package's source, so each new caller of runSearch is a search the record test must drive.
 var searchEntryPoints = map[string][]string{
 	"searchAnswer": {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
 	"goingSearch":  {searchorigin.AnswererSource},
@@ -518,121 +526,11 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	}
 }
 
-// runSearchCallerProblems is what is wrong with searchEntryPoints against sources, this package's
-// non-test files by name: each function that names runSearch (a call or a method value) that the
-// list does not hold, and each the list holds that names it nowhere.
-func runSearchCallerProblems(t *testing.T, sources map[string][]byte) []string {
-	t.Helper()
-	positions := token.NewFileSet()
-	callers := map[string]string{}
-	for _, file := range parseSources(t, positions, sources) {
-		for _, declaration := range file.Decls {
-			name := "a package-level declaration"
-			if function, ok := declaration.(*ast.FuncDecl); ok {
-				name = function.Name.Name
-			}
-			ast.Inspect(declaration, func(node ast.Node) bool {
-				selector, ok := node.(*ast.SelectorExpr)
-				if ok && selector.Sel.Name == "runSearch" {
-					if _, seen := callers[name]; !seen {
-						callers[name] = positions.Position(selector.Pos()).String()
-					}
-				}
-				return true
-			})
-		}
-	}
-	if len(callers) == 0 {
-		t.Fatal("the package's source names runSearch nowhere: the check read nothing")
-	}
-	var problems []string
-	for name, at := range callers {
-		if _, listed := searchEntryPoints[name]; !listed {
-			problems = append(problems, fmt.Sprintf("%s calls runSearch (%s) and searchEntryPoints does not name it, so no record test drives its searches", name, at))
-		}
-	}
-	for name := range searchEntryPoints {
-		if _, calls := callers[name]; !calls {
-			problems = append(problems, fmt.Sprintf("searchEntryPoints names %s, which calls runSearch nowhere", name))
-		}
-	}
-	slices.Sort(problems)
-	return problems
-}
-
-// packageSources is this package's non-test files, by name.
-func packageSources(t *testing.T) map[string][]byte {
-	t.Helper()
-	sources := map[string][]byte{}
-	for _, name := range goFilesOfThisPackage(t) {
-		source, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		sources[name] = source
-	}
-	return sources
-}
-
-// Every function of the package that calls runSearch is one searchEntryPoints names, which
-// TestEverySearchEntryPointWritesOneRecord drives, and each it names calls runSearch. The control
-// plants a method that calls runSearch and must be named.
-func TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives(t *testing.T) {
-	t.Parallel()
-	sources := packageSources(t)
-	if problems := runSearchCallerProblems(t, sources); len(problems) != 0 {
-		t.Fatalf("the callers of runSearch and searchEntryPoints differ:\n%s", strings.Join(problems, "\n"))
-	}
-	planted := maps.Clone(sources)
-	planted["planted_search.go"] = []byte("package api\n\nimport \"context\"\n\nfunc (s *server) plantedSearch(ctx context.Context) {\n\t_, _ = s.runSearch(ctx, directSearchOrigin(), searchParameters{})\n}\n")
-	found := runSearchCallerProblems(t, planted)
-	if len(found) != 1 || !strings.HasPrefix(found[0], "plantedSearch calls runSearch") {
-		t.Fatalf("control: with a planted caller of runSearch the check reports %q, want it named", found)
-	}
-}
-
-// plantedTypeErrors type-checks this package's non-test files with one file more, planted, under
-// the name file, each import an empty stub as lockSiteProblems checks them (lockSiteImporter), and
-// answers every error the checker reports in that file.
-func plantedTypeErrors(t *testing.T, file, planted string) []types.Error {
-	t.Helper()
-	sources := packageSources(t)
-	sources[file] = []byte(planted)
-	positions := token.NewFileSet()
-	var reported []types.Error
-	config := types.Config{Importer: lockSiteImporter{}, Error: func(err error) {
-		var typed types.Error
-		if errors.As(err, &typed) && typed.Fset.Position(typed.Pos).Filename == file {
-			reported = append(reported, typed)
-		}
-	}}
-	_, _ = config.Check("github.com/sjawhar/envoy/internal/dispatch/api", positions, parseSources(t, positions, sources), nil)
-	return reported
-}
-
 // runSearch takes the search's origin as a parameter of its own, so a call that leaves it out does
-// not build: the package's files type-checked with one more that calls s.runSearch(ctx,
-// searchParameters{}) are refused at that call, not enough arguments. The control plants the same
-// call naming an origin, which draws no count error.
-func TestRunSearchWithoutAnOriginDoesNotTypeCheck(t *testing.T) {
-	t.Parallel()
-	const without = "package api\n\nimport \"context\"\n\nfunc plantedSearch(s *server, ctx context.Context) {\n" +
-		"\t_, _ = s.runSearch(ctx, searchParameters{})\n}\n"
-	refused := plantedTypeErrors(t, "planted_search.go", without)
-	if !slices.ContainsFunc(refused, func(err types.Error) bool {
-		return err.Fset.Position(err.Pos).Line == 6 && strings.Contains(err.Msg, "not enough arguments in call to s.runSearch")
-	}) {
-		t.Fatalf("a call of runSearch with no origin type-checks: the checker reports %v at it, want not enough arguments", refused)
-	}
-	const with = "package api\n\nimport (\n\t\"context\"\n\n\t\"github.com/sjawhar/envoy/internal/dispatch/searchorigin\"\n)\n\n" +
-		"func plantedSearch(s *server, ctx context.Context, origin searchorigin.Origin) {\n" +
-		"\t_, _ = s.runSearch(ctx, origin, searchParameters{})\n}\n"
-	for _, err := range plantedTypeErrors(t, "planted_search.go", with) {
-		if strings.Contains(err.Msg, "arguments in call to s.runSearch") {
-			t.Fatalf("control: a call of runSearch naming an origin is refused as %q", err.Msg)
-		}
-	}
-}
+// not build. The declaration below builds only while runSearch's second parameter is a
+// searchorigin.Origin: where runSearch would take a call with no origin, the package's test build
+// fails.
+var _ func(*server, context.Context, searchorigin.Origin, searchParameters) (displaymodel.SearchResponse, error) = (*server).runSearch
 
 // The zero origin names no source, and runSearch refuses it before any statement, storing no
 // record: called directly, and through a route whose request carries the zero origin as a run's
@@ -703,7 +601,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// what shows that no title and no snippet of a hit reaches the row. The second row stores the
 	// 1,000 characters.
 	words := threeByte(500) + " " + threeByte(499)
-	if units := itemblocks.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
+	if units := text.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
 	}
 	author := threeByte(searchAuthorMax)
@@ -784,7 +682,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// The exact worst case: words of exactly 1,000 three-byte characters, one word no route search
 	// could find a hit for (the first row's words say why), stored through the record's own insert.
 	exact := threeByte(contracts.SearchQueryMax)
-	if units := itemblocks.Units16(exact); units != contracts.SearchQueryMax || len(exact) != 3*contracts.SearchQueryMax {
+	if units := text.Units16(exact); units != contracts.SearchQueryMax || len(exact) != 3*contracts.SearchQueryMax {
 		t.Fatalf("the exact worst words are %d UTF-16 units and %d bytes, want %d units and %d bytes",
 			units, len(exact), contracts.SearchQueryMax, 3*contracts.SearchQueryMax)
 	}
@@ -835,19 +733,21 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	trace.take(origin, parameters)
 	// Every other column at the largest value it takes, though no one search reaches all of them at
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
-	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
-	// status and the whole time.
-	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepStatement, searchStepKeywordFallback,
+	// longest fallback reason and its time, the candidate read's with the longer path name, the
+	// longest shape, a vector set beside it, a route's status and the whole time.
+	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepEmbedWait, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
-		if step == searchStepIndexes {
+		switch step {
+		case searchStepIndexes:
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
-			continue
-		}
-		if step == searchStepEmbed {
+		case searchStepEmbed:
 			trace.start(step).endEmbedding(searchFallbackEmbedCancelled)
-			continue
+		case searchStepBM25Read:
+			trace.start(step).end(searchOutcomeTimedOut)
+			trace.steps[len(trace.steps)-1].Path = searchBM25Narrow.String()
+		default:
+			trace.start(step).end(searchOutcomeTimedOut)
 		}
-		trace.start(step).end(searchOutcomeTimedOut)
 	}
 	trace.noteShape(searchShapeMeaningAsOfScoped)
 	trace.noteVectorSet(embed.BedrockModel)
@@ -867,7 +767,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
-			itemblocks.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
+			text.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
 	}
 	if len(exactRecord.ResultIDs) != searchMaxLimit || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
@@ -900,13 +800,13 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", agent)
 	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
-		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
+		t.Fatalf("the answerer's search of %d units: %v", text.Units16(long), err)
 	}
 	served.detached.Wait()
 	cut := oneSearchRecord(t, database, "source = $1", searchorigin.AnswererSource)
 	if want := string([]rune(long)[:contracts.SearchQueryMax]); cut.Words != want || !cut.WordsCut {
 		t.Errorf("the answerer's record keeps %d units of the words, cut %v, want the first %d units, cut",
-			itemblocks.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
+			text.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*) from search_records t where t.id = $1::uuid`, cut.ID).Scan(&size); err != nil {
@@ -1486,13 +1386,14 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		}
 		requireStepsWithinTotal(t, record.Words, record)
 	}
-	// The steps up to the keyword read, which both searches run: the embedding answered, and the
-	// meaning statement after it did not.
+	// The steps up to the keyword read, which both searches run: the embedding, made beside the
+	// BM25 read, answered, and the meaning statement after it did not.
 	fellBack := []searchStep{
 		{Name: searchStepKeys, Outcome: searchOutcomeOK},
 		{Name: searchStepNumnode, Outcome: searchOutcomeOK},
 		{Name: searchStepEmbed, Outcome: searchOutcomeOK},
 		{Name: "bm25_read", Outcome: searchOutcomeOK},
+		{Name: searchStepEmbedWait, Outcome: searchOutcomeOK},
 		{Name: searchStepStatement, Outcome: searchOutcomeTimedOut},
 		{Name: searchStepKeywordFallback, Outcome: searchOutcomeOK},
 	}
@@ -1541,7 +1442,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		testcleanup.Add(t, cancel)
 		return ctx
 	}
-	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"})
+	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
 	for _, row := range []struct {
 		name   string
 		search func() context.Context
@@ -1554,7 +1455,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"its statement_timeout", live, bounded, statementEnded, searchOutcomeTimedOut},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, searchOutcomeTimedOut},
 		{"the search's client gone", cancelled, bounded, context.Canceled, searchOutcomeCanceled},
-		{"a 57014 after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
+		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
 		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, searchOutcomeCanceled},
 		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), searchOutcomeFailed},
 	} {
@@ -1608,17 +1509,18 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 	}
 }
 
-// A failed candidate read is recorded as such; the page statement did not run.
+// A failed candidate read is recorded as such, with the path it chose before it failed; the page
+// statement did not run.
 func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 	t.Parallel()
 	trace := newSearchTrace()
 	trace.startStatement(searchStepStatement)
 	step := trace.startBM25()
 	err := errors.New("candidate read failed")
-	step.finishBM25(context.Background(), err)
+	step.finishBM25(context.Background(), err, searchBM25Narrow.String())
 	trace.endStatement(context.Background(), err)
-	if len(trace.steps) != 1 || trace.steps[0].Name != "bm25_read" || trace.steps[0].Outcome != searchOutcomeFailed {
-		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read", trace.steps)
+	if len(trace.steps) != 1 || trace.steps[0].Name != "bm25_read" || trace.steps[0].Outcome != searchOutcomeFailed || trace.steps[0].Path != "narrow" {
+		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read on the narrow path", trace.steps)
 	}
 	t.Logf("control: failed BM25 read recorded no page statement")
 }
@@ -1638,9 +1540,9 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	step := trace.startBM25()
 	step.started = step.started.Add(-read)
 	opened := trace.statement.started
-	step.finishBM25(ctx, nil)
-	if len(trace.steps) != 1 || trace.steps[0].Name != searchStepBM25Read || trace.steps[0].Outcome != searchOutcomeOK {
-		t.Fatalf("steps after the candidate read: %+v; want one bm25_read that answered", trace.steps)
+	step.finishBM25(ctx, nil, searchBM25Wide.String())
+	if len(trace.steps) != 1 || trace.steps[0].Name != searchStepBM25Read || trace.steps[0].Outcome != searchOutcomeOK || trace.steps[0].Path != "wide" {
+		t.Fatalf("steps after the candidate read: %+v; want one bm25_read on the wide path that answered", trace.steps)
 	}
 	took := time.Duration(trace.steps[0].US) * time.Microsecond
 	if took < read {
@@ -1684,7 +1586,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepEmbedWait, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
@@ -1733,6 +1635,57 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 				t.Errorf("a search that made no embedding records embed_us %d", *record.EmbedUS)
 			}
 			requireStepsWithinTotal(t, row.name, record)
+		})
+	}
+}
+
+// A search's record names, on its bm25_read step, the path its candidate read took
+// (searchBM25Path): wide for a search of every project, and narrow for one narrowed by an author or
+// by a query's condition (searchBM25PathFor). No other step names a path. The steps are read as
+// the column stores them, JSON, so a step that names no path is one whose stored object has none.
+func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "PATHS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	awaitBackgroundWrites(t, served)
+	for _, row := range []struct {
+		name  string
+		query url.Values
+		want  string
+	}{
+		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "wide"},
+		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "narrow"},
+		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow"},
+		{"every project, a word that holds a parenthesis", url.Values{"q": {"lighthouse v72(b) f(x)"}, "keywords_only": {"true"}}, "wide"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := serveSearch(handler, searchAs("/api/v1/search?"+row.query.Encode(), "alice", "dispatch/1.4.0 (read-path)"))
+			id := searchIDOf(t, row.name, response)
+			served.detached.Wait()
+			var raw []byte
+			if err := database.Pool.QueryRow(context.Background(), "select steps from search_records where id = $1::uuid", id).Scan(&raw); err != nil {
+				t.Fatalf("read the record's steps: %v", err)
+			}
+			var steps []map[string]any
+			if err := json.Unmarshal(raw, &steps); err != nil {
+				t.Fatalf("decode the record's steps %s: %v", raw, err)
+			}
+			read := 0
+			for _, step := range steps {
+				path, named := step["path"]
+				switch {
+				case step["name"] != searchStepBM25Read && named:
+					t.Errorf("the step %v names the path %v, want only the bm25_read step to name one", step["name"], path)
+				case step["name"] == searchStepBM25Read:
+					read++
+					if path != row.want {
+						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, row.want)
+					}
+				}
+			}
+			if read != 1 {
+				t.Errorf("the record's steps %s hold %d bm25_read steps, want one", raw, read)
+			}
 		})
 	}
 }

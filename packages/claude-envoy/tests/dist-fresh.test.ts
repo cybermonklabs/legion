@@ -326,7 +326,9 @@ test("bin/dispatch is executable and runs a fresh dist/dispatch.js without node_
     const shim = join(scratch, "bin", "dispatch")
     expect((await stat(join(packageRoot, "bin", "dispatch"))).mode & 0o111).toBe(0o111)
     // The shim runs `bun` itself, and BUN_OPTIONS hands it `--no-install`: otherwise Bun's
-    // auto-install would supply a package the bundle imports, and this check could not fail.
+    // auto-install would supply a package the bundle imports, and this check could not fail. It
+    // runs under a HOME of this row's own, where a version manager's shim of bun exits 1, so the
+    // running bun's directory goes first on its PATH.
     const run = Bun.spawn([shim, "--help"], {
       cwd: scratch,
       env: {

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -410,8 +410,9 @@ func showSearchScanSettings(t *testing.T, q queryer, where string) (timeout, che
 //
 // It reads the error's text too. The Go side no longer names which setting failed, since there
 // is one Exec to name; Postgres's own message still does, and that is what the server logs.
+//
+//nolint:paralleltest // it writes the package variable searchMeaningScan.
 func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
-	// Not parallel: it writes the package variable searchMeaningScan.
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	healthy := searchMeaningScan
@@ -484,8 +485,9 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 }
 
 // A meaning statement timeout returns marked keyword hits when the keyword read succeeds.
+//
+//nolint:paralleltest // it swaps the process-wide logger (captureLog, logtest.SetDefault).
 func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
-	// Not parallel: it swaps the process-wide logger (captureLog, logtest.SetDefault).
 	const title, query = "Celestial navigation device maintenance", "navigation"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
@@ -507,7 +509,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 		t.Fatalf("search after meaning timeout: degraded=%q results=%+v, want meaning_timeout and %s",
 			result.Degraded, result.Results, issue.Key)
 	}
-	if !strings.Contains(logged.String(), "SQLSTATE 57014") {
+	if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
 		t.Fatalf("search did not log the original PostgreSQL timeout: %s", logged.String())
 	}
 }
@@ -595,8 +597,8 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 			"answered %d %s", answer.Code, answer.Body.String())
 	}
 	if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
-		t.Fatalf("a search whose client had left when Postgres's 57014 came back answered %d %s, want no 503 "+
-			"SEARCH_TIMEOUT: nobody waited on the bound", answer.Code, answer.Body.String())
+		t.Fatalf("a search whose client had left when Postgres's %s came back answered %d %s, want no 503 "+
+			"SEARCH_TIMEOUT: nobody waited on the bound", pgerrcode.QueryCanceled, answer.Code, answer.Body.String())
 	}
 }
 
@@ -697,7 +699,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 
 	// The check searched by meaning on this server, before the bound on its statement was
 	// shortened.
-	var healthy *model.Suggestions
+	var healthy *displaymodel.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
 		healthy = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})
@@ -707,7 +709,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 
 	endSearchStatementsAt(t, srv, time.Millisecond)
 	release := holdMeaningStatements(t, database)
-	var suggestions *model.Suggestions
+	var suggestions *displaymodel.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
 		suggestions = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})
@@ -976,23 +978,31 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		t.Fatalf("the %d sets of kinds build %d distinct texts, want %d: a text two statements share is counted for one of them alone",
 			sets, len(texts), want)
 	}
-	// reads names every set's bm25 read, set 0's for searchNoKind too, whose read is set 0's text.
+	// reads names every set's bm25 read on each path, set 0's for searchNoKind too, whose read is
+	// set 0's text. A search of every project that names no other narrowing reads wide, and one
+	// narrowed by an author reads narrow, as does one of the fixture's project, which has no share:
+	// the test database's search_items has no statistics (searchBM25PathFor).
 	reads := map[string]string{}
 	for set := range searchKinds(sets) {
-		if read := set.statements().bm25Read; reads[read] == "" {
-			reads[read] = searchSetStatementName(set, "bm25Read")
+		for path := range searchBM25Paths {
+			if read := set.statements().bm25Read[path]; reads[read] == "" {
+				reads[read] = searchSetStatementName(set, fmt.Sprintf("bm25Read on path %d", path))
+			}
 		}
 	}
-	if len(reads) != sets-1 {
-		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's but searchNoKind's, which is set 0's",
-			sets, len(reads), sets-1)
+	if want := (sets - 1) * int(searchBM25Paths); len(reads) != want {
+		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's on each path but searchNoKind's, which are set 0's",
+			sets, len(reads), want)
 	}
 	// counts names every set's capped count (countBM25), set 0's for searchNoKind too, as reads
-	// names its reads, and countOf is the count a search runs after each read: its set's.
+	// names its reads, and countOf is the count a search runs after each read, on either path: its
+	// set's.
 	counts, countOf := map[string]string{}, map[string]string{}
 	for set := range searchKinds(sets) {
 		own := set.statements()
-		countOf[own.bm25Read] = own.bm25Count
+		for path := range searchBM25Paths {
+			countOf[own.bm25Read[path]] = own.bm25Count
+		}
 		if counts[own.bm25Count] == "" {
 			counts[own.bm25Count] = searchSetStatementName(set, "bm25Count")
 		}
@@ -1033,34 +1043,36 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		degraded  bool
 	}
 	every := searchKinds(0).statements()
+	wide, narrow := every.bm25Read[searchBM25Wide], every.bm25Read[searchBM25Narrow]
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.keyword, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.keyword, wide, false},
 		{"keyword, degraded because no embedder answered", over("/api/v1/search",
-			url.Values{"q": {degradedQuery}}), every.keyword, every.bm25Read, true},
+			url.Values{"q": {degradedQuery}}), every.keyword, wide, true},
 		{"meaning, every project", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}}), every.meaningEvery, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}}), every.meaningEvery, wide, false},
 		{"meaning, one project with the fill done", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaningScoped, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaningScoped, narrow, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, narrow, false},
 		{"keyword, any word", over("/api/v1/search/results",
-			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), every.keyword, every.bm25Read, false},
+			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), every.keyword, wide, false},
 		{"meaning, any word", over("/api/v1/search",
-			url.Values{"q": {anyWordQuery}}), every.meaningEvery, every.bm25Read, false},
+			url.Values{"q": {anyWordQuery}}), every.meaningEvery, wide, false},
 	}
 	for set := range searchKinds(sets) {
 		own := set.statements()
+		wide, narrow := own.bm25Read[searchBM25Wide], own.bm25Read[searchBM25Narrow]
 		if set == searchNoKind {
 			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			keywords, scoped, joined := every, every, every
 			keywords.keywordsOnly, scoped.project, joined.author = true, "BOUND", "alice"
 			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
 			shapes = append(shapes,
-				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, own.bm25Read, false},
-				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, own.bm25Read, false},
-				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, own.bm25Read, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, own.bm25Read, false},
+				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, wide, false},
+				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, wide, false},
+				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, narrow, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, narrow, false},
 			)
 			continue
 		}
@@ -1072,13 +1084,13 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		name := fmt.Sprintf("set %d, kind %s", set, strings.Join(kinds, " and "))
 		shapes = append(shapes,
 			searchShape{name + ", keyword, keywords only",
-				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.keyword, own.bm25Read, false},
+				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.keyword, wide, false},
 			searchShape{name + ", meaning, every project",
-				over("/api/v1/search", query(url.Values{})), own.meaningEvery, own.bm25Read, false},
+				over("/api/v1/search", query(url.Values{})), own.meaningEvery, wide, false},
 			searchShape{name + ", meaning, one project with the fill done",
-				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, own.bm25Read, false},
+				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, narrow, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, own.bm25Read, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, narrow, false},
 		)
 	}
 
@@ -1150,15 +1162,18 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 
 // boundLeftBetween says why the statement at position at of seen, a search of the present's capped
 // count or page statement, was not bounded by what the bound had left after the statement before
-// it at from, which from names, on the same backend, and is empty when it was: one `set local
-// statement_timeout` between the two, below SearchStatementBound. The count is held to what the
-// bm25 read left (readBM25), and the page statement to what the count left (countBM25), so the
-// read, the count and the page statement together run within the one bound. from is -1 where no
-// such statement ran before this one: every search of the present runs its read, then its count,
-// before its page statement, which takes both answers as its arguments, so a statement with none
-// before it is refused. Each setting is the bound less the time spent, in whole milliseconds
+// it at from, which from names, on the same backend, and is empty when it was: a `set local
+// statement_timeout` between the two, below SearchStatementBound, and any later one between them
+// no longer than the one before it. The count is held to what the bm25 read left (readBM25), and
+// the page statement to what the count left (countBM25) and, where the search then waited for its
+// query embedding, to what the wait left (runMeaningSearch), so the read, the count, the wait and
+// the page statement together run within the one bound. from is -1 where no such statement ran
+// before this one: every search of the present runs its read, then its count, before its page
+// statement, which takes both answers as its arguments, so a statement with none before it is
+// refused. Each setting is the bound less the time spent, in whole milliseconds
 // (store.StatementTimeoutSetting), and the statement before took time, so it is at most the bound
-// less 1 ms: a setting of the whole bound is a fresh bound, which leaves that time unpaid.
+// less 1 ms: a setting of the whole bound is a fresh bound, which leaves that time unpaid, and a
+// later setting longer than the one before it gives back time already spent.
 func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) string {
 	const prefix = "set local statement_timeout = "
 	if fromAt < 0 {
@@ -1180,21 +1195,26 @@ func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) stri
 			}
 		}
 	}
-	if len(settings) != 1 {
-		return fmt.Sprintf("the transaction ran %q between %s and the statement, want one statement_timeout of what %s left of the bound", settings, from, from)
+	if len(settings) == 0 {
+		return fmt.Sprintf("the transaction ran no statement_timeout between %s and the statement, want one of what %s left of the bound", from, from)
 	}
-	left, err := strconv.ParseInt(strings.TrimPrefix(settings[0], prefix), 10, 64)
-	if bound := SearchStatementBound.Milliseconds(); err != nil || left < 1 || left >= bound {
-		return fmt.Sprintf("the transaction ran %q between %s and the statement, want a statement_timeout of 1 to %d ms, the bound less the time spent", settings[0], from, bound-1)
+	before := SearchStatementBound.Milliseconds()
+	for _, setting := range settings {
+		left, err := strconv.ParseInt(strings.TrimPrefix(setting, prefix), 10, 64)
+		if err != nil || left < 1 || left >= before {
+			return fmt.Sprintf("the transaction ran %q between %s and the statement, want each statement_timeout 1 to %d ms, the bound less the time spent, and none longer than the one before it", settings, from, SearchStatementBound.Milliseconds()-1)
+		}
+		before = left + 1
 	}
 	return ""
 }
 
 // boundLeftBetween refuses a statement that ran before the statement whose answer it takes, a
 // bound written as the whole SearchStatementBound, which leaves the earlier statement's time
-// unpaid, a bound set on another backend, and a statement after the count with no bound of its own
-// set after the count, and passes the bound readBM25 writes after a read of 1 ms and the bound
-// countBM25 writes after the count. Each row is the statements as
+// unpaid, a bound set on another backend, a statement after the count with no bound of its own
+// set after the count, and a bound after the wait for the embedding longer than the count's,
+// and passes the bound readBM25 writes after a read of 1 ms, the bound countBM25 writes after the
+// count, and the shorter one runMeaningSearch writes after a wait. Each row is the statements as
 // TestEverySearchStatementRunsInsideItsBoundedTransaction records them, with the positions it
 // passes: the earlier statement's, -1 where none came before the statement, and the statement's.
 func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
@@ -1203,6 +1223,7 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 	reset := searchBM25ReadPlanReset + "; "
 	left := store.StatementTimeoutSetting(SearchStatementBound - time.Millisecond)
 	countLeft := store.StatementTimeoutSetting(SearchStatementBound - 2*time.Millisecond)
+	waitLeft := store.StatementTimeoutSetting(SearchStatementBound - 200*time.Millisecond)
 	cases := []struct {
 		name       string
 		seen       []backendStatement
@@ -1216,6 +1237,8 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 		{"the bound on another backend", []backendStatement{{1, read}, {2, reset + left}, {1, page}}, 0, 2, searchReadName, true},
 		{"the bound the count left", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, countLeft}, {1, page}}, 2, 4, searchCountName, false},
 		{"no bound after the count", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, page}}, 2, 3, searchCountName, true},
+		{"the bound the wait left", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, countLeft}, {1, waitLeft}, {1, page}}, 2, 5, searchCountName, false},
+		{"a longer bound after the wait", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, waitLeft}, {1, countLeft}, {1, page}}, 2, 5, searchCountName, true},
 	}
 	for _, c := range cases {
 		if why := boundLeftBetween(c.seen, c.fromAt, c.at, c.from); (why != "") != c.refuse {
@@ -1314,6 +1337,12 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // one's does (holdKeywordStatements), and embeddings for the meaning one (holdMeaningStatements).
 // Nothing a search at a cut reads before its statement reads either: the reach of the keyword
 // table (store.TextVersionsAt), the key lookup and the numnode check read neither.
+//
+// A meaning search naming the issue's project also reads the embeddings project_key fill's
+// progress first, inside a savepoint of the statement's own transaction and under the same bound
+// (embeddingProjectKeysFilled). The bound can end that read's SAVEPOINT, its ROLLBACK TO or its
+// RELEASE as well as the statement, which leaves the transaction aborted; the search still answers
+// the 503 that names the bound, not the aborted transaction's error.
 func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Quillmotor gearbox maintenance", "Routine upkeep notes."
@@ -1343,6 +1372,7 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 		{"meaning", "/api/v1/search", "q=" + searchAtCutQuery, true, false},
 		{"meaning, kind issue", "/api/v1/search", "q=" + searchAtCutQuery + "&kind=issue", true, false},
 		{"meaning, reading whole for its author", "/api/v1/search/results", "q=" + searchAtCutQuery + "&author=alice", true, false},
+		{"meaning, naming the project", "/api/v1/search", "q=" + searchAtCutQuery + "&project=CUTBOUND", true, false},
 	} {
 		t.Run(search.name, func(t *testing.T) {
 			query := search.query + "&" + url.Values{asOfParameter: {cut.String()}}.Encode()
@@ -2056,8 +2086,9 @@ func searchFallbackOn(t *testing.T, logged *logBuffer, before int) string {
 // hedge and the bound. Without the hedge the keyword statement starts only after the meaning
 // statement ended (TestASearchWithNoHedgeFallsBackAfterTheBound), which the order of the
 // statements read here fails.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const hedge, bound = 100 * time.Millisecond, 2 * time.Second
 	w := newHedgeWorld(t, hedge)
 	meaning, keyword := hedgeStatements()
@@ -2107,8 +2138,9 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 // The control row is the same search on a server that leaves the losing keyword read running
 // (server.keepLosingKeywordRead): there the backend still waits on the lock once the search has
 // answered, so a row that reads it stopped reads the cancel and not the test's own release.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	for _, row := range []struct {
 		name string
 		keep bool
@@ -2120,8 +2152,16 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 			w := newHedgeWorld(t, 100*time.Millisecond)
 			w.served.keepLosingKeywordRead = row.keep
 			meaning, keyword := hedgeStatements()
+			// The first search runs with the hedge off. On a loaded runner its meaning statement can
+			// run past the 100 ms hedge, and the control row leaves the keyword read that hedge starts
+			// running; that read's statement could then reach the start hold below in place of the
+			// measured search's, and the measured search would answer before its own hedge, naming no
+			// fallback (#10274's merge-group run 50303898259).
+			hedgeAfter := w.served.deps.SearchHedgeAfter
+			w.served.deps.SearchHedgeAfter = 0
 			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
 			requireSearchAnswered(t, healthy, "", w.issue)
+			w.served.deps.SearchHedgeAfter = hedgeAfter
 			endSearchStatementsAt(t, w.served, time.Hour)
 			logged := captureLog(t)
 
@@ -2174,11 +2214,9 @@ const keywordStatementHeldPastTheFallback = 2 * time.Second
 // search answers. The bound is the hedge plus 3 s. The hedged search answers the keyword hits
 // marked meaning_timeout; the control, a server with no hedge (Deps.SearchHedgeAfter unset), cuts
 // its 1 s fallback off and answers 503 SEARCH_TIMEOUT naming the meaning statement's bound.
+//
+//nolint:paralleltest // the hedged row holds its keyword statement keywordStatementHeldPastTheFallback (2 s) once Postgres shows it waiting, and the statement must still answer inside the 3 s its bound leaves after the hedge, a margin of under a second of wall clock that the tests beside it can take.
 func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff(t *testing.T) {
-	// Not parallel: the hedged row holds its keyword statement keywordStatementHeldPastTheFallback
-	// (2 s) once Postgres shows it waiting, and the statement must still answer inside the 3 s its
-	// bound leaves after the hedge, a margin of under a second of wall clock that the tests beside it
-	// can take.
 	const hedge = 100 * time.Millisecond
 	bound := hedge + 3*time.Second
 	if keywordStatementHeldPastTheFallback <= searchTimeoutFallbackBudget || keywordStatementHeldPastTheFallback >= bound-hedge {
@@ -2228,8 +2266,9 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBound
 // (statementTrace.holdStart). The search with no hedge has then waited for its meaning answer longer
 // than the hedged one had when its hedge started, and has started no keyword statement; let go, it
 // answers in full, having run the meaning statement alone.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	meaning, keyword := hedgeStatements()
 	t.Run("a meaning statement its bound ends", func(t *testing.T) {
 		w := newHedgeWorld(t, 0)

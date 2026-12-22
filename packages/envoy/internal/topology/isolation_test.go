@@ -27,6 +27,7 @@ import (
 	"github.com/nats-io/nuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -42,7 +43,7 @@ import (
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // isolationService is one listed service, with the token of its own test account and a reply
-// prefix its grant subscribes. The entry decides the CONNECT user, including stepdown's own.
+// prefix its grant subscribes.
 type isolationService struct {
 	entry config.NATSService
 	token string
@@ -181,6 +182,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	switch kind {
 	case config.NATSDispatch, config.NATSListener, config.NATSWebhookListener:
 		machine = "isolation-" + string(kind)
+	case config.NATSIntakeReceiver:
+		inbox = bus.IntakeReceiverInbox
 	case config.NATSEdgeListener:
 		machine, scope = "isolation-edge", "PRIV"
 		inbox = natsgrant.EdgeInboxPrefix(machine)
@@ -199,6 +202,12 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.OSSVFindConsumersInbox
 	case config.NATSTopology:
 		inbox = natsgrant.TopologyInbox
+	case config.NATSConsumerAge:
+		inbox = natsgrant.ConsumerAgeInbox
+	case config.NATSConsumerDrill:
+		inbox = natsgrant.ConsumerDrillInbox
+	case config.NATSCaptureRead:
+		inbox = natsgrant.CaptureReadInbox
 	case config.NATSOperator:
 		inbox = natsgrant.OperatorInbox
 	case config.NATSProbe:
@@ -240,6 +249,10 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_legion_tasks"},
 		{Stream: topology.CIEventsStream},
 		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
+		{Stream: "ENVOY_INTAKE_DELIVERIES"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
+		{Stream: "OBJ_envoy_intake_bodies"},
 	}, changes)
 	h.settle(t, topology.Declared())
 	differences, owed, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)

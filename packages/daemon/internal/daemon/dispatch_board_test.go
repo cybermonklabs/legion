@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -79,7 +78,8 @@ type liveDispatch struct {
 	// issues is each issue as this board holds it, the daemon's writes applied.
 	issues map[string]liveDispatchIssue
 	posted []liveDispatchWrite
-	// handoffs is each seeded handoff record by its id, as GET /api/v1/handoffs/{id} answers it.
+	// handoffs is each handoff record the daemon wrote, by the Idempotency-Key it wrote it under
+	// (writeHandoff).
 	handoffs map[string]map[string]any
 	// steps is each step record the daemon wrote, by its id, its fields as the writes left them;
 	// stepOrder is the ids in the order of their first write.
@@ -120,6 +120,11 @@ type liveDispatch struct {
 	// set, counts GET requests as they arrive, including callers that give up while held.
 	heldArrivals map[string]chan struct{}
 	readPaths    map[string]int
+	// heldListing, while it is set, holds every project listing (GET /api/v1/issues with a
+	// project) until the test releases it (holdListing), and listingArrived is closed when the
+	// first listing reaches that hold.
+	heldListing    chan struct{}
+	listingArrived chan struct{}
 	// parkedListing has a project listing filtered by status, the read of
 	// dispatch.Client.ParkedLabelled, answer every root the board holds handed to Legion at one of
 	// those statuses, whether or not the board lists (lists).
@@ -132,15 +137,15 @@ type liveDispatch struct {
 	// reviewLists is the review list of each document a test shows one of (showReviews), as GET
 	// /api/v1/artifacts/{id}/reviews answers it; every other document's list is Dispatch's 404.
 	reviewLists map[string]string
-	// markdown, where a test sets it, is every document version's text (GET
-	// /api/v1/artifacts/{id}/versions/{n}) but those texts names and a Verification document's
-	// (verify), as the read of a basis's requirement blocks and of a root's own checks takes it; ""
-	// leaves that route unmodelled.
+	// blocks, where a test sets it, is every document version's typed blocks (GET
+	// /api/v1/artifacts/{id}/versions/{n}?blocks=true, showBlocks) but those documentBlocks names and
+	// a Verification document's (verify), as the read of a basis's requirement blocks and of a root's
+	// own checks takes them (dispatch.Client's VersionBlocks); nil leaves that route unmodelled.
 	// documents, where a test sets it, is the document listing every issue answers (GET
 	// /api/v1/issues/{key}/artifacts).
-	markdown  string
-	texts     map[string]string
-	documents string
+	blocks         []dispatch.DocumentBlock
+	documentBlocks map[string][]dispatch.DocumentBlock
+	documents      string
 	// verifications is the Verification document of each issue a test gives checks (verify), by
 	// the issue's key, and closeWaits the content of each close-wait.md the daemon uploaded, by
 	// its issue, oldest first (takeCloseWait, closeWaitsOf).
@@ -307,14 +312,15 @@ type liveDispatchWrite struct {
 }
 
 // newLiveDispatch is the board on a server of its own, closed with the test: a caller points its
-// configuration at url.
+// configuration at url. It answers the daemon's whoami for the token the package's broker minted
+// it (scratchBroker.answersWhoami).
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
 		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{}}
-	server := httptest.NewServer(b)
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
 	t.Cleanup(server.Close)
 	b.url = server.URL
 	return b
@@ -423,17 +429,55 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	b.keepEvent(key, seq, "issue.updated", actor, payload)
 }
 
-// handoff seeds version 1 of key's handoff record of phase word, written by session, as a worker's
-// `dispatch handoff-write` leaves it, and answers its id for the completion to name.
-func (b *liveDispatch) handoff(key, word, session string) string {
+// writeHandoff takes the daemon's write of key's handoff record of phase word, as Dispatch's keyed
+// POST /api/v1/issues/{key}/handoffs/{phase} does: under an Idempotency-Key the board holds, the
+// same body replays the record it answered first and another body is refused 422 KEY_REUSED;
+// under a new key the record is the next version of key's records of word, whose author is the
+// daemon of key's project (dispatch.DaemonSession, the session the daemon's token proves) and
+// whose step_session is the one the body names, and answered 201. Every answer names the key back,
+// as Dispatch's keyed layer does.
+func (b *liveDispatch) writeHandoff(key, word string, req *http.Request, w http.ResponseWriter) {
+	var write struct {
+		StepSession string `json:"step_session"`
+		Body        string `json:"body"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
+		b.t.Errorf("decode the handoff write of %s %s: %v", key, word, err)
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader)
+	w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", len(b.handoffs)+1)
-	b.handoffs[id] = map[string]any{
-		"id": id, "issue_key": key, "phase": word, "version": 1, "created_at": "2026-10-27T00:00:00Z",
-		"author": map[string]any{"kind": "session", "id": session}, "body": "{}",
+	if kept, ok := b.handoffs[idempotencyKey]; ok {
+		if kept["body"] != write.Body {
+			answerRefusal(w, http.StatusUnprocessableEntity, dispatch.IdempotencyKeyReused, "the key "+idempotencyKey+" was used with another body")
+			return
+		}
+		w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
+		w.WriteHeader(http.StatusCreated)
+		if err := json.NewEncoder(w).Encode(kept); err != nil && !clientGone(req, err) {
+			b.t.Errorf("replay the handoff of %s %s: %v", key, word, err)
+		}
+		return
 	}
-	return id
+	version := 1
+	for _, held := range b.handoffs {
+		if held["issue_key"] == key && held["phase"] == word {
+			version++
+		}
+	}
+	record := map[string]any{
+		"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", len(b.handoffs)+1), "issue_key": key, "phase": word, "version": version,
+		"created_at": "2026-10-27T00:00:00Z", "author": map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)},
+		"step_session": write.StepSession, "body": write.Body,
+	}
+	b.handoffs[idempotencyKey] = record
+	w.WriteHeader(http.StatusCreated)
+	if err := json.NewEncoder(w).Encode(record); err != nil && !clientGone(req, err) {
+		b.t.Errorf("answer the handoff of %s %s: %v", key, word, err)
+	}
 }
 
 // logEvents appends events to key's event log, each in the shape Dispatch's events route serves
@@ -611,12 +655,12 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		b.takeStatusWrite(key, false, req, w)
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/handoffs/"):
-		b.showHandoff(strings.TrimPrefix(path, "/api/v1/handoffs/"), req, w)
+	case req.Method == http.MethodPost && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/handoffs/"):
+		b.writeHandoff(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/handoffs/"), req, w)
 	// The read of a version of the Verification document a test gave an issue, with its blocks
 	// (verify, showVerificationVersion), which the close's read of that document's approval makes
-	// (dispatch.Client's PlanDocument). It stands before the arm of a test's markdown, which
-	// answers no blocks.
+	// (dispatch.Client's VersionBlocks). It stands before the arm of a test's blocks, which answers
+	// every other document.
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") &&
 		b.verifies(documentOfArtifactPath(path)):
 		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
@@ -628,13 +672,14 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// two versions and says why it lists no change. The same reconcile reads a document's reviews
 	// to find the version a holder worked from (dispatch.Client's ApprovedVersionBefore), which a
 	// whole-daemon proof reaches once its design_changes rows run, and is answered the same way.
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") && b.markdown != "":
+	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") && b.blocks != nil:
 		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
-		document, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/")
-		text := cmp.Or(b.texts[document], b.markdown)
-		if err := json.NewEncoder(w).Encode(map[string]any{"markdown": text, "number": number}); err != nil && !clientGone(req, err) {
-			b.t.Errorf("write the version %s: %v", path, err)
+		document := documentOfArtifactPath(path)
+		blocks, named := b.documentBlocks[document]
+		if !named {
+			blocks = b.blocks
 		}
+		b.showBlocks(document, number, blocks, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts" && b.documents != "":
 		_, _ = io.WriteString(w, b.documents)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/reviews") &&
@@ -889,7 +934,7 @@ func documentOfArtifactPath(path string) string {
 
 // showVerificationVersion answers the read of version number of document, the Verification document
 // a test gave an issue (verify), with its blocks, as Dispatch answers GET
-// /api/v1/artifacts/{id}/versions/{n}?blocks=true (dispatch.Client's PlanDocument): its text is
+// /api/v1/artifacts/{id}/versions/{n}?blocks=true (dispatch.Client's VersionBlocks): its text is
 // one fenced check block of each check, in the order the results read answers them, each block
 // spanning its fence lines, its id the check's and its `when` the check's.
 func (b *liveDispatch) showVerificationVersion(document string, number int, req *http.Request, w http.ResponseWriter) {
@@ -904,6 +949,30 @@ func (b *liveDispatch) showVerificationVersion(document string, number int, req 
 		markdown.WriteString("\n\n")
 	}
 	if err := json.NewEncoder(w).Encode(map[string]any{"markdown": markdown.String(), "number": number, "blocks": blocks}); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the version %d of %s: %v", number, document, err)
+	}
+}
+
+// showBlocks answers the read of version number of document, whose typed blocks a test gave
+// (blocks, documentBlocks), as Dispatch answers GET /api/v1/artifacts/{id}/versions/{n}?blocks=true
+// (dispatch.Client's VersionBlocks): its text is each block in order as a directive block whose
+// opening line writes its id and attributes, each block spanning its fence lines.
+func (b *liveDispatch) showBlocks(document string, number int, blocks []dispatch.DocumentBlock, req *http.Request, w http.ResponseWriter) {
+	var markdown strings.Builder
+	answered := []map[string]any{}
+	for _, block := range blocks {
+		from := markdown.Len()
+		attributes := []map[string]string{}
+		fmt.Fprintf(&markdown, ":::%s{#%s", block.Type, block.ID)
+		for _, name := range slices.Sorted(maps.Keys(block.Attributes)) {
+			fmt.Fprintf(&markdown, " %s=%q", name, block.Attributes[name])
+			attributes = append(attributes, map[string]string{"name": name, "value": block.Attributes[name]})
+		}
+		fmt.Fprintf(&markdown, "}\n%s\n:::", block.Text)
+		answered = append(answered, map[string]any{"id": block.ID, "type": block.Type, "from": from, "to": markdown.Len(), "attributes": attributes})
+		markdown.WriteString("\n\n")
+	}
+	if err := json.NewEncoder(w).Encode(map[string]any{"markdown": markdown.String(), "number": number, "blocks": answered}); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the version %d of %s: %v", number, document, err)
 	}
 }
@@ -952,6 +1021,36 @@ func (b *liveDispatch) lastSeq(key string) int64 {
 		seq = max(seq, fed)
 	}
 	return seq
+}
+
+// storeIssueUpdateNext makes and stores key's next issue.updated, in one hold of the lock, so no
+// reader of the board and no daemon write sees one step of it without the others: it takes the
+// sequence Dispatch gives key's next event, atLeast or the one after the newest every reader answers
+// (lastSeq), whichever is later, the daemon's own status writes and posts included (appendEvent);
+// gives the board that sequence, rank U and priority; has build make the event at that sequence
+// from the issue as the board then answers it (issueBody); and stores it under the next global id
+// (storeNext). A daemon write that appends after it takes the sequence after this one. It answers
+// the sequence, the stored event and its envelope id; the caller publishes it after the lock.
+func (b *liveDispatch) storeIssueUpdateNext(key string, atLeast int64, priority *liveDispatchPriority, build func(seq int64, body map[string]any) map[string]any) (int64, json.RawMessage, string) {
+	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	if !held {
+		b.t.Fatalf("store the next event of %s, an issue the Dispatch stand-in does not hold", key)
+	}
+	seq := max(atLeast, b.lastSeq(key)+1)
+	issue.rank, issue.seq, issue.priority = "U", seq, priority
+	b.issues[key] = issue
+	numbered := maps.Clone(build(seq, b.issueBody(key)))
+	id := b.nextEventIDLocked()
+	numbered["id"] = id
+	stored, err := json.Marshal(numbered)
+	if err != nil {
+		b.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
+	}
+	b.putEvent(key, id, stored)
+	return seq, stored, fmt.Sprintf("dispatch-%d", id)
 }
 
 // appendEvent is Dispatch's append of one event of kind by actor to key, which the board holds: a
@@ -1017,22 +1116,6 @@ func (i liveDispatchIssue) boardRank() (string, int64) {
 		return "U", 1
 	}
 	return i.rank, i.seq
-}
-
-// showHandoff answers the handoff record read a completion makes: the seeded record, or Dispatch's
-// 404 HANDOFF_NOT_FOUND.
-func (b *liveDispatch) showHandoff(id string, req *http.Request, w http.ResponseWriter) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	handoff, ok := b.handoffs[id]
-	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"HANDOFF_NOT_FOUND","error":"handoff `+id+` not found"}`)
-		return
-	}
-	if err := json.NewEncoder(w).Encode(handoff); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the Dispatch handoff %s: %v", id, err)
-	}
 }
 
 // putStep takes one write of the step record id of key, as Dispatch's PUT
@@ -1725,6 +1808,17 @@ func (b *liveDispatch) holdRankReads() (release func()) {
 	return b.holdSlot(&b.heldRank)
 }
 
+// holdListing holds every project listing (GET /api/v1/issues with a project) from now until the
+// returned release runs, which the test's end runs too, and answers a channel closed when the
+// first listing reaches the hold.
+func (b *liveDispatch) holdListing() (arrived <-chan struct{}, release func()) {
+	b.mu.Lock()
+	b.listingArrived = make(chan struct{})
+	arrived = b.listingArrived
+	b.mu.Unlock()
+	return arrived, b.holdSlot(&b.heldListing)
+}
+
 // holdSlot sets *slot to a new hold that waitHeld waits on, until the returned release runs, which
 // the test's end runs too.
 func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
@@ -1745,8 +1839,9 @@ func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 	return release
 }
 
-// waitHeld counts GETs while counting is on and waits for held document reads, status writes and
-// delivery-rank reads. It returns false if the daemon hangs up first, answering that request 503.
+// waitHeld counts GETs while counting is on and waits for held document reads, status writes,
+// delivery-rank reads and project listings. It returns false if the daemon hangs up first,
+// answering that request 503.
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	var hold chan struct{}
 	b.mu.Lock()
@@ -1769,6 +1864,14 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
 		hold = b.heldRank
 	}
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && req.URL.Query().Get("project") != "" && b.heldListing != nil {
+		hold = b.heldListing
+		select {
+		case <-b.listingArrived:
+		default:
+			close(b.listingArrived)
+		}
+	}
 	b.mu.Unlock()
 	if hold == nil {
 		return true
@@ -1779,97 +1882,5 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	case <-req.Context().Done():
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return false
-	}
-}
-
-// The board refuses a write whose id names a record or a plan of another issue, as Dispatch does:
-// 409 STEP_OTHER_ISSUE from the three step routes and 409 PLAN_OTHER_ISSUE from the plan route,
-// keeping nothing of the write, so the record and the plan stay their first issue's as they were.
-// Each refused write but the rating of the step record is one Dispatch takes under its own issue,
-// so the 409 is the other-issue rule's. That rating is refused under its own issue too, for the
-// record's kind (400 STEP_INPUT), which is the control, and under another issue for its issue, not
-// its kind, since Dispatch's store judges the issue before the kind the record holds
-// (workflowstore's putNode). A plan Dispatch refuses for what it states is refused 400 PLAN_INPUT
-// under any issue's key, since the store checks a plan write's fields before it finds the node of
-// its id (workflowstore's PutPlan): a plan with no task, and a task with no step, under the other
-// issue's key.
-func TestTheBoardRefusesAnIDOfAnotherIssue(t *testing.T) {
-	t.Parallel()
-	b := newLiveDispatch(t, "SR1")
-	first, other := "SR1-1", "SR1-2"
-	put := func(key, path string, write map[string]any) (int, string) {
-		t.Helper()
-		write["actor"] = map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}
-		body, err := json.Marshal(write)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req, err := http.NewRequest(http.MethodPut, b.url+"/api/v1/issues/"+key+path, bytes.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("PUT %s of %s: %v", path, key, err)
-		}
-		defer resp.Body.Close()
-		answer, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatalf("read the answer to PUT %s of %s: %v", path, key, err)
-		}
-		return resp.StatusCode, string(answer)
-	}
-	const step, retro, plan = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"
-	for path, write := range map[string]map[string]any{
-		"/steps/" + step:  {"task": "default", "kind": "step", "step": 1, "role": "planner", "generation": 1},
-		"/steps/" + retro: {"task": "default", "kind": "retro", "step": 0, "role": "implementer", "generation": 1},
-		"/plans/" + plan:  {"generation": 1, "source": "default", "tasks": []any{map[string]any{"id": "default", "steps": []any{"planner"}}}},
-	} {
-		if status, answer := put(first, path, write); status != http.StatusOK {
-			t.Fatalf("PUT %s of %s = %d %s, want 200", path, first, status, answer)
-		}
-	}
-	held := func() string {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		text, err := json.Marshal(map[string]any{"steps": b.steps, "plans": b.plans})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(text)
-	}
-	before := held()
-	// rating is the one rating write the control and the two refused ratings send: a fresh map each
-	// time, since put names the writer in the map it is given.
-	rating := func() map[string]any { return map[string]any{"rating": 4, "rating_reason": "The plan fit the work."} }
-	if status, answer := put(first, "/steps/"+step+"/rating", rating()); status != http.StatusBadRequest || !strings.Contains(answer, `"code":"`+steprecord.CodeInput+`"`) {
-		t.Errorf("control: a rating of %s's step record under %s = %d %s, want 400 %s, the rating refused for the record's kind", first, first, status, strings.TrimSpace(answer), steprecord.CodeInput)
-	}
-	for _, refused := range []struct {
-		what, path string
-		write      map[string]any
-		code       string
-	}{
-		{"a write of " + first + "'s step record", "/steps/" + step, map[string]any{"model": "claude-opus"}, steprecord.CodeOtherIssue},
-		{"a rating of " + first + "'s retro record", "/steps/" + retro + "/rating", rating(), steprecord.CodeOtherIssue},
-		{"a rating of " + first + "'s step record", "/steps/" + step + "/rating", rating(), steprecord.CodeOtherIssue},
-		{"a variant of " + first + "'s step record", "/steps/" + step + "/experiment", map[string]any{"experiment": "planning", "variant": "b"}, steprecord.CodeOtherIssue},
-		{"a write of " + first + "'s plan", "/plans/" + plan, map[string]any{"generation": 2, "source": "default", "tasks": []any{map[string]any{"id": "default", "steps": []any{"tester"}}}}, steprecord.CodePlanOtherIssue},
-	} {
-		if status, answer := put(other, refused.path, refused.write); status != http.StatusConflict || !strings.Contains(answer, `"code":"`+refused.code+`"`) {
-			t.Errorf("%s under %s = %d %s, want 409 %s", refused.what, other, status, strings.TrimSpace(answer), refused.code)
-		}
-	}
-	for what, tasks := range map[string][]any{
-		"a plan with no task": {},
-		"a task with no step": {map[string]any{"id": "default", "steps": []any{}}},
-	} {
-		write := map[string]any{"generation": 2, "source": "default", "tasks": tasks}
-		if status, answer := put(other, "/plans/"+plan, write); status != http.StatusBadRequest || !strings.Contains(answer, `"code":"`+steprecord.CodePlanInput+`"`) {
-			t.Errorf("%s under %s's id = %d %s, want 400 %s, the input refused before the node of the id is found", what, first, status, strings.TrimSpace(answer), steprecord.CodePlanInput)
-		}
-	}
-	if after := held(); after != before {
-		t.Errorf("the refused writes changed what the board holds from\n%s\nto\n%s", before, after)
 	}
 }

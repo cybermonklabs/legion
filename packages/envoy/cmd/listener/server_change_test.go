@@ -16,7 +16,7 @@
 // Its own build tag, and its own Bazel target, listener_serverchange_test (BUILD.bazel), a plain
 // build with a 900 s deadline, because one run sends for a minute and then waits out each server's
 // restart and the JetStream catch-up after it, time the package's other targets should not carry:
-// listener_test and listener_group1_test run cmd/listener's untagged tests under -race and a
+// listener_test and its parts run cmd/listener's untagged tests under -race and a
 // deadline of 1800 s, and listener_natslive_test runs only the package's natslive tests.
 
 package main
@@ -194,11 +194,9 @@ type serverChangeRun struct {
 // It runs twice, once through each listener: through the sender's listener S, so every message
 // crosses the hub, and through the holder's listener H, so the publish route runs on the machine
 // the stand-in registered through.
+//
+//nolint:paralleltest // it orders each disruption by a time.Sleep, opening the stand-in's gates 1.5 s after its drop (serverChangeGateWindow), inside its 2 s reconnect wait, and requires each 3 s quiet window (serverChangeQuiet) to pass with the stand-in unmoved and every message received.
 func TestServerChange(t *testing.T) {
-	// Not parallel: it orders each disruption by a time.Sleep, opening the stand-in's gates 1.5 s
-	// after its drop (serverChangeGateWindow), inside its 2 s reconnect wait, and requires each
-	// 3 s quiet window (serverChangeQuiet) to pass with the stand-in unmoved and every message
-	// received.
 	runs := []serverChangeRun{
 		{name: "senders through S"},
 		{name: "senders through H", sendThroughHolder: true},
@@ -351,9 +349,38 @@ func (s *serverChangeSoak) startStandIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal the stand-in's registration: %v", err)
 	}
-	postListener(t, s.holder.port, "/v1/interests/subscribe", string(registration))
+	s.postListenerUntilAccepted(t, "the stand-in's registration", "/v1/interests/subscribe", registration)
 	postListener(t, s.holder.port, "/v1/roles/set", `{"session_id":"`+serverChangeSession+`","role":"`+serverChangeRole+`"}`)
 	go s.heartbeat(registration)
+}
+
+// postListenerUntilAccepted sends the stand-in's registration again until the listener accepts it
+// (200), while the listener answers 503 consumer_error: a session consumer's new group electing its
+// leader is answered that until a leader applies the assignment
+// (session_consumer_unanswered_registration_test, "the session's next heartbeat sets it"), which on a
+// loaded machine can lag the call. The stand-in's heartbeat tolerates that same 503; its first
+// registration must too, rather than fail the soak on a transient election. Each attempt waits
+// listenerWaitBound, so the listener's own answer is read, never a client timeout; it retries only a
+// 503 whose body names consumer_error and fails at once on any other answer (a real refusal is no
+// election); and it fails, naming the 503, if listenerWaitBound passes with the call never accepted.
+func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path string, body []byte) {
+	t.Helper()
+	bound := listenerWaitBound(t)
+	deadline := time.Now().Add(bound)
+	for {
+		status, answer, err := s.call(s.holder.port, http.MethodPost, path, json.RawMessage(body), listenerWaitBound(t))
+		if err == nil && status == http.StatusOK {
+			return
+		}
+		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+deliveryReasonConsumerError+`"`)) {
+			t.Fatalf("%s: status %d: %s %v", path, status, answer, err)
+		}
+		if time.Now().Add(serverChangeReconnectWait).After(deadline) {
+			t.Fatalf("%s not accepted within %s; last answer was 503 consumer_error: %s", what, bound, answer)
+		}
+		t.Logf("%s answered 503 consumer_error while its consumer group elects a leader; retrying: %s", what, answer)
+		time.Sleep(serverChangeReconnectWait)
+	}
 }
 
 // awaitStandInSeenBySenders waits until the listener the senders call (via) lists the stand-in
@@ -398,7 +425,7 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		return
 	}
 	at := time.Now()
-	subject := msg.Header.Get(relayHeaderSubject)
+	subject := msg.Header.Get(bus.RelayHeaderSubject)
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		s.mu.Lock()

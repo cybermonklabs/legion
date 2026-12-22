@@ -10,21 +10,22 @@
 // skips, except on GitHub Actions, where a skip would hide the only run of the check
 // (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). In CI the release .codex-pin
 // names is the declared codex tool of bun_test_alone (bazel/tools/defs.bzl). Measured on Codex
-// CLI 0.154.0 and 0.171.0. The reference rows (`real references: …`) also need a NATS server:
-// the one at `LEGION_TEST_NATS_URL`, else one they start with Docker. The SessionStart/inbox,
-// side-question and Stop rows need neither.
+// CLI 0.154.0 and 0.171.0; the `--no-daemon` row, which idles past Codex's 60 s unload delay, on
+// 0.171.0, 0.172.0, 0.174.0 and 0.179.0. The reference rows (`real
+// references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, else one they start
+// with Docker. The SessionStart/inbox, side-question and Stop rows need neither.
 
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { span, until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
@@ -36,6 +37,7 @@ import {
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
+import { buildPlugin } from "./plugin-build"
 import {
   type Cleanup,
   exerciseRealTakeRetention,
@@ -67,7 +69,6 @@ const binary = (): string => {
   return codex
 }
 
-const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
 const processLog = join(root, "take-processes.jsonl")
 const WAIT_MS = 60_000
@@ -75,6 +76,10 @@ const WAIT_MS = 60_000
  *  run's WAIT_MS, so a server that never starts ends codex with its own error inside the run's
  *  bound, and a server that starts in time leaves the turn the other half. */
 const MCP_STARTUP_SEC = WAIT_MS / 2000
+/** How long the `--no-daemon` row's terminal idles before its Envoy message: past Codex's own
+ *  `thread_unload_delay_secs` default of 60 s, a clock in the Codex process that no fake timer of
+ *  this test reaches. */
+const UNLOAD_IDLE_MS = 75_000
 /** How a spawned Codex ended: its exit code, or the signal that killed it, as Bun's spawn
  *  `timeout` does, which leaves `exitCode` null; null while it runs. */
 const endOf = (child: Pick<Bun.Subprocess, "exitCode" | "signalCode">) =>
@@ -249,11 +254,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     const pluginDir = join(market, "plugins", "codex-envoy")
     const manifest = join(pluginDir, ".codex-plugin", "plugin.json")
     if (released === undefined) {
-      const build = Bun.spawnSync(
-        [process.execPath, "scripts/build.ts", "--codex-out", pluginDir],
-        { cwd: packageRoot, stderr: "pipe" },
-      )
-      if (build.exitCode !== 0) throw new Error(`build failed: ${build.stderr.toString()}`)
+      buildPlugin(pluginDir, "--codex-out")
       // Observe the actual built entries in their real host-spawned processes. The launcher
       // logs only process ids/times, then loads the unmodified entry with its original argv.
       const launcher = join(import.meta.dir, "real-answers-process.ts")
@@ -668,6 +669,53 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       ]
     }
 
+    /** Starts an interactive Codex with `args` in a terminal of the row's own, binds the row's
+     *  session to the session it records, and waits until its first turn has ended. `running`
+     *  throws, with the screen, once Codex has exited. */
+    async function terminalSession(
+      setup: Awaited<ReturnType<typeof realSetUp>>,
+      args: readonly string[],
+    ) {
+      const from = requests.length
+      let screen = ""
+      const terminal = new Bun.Terminal({
+        cols: 110,
+        rows: 32,
+        data(pty, data) {
+          const text = new TextDecoder().decode(data)
+          screen += text
+          if (text.includes("\u001b[6n")) pty.write("\u001b[1;1R")
+          if (text.includes("\u001b[c")) pty.write("\u001b[?1;2c")
+        },
+      })
+      const child = Bun.spawn([binary(), ...args], {
+        cwd: work,
+        env: { ...setup.env, TERM: "xterm-256color" },
+        terminal,
+      })
+      cleanup.push(async () => {
+        child.kill()
+        await child.exited
+        terminal.close()
+      })
+      const running = (): void => {
+        const ended = endOf(child)
+        if (ended !== null) throw new Error(`Codex TUI exited ${ended}: ${screen}`)
+      }
+      const record = await until("the terminal's SessionStart record", async () => {
+        running()
+        return processRecord(child.pid)
+      })
+      setup.bindSession(record.session_id)
+      const transcript = record.transcript_path as string
+      await until("the terminal's first task_complete", async () => {
+        running()
+        const text = await readFile(transcript, "utf8")
+        return requests.length > from && text.includes('"task_complete"') ? true : undefined
+      })
+      return { child, from, running, transcript }
+    }
+
     test("real references: same-id stopped/resume NATS barrier, PostToolUse Send and targeted issue card, then a later SessionStart list", async () => {
       const began = performance.now()
       const setup = await realSetUp()
@@ -961,45 +1009,12 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     test("real references: Codex idle queue and end-turn sweep require actual transcript user takes before the later SessionStart list", async () => {
       const began = performance.now()
       const setup = await realSetUp()
-      const from = requests.length
-      let screen = ""
-      const terminal = new Bun.Terminal({
-        cols: 110,
-        rows: 32,
-        data(pty, data) {
-          const text = new TextDecoder().decode(data)
-          screen += text
-          if (text.includes("\u001b[6n")) pty.write("\u001b[1;1R")
-          if (text.includes("\u001b[c")) pty.write("\u001b[?1;2c")
-        },
-      })
-      const child = Bun.spawn(
-        [
-          binary(),
-          "--no-alt-screen",
-          "--dangerously-bypass-hook-trust",
-          "--dangerously-bypass-approvals-and-sandbox",
-          "Establish the idle queue terminal.",
-        ],
-        { cwd: work, env: { ...setup.env, TERM: "xterm-256color" }, terminal },
-      )
-      cleanup.push(async () => {
-        child.kill()
-        await child.exited
-        terminal.close()
-      })
-      const record = await until("the real terminal's SessionStart record", async () => {
-        const ended = endOf(child)
-        if (ended !== null) throw new Error(`Codex TUI exited ${ended}: ${screen}`)
-        return processRecord(child.pid)
-      })
-      setup.bindSession(record.session_id)
-      const transcript = record.transcript_path as string
-      await until("the initial terminal turn's task_complete", async () => {
-        if (endOf(child) !== null) throw new Error(`Codex TUI exited: ${screen}`)
-        const text = await readFile(transcript, "utf8")
-        return requests.length > from && text.includes('"task_complete"') ? true : undefined
-      })
+      const { child, from, transcript } = await terminalSession(setup, [
+        "--no-alt-screen",
+        "--dangerously-bypass-hook-trust",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "Establish the idle queue terminal.",
+      ])
       const idle = personMessage("CODEX-IDLE-QUEUE")
       const swept = personMessage("CODEX-END-TURN-SWEEP")
       const items = [idle, swept].map((message) =>
@@ -1078,6 +1093,45 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       )
       console.log(
         `Codex ${setup.session}: idle queue actual UserMessage -> provider ${requests.indexOf(idleRequest) + 1}; end-turn sweep queued/${sweptName} -> actual UserMessage -> provider ${requests.indexOf(sweptRequest) + 1}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+      )
+    })
+
+    // An interactive `codex --no-daemon` that waits between turns until an Envoy message wakes it.
+    // The message comes once Codex's `thread_unload_delay_secs`, 60 s by default, has passed, and
+    // once the rollout has been copied and removed from its path while Codex still appends to the
+    // file it opened.
+    test("real references: an idle codex --no-daemon terminal whose rollout left its path takes an Envoy message as a new turn after more than 60 s idle", async () => {
+      const setup = await realSetUp()
+      const { from, running, transcript } = await terminalSession(setup, [
+        "--no-daemon",
+        "-m",
+        "standin-model",
+        "-c",
+        "check_for_update_on_startup=false",
+        "-c",
+        `projects."${work}".trust_level="trusted"`,
+        "--dangerously-bypass-hook-trust",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "-C",
+        work,
+        "Establish the idle terminal.",
+      ])
+      const idleFrom = Date.now()
+      await span(UNLOAD_IDLE_MS, "the terminal idles past Codex's 60 s thread unload delay")
+      cpSync(transcript, join(setup.directory, "moved-rollout.jsonl"))
+      rmSync(transcript)
+      const body = `CODEX-IDLE-${randomUUID()}`
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      await relay.send(body)
+      const sentAt = Date.now()
+      const woke = await until("the idle terminal's turn with the Envoy message", () => {
+        running()
+        return requests
+          .slice(from + 1)
+          .find((request) => providerTexts(request).some((text) => text.includes(body)))
+      })
+      console.log(
+        `Codex --no-daemon ${setup.session}: idle ${((sentAt - idleFrom) / 1000).toFixed(1)} s, rollout copied and removed; Envoy message -> provider ${requests.indexOf(woke) + 1} ${((Date.now() - sentAt) / 1000).toFixed(1)} s later`,
       )
     })
 

@@ -478,8 +478,9 @@ func installationsOf(lines []map[string]any) []string {
 // afresh, and each installation's repository is listed once and remembered. A last case reads one
 // pass over two installations whose resets differ: only the line of the one in the last minute
 // before a reset of its own says before_reset.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRateReadingIsOneJSONLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	start := time.Now().Truncate(time.Second)
 	github, base := newRateReadingGitHub(t, start.Add(70*time.Second), start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 120, coreLimit: 5000, graphQLUsed: 40, graphQLLimit: 5000,
@@ -1550,11 +1551,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if intake := ownCounts(first)[intakeKind]; intake != 0 {
 		t.Errorf("the reading at start counts %v calls of the intakes, which have read nothing yet: %v", intake, first)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 	durables := []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable}
 	testwait.Until(t, "both intakes' durables bound", func() (string, bool) {
 		for _, durable := range durables {
@@ -1715,9 +1712,11 @@ func publishGitHubEvent(t *testing.T, publisher *bus.Client, subject string, pay
 // serverRateGitHub is the loopback GitHub of the binary's rate reading test: one installation,
 // 1, of the account acme, covering every repository the process reads; the App's own reads under
 // its JWT; and an answer to every call an installation token makes that carries the
-// installation's counter, GET /rate_limit and every 404 included. The first reading of the
-// workflows sets coreReset. The second waits for releaseCoreRead without holding mu, so the
-// other callers can finish. Once intakePaths is set, it counts calls under each intake path.
+// installation's counter, GET /rate_limit and every 404 included. A commit of acme/results heads
+// no pull request, the answer the merge bot's results read takes from the read of a result's
+// commit (TestEveryGitHubCallerCountsUnderItsOwnKind). The first reading of the workflows sets
+// coreReset. The second waits for releaseCoreRead without holding mu, so the other callers can
+// finish. Once intakePaths is set, it counts calls under each intake path.
 type serverRateGitHub struct {
 	graphQLReset    int64
 	coreResetReady  chan struct{}
@@ -1819,6 +1818,8 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}})
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/1":
 		_, _ = fmt.Fprint(w, `{"number":1,"state":"open"}`)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/results/commits/") && strings.HasSuffix(r.URL.Path, "/pulls"):
+		_, _ = fmt.Fprint(w, `[]`)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && rest != "" && !strings.Contains(rest, "/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": owner + "/" + name, "id": 4242})
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":

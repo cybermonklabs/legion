@@ -48,6 +48,7 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/listenerwire",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

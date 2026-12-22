@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v2/merge-bot/groups`, `/shadow` and `/staging` answer each rank's ordering inputs
+  (`rank.ranked`): the issue's own rank and its effective rank, each its issue, project, board rank
+  and creation time, which `mergewindow.CompareRank` orders by. A reader can now order two
+  recorded ranks as the merge bot did. `ranked` is null for a rank with no issue, not read or
+  recorded before ranks kept them, and for a caller who does not see the rank's project or the
+  project of the issue that lends its effective rank.
+time: 2026-12-20T06:46:50Z
+custom:
+  Issue: INFRA-7964

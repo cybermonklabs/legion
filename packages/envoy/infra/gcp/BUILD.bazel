@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "gcp",
     srcs = [
@@ -12,8 +14,10 @@ go_library(
         "clusteredhub_route.go",
         "clusteredhub_tailnet.go",
         "dispatch.go",
+        "dispatch_broker.go",
         "dispatch_cloud.go",
         "dispatch_credentials.go",
+        "dispatch_event_store.go",
         "dispatch_frontdoor.go",
         "dispatch_kube.go",
         "dispatch_listener.go",
@@ -35,12 +39,15 @@ go_library(
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/organizations",
@@ -97,10 +104,13 @@ go_test(
         "clusteredhub_tailnet_health_gate_test.go",
         "clusteredhub_tailnet_test.go",
         "clusteredhub_test.go",
+        "clusteredhub_websocket_live_test.go",
+        "clusteredhub_websocket_roll_live_test.go",
         "construct_test.go",
         "consumer_names_test.go",
         "data_disk_test.go",
         "dispatch_admission_test.go",
+        "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
@@ -108,14 +118,17 @@ go_test(
         "dispatch_database_names_test.go",
         "dispatch_drain_test.go",
         "dispatch_entrance_test.go",
+        "dispatch_event_store_test.go",
         "dispatch_existing_cluster_test.go",
         "dispatch_existing_database_test.go",
         "dispatch_existing_network_test.go",
         "dispatch_frontdoor_test.go",
         "dispatch_issue_create_scope_test.go",
+        "dispatch_merge_bot_runner_test.go",
         "dispatch_merge_bot_sizes_test.go",
         "dispatch_merge_group_cancel_test.go",
         "dispatch_merge_window_test.go",
+        "dispatch_native_removal_step_test.go",
         "dispatch_network_test.go",
         "dispatch_outside_test.go",
         "dispatch_parent_status_rule_test.go",
@@ -138,10 +151,10 @@ go_test(
         "listener_grace_test.go",
         "listener_seed_env_test.go",
         "natshub_callout_test.go",
+        "natshub_clickhouse_test.go",
         "natshub_listener_test.go",
         "natshub_refusals_test.go",
         "natshub_test.go",
-        "parallel_rule_test.go",
         "private_projects_test.go",
         "production_render_test.go",
         "quoted_paths_test.go",
@@ -164,6 +177,9 @@ go_test(
     deadline = 1800,  # keep
     embed = [":gcp"],
     race = "on",  # keep
+    # resources:memory: its processes held 1,113 MB at once (run 50601219288's test-arm64 (10),
+    # its leg's `ci-leg: machine` line at 08:38:25Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/natschart",
@@ -173,18 +189,27 @@ go_test(
         "//packages/envoy/infra/routes",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//conf",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
@@ -213,8 +238,9 @@ go_test(
 # The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
 # listener with the host go from its sources (listener_go_srcs), and the config reloader from its
 # pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
-# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool). helm is the declared tool
-# (bazel/tools/defs.bzl), first on PATH, which the tests run where it answers their pinned version.
+# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool), which reads .github/ci-tools.yaml with the
+# declared PyYAML. helm, also a declared tool (bazel/tools/defs.bzl), is first on PATH, and the
+# tests run it where it answers their pinned version.
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
@@ -232,7 +258,10 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["helm"],
+    tools = [
+        "helm",
+        "pyyaml",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

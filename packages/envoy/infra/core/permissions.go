@@ -17,7 +17,12 @@ type Permissions struct {
 // list. Every set built on natsgrant's listener grant denies a publish on Dispatch's lane, on
 // GitHub's lane and on the CI lane, but the lanes its own user publishes, and Dispatch's set keeps
 // the CI lane open too (the comment on natsgrant's dispatchLane says which). Dispatch's set also
-// denies the listener's resume lane. HostPermissions alone has a subscribe deny, the CI lane.
+// denies the listener's resume lane. Every set built on the listener grant whose subscribe can
+// reach the CI lane denies a subscription to it, which no program reads but through JetStream;
+// EdgePermissions and DispatchPermissions subscribe no lane subject and carry no such deny.
+// HostPermissions and EdgePermissions hold
+// no stream's create or update, which the other sets built on the listener grant keep for the
+// listener that owns the notification stream.
 func rules(grant natsgrant.Permissions) Permissions {
 	return Permissions{
 		Publish:   Rules{Allow: grant.Publish, Deny: grant.PublishDeny},
@@ -60,8 +65,9 @@ func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 	return rules(grant), nil
 }
 
-// DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
-// bind, beside the listener durable of its machine id (natsgrant.DispatchDurables).
+// DispatchDurables are the fixed stream consumers whose Dispatch grant includes deletion
+// (natsgrant.DispatchDurables). The merge bot's runner durable is not one of them: mergebot's
+// TestRunnerConsumerUsesDispatchGrantWithoutDelete fails when it is.
 func DispatchDurables() []string {
 	return natsgrant.DispatchDurables()
 }
@@ -88,7 +94,24 @@ func DaemonPermissions() Permissions {
 }
 
 // HostPermissions is the grant of a host's one NATS user, which its listener and every session on
-// the host share (natsgrant.Host). Its subscribe denies the CI lane.
+// the host share (natsgrant.Host). It holds no stream's create or update, so its listener owns no
+// stream: a listener whose user no session shares makes the notification stream and the buckets
+// the host's listener opens.
 func HostPermissions(machineID string) Permissions {
 	return rules(natsgrant.Host(machineID))
+}
+
+// IntakeReceiverPermissions wraps the receiver's one grant for a static NATS user.
+func IntakeReceiverPermissions() Permissions {
+	return rules(natsgrant.IntakeReceiver())
+}
+
+// ClickHousePermissions is the grant of the event store's NATS reader, Redpanda Connect, as a
+// static user holds it (natsgrant.ClickHouse): the info, pull and acknowledgements of ClickHouse's
+// two durables, clickhouse-notifications and clickhouse-ci, and every reply inbox. It holds no
+// consumer create, so each durable must exist before the reader binds it. A gcp:NatsHub or
+// gcp:ClusteredNatsHub user with clickHouse holds it; the auth service answers the reader's
+// broker-minted credential with the same grant.
+func ClickHousePermissions() Permissions {
+	return rules(natsgrant.ClickHouse())
 }

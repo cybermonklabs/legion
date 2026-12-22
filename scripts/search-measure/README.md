@@ -118,12 +118,14 @@ With `--show-prompt`, it checks that the selected set contains the query before 
 It does not read the second-judge sample.
 
 - `run` sends the set's queries to one Dispatch server in one search mode and saves the ranked answers.
-Before searching, it checks the URL, bearer file, mode, pace, output path, and local set.
+Before searching, it checks the URL, bearer file, mode, pace, result limit, output path, and local set.
 It retries a failed request once.
 A final HTTP 5xx response counts as a failed search and the runner continues.
 A final 4xx response, redirect, or transport error stops the run without writing an answer file.
 The error gives the query ID and failure class and, when available, the HTTP status.
 An HTTP 200 response with invalid JSON or no JSON object also stops the run and identifies the query.
+`--limit N` collects from 1 to 50 results per query; the default is 50.
+`--set-issue KEY` identifies a canonical set's owning issue for validation; the default is the reference set's issue.
 
 - `score` grades saved answers and reports metrics and paired differences for the selected runs.
 
@@ -135,6 +137,25 @@ An HTTP 200 response with invalid JSON or no JSON object also stops the run and 
 
 - `gate-check` reads the change's first aimed classes and gate run count without scoring or writing a record.
 
+`run` and `score` default to `--half all`.
+With `--half tuning`, they validate the full canonical set through the same frozen-set reader, then select tuning queries in memory.
+They leave the canonical header, class labels, hash rule, split bits and file unchanged.
+An empty tuning selection is refused.
+The runner still accepts stripped inputs with only `meta.version` and query `id`, `text` and `filters` in all-half mode.
+It refuses tuning mode for stripped inputs, which have no authoritative half selection.
+Canonical runner inputs are validated in all-half mode too.
+
+Tuning scoring accepts either full answer files or tuning-only answer files against the original canonical set.
+It removes known held-out lines from saved runs and baselines before validating answers, resolving items, building candidate pools or judging.
+Unknown query IDs and missing tuning answers are still refused.
+Both fresh and stored second-judge samples, agreement, per-query metrics and reports cover only tuning queries.
+No held-out or whole-set metric groups or held-out failure counts are reported as computed in tuning mode.
+
+All runs supplied to one tuning `score` command, including baseline modes, share one comparison pool through `quality_score.score_runs`.
+The pool combines the stored items and every supplied run's top ten after the existing exclusions, using the newest grades for the selected judge.
+`--compare` selects the printed paired difference; it does not limit the tuning pool.
+All-half scoring keeps its existing pools: the `--compare` pair shares a pool, and other labels are scored separately.
+
 `score`, `outcome`, `production`, and `gate` require at least one `--model-under-test`, including with `--no-judge`.
 Repeat `--model-under-test MODEL` for each model under test.
 If the run tests no model, pass `--model-under-test none`.
@@ -142,6 +163,7 @@ Do not combine `none` with a model name.
 Neither judge can share a model family with a model under test or with the other judge.
 Bedrock IDs can include a numeric version suffix and a region prefix of `us.`, `eu.`, or `apac.`.
 Bedrock provider aliases use the same family table as bare model names, so `bedrock/qwen.qwen3-32b-v1:0` belongs to the Alibaba family.
+Moonshot models use the `kimi` prefix or an explicit `moonshot/` route and follow the same family-separation checks.
 
 Scoring defaults to the judge model and prompt document named in the set header.
 Use `--judge-model MODEL` to select another model and `--judge-prompt NAME` to select a prompt document on the set's issue.
@@ -202,7 +224,10 @@ Every write to Dispatch uses the `dispatch` CLI, or the executable named by `DIS
 
 `run` saves answers only to the local path given by `--out`.
 `score` uploads each `--run LABEL=PATH` as `answers-<label>.jsonl.gz` to the set's issue unless you pass `--no-save`.
+In tuning mode it uploads only selected answer lines and marks the saved-run header `half: "tuning"`, without rewriting the input answer file.
+In all-half mode it uploads the original file.
 It does not upload the baseline.
+Judgment uploads retain the complete authoritative history, including judgments outside the selection; only working grades are scoped.
 With `--no-save` it uploads nothing at all: the grades it pays the judge for are kept in `<cache>/judgments/<set issue>/` under the judgments file's own name instead of a new version of that file on the set's issue.
 The next `--no-save` run with the same `--cache` reads them with the grades on the set's issue, so it asks the judge only for what is still ungraded; where both hold a grade for a pair, the issue's grade wins.
 A run that saves, `gate`, `production` and `outcome` never read the kept grades.
@@ -228,8 +253,9 @@ The gate does not upload any runs if an input run has missing queries or an inva
 `gate` writes `search-gate-record.json` to the change's issue.
 A dry run writes `search-gate-dry-run.json` to the issue named by `--record-issue` instead.
 
-Each saved run and each baseline mode must have one answer line per query in the scored set.
-`score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries before reading result items.
+Each saved run and each baseline mode must have one answer line per query in the scored selection.
+In all-half mode, `score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries before reading result items.
+Tuning scoring requires exact coverage after known held-out lines are removed; it never drops an ID merely because its hash is held out.
 `production` checks both baseline modes for missing or extra queries before searching.
 They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
 A saved run's last request for each query must be HTTP 200 or 5xx.
@@ -245,8 +271,18 @@ If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the tot
 For each compared mode, the gate reads the verdict once with failed queries scored as misses.
 It reads the verdict again without any query that failed on either side.
 The record keeps both readings, and the gate passes only if both pass in every compared mode.
-The class minimum is 20 held-out agent queries in the set version, even if fewer have a paired nDCG@10.
+The class minimum is 20 scored held-out agent queries (the held-out queries of the class that no leave-out list removes), even if fewer have a paired nDCG@10.
 The report and record show both the class size and the number of scored pairs.
+With `--leave-out-set-version N` (repeatable) and `--leave-out-cases ISSUE/FILE@VERSION` (repeatable), the gate leaves out of its scoring each query whose id, or whose folded text, matches a query of that set version or a scored wording of that ruling-search cases file (every case that is not a control, its queries numbered `<case id>.1`, `.2`, ...).
+Folding is Unicode NFKC, then case folding, then removing every character of the Unicode categories P (punctuation) and S (symbols, such as a backtick, `$`, `+` or `|`), then making each run of white space one space, with none at either end.
+It computes the list when it runs; the set's rows carry no mark.
+A left-out query counts in no paired difference, class size, failed-query count or lost first hit.
+Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
+The gate prints, and the record keeps under `numbers.leave_out`, the sources, the number of queries left out, and the scored held-out queries: their number in each part and a sha256, both read before any nDCG or failed-query filter.
+The sha256 is of the scored held-out ids sorted by code point and joined by a line feed, with no line feed after the last, encoded as UTF-8.
+The held-out ids themselves are not printed.
+
+From set version 3, each row carries `asked_at` (a real UTC time such as `2026-12-01T10:00:00Z`) and `source` (where the query was read from, not blank), and the header carries `judge_prompt_hash`, the 12 lowercase hex digits of `quality_judge.JudgePrompt.hash` that the judgments of its pool carry.
 
 `gate` and `outcome` print the fallback count and judge agreement for each side in each mode.
 Agreement gives the number of opened or named items graded 2 or 3, out of the number graded.
@@ -259,6 +295,94 @@ A malformed answer is retried once.
 If the answer is still malformed, or no read gives the item text, the pair stays unjudged.
 It stays at its rank with grade 0 in all scores and can be retried in a later run.
 The run counts and names unjudged pairs under the same rules as refused pairs.
+
+## Candidate result hooks
+
+Python callers of `quality_run.run_set` can pass the keyword-only `result_hook=quality_rerank.measurement_hook(candidate, model=..., deployment=..., timeout_ms=...)`.
+The default is `None`; the command-line actions do not select or call a candidate.
+The runner calls a hook only for a successful, nonempty full-search response, before removing result text.
+Keyword-only responses, empty results and failed attempts never call the hook.
+
+The adapter calls `candidate(query, project, documents)`, with the search text and explicit project filter (`None` when absent) as ephemeral inputs.
+Each document contains exactly `position`, `kind`, `owner_key`, `owner_title`, `document_name` and `snippet`.
+Positions start at zero.
+Issue-owned hits use `owner.key` and `owner.title`; an issue document uses `artifact.name`, and a standalone document uses `owner.name`.
+Absent issue fields are empty strings, with no legacy issue-title fallback or extra reads.
+The candidate receives no result IDs, raw response object, caller context or judge context.
+
+The candidate returns a list of positions or `quality_rerank.CandidateAnswer(positions, usage, request_count, http_status)`.
+Omitted hits follow in their original order.
+An empty list keeps the fused order; a malformed container, duplicate, out-of-bounds position, boolean or other noninteger records `invalid_order` and keeps the whole fused order.
+`usage` saves only finite nonnegative `billed_units`, `input_tokens`, `output_tokens`, `total_tokens` and `search_units`.
+Other usage fields are excluded.
+The hook takes the billed unit's name as explicit `billing_unit` metadata.
+Bare lists and raised exceptions have unknown usage and request count, not invented zero usage.
+Malformed numeric evidence records `invalid_response`; malformed positions and late answers still retain valid usage evidence.
+
+The hook returns `(results, receipt)` to the runner; a custom hook with no measurement receipt returns `(results, None)`.
+The runner maps positions back to the original hits, preserves identity, owner, score and block ID, then saves each hit through its existing text-free result serializer.
+It stores the receipt under that search request's `candidate` member, through the same `write_saved_run` and `read_saved_run` path as the ranked answers.
+Each receipt keeps model, deployment, capture timeout, observed wall time, outcome, a fixed safe error class, HTTP status/class, censoring, usage, request count and the applied positions.
+Exception messages, bodies, type names, URLs, credentials and candidate payloads are never copied into a receipt.
+Model, deployment and billing unit are caller-supplied metadata identifiers, not values extracted from an endpoint.
+Query text, project call inputs, titles, snippets, searcher context and judge context are not saved.
+With no hook, the saved-run shape is unchanged.
+Saved request times still describe only the search request; the nested candidate receipt times the candidate call separately.
+
+The callback owns its transport timeout enforcement.
+The hook records the explicit capture bound and keeps fused order on a callback timeout, a return at or beyond the bound, HTTP failure, other transport error or candidate exception.
+It does not interrupt a synchronous callback or register any provider client.
+
+`search_receipt(record)` selects only `id`, `embedder`, `text_version`, every step's `name`/`us`/`outcome`, `total_us`, `embed_us`, `less_embed_us`, `pipeline_version`, `status` and `http_status` from the existing search-record read shape.
+A caller can attach that result as a request's `search_record` member before saving the run.
+Private record fields, including words, callers, filters, results and opened hits, are excluded.
+The selector performs no network, item or database read.
+Receipt retrieval and correlation through a qualified runner are not implemented here; the selector and synthetic fixtures do not qualify a real copy response.
+
+`timing_summary(run)` reads saved candidate receipts and reports outcome counts, capture bounds and censoring.
+Its p95 uses successful uncapped observed times and the shared sorted-input nearest-rank helper, `analyze.percentile`.
+The helper interprets percentile fractions as decimal values and selects a sample without interpolation.
+The summary reports `complete: false` and `p95_ms: null` if any attempt was censored or no successful uncapped sample exists.
+Such a run is not a completed timing measurement.
+
+`replay_timeout(run, timeout_ms)` returns a separate in-memory saved run, never calls a candidate, and refuses a timeout above any capture bound or a second replay.
+Calls at or beyond the selected timeout use fused order; other failed calls retain fused order.
+The original positions reconstruct fused order without scores or item reads.
+Each receipt retains its measured outcome, observed time, HTTP status, usage and request count, with the applied timeout and outcome under `replay`.
+The result uses the existing saved-run writer and reader.
+A later selection caller must apply this replay before comparing saved tuning outcomes.
+
+`quality_gate.tuning_skipped_classes(query_set, raw_paired)` and `quality_gate.tuning_verdict(query_set, effective_paired, aimed=())` are separate pure calculations over prepared paired `nDCG@10` estimates.
+Their query set must come from the canonical `read_set` validator, or that set's tuning selection.
+Both select tuning rows before reading their stored class labels; neither reclassifies text or reads held-out estimates.
+The caller first applies any timeout replay, then scores the raw candidate against fused answers with the existing `quality_score.score_runs` shared pool and newest grades, and computes `paired_differences`.
+`tuning_skipped_classes` returns only classes with at least 20 part (a) tuning queries and a raw paired interval upper end strictly below 0.
+The minimum uses the canonical class size, not the number of defined metric pairs; other parts and held-out rows do not count.
+Smaller classes, missing estimates, and upper ends equal to or above 0 keep reranking.
+The caller keeps this chosen skip list separately, restores those classes' saved answers to fused order, and rescores the effective setup with `score_runs` and `paired_differences` before asking for its verdict.
+Rescoring must retain the same shared pool and newest grades, including the raw candidate's pool contributions; class estimates cannot be used to invent a corrected aggregate mean.
+Only `tuning_verdict` makes the pass/fail decision, from the effective setup's recomputed estimates.
+It reuses `mode_numbers` for the agent mean at least 0, agent interval lower end strictly above -0.05, no eligible agent-class confident loss, and no confident loss in either people's part.
+It neither chooses nor returns skipped classes, so nonnegative effective class estimates do not erase the caller's chosen skip list.
+Class readings expose `tuning_size`; the held-out gate's default readings and ledger remain unchanged.
+Neither helper runs scoring, judges items, selects a model or timeout, writes a gate record, or establishes a measured quality result.
+Live resource placement and real scoring remain separate prerequisites.
+
+`cost_summary(run, usage_source=..., price=..., volume=...)` uses actual `usage.billed_units` across every measured attempt, including failed, timed-out and replayed calls.
+`usage_source` identifies the saved measurement; `price` supplies `model`, `deployment`, `unit`, `usd`, `units` and `source`.
+The model, deployment and billing unit must match the receipts.
+`volume` supplies measured eligible candidate invocations as `calls`, the observation window in `window_s`, and `source`.
+Those calls are candidate invocations, not HTTP requests; a receipt's reported request count can include several HTTP requests.
+The cost per invocation is measured billed units times the supplied unit price, divided by measured attempts.
+Window and daily costs scale that value by the supplied calls and window; neither price nor daily traffic has a default.
+Unknown billing or request counts remain counted and make the estimate incomplete; partial costs are lower bounds.
+Timeout replay never removes billed units or requests.
+
+`capture(transport, model=..., deployment=..., timeout_ms=...)` records a callback returning `(http_status, decoded_body)`.
+The callback owns authentication, transport and decoding.
+The recorder keeps status/class, timing, safe failure class, model/deployment and nested JSON types only, with no object keys or scalar values.
+Type-only evidence cannot qualify a provider response parser.
+There is no provider registry, provider parser, capture CLI request, model selection or gate logic in this interface.
 
 ## Candidates for part (c)
 
@@ -278,6 +402,236 @@ The set reader never reads `set-part-c-candidates.jsonl` as a set: its name is n
 ```bash
 python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026-12-02
 ```
+
+## The copy run
+
+Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
+Run the command on the worker that holds the evaluation account.
+The export path (a copy of the nightly evaluation export) is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then a seeded source and a local dump are what run.
+A session whose Dispatch token comes from the credential broker runs the command under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, which `copy_run.py run --help` names.
+Use `--estimate` to print the same admission calculation without contacting Kubernetes.
+
+```bash
+python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" --estimate
+python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" \
+  --manager-kubeconfig "$MANAGER_KUBECONFIG" \
+  --session "$PI_SESSION_ID" --title "Search copy comparison"
+python3 scripts/search-measure/copy_run.py check-log --log "$RAW_LOG"
+```
+
+Without `--session`, the command uses `PI_SESSION_ID`, then `DISPATCH_SESSION_ID`.
+The command uses `--manager-kubeconfig` for the server dry run and to create, read, and delete the Job on the build manager.
+The `theorem.dev/cluster` annotation on the pod template pins the Job to the worker in the profile's `cluster` field.
+The command waits while the Job is suspended in the build manager's queue.
+If a manager read keeps failing, the command waits about a minute across retries, then refuses with the read and kubectl's last error line.
+Before reading pods or logs, it checks that the manager's assigned worker matches both the profile and this pod's worker name from the metadata server.
+It refuses the run if the names differ or the metadata read fails.
+Pod and live log reads use this pod's in-cluster `kubectl`.
+If the pod is gone, the command reads only that worker's logs from Cloud Logging.
+It prints the Job name and the path of the raw log under `TMPDIR`.
+It deletes the Job after following the log, including on failure or interrupt.
+`check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
+It prints the count of each record kind, then the step and message of each error record.
+For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
+The Job logs each build's `/healthz` status, commits, and schema version in a `healthz` frame and requires HTTP 200 and matching commits.
+
+### Profile
+
+Keep the deployment's JSON profile outside this repository.
+`copy_run_profile.schema.json` defines all required keys.
+`testdata/copy_run_profile.example.json` shows their shape with neutral values.
+Use `--profile FILE` for a local copy or `--profile-artifact ISSUE/SLUG@vNUMBER` for a specific Dispatch version.
+The run record includes the local file's path and SHA-256, or the artifact reference and version.
+
+- `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
+- `cluster` names the worker that holds the evaluation account. Use a Kubernetes name of at most 63 characters.
+- `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
+- `labels` and `pod_labels` are string maps for the Job and pod template.
+  A value of `{session}` becomes the caller's session ID.
+  `session_title_annotation` names the title annotation on both objects.
+- `bucket` and `export_prefix` locate the export.
+- `google_account` is the Google service account email that the metadata server must return for an export run.
+- `gateway.audience` and `gateway.url` configure the gateway.
+  `gateway.pod_labels` adds pod labels only when the run needs a gateway token.
+- `azure.tenant_id`, `azure.client_id`, and `azure.endpoint` are available to the run spec.
+  `azure.token_audience` and `azure.token_path` set the projected Azure token's audience and file path.
+  A relative path starts under `/var/run/secrets/azure/tokens`.
+- `cloud_logging_project` locates logs when the pod is gone.
+
+A run on the export or one that calls a model service uses the evaluation account.
+A seeded run without a model service uses `build-no-identity`.
+An Azure build receives a projected token.
+The command never uses the `default` account or creates a Secret or ConfigMap.
+
+### Run spec
+
+The spec is JSON.
+Values can use `${profile.<dotted key>}` and `${env.<NAME>}`.
+Use `${env.<NAME>}` to supply non-secret settings only.
+The command leaves these placeholders for the Job:
+`{url}`, `{database_url}`, `{token_file}`, `{binary}`, `{tree}`, `{out}`,
+`{gateway_token_file}`, `{cache_endpoint}`, and `{azure_token_file}`.
+
+| Field | Value |
+| --- | --- |
+| `source` | `{"kind":"export","night":null}` for the newest whole night, or use a `YYYY-MM-DD` night. Use `{"kind":"seeded","scale":0.01}` for a seeded database or `{"kind":"probe"}` for a probe without builds. |
+| `record_issue` | Issue key for the run record. |
+| `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
+| `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
+| `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
+| `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
+| `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
+| `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
+| `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
+| `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
+| `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
+| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
+| `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
+
+For runs with a set, the command runs the scorer's judge check before it contacts Kubernetes.
+It uses the sample's second judge if present, or the scorer's default second judge otherwise.
+The two judges must be from different model families, and neither family may match a model under test.
+The set's issue must contain the judge prompt document.
+Set `ANTHROPIC_BASE_URL` and the gateway key variable that `quality_judge.DEFAULT_KEY_ENV` names in the environment where you run the command.
+
+The command uploads each build's answers to the set's issue under the run-unique names in the run record.
+A gate or dry run also saves the answers it compares as `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`.
+The gate uses the lowercase `issue` key.
+A dry run uses the lowercase `record_issue` key.
+Step names may contain only letters `A–Z` and `a–z`, digits `0–9`, underscores, dots, and hyphens.
+The names `main` and `change` are reserved.
+
+Use `main`, `head`, or a 40-hex SHA for each build's `commit`.
+`main` means the current head of `origin`'s `main` branch.
+`head` means the tool commit.
+`rows` is a string-to-string map of environment settings.
+`mark` and `production_model` default to `false`.
+Set `production_model` for builds with production's model.
+These builds run first, with the `main` commit first among them.
+Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
+A marked build embeds the whole database again.
+Each `scripts` entry requires a repository-relative `path`.
+Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
+The command checks the script in the commit of its own build.
+Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
+A named script can run `bun` at the version pinned by `.bun-version` in the tool tree.
+The Job checks the binary's SHA-256 digest against `.github/ci-tools.yaml` before installing it.
+Use `{main_tree}` in a script argument to pass the worktree for the run's `main` commit.
+
+`files` maps environment variable names to local file paths, for example `{"DISPATCH_SEARCH_QUERIES": "/tmp/queries.txt"}`.
+Relative paths start from the directory where you run the command.
+Names must match `[A-Z][A-Z0-9_]*`. They cannot name credentials or variables the Job provides.
+Each path must name a readable regular file of at most 262,144 bytes.
+Together, the encoded set and file parts must fit in 1,000,000 characters of environment values.
+The Job sets each variable to the staged file's path for that script only.
+
+Do not include anything more private than the set's query texts. Every submitter in `builds` can read the Job spec that carries these files.
+The Job frames the script's stdout and stderr as usual. Do not print the file's contents.
+
+To compare search latency on one copy, add this entry to the `head` build's `scripts` list:
+
+```json
+{
+  "path": "packages/envoy/scripts/search-latency-compare.sh",
+  "args": ["{main_tree}"]
+}
+```
+
+The Job checks out `main` for the script even if no build serves `main`.
+The script alternates the benchmark between `main` and `head` on the same database.
+The Job records the script's output and exit status.
+
+For a build using `{cache_endpoint}`, `cache_upstream` selects a zero-based index in `cache.upstreams`.
+The default is `0`, so two builds can share the first upstream.
+
+A seeded source can select its seed binary with `seed_commit` (`main`, `head`, or a 40-hex SHA).
+Omit it to seed with the tool commit.
+`"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
+It needs a seed binary that has `--plan`, which the tool commit has.
+Add `"round_trip": {}` to dump the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, an optional one only where the seed's schema has it, and restore them before serving the builds.
+The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
+The following options apply only inside a seeded source's `round_trip` object:
+
+- `"prepare_vectors": true` serves the first build on the seed until coverage is current, then stops it before dumping.
+- `"delete_parents": [{"table":"issues","id":"ACME-1"}]` removes the named parent before the dump without deleting its children.
+  The table can be `issues`, `asks`, or `comments`.
+- `"omit_version": 23` removes that schema migration version from the dump.
+  The Job reports versions after restoration and after each build boots.
+
+An export source with `"list_only": true` lists the bucket without restoring it.
+Use it to recover the end inventory when a copy Job ends early.
+
+### Refusals before Kubernetes
+
+The command refuses invalid profiles and specs, missing substitution values, a dirty working copy, and an unadvertised tool commit.
+The command reads `record_issue` and `rates_issue` directly and refuses a missing issue, because Dispatch returns an empty artifact list for it.
+It refuses a missing script and names its build commit.
+A build with `DISPATCH_DEV_SIGNIN=1` cannot run a script marked `starts_server`.
+An export run cannot use `build-no-identity`, use the dev embedder, or set test settings.
+Only a probe can override the deadline.
+The command refuses Bedrock, including a build that leaves the embedder unset without selecting the dev embedder.
+
+The command refuses these rows because the Job owns them:
+`DATABASE_URL`, `DISPATCH_AGENT_TOKEN`, `DISPATCH_PORT`, `DISPATCH_LISTEN_HOST`,
+`DISPATCH_LISTEN_FD`, `DISPATCH_SERVER_URL`, `HOME`, `DISPATCH_NATS_DISABLED`,
+`DISPATCH_IDENTITY`, `DISPATCH_IDENTITY_HEADER_TRUSTED`, and `DISPATCH_SIGNING_KEY`.
+
+It refuses these credential rows by name:
+`DISPATCH_SIGNIN_CLIENT_SECRET`, `NATS_NKEY_SEED`, `NATS_NKEY_SEED_FILE`,
+`NATS_SERVICE_TOKEN_FILE`, `ENVOY_TOKEN`, `ENVOY_ACCOUNT_TOKEN_FILE`,
+`DISPATCH_APP_PEM_B64`, `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`,
+`DISPATCH_AZURE_EMBED_KEY`, `DISPATCH_AZURE_EMBED_KEY_FILE`, and `DISPATCH_DEV_SIGNIN_SHARED_KEY`.
+It also refuses names ending in `_KEY`, `_KEY_FILE`, `_SECRET`, `_PASSWORD`, `_PEM_B64`, `_TOKEN`, or `_TOKEN_FILE`.
+There are three exceptions for files the Job provides:
+
+- `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` accepts only `{azure_token_file}`.
+- `DISPATCH_CHAT_TOKEN_FILE` and `DISPATCH_RERANK_CHAT_TOKEN_FILE` accept only `{gateway_token_file}`.
+
+Other rows pass through unchanged after substitution, including `DISPATCH_TEST_HOOKS=1` and `DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE`.
+The estimate refuses next-embedder rows, missing or invalid tokens-per-minute settings, and a whole embedding without a matching rate.
+It also refuses a sum above 39,600 seconds.
+A whole embedding with nonzero estimated time selects the on-demand class.
+All other runs use the regular long class.
+
+### Scoring and records
+
+For either comparison, `main` and `change` name builds. They default to the build names `main` and `change`.
+The main build must serve the run's `main` commit.
+Each optional `steps` entry maps a comparison label to another build name.
+A gate uses the reference set issue's newest frozen set.
+A dry run also accepts the newest frozen set on a scratch issue.
+Its `issue` defaults to `record_issue` if it runs alone, or the change's issue if it shares a gate run's Job.
+When both comparisons share a Job, the gate records its verdict before the dry run starts scoring.
+
+After the Job, the command rebuilds both saved runs for each build under `TMPDIR`.
+It refuses a run that is missing a query or a mode.
+On a seeded run it passes the framed item text to `score_set.py` in a temporary file.
+Without either comparison, it prints the scores, including nDCG@10, for both modes of each build.
+Saved answers go to the set's issue. They carry identifiers and ranks, not item or query text.
+
+The command prints the name of the JSON run record on `record_issue`.
+The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
+The record's `placement` gives the Workload name and the worker's cluster.
+The manifest in the record replaces each encoded set or file part with its SHA-256.
+For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.
+The bucket report lists new object generations other than scheduled export files.
+Without both inventories, the list of unexpected objects is `null`, not empty.
+Only an export restore writes a version of `copy-run-times.json` on `rates_issue`.
+
+### Keyword agreement
+
+Download the run record and the newest `answers-production-keywords_only.jsonl.gz` version from the set's issue.
+Run:
+
+```bash
+python3 scripts/search-measure/copy_run.py keyword-agreement \
+  --record "$RUN_RECORD" --production-run "$PRODUCTION_KEYWORDS"
+```
+
+The command compares the two top-10 item sets for each query, without regard to rank.
+It excludes hits for rows the restore deleted or items Dispatch says were created or changed after the cutoff.
+The cutoff is the earlier of the export night at 02:00 UTC and the production run's start.
+It reports removed hits, queries without two successful answers, and items for which it could not read a time.
 
 ## A run, end to end
 
@@ -323,7 +677,7 @@ A case whose sentence its document no longer holds is refused by the runner and 
 
 Set `DISPATCH_URL` to the deployment's URL and `DISPATCH_TOKEN_FILE` to the path of a file that contains its bearer token.
 Where the session's Dispatch credential is the broker's (`DISPATCH_TOKEN_BROKER=1`), there is no token file: run each command whose client names no token under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, and its reads of `DISPATCH_URL` go through the proxy with the session's broker token.
-Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py`, `quality_candidates.py`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`.
+Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py`, `quality_candidates.py`, `copy_run.py run` and `keyword-agreement`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`.
 `score_set.py run` still needs `--bearer-file`, and `score_set.py production` still needs `DISPATCH_TOKEN_FILE`; `analyze.py` reads no Dispatch and needs none.
 A command given an explicit `--url` with a token keeps the bearer, and so does one given a `--url` other than `DISPATCH_URL`, since the proxy sends only to the session's Dispatch.
 Use one worker and leave at least one second between search starts to limit load on the deployment's shared database.

@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The proofs of dispatch://INFRA-3320's checks k3 and k11 on the person-handover rig
@@ -374,10 +376,10 @@ func (r *personHandoverRig) ancestor(title string, fields map[string]any, ids ..
 	return issue, r.editDocument(issue.PrimaryArtifactID, insertAtEnd(requirementBlocks(ids...)))
 }
 
-// plainCall is a register_gate body of root's spec step at version with no basis: today's
-// registration, which waits for a person's approval of the root's own document.
+// plainCall is a register_gate body of root's spec step at version that names no basis: a
+// registration that waits for a person's approval of the root's own document.
 func plainCall(grant string, root scratchIssue, version int) map[string]any {
-	return with(with(with(basisCall(grant, root, version, "", 0, ""), "basisArtifactId", nil), "basisVersion", nil), "reason", nil)
+	return map[string]any{"grantId": grant, "issue": root.Key, "artifactId": root.PrimaryArtifactID, "version": version, "step": string(record.DesignStepSpec)}
 }
 
 // reopenedOnBasis is openedOnBasis for a run whose root a person's approval of its own document
@@ -747,11 +749,18 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 // configuration (engineConfig), as the record writes the rig makes of an issue's phase are applied
 // in close_scratch_dispatch_test.go (mergeClosesTheIssue): the one way the rig reaches a fact no
 // act on Dispatch or the daemon's API makes here, such as a phase completion of a role it runs no
-// agent for. It answers what the engine answered.
+// agent for, which applies as the completion route applies one (complete). It answers what the
+// handlers answered.
 func (r *personHandoverRig) applyAsTheDaemon(source, id string, fact intake.Fact) intake.Result {
 	r.t.Helper()
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
-	result, err := intake.ApplyFact(r.t.Context(), r.pool, source, id, fact, engine)
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	var result intake.Result
+	var err error
+	if completion, ok := fact.(intake.HandoffComplete); ok {
+		result, err = complete(r.t, r.t.Context(), r.pool, id, completion, engine)
+	} else {
+		result, err = intake.ApplyFact(r.t.Context(), r.pool, source, id, fact, engine)
+	}
 	if err != nil {
 		r.t.Fatalf("apply %s: %v", id, err)
 	}
@@ -828,10 +837,13 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 }
 
 // seedTransact runs write in one transaction on pool whose commit runs the hooks its writes
-// register (store.Transact), as a fact the daemon applies writes them: the approved-version-news
-// seed takes its transaction here (recordTaskAt says why it is a seam).
+// register, as a fact the daemon applies writes them, so opened as the daemon opens a fact's
+// (store.TransactScoped under treelock.Exclusive): a start it seeds settles through the workflow
+// core's runner, whose lock of the composition refuses a transaction the runner did not open
+// (treelock.ErrNotRunner). The approved-version-news seed takes its transaction here
+// (recordTaskAt says why it is a seam).
 func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(ctx, pool, write)
+	return store.TransactScoped(ctx, pool, "a test's seed", treelock.Exclusive(), write)
 }
 
 // versionNewsPluginContract is the contract the approved-version-news driver's claims register

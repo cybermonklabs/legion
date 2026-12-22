@@ -43,16 +43,9 @@ func TestCarriedCachedRetryWithoutOwnEarlierProofHasNoAuthorityOrBlame(t *testin
 			if st.Verdict != mergebot.StagingRetryUnproven || len(recoveryLeft(t, r)) != 0 {
 				t.Fatalf("unproven cache evidence blamed a member or passed: %+v", st)
 			}
-			if _, err := r.s.NewMergeGroups(t.Context(), stagingRepo, 64); err != nil {
-				t.Fatal(err)
-			}
-			var heads int
-			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tree_checks where staging=$1`, st.ID).Scan(&heads); err != nil || heads != 0 {
-				t.Fatalf("unproven staging authorized %d head checks: %v", heads, err)
-			}
-			exact, prefix, hasExact, hasPrefix, err := r.s.PassedStagingFor(t.Context(), stagingRepo, st.Members, st.EndedAt)
-			if err != nil || hasExact || hasPrefix {
-				t.Fatalf("unproven staging supplied tree authority: %+v %+v %t %t %v", exact, prefix, hasExact, hasPrefix, err)
+			var merges int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where staging=$1`, st.ID).Scan(&merges); err != nil || merges != 0 {
+				t.Fatalf("unproven staging journalled %d merges: %v", merges, err)
 			}
 			hold, err := r.s.StagingHold(t.Context(), stagingRepo, st.Members)
 			if err != nil || hold.Count != 0 {

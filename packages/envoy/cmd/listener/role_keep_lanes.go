@@ -94,11 +94,11 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 // connection, and takes it again once the connection is back (keptRoleGuard.awaitReconnect); a
 // discovery waits so within its own window (keptRoleLanes), a read made while the connection was
 // down is made again at once, and every other call goes on as after any failed call
-// (keptLaneHandover.pass). A handover that cannot take the guard again ends with the loss. The role
-// forward is the bounded
-// exception: it is made on no context of the handover's (cfg.forwardAndWait), so a drop between
-// the cursor claim and the forward can make it wait for reconnect under the guard, but only within
-// roleForwardBound (roleForwardTimeout, 2 s in production). Once sent, the forward's answer wait
+// (keptLaneHandover.pass). A handover that cannot take the guard again ends with the loss. A
+// walk's forward carries the mark too (cfg.forwardAndWait, startRoleForward), so a forward made
+// while the connection is down sends nothing and ends the walk with the loss, which the pass waits
+// out with the guard let go, and a report of a walk's that publishes runs off the guard
+// (keptRoleGuard.owe), waited for only with the guard let go. Once sent, the forward's answer wait
 // ends at the drop (bus.PendingForward.Wait), not at the handover's window.
 func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) error {
 	ctx = bus.WithLockHeld(ctx)
@@ -552,7 +552,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			holder, entry = resolved.Holder, resolved.Entry
 		}
 	}
-	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now)
+	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
 	failure := walkFailure(err)
 	s.err, s.unconfirmed = failure, result.unconfirmed
 	s.outcome.waiting = result.waiting
