@@ -54,7 +54,6 @@ GROUPS = [
         "TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools",
         "TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction",
         "TestAClimbLeavesTheOtherFollowersOnTheirLadders",
-        "TestACloseRowThatDispatchRefusesForItsChecksTellsTheArchitect",
         "TestAComeBackWithATaskStillPendingGivesNoSecondCopy",
         "TestACommitOnABlockedLifecycleLanesIssueReturnsAtOnceAndItsBoardRowRuns",
         "TestACommittedTeardownHoldsAnOlderStartUntilItFinishes",
