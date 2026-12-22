@@ -28,6 +28,7 @@ export async function copyText(text: string): Promise<boolean> {
   }
 
   const giveBack = keepFocusAndSelection();
+  // design-allow nativeControl: an off-screen textarea that holds the text execCommand copies, never a control on the page
   const textarea = document.createElement("textarea");
   textarea.value = text;
   textarea.setAttribute("readonly", "");
