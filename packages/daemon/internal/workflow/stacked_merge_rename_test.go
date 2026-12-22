@@ -85,7 +85,9 @@ func stackedBaseAcrossRepositoryRename(t *testing.T) {
 	if got := recordedPR(t, pool, child); got.State != record.PullRequestMerged || got.Base != shared || !got.MergedIntoIssueBase {
 		t.Fatalf("%s's pull request after its merge = %+v, want merged into %s, another issue's branch", child, got, shared)
 	}
-	assertStackedMergeNotice(t, pool, issue)
+	if notices := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice); len(notices) != 0 {
+		t.Fatalf("the child's own merge sent a branch-keyed notice: %+v", notices)
+	}
 	for _, write := range statusWrites(t, pool, child) {
 		if write.Status == record.DoneStatus {
 			t.Fatalf("Dispatch status writes for %s = %+v, want no done", child, statusWrites(t, pool, child))
