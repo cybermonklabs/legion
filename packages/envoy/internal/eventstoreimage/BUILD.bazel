@@ -39,9 +39,7 @@ go_binary(
     name = "eventstoreimage",
     embed = [":eventstoreimage_lib"],
     race = "off",
-    # //packages/envoy for go_tree_srcs, which lists every command of the module, as natsimage's does.
     visibility = [
-        "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/telemetry:__pkg__",
