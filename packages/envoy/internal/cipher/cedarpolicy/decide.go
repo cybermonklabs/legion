@@ -42,6 +42,16 @@ type Compiled struct {
 	groupIDs                          []groupID
 	policies, permits, principalParts cedar.PolicyMap
 	permissions                       map[string]string
+	selectionViews                    map[selectionKey]selectionViews
+	selectionIdentities               map[types.EntityUID]bool
+}
+
+type selectionKey struct {
+	action, resource types.EntityUID
+}
+
+type selectionViews struct {
+	all, permits cedar.PolicyMap
 }
 
 func (c *Compiled) GitHubPermissions(id string) (string, bool) {
@@ -104,9 +114,15 @@ func (c *Compiled) Authorize(req Request) Answer {
 func (c *Compiled) ask(e requestEntities, request types.Request, kinds []string) Answer {
 	var a Answer
 	policies := c.policies
+	all := c.policies
+	permits := c.permits
+	if selected, ok := c.selectionViews[selectionKey{request.Action, request.Resource}]; ok {
+		all, permits = selected.all, selected.permits
+		policies = all
+	}
 	switch c.view {
 	case permitPolicies:
-		policies = c.permits
+		policies = permits
 	case principalPolicies:
 		policies = c.principalParts
 	}
@@ -115,7 +131,7 @@ func (c *Compiled) ask(e requestEntities, request types.Request, kinds []string)
 		request.Context = types.NewRecord(e.context)
 		decision, diag := cedar.Authorize(policies, e.entities, request)
 		if c.view == permitPolicies {
-			full, fullDiag := cedar.Authorize(c.policies, e.entities, request)
+			full, fullDiag := cedar.Authorize(all, e.entities, request)
 			if full == cedar.Deny {
 				a.Forbids = append(a.Forbids, reasonIDs(fullDiag.Reasons)...)
 			}

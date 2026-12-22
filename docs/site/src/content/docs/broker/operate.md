@@ -3119,6 +3119,7 @@ or by `result` and `differs`, and defines no digest or canonicalizer of its own.
 Before converting GitHub App credentials to Cedar, run the gate from the released broker image with the settings and read access of the broker that serves those credentials.
 It does not change the database or the secret store, apply migrations, or start a listener.
 For a profile with no repository list, it samples repositories with a metadata-only GitHub installation token and revokes the token after the read.
+It samples up to two repositories per installation and reports the reason if it cannot read the sample.
 Its report compares which Apps would serve requests, which Apps each principal can reach, and how policy decides requests for named profiles.
 
 ```sh
@@ -3144,6 +3145,8 @@ The report path must not refer to the termination log.
 Without `--report`, the full report follows the summary on standard output.
 The full report lists cases where more than one App can serve a request.
 An unchanged ambiguous answer is not a grant change.
+The full report names credentials the broker could not compare because it refused their stored value or binding.
+It reports pending or malformed App values as unknown, not as unchanged refusals.
 Both the summary and full report count installation tokens minted and revoked.
 If GitHub does not confirm a revocation, the report names the installation and the gate exits 1.
 

@@ -11,6 +11,7 @@ go_library(
         "label.go",
         "parse.go",
         "schema.go",
+        "selectionclasses.go",
         "snapshot.go",
     ],
     embedsrcs = ["schema.cedarschema"],

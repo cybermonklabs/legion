@@ -21,6 +21,7 @@ type Inputs struct {
 	cedarconvert.Inputs
 	Revision           int64
 	Served             func(credential string) bool
+	NotCompared        map[string]string
 	Persons            []string
 	PersonGroup        string // Bare address, if the persons source is a group.
 	RosterGroups       []string
@@ -33,8 +34,15 @@ type Inputs struct {
 	JudgeEnabled       bool
 	RegisteredServices []string
 	Projects           func(context.Context, policy.Requester, []string) (policy.Requester, error)
-	Repositories       func(ctx context.Context, credential, owner string) ([]string, error)
+	Repositories       func(ctx context.Context, credential, owner string) (RepositorySample, error)
 	Convert            func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
+	controlCredential  string
+	controlSelection   policy.Action
+}
+
+type RepositorySample struct {
+	Names []string
+	Total int
 }
 
 type Count int
@@ -58,6 +66,11 @@ type Difference struct {
 	Before   string `json:"before"`
 	After    string `json:"after"`
 	Expected string `json:"expected,omitempty"`
+}
+
+type ComparisonRefusal struct {
+	Credential string `json:"credential"`
+	Reason     string `json:"reason"`
 }
 
 type ControlResult struct {
@@ -101,6 +114,7 @@ type Report struct {
 	Differences              []Difference         `json:"differences"`
 	ExpectedDifferences      []Difference         `json:"expected_differences"`
 	Unserved                 []Case               `json:"unserved"`
+	NotCompared              []ComparisonRefusal  `json:"not_compared"`
 	Multiple                 []Case               `json:"multiple"`
 	Controls                 []ControlResult      `json:"controls"`
 	OwnerControls            []OwnerControlResult `json:"owner_controls,omitempty"`
@@ -144,7 +158,7 @@ func (r Report) Summary() ([]byte, error) {
 	return policy.CanonicalJSON(map[string]any{
 		"revision": r.Revision, "sources": r.Sources, "differences": len(r.Differences),
 		"expected_differences": len(r.ExpectedDifferences), "unserved": len(r.Unserved),
-		"multiple": len(r.Multiple), "controls": len(r.Controls),
+		"not_compared": len(r.NotCompared), "multiple": len(r.Multiple), "controls": len(r.Controls),
 		"controls_caught": caught,
 		"owner_controls":  r.OwnerControls,
 		"tokens":          r.Tokens,
@@ -158,7 +172,8 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	report = Report{
 		Revision: strconv.FormatInt(in.Revision, 10), Sources: make(map[string]Count),
 		Differences: []Difference{}, ExpectedDifferences: []Difference{}, Unserved: []Case{},
-		Multiple: []Case{}, Controls: []ControlResult{},
+		NotCompared: make([]ComparisonRefusal, 0, len(in.NotCompared)),
+		Multiple:    []Case{}, Controls: []ControlResult{},
 		Unknown: append([]string{}, in.Unknown...), AllowUnknown: in.AllowUnknown,
 	}
 	defer func() {
@@ -167,6 +182,9 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 		report.Unknown = slices.Compact(report.Unknown)
 	}()
 	maps.Copy(report.Sources, in.SourcesCount)
+	for _, name := range slices.Sorted(maps.Keys(in.NotCompared)) {
+		report.NotCompared = append(report.NotCompared, ComparisonRefusal{Credential: name, Reason: in.NotCompared[name]})
+	}
 	if in.Convert == nil {
 		in.Convert = cedarconvert.Convert
 	}
@@ -178,6 +196,10 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 			return report, nil
 		}
 		return report, fmt.Errorf("convert GitHub Apps: %w", err)
+	}
+	report.Sources["judge_enabled"] = 0
+	if in.JudgeEnabled {
+		report.Sources["judge_enabled"] = 1
 	}
 	report.Sources["credentials"] = Count(len(change.Put.Credentials))
 	report.Sources["profiles"] = Count(len(change.Put.Profiles))
@@ -252,7 +274,12 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 				report.Differences = append(report.Differences, differences...)
 				continue
 			}
-			report.Unserved = append(report.Unserved, Case{Credential: name, Before: reason, After: reason})
+			switch reason {
+			case policy.ReasonPendingValue, policy.ReasonValueMalformed:
+				report.Unknown = append(report.Unknown, fmt.Sprintf("GitHub App %s: %s", name, reason))
+			default:
+				report.Unserved = append(report.Unserved, Case{Credential: name, Before: reason, After: reason})
+			}
 		}
 	}
 	if controls {

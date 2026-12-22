@@ -1,6 +1,7 @@
 package cedarpolicy
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -41,6 +42,74 @@ func checkAnswer(t *testing.T, c *Compiled, r Request, kind string, ids ...strin
 	if a.Err != nil || len(a.Errors) != 0 || a.Kind != kind || !slices.Equal(a.Policies, ids) {
 		t.Fatalf("Authorize(%+v) = %+v; want %q %v", r, a, kind, ids)
 	}
+}
+
+func TestIndexedSelectionMatchesUnfilteredAuthorization(t *testing.T) {
+	c := compiledFor(t, appRows(
+		permit("app-a", `permit(principal, action == Action::"use", resource == Credential::"github.a");`),
+		permit("app-b", `permit(principal, action == Action::"use", resource == Credential::"github.b");`),
+		permit("app-operation", `permit(principal, action == Action::"app-operation", resource == Credential::"github.a");`),
+		permit("profile-parent", `permit(principal, action == Action::"use", resource in Credential::"github.a");`),
+		forbid("unscoped-floor", `forbid(principal == Person::"bob@example.com", action, resource) unless { context.decision == "person" };`),
+	))
+	unfiltered := *c
+	unfiltered.selectionViews = nil
+	key := selectionKey{uid("Action", "use"), uid("Credential", "github.a")}
+	if got := c.selectionViews[key].all; len(got) == 0 || len(got) == len(c.policies) {
+		t.Fatalf("indexed credential did not prune only irrelevant policies: %d of %d", len(got), len(c.policies))
+	}
+	for _, r := range []Request{
+		{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Holder: "workload-a"}},
+		{Action: policy.ActionUse, Name: "github.b", Requester: policy.Requester{Holder: "workload-b"}},
+		{Action: policy.ActionUse, Name: "github.a.read", Requester: policy.Requester{Person: true, Operator: "bob@example.com"}},
+		{Action: policy.ActionAppOperation, Name: "github.a", Requester: policy.Requester{Holder: "workload-a"}},
+	} {
+		for _, pair := range [][2]*Compiled{{c, &unfiltered}, {c.PermitsOnly(), unfiltered.PermitsOnly()}, {c.PrincipalParts(), unfiltered.PrincipalParts()}} {
+			got, want := pair[0].Authorize(r), pair[1].Authorize(r)
+			if want.Err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%+v with view %d: indexed %+v, unfiltered %+v", r, pair[0].view, got, want)
+			}
+		}
+	}
+}
+
+func TestSelectionClassesKeepDistinctIdentitiesAndDecisions(t *testing.T) {
+	c := compiledFor(t, appRows(
+		permit("named", `permit(principal == Person::"bob@example.com", action == Action::"use", resource == Credential::"github.a");`),
+		permit("workload", `permit(principal, action == Action::"use", resource == Credential::"github.a") when { principal in [Workload::"named"] };`),
+		permit("group", `permit(principal in Group::"g@example.com", action == Action::"use", resource == Credential::"github.a");`),
+	))
+	principals := []policy.Requester{
+		{Operator: "unused1@example.com", Person: true}, {Operator: "unused2@example.com", Person: true},
+		{Operator: "bob@example.com", Person: true}, {Operator: "member@example.com", Person: true},
+		{Holder: "named"}, {Holder: "unnamed"},
+	}
+	groups := selectionTestGroups{}
+	reps, classes := c.SelectionPrincipalClasses(principals, groups)
+	if len(reps) != 5 || !slices.Equal(classes, []int{0, 0, 1, 2, 3, 4}) {
+		t.Fatalf("policy classes = %v, want only unnamed people combined", classes)
+	}
+	for i, principal := range principals {
+		req := Request{Action: policy.ActionUse, ResourceType: "Credential", Name: "github.a", Groups: groups, Requester: principal}
+		want := c.Authorize(req)
+		req.Requester = reps[classes[i]]
+		got := c.Authorize(req)
+		if want.Err != nil || !reflect.DeepEqual(got, want) || (want.Kind == policy.Automatic) != (i >= 2 && i <= 4) {
+			t.Fatalf("%+v: representative %+v, individual %+v", principal, got, want)
+		}
+	}
+
+	dynamic := compiledFor(t, appRows(permit("spelling", `permit(principal is Workload, action == Action::"use", resource == Credential::"github.a") when { principal.spelling == "named" };`)))
+	reps, classes = dynamic.SelectionPrincipalClasses([]policy.Requester{{Holder: "named"}, {Holder: "unnamed"}}, nil)
+	if len(reps) != 2 || classes != nil {
+		t.Fatalf("holder spelling can change the outcome, got %v and %v", reps, classes)
+	}
+}
+
+type selectionTestGroups struct{}
+
+func (selectionTestGroups) Membership(group, login string) (bool, bool) {
+	return group == "g@example.com" && login == "member@example.com", true
 }
 
 func TestCedarTargetAndPrincipalDecisions(t *testing.T) {

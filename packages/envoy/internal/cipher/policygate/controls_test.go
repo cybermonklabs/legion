@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
+	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
@@ -24,6 +25,56 @@ func TestPolicyGateEachControlProducesADifference(t *testing.T) {
 	requirePolicyGateControls(t, got, false)
 	if owner := got.Owners["POLICY_GATE_CONTROL_APP"]; owner.Owner != "group:policy-gate@example.invalid" || owner.Source != "table" {
 		t.Fatalf("control App did not use its table owner: %+v", owner)
+	}
+}
+
+func TestPolicyGateOutsiderControlsDependOnPolicyCensus(t *testing.T) {
+	ctx := t.Context()
+	in, err := fixtureControlInputs(ctx, Inputs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Convert = cedarconvert.Convert
+	change, err := in.Convert(in.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := cedarpolicy.NewSnapshot(in.Revision, change.Put)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	broken, err := Run(ctx, in, false)
+	if err != nil || broken.ExitCode() != 0 {
+		t.Fatalf("unmodified gate: exit %d, err %v", broken.ExitCode(), err)
+	}
+	principals := gatePrincipals(ctx, in, change.Put, &broken)
+	if err := runControlsWithCensus(ctx, in, change.Put, snapshot, principals, &broken,
+		func(policyrev.Rows) []policyPrincipal { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if broken.ExitCode() != 1 {
+		t.Fatalf("gate with disabled census: exit %d, want 1; controls %+v", broken.ExitCode(), broken.Controls)
+	}
+
+	working, err := Run(ctx, in, true)
+	if err != nil || working.ExitCode() != 0 {
+		t.Fatalf("gate with working census: exit %d, err %v; controls %+v", working.ExitCode(), err, working.Controls)
+	}
+	for _, name := range []string{"admit-unseen-outsider", "widen-principal-reach"} {
+		brokenIndex := slices.IndexFunc(broken.Controls, func(c ControlResult) bool { return c.Name == name })
+		workingIndex := slices.IndexFunc(working.Controls, func(c ControlResult) bool { return c.Name == name })
+		if brokenIndex < 0 || workingIndex < 0 {
+			t.Fatalf("control %q missing: disabled %+v, working %+v", name, broken.Controls, working.Controls)
+		}
+		if got := broken.Controls[brokenIndex]; got.Caught || len(got.Differences) != 0 {
+			t.Errorf("control %q caught a change with the census disabled: %+v", name, got)
+		}
+		if got := working.Controls[workingIndex]; !got.Caught || !slices.ContainsFunc(got.Differences, func(d Difference) bool {
+			return d.Case.Principal == "person:policy-gate-control-outsider@example.invalid"
+		}) {
+			t.Errorf("control %q did not report the newly discovered person: %+v", name, got)
+		}
 	}
 }
 

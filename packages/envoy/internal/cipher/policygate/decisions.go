@@ -187,7 +187,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 	for _, name := range slices.Sorted(maps.Keys(legacy)) {
 		secret := legacy[name]
 		credential := secret.Profile.Source
-		if !in.Served(credential) {
+		if (in.controlCredential != "" && credential != in.controlCredential) || !in.Served(credential) {
 			continue
 		}
 		convertedProfile, hasProfile := profiles[name]
@@ -230,7 +230,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 	// A profile with no legacy policy may be present as a refused file entry or an App-operation profile.
 	for _, name := range slices.Sorted(maps.Keys(profiles)) {
 		credential := profiles[name].Credential
-		if _, known := legacy[name]; known || !in.Served(credential) {
+		if _, known := legacy[name]; known || (in.controlCredential != "" && credential != in.controlCredential) || !in.Served(credential) {
 			continue
 		}
 		for _, r := range principals {
@@ -246,6 +246,9 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 				addDecisionDifference(report, Case{Principal: principalLabel(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}, policy.Deny, d.Kind)
 			}
 		}
+	}
+	if in.controlCredential != "" {
+		return nil
 	}
 	return compareAuthorityDecisions(ctx, in, snapshot, principals, credentials, report)
 }

@@ -29,6 +29,10 @@ var requesterPerson = regexp.MustCompile(`\bprincipal in \[Person::"(?:[^"\\]|\\
 const automaticCondition = `context.decision == "automatic"`
 
 func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
+	return runControlsWithCensus(ctx, in, rows, snapshot, principals, report, policyPrincipals)
+}
+
+func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report, census func(policyrev.Rows) []policyPrincipal) error {
 	type fault struct {
 		name    string
 		matches func(string) bool
@@ -52,22 +56,34 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *
 		{"admit-unseen-outsider", byName, admitControlOutsider, compareDecisions},
 		{"automatic-to-owner-approval", nil, nil, compareDecisions},
 	}
-	known := make(map[string]bool, len(principals))
-	for _, p := range principals {
-		known[p.Operator] = true
+	principalSet := func(rows policyrev.Rows) map[policyPrincipal]bool {
+		names := census(rows)
+		known := make(map[policyPrincipal]bool, len(names))
+		for _, p := range names {
+			known[p] = true
+		}
+		return known
 	}
-	outsider := unusedPrincipal("policy-gate-control-outsider@example.invalid", known)
-	productionOutsider := policy.Requester{Person: true, Operator: outsider, Holder: "person:" + outsider}
-	for _, principal := range principals {
-		if principal.Operator == "" && principal.ProjectStates != nil {
-			productionOutsider.ProjectStates = principal.ProjectStates
-			break
+	originalNames := principalSet(rows)
+	knownPeople := make(map[string]bool, len(principals))
+	for p := range originalNames {
+		if p.kind == "Person" {
+			knownPeople[p.name] = true
 		}
 	}
-	productionPrincipals := append(slices.Clone(principals), productionOutsider)
+	// Mutation-only names are not directory accounts; reuse the resolved project states.
+	var projectStates map[string]policy.ProjectState
+	for _, p := range principals {
+		knownPeople[p.Operator] = true
+		if projectStates == nil && p.Operator == "" {
+			projectStates = p.ProjectStates
+		}
+	}
+	outsider := unusedPrincipal("policy-gate-control-outsider@example.invalid", knownPeople)
 	var augmented Inputs
 	var augmentedRows policyrev.Rows
 	var augmentedSnapshot *cedarpolicy.Snapshot
+	var augmentedNames map[policyPrincipal]bool
 	var witnessApp, witnessAccount string
 	prepare := func() error {
 		if witnessApp != "" {
@@ -83,6 +99,7 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *
 			return fmt.Errorf("convert deployment with control witness: %w", err)
 		}
 		augmentedRows = change.Put
+		augmentedNames = principalSet(augmentedRows)
 		augmentedSnapshot, err = cedarpolicy.NewSnapshot(in.Revision, augmentedRows)
 		return err
 	}
@@ -92,25 +109,25 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *
 		}
 		control := ControlResult{Name: f.name}
 		for _, witness := range []bool{false, true} {
-			input, original, baseline, tested := in, rows, snapshot, productionPrincipals
+			input, original, baseline, names, tested := in, rows, snapshot, originalNames, principals
 			if witness {
 				if err := prepare(); err != nil {
 					return err
 				}
-				input, original, baseline = augmented, augmentedRows, augmentedSnapshot
-				controlRequester := productionOutsider
-				controlRequester.Operator, controlRequester.Holder = controlPerson, "person:"+controlPerson
-				tested = append(slices.Clone(productionPrincipals), controlRequester)
+				input, original, baseline, names = augmented, augmentedRows, augmentedSnapshot, augmentedNames
+				tested = append(slices.Clone(principals), policy.Requester{
+					Operator: controlPerson, Holder: "person:" + controlPerson, Person: true, ProjectStates: projectStates,
+				})
 			}
 			mutated := original
 			mutated.Policies = slices.Clone(original.Policies)
-			var changed bool
+			var credential string
 			if f.change == nil {
 				app := ""
 				if witness {
 					app = witnessApp
 				}
-				changed = narrowSharedApproval(input, &mutated, app)
+				credential = narrowSharedApproval(input, &mutated, app)
 			} else {
 				for i, p := range mutated.Policies {
 					if p.Effect != "permit" || !strings.Contains(p.Text, automaticCondition) || !f.matches(p.Text) {
@@ -120,19 +137,42 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *
 						!(f.name == "widen-repository" && strings.Contains(p.Text, "Workload::"+strconv.Quote(witnessAccount))) {
 						continue
 					}
-					if text := f.change(p.Text, outsider); text != p.Text {
-						mutated.Policies[i].Text = text
-						changed = true
-						break
+					if len(p.Credentials) == 1 {
+						if text := f.change(p.Text, outsider); text != p.Text {
+							mutated.Policies[i].Text = text
+							credential = p.Credentials[0]
+							break
+						}
 					}
 				}
 			}
-			if !changed {
+			if credential == "" {
 				continue
 			}
-			before, err := controlDifferences(ctx, f.compare, input, baseline, tested)
-			if err != nil {
-				return fmt.Errorf("control %s baseline: %w", f.name, err)
+			input.controlCredential = credential
+			switch f.name {
+			case "widen-repository":
+				input.controlSelection = policy.ActionAppOperation
+			case "raise-permission":
+				input.controlSelection = policy.ActionUse
+			}
+			existing := len(tested)
+			tested = addMutatedPrincipals(tested, names, census(mutated), projectStates)
+			before := report.Differences
+			if witness || len(tested) != existing {
+				baselineCases := tested
+				if !witness {
+					baselineCases = tested[existing:]
+				}
+				extra, err := controlDifferences(ctx, f.compare, input, baseline, baselineCases)
+				if err != nil {
+					return fmt.Errorf("control %s baseline: %w", f.name, err)
+				}
+				if witness {
+					before = extra
+				} else {
+					before = slices.Concat(before, extra)
+				}
 			}
 			faultSnapshot, err := cedarpolicy.NewSnapshot(in.Revision, mutated)
 			if err != nil {
@@ -143,6 +183,11 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *
 				return fmt.Errorf("control %s: %w", f.name, err)
 			}
 			differences := newControlDifferences(before, after)
+			if f.name == "admit-unseen-outsider" || f.name == "widen-principal-reach" {
+				differences = slices.DeleteFunc(differences, func(d Difference) bool {
+					return d.Case.Principal != "person:"+outsider
+				})
+			}
 			if len(differences) == 0 {
 				continue
 			}
@@ -180,6 +225,27 @@ func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, snapshot *
 	return nil
 }
 
+func addMutatedPrincipals(principals []policy.Requester, original map[policyPrincipal]bool, mutated []policyPrincipal, states map[string]policy.ProjectState) []policy.Requester {
+	tested := principals
+	for _, p := range mutated {
+		if original[p] {
+			continue
+		}
+		r := p.requester()
+		r.ProjectStates = states
+		if slices.ContainsFunc(principals, func(existing policy.Requester) bool {
+			return existing.Holder == r.Holder && existing.Operator == r.Operator && existing.Service == r.Service && existing.Person == r.Person
+		}) {
+			continue
+		}
+		if len(tested) == len(principals) {
+			tested = slices.Clip(tested)
+		}
+		tested = append(tested, r)
+	}
+	return tested
+}
+
 func ownerTableControls(in Inputs, rows policyrev.Rows, usingFixture bool) []OwnerControlResult {
 	if len(rows.Credentials) == 0 {
 		return []OwnerControlResult{{Name: "missing-owner-table-entry"}, {Name: "shared-owner-table-entry"}}
@@ -213,7 +279,7 @@ func ownerTableControls(in Inputs, rows policyrev.Rows, usingFixture bool) []Own
 	return results
 }
 
-func narrowSharedApproval(in Inputs, rows *policyrev.Rows, witnessApp string) bool {
+func narrowSharedApproval(in Inputs, rows *policyrev.Rows, witnessApp string) string {
 	for _, credential := range rows.Credentials {
 		if witnessApp != "" && credential.Name != witnessApp {
 			continue
@@ -233,10 +299,10 @@ func narrowSharedApproval(in Inputs, rows *policyrev.Rows, witnessApp string) bo
 			p.ID = fmt.Sprintf("control-owner-approval/%x", sha256.Sum256([]byte(p.ID)))
 			p.Text = strings.Replace(p.Text, automaticCondition, `context.decision == "person" && !(`+ownerTest+")", 1)
 			rows.Policies = append(rows.Policies, p)
-			return true
+			return credential.Name
 		}
 	}
-	return false
+	return ""
 }
 
 func newControlDifferences(before, after []Difference) []Difference {

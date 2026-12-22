@@ -185,6 +185,44 @@ func TestSelectionEnumeratesRESTGraphQLAndRepositoryBoundaries(t *testing.T) {
 	}
 }
 
+func TestSelectionIgnoresTransportRepositoryCase(t *testing.T) {
+	in := selectionFixture(t, "FIRST_APP")
+	in.Set.Secrets["FIRST_APP_READ"].Profile.GitHub.Repositories = []string{"acme/Widgets"}
+
+	narrowed := selectionReport(t, in, func(rows *policyrev.Rows) { rows.Policies = nil }, selectionRequester)
+	if !slices.ContainsFunc(narrowed.Differences, func(d Difference) bool {
+		return d.Case.Repository == "acme/widgets" && d.Case.Request.Method == "GET" &&
+			d.Case.Request.Path == "/repos/acme/widgets/pulls" && d.Before == "FIRST_APP" && d.After == "none"
+	}) {
+		t.Errorf("removing the policy must report a lost pull request read: %+v", narrowed.Differences)
+	}
+
+	report := selectionReport(t, in, nil, selectionRequester)
+	if len(report.Differences) != 0 {
+		t.Fatalf("mixed-case repository produced %d differences, first: %+v", len(report.Differences), report.Differences[0])
+	}
+}
+
+func TestSelectionProbesOutsideMixedCaseTransportRepositoryScope(t *testing.T) {
+	in := selectionFixture(t, "FIRST_APP")
+	in.Set.Secrets["FIRST_APP_READ"].Profile.GitHub.Repositories = []string{"acme/Outside-Probe"}
+
+	report := selectionReport(t, in, func(rows *policyrev.Rows) {
+		for i := range rows.Policies {
+			p := &rows.Policies[i]
+			if strings.Contains(p.ID, "/select/") {
+				p.Text = strings.ReplaceAll(p.Text, `GitHubRepository::"acme/outside-probe"`, `GitHubRepository::"acme/outside-probe-1"`)
+			}
+		}
+	}, selectionRequester)
+	if !slices.ContainsFunc(report.Differences, func(d Difference) bool {
+		return d.Case.Repository == "acme/outside-probe-1" && d.Case.Variant == "outside-repository" &&
+			d.Before == "none" && d.After == "FIRST_APP"
+	}) {
+		t.Fatalf("missing grant for the repository outside the profile: %+v", report.Differences)
+	}
+}
+
 func TestSelectionEnumeratesAppOperationsAndNamedProfiles(t *testing.T) {
 	in := selectionFixture(t, "FIRST_APP")
 	in.APIAccounts = map[string][]string{"legion-daemond": {"google:daemon@example.com", "ns:daemon"}, "dispatch": {"ns:dispatch"}}
@@ -299,11 +337,11 @@ func TestSelectionUsesLiveRepositoriesForUnscopedTransport(t *testing.T) {
 	if len(report.Unknown) != 1 || !strings.Contains(report.Unknown[0], "FIRST_APP on acme") {
 		t.Fatalf("missing repository reader: UNKNOWN=%v", report.Unknown)
 	}
-	in.Repositories = func(_ context.Context, credential, owner string) ([]string, error) {
+	in.Repositories = func(_ context.Context, credential, owner string) (RepositorySample, error) {
 		if credential != "FIRST_APP" || owner != "acme" {
 			t.Fatalf("asked for %s on %s", credential, owner)
 		}
-		return []string{"acme/repo-b", "acme/repo-a", "acme/repo-a"}, nil
+		return RepositorySample{Names: []string{"acme/repo-b", "acme/repo-a", "acme/repo-a"}, Total: 2}, nil
 	}
 	report = selectionReport(t, in, func(rows *policyrev.Rows) { rows.Policies = nil }, selectionRequester)
 	repos := map[string]bool{}

@@ -36,18 +36,25 @@ func Compile(revision int64, rows policyrev.Rows) (*Compiled, error) {
 
 func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUID]bounds, error) {
 	c := &Compiled{
-		credentials:    make(map[string]policyrev.CredentialRow, len(rows.Credentials)),
-		profiles:       make(map[string]policyrev.ProfileRow, len(rows.Profiles)),
-		policies:       make(cedar.PolicyMap, len(rows.Policies)),
-		permits:        make(cedar.PolicyMap, len(rows.Policies)),
-		principalParts: make(cedar.PolicyMap, len(rows.Policies)),
-		permissions:    make(map[string]string),
+		credentials:         make(map[string]policyrev.CredentialRow, len(rows.Credentials)),
+		profiles:            make(map[string]policyrev.ProfileRow, len(rows.Profiles)),
+		policies:            make(cedar.PolicyMap, len(rows.Policies)),
+		permits:             make(cedar.PolicyMap, len(rows.Policies)),
+		principalParts:      make(cedar.PolicyMap, len(rows.Policies)),
+		permissions:         make(map[string]string),
+		selectionViews:      make(map[selectionKey]selectionViews, 2*len(rows.Credentials)+len(rows.Profiles)),
+		selectionIdentities: make(map[types.EntityUID]bool),
 	}
 	for _, row := range rows.Credentials {
 		if _, exists := c.credentials[row.Name]; exists || row.Name == "" {
 			return nil, nil, fmt.Errorf("revision %d: invalid or duplicate credential name %q", revision, row.Name)
 		}
 		c.credentials[row.Name] = row
+		if row.Attributes.Kind == policy.TypeGitHubApp {
+			for _, action := range []policy.Action{policy.ActionUse, policy.ActionAppOperation} {
+				c.selectionViews[selectionKey{uid("Action", string(action)), uid("Credential", row.Name)}] = newSelectionViews()
+			}
+		}
 	}
 	for _, row := range rows.Profiles {
 		if _, exists := c.profiles[row.Name]; exists || row.Name == "" {
@@ -57,6 +64,9 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 			return nil, nil, fmt.Errorf("revision %d: profile %q has no credential %q", revision, row.Name, row.Credential)
 		}
 		c.profiles[row.Name] = row
+		if c.credentials[row.Credential].Attributes.Kind == policy.TypeGitHubApp {
+			c.selectionViews[selectionKey{uid("Action", string(policy.ActionUse)), uid("Profile", row.Name)}] = newSelectionViews()
+		}
 	}
 	groups := make(map[types.EntityUID]string)
 	rememberGroup := func(id types.EntityUID) {
@@ -90,6 +100,18 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 			}
 			c.addBounds(limits, p, ann.bounds)
 		}
+		if c.selectionIdentities != nil && !selectionIdentityNames(p, c.selectionIdentities) {
+			c.selectionIdentities = nil
+		}
+		for key, views := range c.selectionViews {
+			if !scopeCanMatch(p.tree().Action, key.action) || !scopeCanMatch(p.tree().Resource, key.resource) {
+				continue
+			}
+			views.all[id] = p.cedar
+			if p.tree().Effect == xast.EffectPermit {
+				views.permits[id] = p.cedar
+			}
+		}
 		rememberGroup(scopedEntity(p.tree().Principal))
 		for _, condition := range p.tree().Conditions {
 			xast.Inspect(xast.NewNode(condition.Body), func(n xast.IsNode) bool {
@@ -107,6 +129,17 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		return cmp.Or(cmp.Compare(a.address, b.address), cmp.Compare(a.uid.ID, b.uid.ID))
 	})
 	return c, limits, nil
+}
+
+func newSelectionViews() selectionViews {
+	return selectionViews{all: make(cedar.PolicyMap), permits: make(cedar.PolicyMap)}
+}
+
+// Exclude only impossible equality scopes. Cedar still evaluates every
+// membership scope and condition, including forbids and their diagnostics.
+func scopeCanMatch(scope xast.IsScopeNode, entity types.EntityUID) bool {
+	equal, exact := scope.(xast.ScopeTypeEq)
+	return !exact || equal.Entity == entity
 }
 
 func groupAddress(id types.String) string {

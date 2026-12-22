@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
@@ -87,8 +90,13 @@ func compareSelection(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		appIDs[name] = cmp.Or(parsed.GitHubApp.AppID, parsed.GitHubAppKMS.AppID)
 	}
 	decider := ghselect.Decider{Eligible: in.Served}
-	if err := compareOperationSelection(ctx, in, snapshot, decider, appIDs, report); err != nil {
-		return err
+	if in.controlSelection != policy.ActionUse {
+		if err := compareOperationSelection(ctx, in, snapshot, decider, appIDs, report); err != nil {
+			return err
+		}
+	}
+	if in.controlSelection == policy.ActionAppOperation {
+		return nil
 	}
 	return compareTransportSelection(ctx, in, snapshot, decider, appIDs, principals, report)
 }
@@ -122,6 +130,9 @@ func compareOperationSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 	operations := append(slices.Clone(appops.All), unknownOperation)
 	for _, caller := range slices.Sorted(maps.Keys(in.Legacy.AppOperations)) {
 		binding := in.Legacy.AppOperations[caller]
+		if in.controlCredential != "" && binding.Source != in.controlCredential {
+			continue
+		}
 		allowed := api.AppOperationsOf(caller)
 		profile := binding.Source + ".app-operations." + caller
 		bound := in.APIAccounts[caller]
@@ -318,15 +329,37 @@ func compareTransportSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 	}
 	methods := slices.Sorted(maps.Keys(methodSet))
 	matching := make([]int, 0, len(profiles))
+	var controlAccounts []string
+	if in.controlCredential != "" {
+		controlAccounts = in.Sources[in.controlCredential].GitHubOwnerLogins()
+	}
+	groups := in.Groups
+	if groups != nil {
+		groups = &selectionGroupSnapshot{groups: groups, facts: make(map[[2]string][2]bool)}
+	}
+	representatives, representativeOf := snapshot.Compiled().SelectionPrincipalClasses(principals, groups)
+	report.Sources["Cedar transport principal classes"] = Count(len(representatives))
+	workerLimit := min(runtime.GOMAXPROCS(0), 8, len(representatives)/16)
+	answers := make([]selectionAnswer, len(representatives))
+	batch, closeWorkers := transportWorkers(representatives, answers, workerLimit, func(r ghselect.Request, principal policy.Requester) selectionAnswer {
+		return selectionResult(decider.Decide(snapshot, principal, groups, r))
+	})
+	defer closeWorkers()
 	for profileIndex, p := range profiles {
 		profile := p.secret.Profile
 		repos := transportRepositories(ctx, in, p, samples, report)
 		hosts := selectionHosts(p)
 		for _, repository := range repos {
 			owner, repo, _ := githubname.SplitEntry(repository.repository)
+			if in.controlCredential != "" && !slices.Contains(controlAccounts, owner) {
+				continue
+			}
 			visit := func(host, method, path, kind string, op *ghselect.GraphQLOperation, permissions ghreqtype.RequestType) error {
 				if err := ctx.Err(); err != nil {
 					return err
+				}
+				if in.controlSelection == policy.ActionUse && op == nil && !slices.Contains(permissions, "pull_requests:write") {
+					return nil
 				}
 				key := requestKey{repository.repository, host, method, path, ""}
 				if op != nil {
@@ -343,9 +376,14 @@ func compareTransportSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 						matching = append(matching, j)
 					}
 				}
+				batch(req)
 				for i, principal := range principals {
 					before := legacyTransportSelection(in, principal, profiles, matching, decisions[i], appIDs, op != nil)
-					after := selectionResult(decider.Decide(snapshot, principal, in.Groups, req))
+					index := i
+					if representativeOf != nil {
+						index = representativeOf[i]
+					}
+					after := answers[index]
 					c := Case{Principal: principalLabel(principal), Credential: profile.Source, Profile: profile.Name, Repository: repository.repository, Request: req, Variant: cmp.Or(repository.kind, kind)}
 					if c.Variant == "" && before.credential == "" && len(before.apps) == 0 && decisions[i][profileIndex].Outcome == policy.Deny {
 						c.Variant = "outside-principal"
@@ -399,6 +437,62 @@ func compareTransportSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 	return ctx.Err()
 }
 
+// Reuse workers across requests, and consume answers in principal order so the
+// report does not depend on the order in which evaluations finish.
+func transportWorkers(principals []policy.Requester, answers []selectionAnswer, workers int, evaluate func(ghselect.Request, policy.Requester) selectionAnswer) (func(ghselect.Request), func()) {
+	if workers < 2 {
+		return func(req ghselect.Request) {
+			for i, p := range principals {
+				answers[i] = evaluate(req, p)
+			}
+		}, func() {}
+	}
+	type job struct {
+		request     ghselect.Request
+		first, last int
+	}
+	jobs := make(chan job, workers)
+	var pending, pool sync.WaitGroup
+	for range workers {
+		pool.Go(func() {
+			for j := range jobs {
+				for i := j.first; i < j.last; i++ {
+					answers[i] = evaluate(j.request, principals[i])
+				}
+				pending.Done()
+			}
+		})
+	}
+	return func(req ghselect.Request) {
+			pending.Add(workers)
+			for i := range workers {
+				jobs <- job{request: req, first: i * len(principals) / workers, last: (i + 1) * len(principals) / workers}
+			}
+			pending.Wait()
+		}, func() {
+			close(jobs)
+			pool.Wait()
+		}
+}
+
+type selectionGroupSnapshot struct {
+	mu     sync.Mutex
+	groups record.Groups
+	facts  map[[2]string][2]bool
+}
+
+func (g *selectionGroupSnapshot) Membership(group, login string) (bool, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := [2]string{group, login}
+	if fact, ok := g.facts[key]; ok {
+		return fact[0], fact[1]
+	}
+	member, fresh := g.groups.Membership(group, login)
+	g.facts[key] = [2]bool{member, fresh}
+	return member, fresh
+}
+
 func transportRepositories(ctx context.Context, in Inputs, entry selectionProfile, samples map[[2]string][]string, report *Report) []repositoryCase {
 	p := entry.secret.Profile
 	var out []repositoryCase
@@ -406,31 +500,33 @@ func transportRepositories(ctx context.Context, in Inputs, entry selectionProfil
 		for _, repository := range p.GitHub.Repositories {
 			repository = strings.ToLower(repository)
 			owner, _, _ := githubname.SplitEntry(repository)
-			out = append(out, repositoryCase{repository: repository}, repositoryCase{freshSelectionName(githubname.Entry(owner, "outside-probe"), func(name string) bool { return slices.Contains(p.GitHub.Repositories, name) }), "outside-repository"})
+			outside := freshSelectionName(githubname.Entry(owner, "outside-probe"), func(name string) bool {
+				return containsTransportRepository(p.GitHub.Repositories, name)
+			})
+			out = append(out, repositoryCase{repository: repository}, repositoryCase{outside, "outside-repository"})
 		}
 	} else {
 		for _, owner := range p.GitHub.Accounts {
 			key := [2]string{p.Source, owner}
 			repos, read := samples[key]
 			if !read {
-				if in.Repositories != nil {
-					values, err := in.Repositories(ctx, p.Source, owner)
-					if err == nil {
-						for _, value := range values {
-							value = strings.ToLower(value)
-							a, name, _ := githubname.SplitEntry(value)
-							if a == owner && githubname.ValidRepositoryName(name) {
-								repos = append(repos, value)
-							}
+				if in.Repositories == nil {
+					report.Unknown = append(report.Unknown, "GitHub installation repositories for "+p.Source+" on "+owner+": no repository reader")
+				} else if sample, err := in.Repositories(ctx, p.Source, owner); err != nil {
+					report.Unknown = append(report.Unknown, fmt.Sprintf("GitHub installation repositories for %s on %s: %v", p.Source, owner, err))
+				} else {
+					for _, value := range sample.Names {
+						value = strings.ToLower(value)
+						a, name, _ := githubname.SplitEntry(value)
+						if a == owner && githubname.ValidRepositoryName(name) {
+							repos = append(repos, value)
 						}
 					}
-				}
-				slices.Sort(repos)
-				repos = slices.Compact(repos)
-				if len(repos) < 2 {
-					report.Unknown = append(report.Unknown, "GitHub installation repositories for "+p.Source+" on "+owner)
-				} else {
-					repos = repos[:2]
+					slices.Sort(repos)
+					repos = slices.Compact(repos)
+					if want := min(2, sample.Total); want < 0 || len(repos) != want {
+						report.Unknown = append(report.Unknown, fmt.Sprintf("GitHub installation repositories for %s on %s: read %d of the requested %d from %d total repositories", p.Source, owner, len(repos), want, sample.Total))
+					}
 				}
 				report.Sources["GitHub installation repositories"] += Count(len(repos))
 				samples[key] = repos
@@ -631,7 +727,9 @@ func allowBoundary(rows []proxyrules.Allow, host string, r *proxyrules.Request) 
 
 func profileAdmitsTransport(p selectionProfile, req ghselect.Request, owner string, needed ghreqtype.RequestType) bool {
 	g := p.secret.Profile.GitHub
-	if !slices.Contains(g.Accounts, owner) || (len(g.Repositories) != 0 && !slices.Contains(g.Repositories, req.Repositories[0])) || permissionDistance(g.Permissions, needed) != 0 {
+	if !slices.Contains(g.Accounts, owner) ||
+		(len(g.Repositories) != 0 && !containsTransportRepository(g.Repositories, req.Repositories[0])) ||
+		permissionDistance(g.Permissions, needed) != 0 {
 		return false
 	}
 	if len(p.rules.Names) == 0 {
@@ -641,6 +739,10 @@ func profileAdmitsTransport(p selectionProfile, req ghselect.Request, owner stri
 		ConnectHost: req.Host, ConnectPort: 443, SNI: req.Host, HostHeader: req.Host, Method: req.Method, Path: req.Path, RawPath: req.Path,
 	})
 	return kind != nil
+}
+
+func containsTransportRepository(repositories []string, name string) bool {
+	return slices.ContainsFunc(repositories, func(repository string) bool { return strings.EqualFold(repository, name) })
 }
 
 func permissionDistance(allowed map[string]string, needed ghreqtype.RequestType) int {

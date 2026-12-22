@@ -1,0 +1,81 @@
+package policygate
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+)
+
+func productionShapeInputs(t testing.TB) Inputs {
+	t.Helper()
+	var stored []memory.Secret
+	var profiles []string
+	values, owners := map[string]string{}, map[string]string{}
+	for i := range 11 {
+		name := fmt.Sprintf("github.scale.app%d", i)
+		account := "acme"
+		if i >= 6 {
+			account = fmt.Sprintf("acme%d", i)
+		}
+		value := strings.Replace(selectionAppValue, `"321"`, fmt.Sprintf(`"%d"`, 321+i), 1)
+		secret := policytest.TypeSecret(name, policy.OwnerShared, policy.TierAgent, policy.TypeGitHubAppKMS, value)
+		secret.Tags[policy.TagGitHubOwners] = account
+		secret.Tags[policy.TagJudge] = "300"
+		stored = append(stored, secret)
+		profiles = append(profiles, fmt.Sprintf(`{"name":"FILE_%d","source":%q,"github":{"accounts":[%q],"repositories":["%s/widgets"],"permissions":{"metadata":"read","pull_requests":"read"},"value":"token"}}`, i, name, account, account))
+		values[name], owners[name] = value, "group:scale@example.invalid"
+	}
+	loader := policytest.Loader(memory.New(stored...))
+	loader.Profiles = policytest.Profiles(t, policytest.Declaring(policytest.ProfilesFile(profiles...), "scale"))
+	raw, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := Inputs{
+		Inputs:       cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles, Sources: raw.Secrets, Values: values, Owners: owners},
+		JudgeEnabled: true,
+		Served:       func(name string) bool { return values[name] != "" },
+		Repositories: func(_ context.Context, _, owner string) (RepositorySample, error) {
+			return RepositorySample{Names: []string{owner + "/widgets", owner + "/tools"}, Total: 2}, nil
+		},
+	}
+	for i := range 150 {
+		in.Persons = append(in.Persons, fmt.Sprintf("person%d@example.invalid", i))
+	}
+	for i := range 6 {
+		in.Principals = append(in.Principals, policy.Requester{
+			Holder: fmt.Sprintf("recorded-session:%d", i), Operator: in.Persons[i],
+		})
+	}
+	if len(in.Set.Secrets) != 66 || len(in.Sources) != 11 {
+		t.Fatalf("scale fixture has %d Apps and %d profiles; want 11 and 66; raw refusals: %+v; applied refusals: %+v", len(in.Sources), len(in.Set.Secrets), raw.Refused, in.Set.Refused)
+	}
+	return in
+}
+
+func TestPolicyGateProductionShapeFixture(t *testing.T) {
+	in := productionShapeInputs(t)
+	if len(in.Persons) != 150 || len(in.Principals) != 6 || !in.JudgeEnabled {
+		t.Fatalf("scale fixture has %d people, %d recorded principals, judge enabled %t", len(in.Persons), len(in.Principals), in.JudgeEnabled)
+	}
+}
+
+func BenchmarkPolicyGateProductionShape(b *testing.B) {
+	in := productionShapeInputs(b)
+	for b.Loop() {
+		report, err := Run(b.Context(), in, true)
+		if err != nil || report.ExitCode() != 0 || report.Sources["principals"] < 300 ||
+			report.Sources["GitHub transport cases"] == 0 || len(report.Controls) != 6 || len(report.OwnerControls) != 2 {
+			b.Fatalf("gate exit %d, unknown %v, %d differences, %d controls, err %v", report.ExitCode(), report.Unknown, len(report.Differences), len(report.Controls), err)
+		}
+		b.ReportMetric(float64(report.Sources["principals"]), "principals/op")
+		b.ReportMetric(float64(report.Sources["Cedar transport principal classes"]), "principal-classes/op")
+		b.ReportMetric(float64(report.Sources["GitHub transport cases"]), "transport-cases/op")
+	}
+}

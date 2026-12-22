@@ -58,6 +58,9 @@ func compareReach(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot
 	}
 	report.Sources["reach cases"] = 0
 	for _, name := range slices.Sorted(maps.Keys(credentials)) {
+		if in.controlCredential != "" && name != in.controlCredential {
+			continue
+		}
 		credential := credentials[name]
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {

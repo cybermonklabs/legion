@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -22,12 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ghselect"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
+	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policygate"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"golang.org/x/oauth2"
@@ -69,12 +73,17 @@ func TestPolicyGateOwnersOnly(t *testing.T) {
 		{"name":"TABLE_APP","type":"github-app-kms","owner":"shared"},
 		{"name":"OTHER","type":"plain","owner":""},
 		{"name":"DELETED_APP","type":"github-app","owner":"","deleted":"2026-01-01T00:00:00Z"}]`
+	const noApps = "policy gate: UNKNOWN: the listing names no GitHub App credential\n"
 	for _, tc := range []struct {
 		name, listing, table string
 		code                 int
 		problems             []string
 	}{
 		{"resolved", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"Ada@Example.com"}`, 0, nil},
+		{"single-app", `[{"name":"TAG_APP","type":"github-app","owner":"group:eng@example.com"}]`, `{"TAG_APP":"group:eng@example.com"}`, 0, nil},
+		{"empty-listing", `[]`, `{}`, 3, []string{noApps}},
+		{"only-plain", `[{"name":"OTHER","type":"plain"}]`, `{}`, 3, []string{noApps}},
+		{"only-deleted-app", `[{"name":"DELETED_APP","type":"github-app-kms","deleted":"2026-01-01T00:00:00Z"}]`, `{}`, 3, []string{noApps}},
 		{"unresolved", listing, `{"TAG_APP":"eng@example.com","OTHER":"ada@example.com","TYPO":"ada@example.com","DELETED_APP":"ada@example.com"}`, 3,
 			[]string{"TAG_APP (owner-table-differs", "TABLE_APP (missing from the owner table)", "OTHER (owner table key", "TYPO (owner table key", "DELETED_APP (owner table key"}},
 		{"refused-owner", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"shared"}`, 3, []string{"TABLE_APP (shared is not an owner", `"shared"`}},
@@ -85,6 +94,7 @@ func TestPolicyGateOwnersOnly(t *testing.T) {
 		{"duplicate-table-key", listing, `{"TAG_APP":"group:eng@example.com","TAG_APP":"ada@example.com"}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
 		{"malformed-table", listing, `{"TAG_APP":null}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
 		{"not-a-listing", `null`, `{}`, 2, []string{"listing"}},
+		{"malformed-row", `[{"name":"OTHER"}]`, `{}`, 2, []string{"listing rows require name and type"}},
 		{"syntax-only", "", `{"TAG_APP":"group:eng@example.com"}`, 0, nil},
 		{"syntax-only-does-not-resolve", "", `{"TAG_APP":"Group:ENG@example.com"}`, 0, nil},
 		{"syntax-only-missing", "", "", 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
@@ -141,7 +151,10 @@ func TestPolicyGateOwnersOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := map[string]struct{ Owner, Source string }{
-				"TAG_APP": {"group:eng@example.com", "tag"}, "TABLE_APP": {"ada@example.com", "table"},
+				"TAG_APP": {"group:eng@example.com", "tag"},
+			}
+			if tc.name == "resolved" {
+				want["TABLE_APP"] = struct{ Owner, Source string }{"ada@example.com", "table"}
 			}
 			if !maps.Equal(got, want) || stderr.Len() != 0 {
 				t.Errorf("owners = %v, stderr %q; want %v", got, stderr.String(), want)
@@ -468,6 +481,9 @@ func TestPolicyGateEquivalentControlsAndCanonicalReport(t *testing.T) {
 	if err != nil || json.Unmarshal(full, &receipt) != nil || len(receipt.Controls) != 6 {
 		t.Fatalf("report = %s, %v; want all six controls", full, err)
 	}
+	if !strings.Contains(line, `"not_compared":0`) {
+		t.Fatalf("summary did not count zero skipped comparisons: %s", line)
+	}
 	for _, want := range []string{"WIDGETS_APP: missing from the owner table", "WIDGETS_APP: shared is not an owner"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("owner control did not name %q in the summary: %s", want, line)
@@ -613,24 +629,132 @@ func TestPolicyGateKeepsLegacyUnservedAppRefused(t *testing.T) {
 	}
 }
 
-func TestPolicyGateDoesNotConvertUndecodableAppValueIntoUse(t *testing.T) {
+func TestPolicyGateReportsIncompleteAppValuesAsUnknown(t *testing.T) {
+	t.Parallel()
+	const malformed = "fixture-not-an-app-value"
+	for _, tc := range []struct {
+		reason, value string
+	}{
+		{"pending-value", ""},
+		{"value-malformed", malformed},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f := policyGateFixture(t)
+			app := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, tc.value)
+			if tc.value == "" {
+				created := time.Now()
+				app.CreatedAt = &created
+				app.Tags[secretstore.CreateLabel] = "0123456789abcdef0123456789abcdef"
+			}
+			f.secrets(t, app)
+			f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+				if in.Values["WIDGETS_APP"] != "" || in.Unserved["WIDGETS_APP"] != tc.reason {
+					t.Error("conversion did not receive the refusal in place of the value")
+				}
+				change, err := cedarconvert.Convert(in)
+				if err == nil && (len(change.Put.Credentials) != 1 || change.Put.Credentials[0].Attributes.AppID != "" || len(change.Put.Profiles) != 0) {
+					t.Errorf("incomplete value was not kept as a credential with no App ID or use profile: %+v", change.Put)
+				}
+				return change, err
+			}
+			for _, code := range []int{0, 3} {
+				if code == 3 {
+					f.record(t)
+				}
+				out := f.run(t, code)
+				if strings.Contains(out, malformed) {
+					t.Fatal("gate exposed the malformed value")
+				}
+				dec := json.NewDecoder(strings.NewReader(out))
+				if err := dec.Decode(new(json.RawMessage)); err != nil {
+					t.Fatal(err)
+				}
+				var report policygate.Report
+				if err := dec.Decode(&report); err != nil {
+					t.Fatal(err)
+				}
+				if want := "GitHub App WIDGETS_APP: " + tc.reason; !slices.Contains(report.Unknown, want) ||
+					len(report.Unserved) != 0 || len(report.NotCompared) != 0 || report.AllowUnknown != (code == 0) {
+					t.Fatalf("want %q only as unknown with allow_unknown=%t: %s", want, code == 0, out)
+				}
+			}
+		})
+	}
+}
+
+func TestPolicyGateReportsKMSAppsNotComparedWithoutChangingConversion(t *testing.T) {
 	t.Parallel()
 	f := policyGateFixture(t)
-	const rejected = "fixture-not-an-app-value"
-	f.secrets(t, policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, rejected))
-	f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
-		if in.Values["WIDGETS_APP"] != "" || in.Unserved["WIDGETS_APP"] != policy.ReasonValueMalformed {
-			t.Error("conversion did not receive the decode refusal in place of the value")
-		}
-		change, err := cedarconvert.Convert(in)
-		if err == nil && (len(change.Put.Credentials) != 1 || change.Put.Credentials[0].Attributes.AppID != "" || len(change.Put.Profiles) != 0) {
-			t.Errorf("malformed value was not kept as a credential with no App ID or use profile: %+v", change.Put)
-		}
-		return change, err
+	value := policytest.TypeValue(policy.TypeGitHubAppKMS)
+	f.secrets(t,
+		policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubAppKMS, value),
+		policytest.TypeSecret("ANOTHER_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubAppKMS, value))
+	f.owners(t, `{"WIDGETS_APP":"ada@example.com","ANOTHER_APP":"ada@example.com"}`)
+	profiles := `{"generation":1,"profiles":[
+		{"name":"WIDGETS_APP","github":{"accounts":["acme"],"repositories":["acme/widgets"],"permissions":{"metadata":"read","pull_requests":"read"}}},
+		{"name":"ANOTHER_APP","github":{"accounts":["acme"],"repositories":["acme/tools"],"permissions":{"metadata":"read"}}}]}`
+	if err := os.WriteFile(f.env["BROKER_PROFILES_FILE"], []byte(profiles), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	out := f.run(t, 0)
-	if strings.Contains(out, rejected) || !strings.Contains(out, `"credential":"WIDGETS_APP","before":"value-malformed","after":"value-malformed"`) {
-		t.Fatalf("expected a refusal without the stored value: %s", out)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kms := kmssigntest.Start(t)
+	kms.AddVersion(policytest.FixtureKMSKeyVersion, key)
+	f.deps.newKMS = func() *secrets.KMS { return &secrets.KMS{Signers: kms.Client()} }
+	f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		if len(in.Unserved) != 0 || in.Values["WIDGETS_APP"] != value || in.Values["ANOTHER_APP"] != value {
+			t.Error("conversion must receive both decoded values and no unserved App")
+		}
+		return cedarconvert.Convert(in)
+	}
+	type refusal struct {
+		Credential string `json:"credential"`
+		Reason     string `json:"reason"`
+	}
+	for _, tc := range []struct {
+		name, binding, answered, reason string
+	}{
+		{name: "no binding", answered: "123456", reason: "value-not-bound"},
+		{name: "matching binding", binding: "WIDGETS_APP=" + policytest.FixtureKMSKeyVersion, answered: "123456"},
+		{name: "binding for another App", binding: "WIDGETS_APP=" + policytest.FixtureKMSKeyVersion, answered: "654321", reason: "stored-value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := &bootGitHub{appID: tc.answered, calls: map[string]int{}}
+			f.env["BROKER_AIRLOCK_TEST_GITHUB_API_BASE"] = github.serve(t).URL
+			f.env["BROKER_KMS_APP_SECRETS"] = tc.binding
+			want := []refusal{{"ANOTHER_APP", "value-not-bound"}}
+			if tc.reason != "" {
+				want = append(want, refusal{"WIDGETS_APP", tc.reason})
+			}
+			out := f.run(t, 0)
+			dec := json.NewDecoder(strings.NewReader(out))
+			var summary struct {
+				NotCompared int `json:"not_compared"`
+			}
+			var report struct {
+				Sources     map[string]int `json:"sources"`
+				NotCompared []refusal      `json:"not_compared"`
+				Differences []json.RawMessage
+				Unserved    []json.RawMessage
+			}
+			if err := dec.Decode(&summary); err != nil {
+				t.Fatalf("decode summary: %v", err)
+			}
+			if err := dec.Decode(&report); err != nil {
+				t.Fatalf("decode report: %v", err)
+			}
+			if summary.NotCompared != len(want) || !slices.Equal(report.NotCompared, want) {
+				t.Fatalf("summary count %d, not_compared %+v; want %d and %+v", summary.NotCompared, report.NotCompared, len(want), want)
+			}
+			if len(report.Differences) != 0 || len(report.Unserved) != 0 || report.Sources["credentials"] != 2 || report.Sources["profiles"] < 2 {
+				t.Fatalf("gate did not keep both Apps in the conversion without changing the verdict: %s", out)
+			}
+			if compared := report.Sources["reach cases"] > 0; compared != (tc.reason == "") {
+				t.Errorf("reach compared = %t, want %t", compared, tc.reason == "")
+			}
+		})
 	}
 }
 
@@ -655,14 +779,24 @@ func TestPolicyGateComparesJudgeCapOnlyWhenServingJudgeIsEnabled(t *testing.T) {
 		t.Fatal("missing by-name judge permit in fixture")
 		return change, nil
 	}
-	f.run(t, 0)
-	f.env["BROKER_JUDGE_MODEL_URL"] = "https://model.example"
-	out := f.run(t, 1)
-	summaryAndReport := json.NewDecoder(strings.NewReader(out))
-	var report policygate.Report
-	if err := summaryAndReport.Decode(new(json.RawMessage)); err != nil {
-		t.Fatal(err)
+	checkJudgeSummary := func(out string, want int) *json.Decoder {
+		t.Helper()
+		dec := json.NewDecoder(strings.NewReader(out))
+		var summary struct {
+			Sources map[string]int `json:"sources"`
+		}
+		if err := dec.Decode(&summary); err != nil {
+			t.Fatal(err)
+		}
+		if got, found := summary.Sources["judge_enabled"]; !found || got != want {
+			t.Fatalf("judge_enabled = %d (present %t), want %d", got, found, want)
+		}
+		return dec
 	}
+	checkJudgeSummary(f.run(t, 0), 0)
+	f.env["BROKER_JUDGE_MODEL_URL"] = "https://model.example"
+	summaryAndReport := checkJudgeSummary(f.run(t, 1), 1)
+	var report policygate.Report
 	if err := summaryAndReport.Decode(&report); err != nil {
 		t.Fatal(err)
 	}
@@ -1027,7 +1161,39 @@ func TestPolicyGateRepositorySamplingUsesMetadataAndRevokes(t *testing.T) {
 	}
 }
 
+func TestPolicyGateRepositorySamplingHandlesSmallInstallationsAndFailures(t *testing.T) {
+	t.Parallel()
+	for _, failMint := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fail-mint=%t", failMint), func(t *testing.T) {
+			f := policyGateFixture(t)
+			profiles := `{"generation":1,"profiles":[{"name":"WIDGETS_APP","github":{"accounts":["acme"],"permissions":{"metadata":"read","pull_requests":"read"}}}]}`
+			if err := os.WriteFile(f.env["BROKER_PROFILES_FILE"], []byte(profiles), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			app, listed, revoked := policyGateGitHubSamplingStand(t, http.StatusNoContent, true, failMint)
+			f.env["BROKER_AIRLOCK_TEST_GITHUB_API_BASE"] = app.Base
+			f.record(t)
+			if failMint {
+				line := f.run(t, 3)
+				if !strings.Contains(line, "GitHub installation repositories for WIDGETS_APP on acme:") || !strings.Contains(line, "500") || listed.Load() != 0 {
+					t.Fatalf("mint failure did not name its cause without sampling: %s", line)
+				}
+				return
+			}
+			line := f.run(t, 0)
+			if !strings.Contains(line, `"GitHub installation repositories":1`) || listed.Load() != 1 || revoked.Load() != 1 {
+				t.Fatalf("one-repository installation was not sampled and revoked once: %s", line)
+			}
+		})
+	}
+}
+
 func policyGateGitHubStand(t *testing.T, revokeStatus int) (secrets.GitHubApp, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	return policyGateGitHubSamplingStand(t, revokeStatus, false, false)
+}
+
+func policyGateGitHubSamplingStand(t *testing.T, revokeStatus int, singleRepo, failMint bool) (secrets.GitHubApp, *atomic.Int32, *atomic.Int32) {
 	t.Helper()
 	var listed, revoked atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1035,6 +1201,10 @@ func policyGateGitHubStand(t *testing.T, revokeStatus int) (secrets.GitHubApp, *
 		case "GET /app/installations":
 			fmt.Fprint(w, `[{"id":42,"account":{"login":"Acme"},"permissions":{"metadata":"read","contents":"write"}}]`)
 		case "POST /app/installations/42/access_tokens":
+			if failMint {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			var scope struct{ Permissions map[string]string }
 			if err := json.NewDecoder(r.Body).Decode(&scope); err != nil || len(scope.Permissions) != 1 || scope.Permissions["metadata"] != "read" {
 				t.Errorf("installation credential scope = %v (%v)", scope.Permissions, err)
@@ -1050,7 +1220,11 @@ func policyGateGitHubStand(t *testing.T, revokeStatus int) (secrets.GitHubApp, *
 				return
 			}
 			listed.Add(1)
-			fmt.Fprint(w, `{"repositories":[{"full_name":"Acme/Widgets"},{"full_name":"Acme/Tools"}]}`)
+			if singleRepo {
+				fmt.Fprint(w, `{"total_count":1,"repositories":[{"full_name":"Acme/Widgets"}]}`)
+			} else {
+				fmt.Fprint(w, `{"total_count":2,"repositories":[{"full_name":"Acme/Widgets"},{"full_name":"Acme/Tools"}]}`)
+			}
 		case "DELETE /installation/token":
 			if r.Header.Get("Authorization") == "Bearer fixture-installation" {
 				revoked.Add(1)
@@ -1074,7 +1248,7 @@ func testPolicyGateRepositoryRevocation(t *testing.T, revokeStatus int) {
 		map[string]string{source.Name: policytest.TypeValue(policy.TypeGitHubApp)}, &tokens)
 	for range 2 {
 		got, err := read(t.Context(), source.Name, "acme")
-		if err != nil || !slices.Equal(got, []string{"acme/widgets", "acme/tools"}) {
+		if err != nil || got.Total != 2 || !slices.Equal(got.Names, []string{"acme/widgets", "acme/tools"}) {
 			t.Fatalf("repository sample = %v, %v", got, err)
 		}
 	}
