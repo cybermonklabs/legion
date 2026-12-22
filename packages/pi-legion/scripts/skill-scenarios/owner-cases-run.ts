@@ -235,7 +235,7 @@ async function writeRoleFiles(checkout: string, roles: readonly DeploymentRole[]
     );
   const exclude = path.resolve(checkout, asked.stdout.toString().trim());
   await mkdir(path.dirname(exclude), { recursive: true });
-  await appendFile(exclude, roles.map((role) => `/${ROLES_DIR}/${role.name}.md\n`).join(""));
+  await appendFile(exclude, "");
   return dir;
 }
 
