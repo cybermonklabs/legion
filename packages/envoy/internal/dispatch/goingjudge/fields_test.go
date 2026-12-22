@@ -40,6 +40,7 @@ func TestJ1InstalledFieldLiterals(t *testing.T) {
 	}{
 		{"status and numeric zero", literalWords, "OPS-7", "", `{"OPS-7":{"status":"todo","priority":0}}`, []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, false},
 		{"only status on named issues", "Move OPS-21 and OPS-31 to backlog.", "", "", `{"OPS-21":{"status":"backlog"},"OPS-31":{"status":"backlog"}}`, []string{"OPS-21", "OPS-31"}, []string{statusQuestion}, false},
+		{"priority mentioned only as context", "Move OPS-7 to backlog because yesterday's P0 page was mistaken.", "", "", `{"OPS-7":{"status":"backlog"}}`, []string{"OPS-7"}, []string{statusQuestion}, false},
 		{"out of range", strings.Replace(literalWords, "P0", "P4", 1), "OPS-7", "", "", []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, false},
 		{"fractional priority", strings.Replace(literalWords, "P0", "P1.5", 1), "OPS-7", "", "", []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, false},
 		{"unknown status", strings.Replace(literalWords, "todo", "not-a-status", 1), "OPS-7", "", "", []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, false},
