@@ -319,8 +319,8 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		}
 		return prs
 	}
-	type expiryWant func(sha string) map[int]prExpiry
-	none := func(string) map[int]prExpiry { return map[int]prExpiry{} }
+	type expiryWant func(sha string) map[checkStatePRRow]prExpiry
+	none := func(string) map[checkStatePRRow]prExpiry { return nil }
 	type row struct {
 		name    string
 		sha     string
@@ -343,16 +343,21 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		{name: "a record that names another head", prs: current(3), write: func(sha string) {
 			r.put(owner, repo, 3, sha, `{"owner":"acme","repo":"widgets","number":"4","sha":"`+sha+`","checks":{},"suites":{}}`)
 		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, expiry: none},
-		{name: "an overflowed record", prs: current(5), write: func(sha string) { r.overflow(owner, repo, 5, sha) },
-			want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[int]prExpiry {
+		{name: "an overflowed record shared by a current and former head",
+			prs:   []checkStatePullRequest{{number: 5}, {number: 5, rowRepo: "upstream/widgets", isFormer: true}},
+			write: func(sha string) { r.overflow(owner, repo, 5, sha) },
+			want:  map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
 				expires := r.expiresAt(owner, repo, 5, sha)
-				return map[int]prExpiry{5: {earliest: expires, latest: expires}}
+				return map[checkStatePRRow]prExpiry{
+					{number: 5}:                           {earliest: expires, latest: expires},
+					{repo: "upstream/widgets", number: 5}: {earliest: expires, latest: expires, isFormer: true},
+				}
 			}},
 		{name: "an overflowed record beside a later success under another spelling", prs: current(6), write: func(sha string) {
 			r.overflow("Acme", "Widgets", 6, sha)
 			r.webhook(owner, repo, 6, sha, "acme-unit", 60, "completed", "success", at)
-		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[int]prExpiry {
-			return map[int]prExpiry{6: {earliest: r.expiresAt("Acme", "Widgets", 6, sha), latest: r.expiresAt(owner, repo, 6, sha), multiKey: true}}
+		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
+			return map[checkStatePRRow]prExpiry{{number: 6}: {earliest: r.expiresAt("Acme", "Widgets", 6, sha), latest: r.expiresAt(owner, repo, 6, sha), multiKey: true}}
 		}},
 		{name: "no record at a current head", prs: current(7), write: func(string) {},
 			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none},
@@ -360,15 +365,15 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none},
 		{name: "a success at a former head", prs: []checkStatePullRequest{{number: 9, isFormer: true}}, write: func(sha string) {
 			r.webhook(owner, repo, 9, sha, "acme-unit", 90, "completed", "success", at)
-		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[int]prExpiry {
+		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
 			expires := r.expiresAt(owner, repo, 9, sha)
-			return map[int]prExpiry{9: {earliest: expires, latest: expires, isFormer: true}}
+			return map[checkStatePRRow]prExpiry{{number: 9}: {earliest: expires, latest: expires, isFormer: true}}
 		}},
 		{name: "a record without the job's run", prs: current(10), write: func(sha string) {
 			r.webhook(owner, repo, 10, sha, "acme-lint", 100, "completed", "success", at)
-		}, want: map[string]ciStateWant{"k3": no(model.PassSubjectReasonNoResult, "absent")}, settles: true, expiry: func(sha string) map[int]prExpiry {
+		}, want: map[string]ciStateWant{"k3": no(model.PassSubjectReasonNoResult, "absent")}, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
 			expires := r.expiresAt(owner, repo, 10, sha)
-			return map[int]prExpiry{10: {earliest: expires, latest: expires}}
+			return map[checkStatePRRow]prExpiry{{number: 10}: {earliest: expires, latest: expires}}
 		}},
 		{name: "a rerun in progress after a success", prs: current(11), write: func(sha string) {
 			r.webhook(owner, repo, 11, sha, "acme-unit", 110, "completed", "success", at)
@@ -416,10 +421,10 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 					r.webhook(owner, repo, number, sha, "acme-unit", 4000, "in_progress", "", "")
 				}
 			}
-		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[int]prExpiry {
-			return map[int]prExpiry{
-				40: {earliest: r.expiresAt(owner, repo, 40, sha), latest: r.expiresAt(owner, repo, 40, sha), isFormer: true},
-				41: {earliest: r.expiresAt(owner, repo, 41, sha), latest: r.expiresAt(owner, repo, 41, sha)},
+		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[checkStatePRRow]prExpiry {
+			return map[checkStatePRRow]prExpiry{
+				{number: 40}: {earliest: r.expiresAt(owner, repo, 40, sha), latest: r.expiresAt(owner, repo, 40, sha), isFormer: true},
+				{number: 41}: {earliest: r.expiresAt(owner, repo, 41, sha), latest: r.expiresAt(owner, repo, 41, sha)},
 			}
 		}})
 	}
@@ -503,8 +508,12 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			if !errors.As(err, &overflow) {
 				t.Fatalf("%s: the read answered %v, want a *cistore.OverflowError", row.name, err)
 			}
-			if got, want := expiry.byPR[row.prs[0].number], (prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt, multiKey: overflow.MultiKey}); got != want {
-				t.Fatalf("%s: the read's expiry of #%d is %+v, want the overflow's %+v", row.name, row.prs[0].number, got, want)
+			for _, pr := range row.prs {
+				key := checkStatePRRow{repo: pr.rowRepo, number: pr.number}
+				want := prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt, multiKey: overflow.MultiKey, isFormer: pr.isFormer}
+				if got, held := expiry.byPR[key]; !held || got != want {
+					t.Fatalf("%s: the read's expiry of %s#%d is %+v (held %t), want the overflow's %+v", row.name, pr.rowRepo, pr.number, got, held, want)
+				}
 			}
 		}
 		if row.expiry != nil {
@@ -527,14 +536,13 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	t.Run("what a settle does with the marks it read", ciRecordCasesSettle)
 }
 
-// sameExpiry reports whether two expiries by pull request hold the same entries, each time
-// compared as an instant.
-func sameExpiry(got, want map[int]prExpiry) bool {
+// sameExpiry compares all stored row keys and compares each time as an instant.
+func sameExpiry(got, want map[checkStatePRRow]prExpiry) bool {
 	if len(got) != len(want) {
 		return false
 	}
-	for number, w := range want {
-		g, held := got[number]
+	for key, w := range want {
+		g, held := got[key]
 		if !held || !g.earliest.Equal(w.earliest) || !g.latest.Equal(w.latest) || g.multiKey != w.multiKey || g.isFormer != w.isFormer {
 			return false
 		}
@@ -3277,4 +3285,34 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 			t.Errorf("the subjects of %s#70 = %+v, want one at its head %s and one at its former head %s", parent, subjects, settledH6, formerH5)
 		}
 	})
+}
+
+func TestTheSettlerReadsSharedCIOnceAndStoresExpiryOnBothPullRequestRows(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	rig := newCheckStatesRig(t, checkStatesWithCI)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, parent, 70, eachHeadH1, "open", rig.issue)
+	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
+
+	owner, name, _ := strings.Cut(ciJobRepository, "/")
+	rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	want := rig.ci.expiresAt(owner, name, 70, eachHeadH1).Truncate(time.Microsecond)
+	counting := &countingCIRecords{records: rig.ci.reader}
+	rig.settler.ciRecords = counting
+	settleOwed(t, rig)
+
+	if reads := counting.reads.Load(); reads != 1 {
+		t.Errorf("settling the shared head read %d CI records, want 1", reads)
+	}
+	for _, repo := range []string{parent, ciJobRepository} {
+		var stored *time.Time
+		if err := rig.database.Pool.QueryRow(t.Context(), `select ci_record_expires_at from pull_request_heads
+			where repo = $1 and number = 70 and head_sha = $2`, repo, eachHeadH1).Scan(&stored); err != nil {
+			t.Fatalf("read the deadline of %s#70: %v", repo, err)
+		}
+		if stored == nil || !stored.Equal(want) {
+			t.Errorf("%s#70's ci_record_expires_at = %v, want the shared record's expiry %s", repo, stored, want)
+		}
+	}
 }

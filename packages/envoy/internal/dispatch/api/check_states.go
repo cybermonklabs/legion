@@ -695,7 +695,7 @@ type checkStatesComputed struct {
 // repository and commit, and each pull request's (ciExpiry).
 type checkStateExpiry struct {
 	repo, head string
-	byPR       map[int]prExpiry
+	byPR       map[checkStatePRRow]prExpiry
 }
 
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
@@ -795,8 +795,10 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			placed = placement.place(checks, &subject)
 		}
 		head := headStates{repo: subject.repo, head: subject.head, checks: make([]string, 0, len(reads[index].checks))}
-		for _, pr := range subject.pullRequests {
-			head.pullRequests = append(head.pullRequests, pr.number)
+		for i, pr := range subject.pullRequests {
+			if i == 0 || pr.number != subject.pullRequests[i-1].number {
+				head.pullRequests = append(head.pullRequests, pr.number)
+			}
 		}
 		for _, scoped := range reads[index].checks {
 			check := placed[scoped.BlockID]
@@ -970,7 +972,9 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			grouped[key] = subject
 			order = append(order, key)
 		}
-		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool { return pr.number == number }) {
+		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
+			return pr.number == number && strings.EqualFold(pr.rowRepo, rowRepo)
+		}) {
 			return
 		}
 		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, branch: branch, isFormer: isFormer, rowRepo: rowRepo})
@@ -1123,7 +1127,7 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 // head's pull request leave the CI bucket, on the pull request's row under every spelling of its
 // row's repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the
 // CI reconcile pass reads to read a current head again once its record expires. The row is the one
-// the pull request is keyed under (prExpiry.rowRepo), which for a pull request of a fork's parent is
+// the pull request is keyed under (checkStatePRRow.repo), which for a pull request of a fork's parent is
 // the parent's while the record is the fork's, the subject's; for every other pull request it is
 // the subject's repository. It then sets
 // computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
@@ -1134,21 +1138,20 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 // one. A settle at that time reads the record again, with no call to GitHub.
 func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
 	for _, subject := range computed.expiries {
-		for number, pr := range subject.byPR {
+		for row, pr := range subject.byPR {
 			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
-				rowRepo := pr.rowRepo
 				rows, err := c.pool.Query(ctx, `
 					update pull_request_heads
 					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
 					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-					returning coalesce(ci_gave_up_sha = head_sha, false)`, rowRepo, number, pr.latest, subject.head)
+					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
 				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", rowRepo, number, subject.head, err)
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
 				}
 				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
 				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", rowRepo, number, subject.head, err)
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
 				}
 				givenUp = slices.Contains(answers, true)
 			}

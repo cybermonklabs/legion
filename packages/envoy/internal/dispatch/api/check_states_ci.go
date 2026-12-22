@@ -58,24 +58,23 @@ type checkStateCI struct {
 	result *displaymodel.CheckResult
 }
 
-// ciExpiry is when the records a read of a subject found leave the CI bucket, by pull request
-// (byPR): one entry for each pull request whose read answered a record, or an overflow, and none
-// for one the bucket holds no record of. Each pull request's records are keyed by its own number,
-// so two pull requests at one commit expire apart.
+// ciExpiry keeps a deadline for each stored row, even when two rows share one CI record.
 type ciExpiry struct {
-	byPR map[int]prExpiry
+	byPR map[checkStatePRRow]prExpiry
+}
+
+type checkStatePRRow struct {
+	repo   string
+	number int
 }
 
 // prExpiry is when one pull request's records at a subject's commit leave the bucket: earliest,
 // when the first of its keys does, and latest, when the last does, both zero where the bucket has
 // no MaxAge (cistore.State.ExpiresAt and LastExpiresAt, or the same of a cistore.OverflowError);
-// multiKey, whether it holds more than one key there; and isFormer and rowRepo, the pull request's
-// own checkStatePullRequest.isFormer and rowRepo, the repository its row is keyed under, on which
-// recordCIExpiry stores the expiry.
+// multiKey says whether it holds more than one key; isFormer is specific to the stored row.
 type prExpiry struct {
 	earliest, latest   time.Time
 	multiKey, isFormer bool
-	rowRepo            string
 }
 
 // checkStatesCIAt reads the CI of head's checks CI proves from the listener's record of head, and
@@ -86,10 +85,9 @@ type prExpiry struct {
 // (docs.CheckAttributesOfBlock), looked up in the record under the key the listener writes that
 // name under (contracts.CheckNameKey).
 //
-// It reads each pull request's record of head once (delivery.CIRecords.Head), in head's own
-// repository, and writes nothing. The records of every pull request at the commit are folded into
-// one (cistore.MergeStates), which answers the same in any order they are read in. A head with no
-// such check reads nothing. The answers are these:
+// Within the head's repository and commit, it reads the record once per pull request number
+// (delivery.CIRecords.Head), then folds those records together (cistore.MergeStates). A head with
+// no CI-proved check reads nothing. The answers are these:
 //
 //   - A read that failed (the bus did not answer, a record does not decode, or names another head)
 //     makes each check unread for the case read_failed, and the error is the read's: the settle
@@ -131,12 +129,51 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	// for them.
 	words := lineWords{}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
+	owner, name, named := strings.Cut(head.repo, "/")
+	var expiry ciExpiry
+	type readExpiry struct {
+		value prExpiry
+		held  bool
+	}
+	seen := make(map[int]readExpiry, len(head.pullRequests))
 	numbers := make([]string, 0, len(head.pullRequests))
-	for index, pr := range head.pullRequests {
-		if index == 0 || pr.number < at.Number {
-			at.Number = pr.number
+	var states []cistore.State
+	var failed, overflowed error
+	for _, pr := range head.pullRequests {
+		deadline, read := seen[pr.number]
+		if !read {
+			if len(numbers) == 0 || pr.number < at.Number {
+				at.Number = pr.number
+			}
+			number := strconv.Itoa(pr.number)
+			numbers = append(numbers, "#"+number)
+			if named && records != nil {
+				state, held, err := records.Head(ctx, owner, name, number, head.sha)
+				var overflow *cistore.OverflowError
+				switch {
+				case errors.As(err, &overflow):
+					deadline = readExpiry{prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt, multiKey: overflow.MultiKey}, true}
+					if overflowed == nil {
+						overflowed = err
+					}
+				case err != nil:
+					if failed == nil {
+						failed = err
+					}
+				case held:
+					deadline = readExpiry{prExpiry{earliest: state.ExpiresAt, latest: state.LastExpiresAt, multiKey: state.MultiKey}, true}
+					states = append(states, state)
+				}
+			}
+			seen[pr.number] = deadline
 		}
-		numbers = append(numbers, "#"+strconv.Itoa(pr.number))
+		if deadline.held {
+			if expiry.byPR == nil {
+				expiry.byPR = make(map[checkStatePRRow]prExpiry, len(head.pullRequests))
+			}
+			deadline.value.isFormer = pr.isFormer
+			expiry.byPR[checkStatePRRow{repo: pr.rowRepo, number: pr.number}] = deadline.value
+		}
 	}
 	subject := head.repo
 	if len(numbers) > 0 {
@@ -150,36 +187,12 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		}
 		return answers
 	}
-	expiry := ciExpiry{byPR: map[int]prExpiry{}}
-	owner, name, named := strings.Cut(head.repo, "/")
 	if !named {
 		err := fmt.Errorf("the repository %q names no owner", head.repo)
 		return unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", subject, head.sha, err)), expiry, err
 	}
 	if records == nil {
 		return unread(fmt.Sprintf("Dispatch runs with no CI bucket, so it holds no record of %s at %s.", subject, head.sha)), expiry, nil
-	}
-	var states []cistore.State
-	var failed, overflowed error
-	for _, pr := range head.pullRequests {
-		state, held, err := records.Head(ctx, owner, name, strconv.Itoa(pr.number), head.sha)
-		var overflow *cistore.OverflowError
-		switch {
-		case errors.As(err, &overflow):
-			expiry.byPR[pr.number] = prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt,
-				multiKey: overflow.MultiKey, isFormer: pr.isFormer, rowRepo: pr.rowRepo}
-			if overflowed == nil {
-				overflowed = err
-			}
-		case err != nil:
-			if failed == nil {
-				failed = err
-			}
-		case held:
-			expiry.byPR[pr.number] = prExpiry{earliest: state.ExpiresAt, latest: state.LastExpiresAt,
-				multiKey: state.MultiKey, isFormer: pr.isFormer, rowRepo: pr.rowRepo}
-			states = append(states, state)
-		}
 	}
 	switch {
 	case failed != nil:
