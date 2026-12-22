@@ -23,7 +23,7 @@ import {
   patchIssue,
 } from "./api";
 import { expect, type Page, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
 /** The editor's library (`web/src/features/doc/editor.ts`): the chunk Vite names after the
  *  library's entry, `lib.ts`, with an eight-character hash, and not `lib-headless`, the
@@ -208,8 +208,9 @@ test("the priorities table's closed rows read none of the records their descript
   const priorities = page.getByRole("region", { name: "Priorities" });
   // The scope: the row is drawn, closed, with its excerpt.
   await expect(priorities.getByRole("button", { name: "Open #1 Cites four" })).toBeVisible();
-  await expect(priorities.getByText(/The method is the item/)).toBeVisible();
-  await expectLoadSettled(traffic);
+  await expectQueriesSettled(page, traffic, () =>
+    expect(priorities.getByText(/The method is the item/)).toBeVisible()
+  );
   expect(
     traffic.requests.filter((request) => CITED_READ.test(request.path)),
     "the page's reads of the records its descriptions cite"
