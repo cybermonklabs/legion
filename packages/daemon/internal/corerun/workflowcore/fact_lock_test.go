@@ -90,8 +90,13 @@ func seedOtherRestingRoot(r *rig, ancestor string) {
 func seedComposition(r *rig) {
 	r.t.Helper()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, $2, '{"Table":{}}')`,
+		_, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, $2, '{}')`,
 			workflowcore.Name, rigProject)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into core_issue_tables (core, project, issue, state)
+			values ($1, $2, $3, '{}')`, workflowcore.Name, rigProject, issueKey)
 		return err
 	})
 }
@@ -244,8 +249,8 @@ func TestAComposedPointHoldsItsTreeWithoutTheExclusiveBarrier(t *testing.T) {
 	}
 }
 
-// A caller holding a different tree cannot reach the project row lock, even though the row is
-// already initialized. A caller holding the subject's tree can apply the same report.
+// A caller holding a different tree cannot reach the issue's obligation table lock, even when the
+// row already exists. A caller holding the subject's tree can apply the same report.
 func TestApplyInRefusesAnUnheldTreeBeforeLockingComposition(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -259,8 +264,8 @@ func TestApplyInRefusesAnUnheldTreeBeforeLockingComposition(t *testing.T) {
 			return fmt.Errorf("apply under the other tree: %v; want the scope refusal", err)
 		}
 		var now int64
-		return r.pool.QueryRow(ctx, `select now from core_obligation_tables where core = $1 and project = $2 for update nowait`,
-			workflowcore.Name, rigProject).Scan(&now)
+		return r.pool.QueryRow(ctx, `select now from core_issue_tables where core = $1 and project = $2
+			and issue = $3 for update nowait`, workflowcore.Name, rigProject, issueKey).Scan(&now)
 	}); err != nil {
 		t.Fatal(err)
 	}
