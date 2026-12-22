@@ -32,6 +32,7 @@ go_library(
         "default_logger.go",
         "denials.go",
         "dispatch_ci_durable.go",
+        "filter_subject.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",

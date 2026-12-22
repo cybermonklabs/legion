@@ -196,7 +196,7 @@ func (r *pgDiskRig) checkInBackground(t *testing.T, free uint64) <-chan struct{}
 		defer close(checked)
 		r.check(free)
 	}()
-	t.Cleanup(func() { <-checked })
+	t.Cleanup(func() { testwait.Receive(t, "the disk check to return", checked) })
 	return checked
 }
 
@@ -972,7 +972,7 @@ func TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick(t *testing.T) {
 	// The ticker goroutine is waited for before the cleanups above restore the interval and the
 	// disk's reader, so no read of either outlives this test.
 	done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true, TestPostgresDisk: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "serveTestPG's loop to return", done) })
 	if first := callLines(calls); len(first) == 0 || first[0] != "ensure unset unset unset\n" {
 		t.Fatalf("serveTestPG returned with the calls %q, want the plain ensure first", first)
 	}
