@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
@@ -11,7 +11,7 @@ import {
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
 } from "@legion/contracts";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
@@ -69,6 +69,27 @@ test("a streaming answer draws its text so far and its sources, busy, with Stop 
   expect(source.getAttribute("href")).toBe("/DEMO/artifact/plan-md");
   expect(screen.getByTestId("going-answer-stop").textContent).toBe("Stop");
   expect(screen.queryByTestId("going-answer-open")).toBeNull();
+});
+
+test("the answer actions are native buttons and only Stop prevents focus moving on mousedown", () => {
+  const onStop = mock(() => {});
+  const onOpenInPanel = mock(() => {});
+  draw(answerOf([text("Two issues are open\\.")]), { onOpenInPanel, onStop });
+  const stop = screen.getByRole("button", { name: "Stop" });
+  const open = screen.getByRole("button", { name: "Open in panel" });
+
+  expect(stop).toBe(screen.getByTestId("going-answer-stop"));
+  expect(open).toBe(screen.getByTestId("going-answer-open"));
+  for (const button of [stop, open]) {
+    expect(button).toBeInstanceOf(HTMLButtonElement);
+    expect(button.getAttribute("type")).toBe("button");
+  }
+  expect(fireEvent.mouseDown(stop)).toBe(false);
+  expect(fireEvent.mouseDown(open)).toBe(true);
+  fireEvent.click(stop);
+  fireEvent.click(open);
+  expect(onStop).toHaveBeenCalledTimes(1);
+  expect(onOpenInPanel).toHaveBeenCalledTimes(1);
 });
 
 test("an answer the server replaced shows only the answer that took its place, and says so", () => {

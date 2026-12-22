@@ -1,3 +1,5 @@
+@source "./ui/Button.tsx";
+
 /* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
    layers are plain custom properties. */
 :root {
@@ -16,6 +18,7 @@
   --color-border-choice: var(--color-slate-500);
   --color-text: var(--color-slate-900);
   --color-text-muted: var(--color-slate-700);
+  --color-text-disabled: var(--color-slate-400);
   --color-accent: var(--color-sky-500);
   --color-focus: var(--color-sky-600);
   --color-primary: var(--color-sky-700);
@@ -40,6 +43,7 @@
     --color-border-strong: var(--color-slate-700);
     --color-text: var(--color-slate-100);
     --color-text-muted: var(--color-slate-300);
+    --color-text-disabled: var(--color-slate-600);
     --color-accent: var(--color-sky-400);
     --color-focus: var(--color-sky-400);
     --color-attention-tint: var(--color-amber-950);
