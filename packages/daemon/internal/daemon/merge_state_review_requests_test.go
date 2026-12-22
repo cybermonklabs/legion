@@ -94,13 +94,13 @@ func TestABatchAnswerReadsTheHeadsRollupOnlyForTheHeadItNames(t *testing.T) {
 		{"the rollup of another commit", node("h2", rollupOf("h1", "SUCCESS")), record.HeadChecksUnread},
 		{"no commit at all", node("h2", map[string]any{"nodes": []any{}}), record.HeadChecksUnread},
 	} {
-		if got := tc.pull.githubPullRequest().batch.checks; got != tc.checks {
+		if got := tc.pull.headChecksFromCounts(); got != tc.checks {
 			t.Errorf("%s: the rollup reads %q, want %q", tc.name, got, tc.checks)
 		}
 	}
 	nullCount := node("h2", rollupOf("h2", "SUCCESS"))
 	nullCount.ReviewRequests = nil
-	if got := nullCount.githubPullRequest().reviewsRequested(); got != nil {
+	if got := nullCount.githubPullRequest(record.HeadChecksConcluded).reviewsRequested(); got != nil {
 		t.Errorf("a null reviewRequests counts %d, want no count", *got)
 	}
 }
@@ -122,7 +122,7 @@ func TestABasePushRecordsTheReviewRequestsAndRollupGitHubAnswered(t *testing.T) 
 		node["reviewRequests"] = map[string]any{"totalCount": 2}
 		node["commits"] = rollupOf("head-86", "PENDING")
 		return http.StatusOK, batchAnswer(t, asked, node)
-	})
+	}, oneHeadContext("head-86", checkRunContext("ci-ok", "IN_PROGRESS")))
 
 	pushOntoMain(t, pool, rig.w, "main-2")
 	testwait.Eventually(t, "the batch's answer for 86 to be recorded", func() bool {
@@ -195,17 +195,22 @@ func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 		// The REST answer lists no request, and a review requested before the query is in its
 		// answer: the record takes the query's count beside the query's rollup.
 		{"a review requested between the two calls", "SUCCESS", "code", 1, record.HeadChecksConcluded, new(1)},
-		{"an answer about another head", "SUCCESS", "older", 0, record.HeadChecksUnread, nil},
+		{"an answer about another head with checks running", "PENDING", "older", 0, record.HeadChecksUnread, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			captureInTesting(t, pool)
 			rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`
+			var contextReads atomic.Int32
+			contextAnswer := oneHeadContext(tc.head, checkRunContext("ci-ok", "IN_PROGRESS"))
 			api := pullStandInWith(t, rest, func(asked []int) string {
 				node := batchNode(86, tc.head, "MERGEABLE", "BLOCKED")
 				node["commits"] = rollupOf(tc.head, tc.rollup)
 				node["reviewRequests"] = map[string]any{"totalCount": tc.requested}
 				return batchAnswer(t, asked, node)
+			}, func(head, after string) (int, string) {
+				contextReads.Add(1)
+				return contextAnswer(head, after)
 			})
 			w := readRuntime(pool, api.URL, quietLogger())
 			state, incomplete, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1"))
@@ -218,6 +223,9 @@ func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 			}
 			if wantIncomplete := tc.want == record.HeadChecksUnread; incomplete != wantIncomplete {
 				t.Fatalf("the read is incomplete = %t, want %t", incomplete, wantIncomplete)
+			}
+			if tc.head != "code" && contextReads.Load() != 0 {
+				t.Errorf("made %d context reads for another head; want none", contextReads.Load())
 			}
 		})
 	}
@@ -243,7 +251,7 @@ func TestAReadOfATechnicallyReviewedConflictAsksForItsRollup(t *testing.T) {
 		node := batchNode(86, "code", "CONFLICTING", "DIRTY")
 		node["commits"] = rollupOf("code", "PENDING")
 		return batchAnswer(t, asked, node)
-	})
+	}, oneHeadContext("code", checkRunContext("ci-ok", "IN_PROGRESS")))
 	w := readRuntime(pool, api.URL, quietLogger())
 	state, _, _, err := w.readMergeState(ctx, ownWork("CAPTURE-1"))
 	if err != nil || state != record.MergeStateDirty {
@@ -251,6 +259,50 @@ func TestAReadOfATechnicallyReviewedConflictAsksForItsRollup(t *testing.T) {
 	}
 	if got := recordedPull(t, pool, "CAPTURE-1"); got.HeadChecks != record.HeadChecksRunning || got.MergeForward != nil {
 		t.Fatalf("checks = %s, merge request = %+v; want running checks and no request", got.HeadChecks, got.MergeForward)
+	}
+}
+
+func TestAConfirmedConflictWaitsForItsRequiredDispatchCheck(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Implementing, "in_progress")
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `update pull_requests set conflicting_head = head_sha where issue = 'CAPTURE-1'`); err != nil {
+		t.Fatal(err)
+	}
+	const repoPath = "/repos/acme/widgets"
+	followup := []headContextAnswer{oneHeadContext("code", checkRunContext("Dispatch verification", "QUEUED"))}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case repoPath + "/pulls/86":
+			_, _ = io.WriteString(w, `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`)
+		case repoPath + "/branches/main":
+			_, _ = io.WriteString(w, `{"name":"main","protected":false}`)
+		case repoPath + "/rules/branches/main":
+			_, _ = io.WriteString(w, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Dispatch verification"}]}}]`)
+		case "/graphql":
+			asked, handled := readMergeQueryWithContexts(t, w, r, followup)
+			if handled {
+				return
+			}
+			node := batchNode(86, "code", "CONFLICTING", "DIRTY")
+			node["commits"] = rollupCounted("code", "PENDING", map[string]int{"QUEUED": 1}, nil)
+			_, _ = io.WriteString(w, batchAnswer(t, asked, node))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(api.Close)
+
+	w := readRuntime(pool, api.URL, quietLogger())
+	state, _, _, err := w.readMergeState(ctx, ownWork("CAPTURE-1"))
+	if err != nil || state != record.MergeStateDirty {
+		t.Fatalf("merge-state read = %s, %v; want dirty", state, err)
+	}
+	pr := recordedPull(t, pool, "CAPTURE-1")
+	if pr.ConflictingHead != "code" || pr.HeadChecks != record.HeadChecksRunning || pr.MergeForward != nil {
+		t.Errorf("conflict = %q, checks = %q, merge-forward request = %+v; want a confirmed conflict and running checks with no merge-forward request",
+			pr.ConflictingHead, pr.HeadChecks, pr.MergeForward)
 	}
 }
 
@@ -274,7 +326,7 @@ func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *te
 		node := batchNode(86, "code", "MERGEABLE", "BLOCKED")
 		node["commits"] = rollupCounted("code", "FAILURE", runs, nil)
 		return batchAnswer(t, asked, node)
-	})
+	}, oneHeadContext("code", checkRunContext("pr-checks-result", "IN_PROGRESS")))
 	w := readRuntime(pool, api.URL, quietLogger())
 	w.mergeStateRetry = readRigWait
 	ctx, cancel := context.WithCancel(context.Background())
@@ -305,6 +357,172 @@ func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *te
 	if pr := recordedPull(t, pool, "CAPTURE-1"); pr.HeadChecks != record.HeadChecksConcluded || pr.MergeState != record.MergeStateBlocked {
 		t.Fatalf("the record holds %s with checks %q, want the same blocked with nothing running", pr.MergeState, pr.HeadChecks)
 	}
+}
+
+func TestAQueuedDispatchCheckDoesNotHoldTheReviewRound(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"merge-window", "merge-bot", "Dispatch verification", "Legion verification", "legion-verdict", "Legion merge order"} {
+		t.Run(name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			approvedCapture(t, pool)
+			rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"blocked"}`
+			api := pullStandInWith(t, rest, func(asked []int) string {
+				node := batchNode(86, "code", "MERGEABLE", "BLOCKED")
+				node["commits"] = rollupCounted("code", "PENDING", map[string]int{"QUEUED": 1, "SUCCESS": 1}, nil)
+				return batchAnswer(t, asked, node)
+			}, func(head, after string) (int, string) {
+				if head != "code" || after != "" {
+					t.Errorf("context request for %q after %q, want code's first page", head, after)
+					return http.StatusBadRequest, ""
+				}
+				return http.StatusOK, headContextPage("code", 2, "", checkRunContext(name, "QUEUED"), checkRunContext("ci-ok", "COMPLETED"))
+			})
+			w := readRuntime(pool, api.URL, quietLogger())
+			settlement := settledChecksOnCode()
+			settlement.CheckRuns = []record.AttemptRun{{Name: "ci-ok", ID: 3, Conclusion: "success"}}
+			applyFact(t, pool, "github", "checks-on-code", settlement, w.handlers...)
+			if state, _, _, err := w.readMergeState(t.Context(), ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
+				t.Fatalf("merge-state read = %s, %v; want blocked", state, err)
+			}
+			if got, _ := capturePhase(t, pool); got != phase.Accepting {
+				t.Errorf("phase = %s; want accepting with only %s queued", got, name)
+			}
+			if got := recordedPull(t, pool, "CAPTURE-1").HeadChecks; got != record.HeadChecksConcluded {
+				t.Errorf("head checks = %q; want concluded", got)
+			}
+		})
+	}
+}
+
+func TestBatchAndSingleReadsRefineTheExactHeadsRunningContexts(t *testing.T) {
+	t.Parallel()
+	queued := checkRunContext("merge-bot", "QUEUED")
+	for _, tc := range []struct {
+		name     string
+		first    string
+		second   string
+		status   int
+		conflict bool
+		want     record.HeadChecks
+	}{
+		{name: "only Dispatch runs", first: headContextPage("code", 1, "", queued), want: record.HeadChecksConcluded},
+		{name: "queued CI", first: headContextPage("code", 2, "", queued, checkRunContext("ci-ok", "QUEUED")), want: record.HeadChecksRunning},
+		{name: "requested CI", first: headContextPage("code", 2, "", queued, checkRunContext("ci-ok", "REQUESTED")), want: record.HeadChecksRunning},
+		{name: "pending commit status", first: headContextPage("code", 2, "", queued, `{"__typename":"StatusContext","context":"external-ci","state":"PENDING"}`), want: record.HeadChecksRunning},
+		{name: "lookalike", first: headContextPage("code", 1, "", checkRunContext("merge-bot-check", "WAITING")), want: record.HeadChecksRunning},
+		{name: "pending status with a Dispatch check name", first: headContextPage("code", 2, "", checkRunContext("merge-window", "QUEUED"), `{"__typename":"StatusContext","context":"merge-window","state":"PENDING"}`), want: record.HeadChecksRunning},
+		{name: "running on the next page", first: headContextPage("code", 2, "next", queued), second: headContextPage("code", 2, "", checkRunContext("ci-ok", "IN_PROGRESS")), want: record.HeadChecksRunning},
+		{name: "only Dispatch runs over two pages", first: headContextPage("code", 2, "next", queued), second: headContextPage("code", 2, "", checkRunContext("legion-verdict", "IN_PROGRESS")), want: record.HeadChecksConcluded},
+		{name: "read fails", first: "unavailable", status: http.StatusServiceUnavailable, want: record.HeadChecksUnread},
+		{name: "partial GraphQL answer", first: strings.TrimSuffix(headContextPage("code", 1, "", queued), "}") + `,"errors":[{"message":"field unavailable","path":["repository","object","statusCheckRollup","contexts"]}]}`, want: record.HeadChecksUnread},
+		{name: "truncated page", first: headContextPage("code", 2, "", queued), want: record.HeadChecksUnread},
+		{name: "missing context name", first: headContextPage("code", 1, "", `{"__typename":"CheckRun","status":"QUEUED"}`), want: record.HeadChecksUnread},
+		{name: "wrong head", first: headContextPage("different", 1, "", queued), want: record.HeadChecksUnread},
+		{name: "wrong head on the next page", first: headContextPage("code", 2, "next", queued), second: headContextPage("different", 2, "", queued), want: record.HeadChecksUnread},
+		{name: "only Dispatch runs on a conflict", first: headContextPage("code", 1, "", checkRunContext("merge-window", "QUEUED")), conflict: true, want: record.HeadChecksRunning},
+		{name: "none running in the rollup", want: record.HeadChecksConcluded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pages atomic.Int32
+			var chunks atomic.Int32
+			api := pullStandInWith(t, "", func(asked []int) string {
+				chunks.Add(1)
+				node := batchNode(86, "code", "MERGEABLE", "BLOCKED")
+				if tc.conflict {
+					node["mergeable"], node["mergeStateStatus"] = "CONFLICTING", "DIRTY"
+				}
+				if tc.first != "" {
+					node["commits"] = rollupOf("code", "PENDING")
+				}
+				return batchAnswer(t, asked, node, batchNode(87, "other", "MERGEABLE", "BLOCKED"))
+			}, func(head, after string) (int, string) {
+				pages.Add(1)
+				switch {
+				case head == "code" && after == "" && tc.first != "":
+					if tc.status != 0 {
+						return tc.status, tc.first
+					}
+					return http.StatusOK, tc.first
+				case head == "code" && after == "next" && tc.second != "":
+					return http.StatusOK, tc.second
+				default:
+					t.Errorf("unexpected context read of %q after %q", head, after)
+					return http.StatusBadRequest, ""
+				}
+			})
+			w := readRuntime(nil, api.URL, quietLogger())
+			ctx := t.Context()
+			got, err := w.queryChunk(ctx, ghrepo.MustParse("acme/widgets"), []int{86, 87}, "")
+			if err != nil || len(got.answers) != 2 {
+				t.Fatalf("batch returned %d answers and %v; want two answers and no error", len(got.answers), err)
+			}
+			if checks := got.answers[86].batch.checks; checks != tc.want {
+				t.Errorf("batch read checks = %q; want %q", checks, tc.want)
+			}
+			if checks := got.answers[87].batch.checks; checks != record.HeadChecksConcluded {
+				t.Errorf("batch read changed checks for the other head to %q; want concluded", checks)
+			}
+
+			rest := githubPullRequest{}
+			rest.Head.SHA = "code"
+			single, _ := w.readWholeAnswer(ctx, record.PullRequest{Repo: "acme/widgets", Number: 86}, rest, time.Now())
+			if single.batch == nil || single.batch.checks != tc.want {
+				t.Errorf("single read = %+v; want checks %q", single.batch, tc.want)
+			}
+			var wantPages int32
+			if tc.first != "" && !tc.conflict {
+				wantPages = 2
+			}
+			if tc.second != "" {
+				wantPages += 2
+			}
+			if got := pages.Load(); got != wantPages || chunks.Load() != 2 {
+				t.Errorf("got %d context pages and %d count reads across the batch and single read; want %d pages and two count reads", got, chunks.Load(), wantPages)
+			}
+		})
+	}
+}
+
+type headContextAnswer func(head, after string) (status int, body string)
+
+func readMergeQueryWithContexts(t *testing.T, w http.ResponseWriter, r *http.Request, contexts []headContextAnswer) ([]int, bool) {
+	t.Helper()
+	var handled bool
+	asked := readMergeQuery(t, r, func(request batchRequest) {
+		handled = true
+		if len(contexts) == 0 {
+			t.Errorf("unexpected head context query for %q", request.Variables.Head)
+			http.Error(w, "no context fixture", http.StatusBadRequest)
+			return
+		}
+		for _, field := range []string{"object(oid: $head)", "after: $after", "pageInfo", "totalCount", "oid", "CheckRun", "name", "status", "StatusContext", "context", "state"} {
+			if !strings.Contains(request.Query, field) {
+				t.Errorf("head context query does not request %s", field)
+			}
+		}
+		status, body := contexts[0](request.Variables.Head, request.Variables.After)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	})
+	return asked, handled
+}
+
+func oneHeadContext(wantHead, node string) headContextAnswer {
+	return func(head, after string) (int, string) {
+		if head != wantHead || after != "" {
+			return http.StatusBadRequest, "unexpected head or cursor"
+		}
+		return http.StatusOK, headContextPage(head, 1, "", node)
+	}
+}
+
+func headContextPage(head string, total int, next string, nodes ...string) string {
+	return fmt.Sprintf(`{"data":{"repository":{"object":{"oid":%q,"statusCheckRollup":{"contexts":{"totalCount":%d,"pageInfo":{"hasNextPage":%t,"endCursor":%q},"nodes":[%s]}}}}}}`,
+		head, total, next != "", next, strings.Join(nodes, ","))
+}
+
+func checkRunContext(name, status string) string {
+	return fmt.Sprintf(`{"__typename":"CheckRun","name":%q,"status":%q}`, name, status)
 }
 
 // GitHub answers a `blocked` head `mergeable` null while it computes whether the head merges, and
