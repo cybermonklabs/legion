@@ -33,7 +33,7 @@ type claimIndex struct {
 // claims_architect holds the live architects of each tree, which record.Postgres.StepAgentClaims
 // reads, where claims_tree would read every claim the tree ever held. It keeps one entry for each
 // row version, as claims_live and claims_issue do (20261212194018_claims_without_deduplication says
-// why), and it reads role and over, which no write of a turn, a step or a suspension changes, so
+// why), and it reads role and over, which no write of a turn or a step changes, so
 // those writes stay HOT (TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites). A database
 // that built it before 20261222043505_claims_over reads `NOT retired`, which that migration's
 // rename of the column makes `NOT over`, so the build keeps it.

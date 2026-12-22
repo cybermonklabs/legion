@@ -294,8 +294,8 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 }
 
 // booted tells the workflow of this boot (intake.DaemonBooted), once every stored claim has its
-// machine and the terminal facts are replayed: it starts, through the outbox's start, every claim
-// that owns its issue's current phase and that the daemon or its own exit suspended. The fact
+// machine and the terminal facts are replayed: it starts, through the outbox's start, queued
+// owners of open steps in running trees, regardless of who ended their sessions. The fact
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
 // the workflow applies before it sweeps: the read is made once
 // the boot's other stages are done and before the fact is applied (applyBoot), and a boot that

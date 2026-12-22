@@ -114,7 +114,7 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // launchMergedHeads is the one reader a launch's merged heads come from (specs.mergedHeads): the
 // merged heads the record of the launch's issue names, read from the daemon's own store for
 // project, the claim token's spelling (store.Store.MergedHeads), as the reads of the issue's
-// workspace that the idle release and the update round make read them. There is one only under a
+// workspace that a pod's release or close and the update round make read them. There is one only under a
 // runtime rt that sends them, one whose launch reads the issue's pod through its launcher before
 // its own replacement of that pod (runtime.PodWorkspaceReader, the Sandbox runtime's
 // launchTaken); under any other, tmux's among them, it is nil, and a launch reads and carries

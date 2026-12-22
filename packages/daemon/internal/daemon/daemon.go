@@ -152,7 +152,7 @@ func stalePluginReadBound() time.Duration { return programbound.Of(&bootTimeout)
 func stalePluginBootBound() time.Duration { return programbound.Of(&bootTimeout) }
 
 // bootCallBound is the bound of each dependency call of the boot's claim steps
-// (supervision.start: each Postgres transaction, claim write, suspension and runtime call it
+// (supervision.start: each Postgres transaction, claim write, end of a session and runtime call it
 // makes), each on a context of its own that a stop of the daemon ends (plan.claimCall). It is
 // bootTimeout less the store's commit grace (pg.CommitSettleBound), so a call whose statements
 // end inside its bound and whose commit lands in that grace still ends inside bootTimeout. It
@@ -530,7 +530,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// Only a daemon with the workflow configured has issue records to read a step or a tree
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
-		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
+		plan.stepStands, plan.rootHears, plan.rootRun, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.rootRun, workflow.treeClosable
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds

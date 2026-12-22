@@ -459,8 +459,7 @@ type LauncherVolumeTrim struct {
 // hour taken off as well (launcher's goCacheMtimeSlack), the cutoff is about 6.1e14 nanoseconds
 // back, against an int64 limit of 9.2e18. The daemon bounds its other keys written in minutes for
 // the same overflow (config's maxTimerMinutes). The bound says nothing about how long a pod
-// lives, which configuration decides (`idle_release`'s `idle_minutes: 0` turns release off and a
-// pod then lives as long as its issue runs), and a trimmer is switched off with `enabled: false`,
+// lives, and a trimmer is switched off with `enabled: false`,
 // never with an age. The minima are what a trimmer can be armed with at all: time.NewTicker
 // panics on a non-positive period, so a trimmer armed with an interval of 0 would fault each time
 // its interval loop started, and three of those in a row would switch it off for the life of its

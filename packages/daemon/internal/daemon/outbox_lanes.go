@@ -687,7 +687,7 @@ func (r *outbox) renewLease(ctx context.Context, row record.OutboxRow, began tim
 //     or DropCatchUps for a catch-up naming no kept decisions — a catch-up naming kept decisions is
 //     kept while its claim stands), as well as finished by another lane after this lease lapsed, at
 //     Warn, and the line names both;
-//   - any other row found gone, the idle release's check included, which never finishes its own
+//   - any other row found gone, a release's check included, which never finishes its own
 //     row, was finished by another lane after this lease lapsed, at Warn.
 func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {
 	var held, gone bool
@@ -725,8 +725,8 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 // finishesItsOwnRow is whether row's own effect finishes the row inside its run: a left pod's close
 // check (record.IssueWorkspaceCheck.LeftPodClose: CloseRoles, or the launcher's check with Close
 // where no role runs in the pod), which finishes its row in the transaction that records what it
-// decided (checkLeftPodWorkspace). The idle release's check, and the launcher's check of a pod no
-// claim owns, are the same kind and never do.
+// decided (checkLeftPodWorkspace). The launcher's check of a pod no claim owns is the same kind
+// and never does.
 func finishesItsOwnRow(row record.OutboxRow) bool {
 	if row.Kind != record.OutboxKindIssueBundle {
 		return false

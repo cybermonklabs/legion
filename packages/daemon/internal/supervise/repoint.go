@@ -594,7 +594,7 @@ const (
 	// start of the role working the issue's current phase and, unless this launch is that role's,
 	// one of a role before its own in claim.Roles. It may wait out more than one load. The claim
 	// is written launching and records no process, and the gate's grant of its start starts the
-	// replacement (podStartDue) — unless an end or a retirement of the claim takes the
+	// replacement (podStartDue) — unless an end of the claim's session takes the
 	// launch out of the gate first (endPodPark), the start the grant makes is refused until the
 	// claim's launch budget runs out (launchTries, fail), a project pause holds it at the grant
 	// (pauseGate), or the daemon's stop leaves the launch

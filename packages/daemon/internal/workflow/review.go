@@ -731,15 +731,13 @@ const settlementUnnamedLine = "workflow: a CI settlement left out a recipient wh
 // check ran nothing where the line names one (skippedClause) between the two parts, and then
 // ciMessageEnd. The settlement reaches the task whose branch the pull request is on. Each step's
 // stored worker and the task's implementation worker are told, with the owning architect. Another
-// task's agent of the same role hears nothing. A pull request no one task holds (a link of the
-// issue, or a branch no task holds) reaches the whole issue, as before tasks held branches of their
-// own: each running step at the phase the issue stands in is told, by its task, and the
-// implementation agent, which names no task, is the role's one worker. A repeated settlement that
-// changes no conclusions tells nobody: what is new is the settlement's line, which names no App and
-// no run id, so a settlement that changes an App alone tells nobody again. Linger holds a member of
-// a closed tree where it stood (record.TreeLingers): every role of the tree is suspended there, so
-// the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
-// nothing either, and neither is the architect that owns it: no role works the parent while it
+// task's agent of the same role hears nothing. A pull request no task holds (an issue link or a
+// branch no task holds) reaches the whole issue: each running step at the issue's current phase
+// is told by its task, and the implementation agent is the role's one worker. A repeated
+// settlement that changes no conclusions tells nobody: the comparison line names no App or run
+// id, so a change of App alone tells nobody again. In a lingering tree the settlement is recorded
+// but nobody is told, even where a check or retro is spared. A parent waiting in awaiting_children
+// is told nothing, and neither is the architect that owns it. No role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
 // (dispatch://INFRA-3320 R11, R12), so the settlement is recorded and no message goes out.
 //

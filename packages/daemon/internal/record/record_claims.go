@@ -228,15 +228,12 @@ type RoleClaim struct {
 	// the record, because the one reader that has the live claim at hand is the sweep over the
 	// supervisor, and admission has no claim of that supervisor at all (admit's silentWorkers).
 	Step supervise.StepRecord
-	// ActivityAt, ActivityBackground and ActivityNextReminderAt are the activity report of the
-	// process this claim runs now (POST /legion/v1/claims/activity, store's PutClaimActivity):
-	// when that session read what it was doing, zero for one that has reported nothing; whether
-	// that reading found background work of the session's own running; and when the phase
-	// reminder armed in that session is due, zero when none was live. ActivityBackgroundSince is
-	// when that work was first reported running, in the stretch of reports that have each said it
-	// runs since (supervise.Claim's ActivityBackgroundSince), zero where the newest report says
-	// nothing runs. The kinds that report named (activity_kinds) are no part of this read: a rule
-	// over a run asks whether such work is running and how long it has run, never what it is.
+	// ActivityAt, ActivityBackground, ActivityBackgroundSince and ActivityNextReminderAt
+	// describe the process this claim runs now (POST /legion/v1/claims/activity, store's
+	// PutClaimActivity): when the session reported, whether background work is running, when
+	// the current stretch of background work began, and when the next phase reminder is due.
+	// A missing report, stretch or reminder has a zero time. This read does not include
+	// activity_kinds; the close of a left pod reads the kinds separately for its hold.
 	//
 	// A report an earlier process of this claim made is no report, and these four read as the
 	// zero values that say nothing has been reported: the launch that replaced that process
