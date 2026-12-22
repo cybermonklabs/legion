@@ -572,19 +572,21 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 }
 
 // The versions of the plan of later-version, as the engine's test of the check writes them
-// (TestALaterVersionAddsChangesAndRemovesTasks): version 1 has a, which runs, and g, k and z, which
-// wait; version 2 adds f, which needs nothing and z now needs, changes g's steps and removes k;
-// version 3 changes the steps of the running a, and the control's version 3 changes only the
-// waiting g.
+// (TestALaterVersionAddsChangesAndRemovesTasks), but each task that implements has a step of its
+// own key after its implementer's that attests its work. The workflow asks that of each version it
+// applies (plan.UnattestedSince), in this test and in the engine's, whose task z has its own
+// tester: version 1 has a, which runs, and g, k and z, which wait; version 2 adds f, which needs
+// nothing and z now needs, changes g's steps and removes k; version 3 changes the steps of the
+// running a, and the control's version 3 changes only the waiting g.
 var (
 	changeV1 = tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g", "k": "tester:k", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g tester:gt", "k": "tester:k", "z": "implementer:z reviewer:zr"}}
 	changeV2 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
 	changeV3 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
 	changeV3G = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g tester:gt", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g tester:gt", "z": "implementer:z reviewer:zr"}}
 )
 
 // laterVersion is the check later-version: while a runs its first step, version 2, which adds f,
@@ -656,9 +658,10 @@ func (l *tasksLive) laterVersion() {
 // needing a.
 var cycleReason = api.PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
 
-// cyclePlan is the plan of cycle-refused: a needs b, and b needs a.
+// cyclePlan is the plan of cycle-refused: a needs b, and b needs a. Each task's reviewer attests its
+// work, so the control's cut of a's need leaves a plan register_plan takes.
 var cyclePlan = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"a": {"b"}, "b": {"a"}},
-	steps: map[string]string{"a": "implementer reviewer", "b": "implementer"}}
+	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer"}}
 
 // cycleRefused is the check cycle-refused: register_plan of a plan whose a needs b and b needs a,
 // on an issue at admitted, is refused 409 PLAN_REFUSED, among its reasons the one that names the

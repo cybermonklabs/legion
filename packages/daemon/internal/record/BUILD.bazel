@@ -281,6 +281,7 @@ go_test(
         "phase_row_now_statements_test.go",
         "phase_rows_test.go",
         "plan_agent_claim_test.go",
+        "plan_attesters_test.go",
         "plan_base_test.go",
         "plan_branch_test.go",
         "plan_givers_test.go",
