@@ -383,14 +383,16 @@ unclaimed role's 404, the edge's 409 `roleHeldElsewhere`, and a role publish's 2
 listener's holder the scope hides or for a frame of another role, `roleSend.delivered`), a role
 publish's 200 that answers a forward stored for another holder than the one it names (a sender's
 repeat after it took the role, an echo, answered from the forward stored for the earlier holder),
-and a claim that carries no epoch leave `holder_epoch` out. For the same reason an edge listener
-weighs a request's `holder_epochs` only against a claim of the request's own session or of a
-holder its scope shows (`epochHolderShown`, `store.HolderShown`): over a claim whose holder it
-hides, the request is answered as if it stated no epoch for that role, so neither `superseded` nor
-its absence tells the session that claim's epoch. The envelope declares the field in
-`packages/contracts/schemas/envelope.schema.json` and `src/envelope.ts` (`EnvelopeSchema`) as an
-optional positive integer (`HolderEpoch *int64` in `listenerwire/envelope_generated.go`, which
-`internal/contracts` aliases), left out of every message that is no role frame.
+and a claim that carries no epoch leave `holder_epoch` out. For the same reason a listener weighs
+a request's `holder_epochs` only against a claim of the request's own session or of a holder an
+answer may name to it (`epochHolderShown`, `store.HolderShown`): at the edge one its scope shows,
+and on any other listener, for a broker token, one the private rule does not hide. Over a claim
+whose holder either rule hides, the request is answered as if it stated no epoch for that role, so
+neither `superseded` nor its absence tells the session that claim's epoch. The envelope declares
+the field in `packages/contracts/schemas/envelope.schema.json` and `src/envelope.ts`
+(`EnvelopeSchema`) as an optional positive integer (`HolderEpoch *int64` in
+`listenerwire/envelope_generated.go`, which `internal/contracts` aliases), left out of every
+message that is no role frame.
 
 `internal/roles` carries the claim's epoch on every resolution (`roles.Resolution.HolderEpoch`,
 beside `ClaimRevision` on live and lapsed resolutions alike, 0 for an unclaimed role or a claim

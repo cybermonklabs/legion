@@ -4877,7 +4877,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// token's projects, and on any other listener, for a broker token, to the private
 		// projects it names; a claim the hold refuses was released above, and one granted since
 		// is not renewed. A request neither rule holds renews every claim. A stated epoch is
-		// weighed only against a claim whose holder the scope shows (epochHolderShown).
+		// weighed only against a claim whose holder an answer may name (epochHolderShown).
 		stated, statedNames := statedHolderEpochs(r, body.HolderEpochs)
 		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.holdsRole, stated, epochHolderShown(r, d, body.SessionID))
 		level := registrationLogLevel(registered.unchanged)
@@ -5280,25 +5280,26 @@ func statedHolderEpochs(r *http.Request, stated map[string]uint64) (store.Holder
 	return epochs, names
 }
 
-// epochHolderShown is whose claims an edge request's stated holder epochs are weighed against
-// (store.HolderShown): sessionID's own, and each holder the scope shows, confirmed by the record
-// the session bucket stream's leader holds for it (edgeScope.namesHolderConfirmed), as GET
-// /v1/roles/<role> names a holder. A claim whose holder the scope hides gets the effect's own
-// checks alone, as a role not stated does, so neither a refusal as superseded nor its absence
-// tells the session that claim's epoch, which no answer of the edge names. A confirmation read
-// that did not answer counts as a holder the scope hides, failing closed as roleSend.shownHolder
-// does (confirmUnanswered logs it): the effect over that other session's claim then writes nothing
-// and fails nothing, as with no statement. Off the edge it is nil: every holder is shown.
+// epochHolderShown is whose claims a request's stated holder epochs are weighed against
+// (store.HolderShown): sessionID's own, and each holder an answer of the claim route may name it
+// (holderNamed): at the edge one the scope shows, confirmed by the record the session bucket
+// stream's leader holds for it (edgeScope.namesHolderConfirmed), as GET /v1/roles/<role> names a
+// holder, and on any other listener, for a broker token, one the private rule does not hide
+// (privateHold.hidesSession). A claim whose holder either rule hides gets the effect's own checks
+// alone, as a role not stated does, so neither a refusal as superseded nor its absence tells the
+// session that claim's epoch, which no answer to it names. A decision either rule could not make
+// counts as a holder it hides, failing closed as roleSend.shownHolder does (confirmUnanswered logs
+// the edge's): the effect over that other session's claim then writes nothing and fails nothing,
+// as with no statement. For a request neither rule holds it is nil: every holder is shown.
 func epochHolderShown(r *http.Request, d *listenerDeps, sessionID string) store.HolderShown {
-	scope := edgeScopeOf(r, nil)
-	if scope == nil {
+	if edgeScopeOf(r, nil) == nil && d.privateProjects.holdOf(r) == nil {
 		return nil
 	}
 	return func(ctx context.Context, holder string) bool {
 		if holder == sessionID {
 			return true
 		}
-		shown, err := scope.namesHolderConfirmed(ctx, d.sessions, holder)
+		shown, err := holderNamed(ctx, r, d, holder)
 		return err == nil && shown
 	}
 }
@@ -5563,8 +5564,9 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// is answered in role_refusals as superseded, while the request's other effects go on.
 		// At the edge a role of no project of the token is dropped from holder_epochs first and
 		// gets the release's own checks alone (statedHolderEpochs), and a stated epoch is weighed
-		// only against a claim whose holder the scope shows (epochHolderShown): this route holds
-		// its topics to no project.
+		// only against a claim whose holder an answer may name, at the edge the scope's and for a
+		// broker token elsewhere the private rule's (epochHolderShown): this route holds its
+		// topics to no project.
 		stated, statedNames := statedHolderEpochs(r, body.HolderEpochs)
 		removal, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, HolderEpochs: stated, HolderShown: epochHolderShown(r, d, body.SessionID)}, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
 		if err != nil {

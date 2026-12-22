@@ -472,6 +472,10 @@ func TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded(t *testing.T) {
 		t.Parallel()
 		runEdgeStatedEpochOverAHiddenHolder(t)
 	})
+	t.Run("a broker token off the edge: a stated epoch over a claim whose holder the private rule hides gets the answer of no statement", func(t *testing.T) {
+		t.Parallel()
+		runPrivateStatedEpochOverAHiddenHolder(t)
+	})
 }
 
 func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
@@ -876,6 +880,116 @@ func runEdgeStatedEpochOverAHiddenHolder(t *testing.T) {
 			}
 			if after := epochLeaderClaim(t, rig.deps.registry, role); !reflect.DeepEqual(after, standing) {
 				t.Fatalf("after the reader's requests the leader holds %+v for %s, want %s's claim %+v at its revision: they write nothing over another session's claim", after, role, row.holder, standing)
+			}
+		})
+	}
+}
+
+// Off the edge a broker token's stated holder epoch is weighed only against a claim whose holder
+// the private rule shows it (epochHolderShown, holderNamed): the request's own session, or a
+// session of no private project the token does not name. While PRIV is private, a session of PRIV
+// is a holder no answer names to a token naming only INFRA
+// (TestAHolderThePrivateRuleHidesIsNamedByNoRefusalSendOrLapsedRead); a refusal as superseded, or
+// none, at a stated epoch below its claim's and at one above it, would tell the reader whether that
+// claim exists and, stated at value after value, its epoch. So over a role of no project and over
+// PRIV's own role, each held by PRIV's session, the reader's unsubscribe naming the role's lane
+// answers byte for byte what the same request stating no epoch answers, its registration naming
+// the lane (the role of no project's: the private rule refuses one naming PRIV's) answers no
+// role_refusals and the same topics, and the claim stands as it was. Control: with PRIV public, the
+// same unsubscribe and registration stating the older epoch are refused superseded.
+//
+// It runs as a subtest of TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded.
+func runPrivateStatedEpochOverAHiddenHolder(t *testing.T) {
+	for _, row := range []struct {
+		name, role       string
+		private, follows bool
+	}{
+		{name: "a role of no project held by a session the private rule hides", role: "lead-reviewer", private: true, follows: true},
+		{name: "a role of private PRIV held by PRIV's session", role: privRole, private: true},
+		{name: "control: PRIV public, so the rule hides no holder", role: "lead-reviewer", follows: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lane := contracts.RoleTopicPrefix + row.role
+			rig := newPrivateRig(t)
+			owner, token := rig.namedToken(privOwner, "PRIV"), rig.namedToken(privIntruder, "INFRA")
+			requireStatus(t, rig.subscribe(t, owner, privOwner), http.StatusOK, "PRIV's session's registration")
+			var followed []string
+			if row.follows {
+				followed = []string{lane}
+			}
+			requireStatus(t, rig.subscribe(t, token, privIntruder, followed...), http.StatusOK, "the reader's registration")
+			standing := mustGrantEpochRole(t, rig.deps.registry, privOwner, holdingProcess, row.role)
+			if standing.HolderEpoch() <= 1 {
+				t.Fatalf("UNKNOWN: %s's claim carries epoch %d, so no stated epoch lies below it and the row tests nothing", row.role, standing.HolderEpoch())
+			}
+			if row.private {
+				rig.makePrivate(t, "PRIV")
+			}
+			unsubscribe := func(epochs map[string]uint64) *httptest.ResponseRecorder {
+				t.Helper()
+				body, err := json.Marshal(listenerwire.UnsubscribeRequest{SessionID: privIntruder, Topics: []string{lane}, HolderEpochs: epochs})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rig.call(t, http.MethodPost, token, "/v1/interests/unsubscribe", string(body))
+			}
+			register := func(epochs map[string]uint64) listenerwire.SubscribeResponse {
+				t.Helper()
+				var body map[string]any
+				if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1", lane)), &body); err != nil {
+					t.Fatal(err)
+				}
+				body["holder_epochs"] = epochs
+				encoded, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer := rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(encoded))
+				requireStatus(t, answer, http.StatusOK, "the reader's registration stating "+string(encoded))
+				var registered listenerwire.SubscribeResponse
+				if err := json.Unmarshal(answer.Body.Bytes(), &registered); err != nil {
+					t.Fatalf("decode the registration's answer %s: %v", answer.Body.String(), err)
+				}
+				return registered
+			}
+			older := map[string]uint64{row.role: standing.HolderEpoch() - 1}
+
+			if !row.private {
+				refused := unsubscribe(older)
+				var answer listenerwire.UnsubscribeResponse
+				if err := json.Unmarshal(refused.Body.Bytes(), &answer); err != nil || refused.Code != http.StatusOK ||
+					!slices.Equal(answer.RoleRefusals, []listenerwire.RoleEffectRefusal{{Role: row.role, Reason: supersededReason}}) {
+					t.Fatalf("the INFRA token's unsubscribe stating epoch %d over %s's claim at %d answered %d %s, want 200 refusing %s as superseded",
+						older[row.role], privOwner, standing.HolderEpoch(), refused.Code, refused.Body.String(), row.role)
+				}
+				if registered := register(older); !slices.Equal(registered.RoleRefusals, []listenerwire.RoleEffectRefusal{{Role: row.role, Reason: supersededReason}}) {
+					t.Fatalf("the INFRA token's registration stating epoch %d over %s's claim answered role_refusals %+v, want %s refused as superseded",
+						older[row.role], privOwner, registered.RoleRefusals, row.role)
+				}
+			} else {
+				none := unsubscribe(nil)
+				requireStatus(t, none, http.StatusOK, "the INFRA token's unsubscribe stating no epoch")
+				var unstated listenerwire.SubscribeResponse
+				if row.follows {
+					unstated = register(nil)
+				}
+				for _, epochs := range []map[string]uint64{older, {row.role: standing.HolderEpoch() + 1}} {
+					if answer := unsubscribe(epochs); answer.Code != none.Code || answer.Body.String() != none.Body.String() {
+						t.Fatalf("the INFRA token's unsubscribe stating %v over the claim of %s, a holder the private rule hides, answered %d %s, want %d %s, the answer of the same request stating no epoch",
+							epochs, privOwner, answer.Code, answer.Body.String(), none.Code, none.Body.String())
+					}
+					if !row.follows {
+						continue
+					}
+					if registered := register(epochs); registered.RoleRefusals != nil || !slices.Equal(registered.Interest.Topics, unstated.Interest.Topics) {
+						t.Fatalf("the INFRA token's registration stating %v over the claim of %s, a holder the private rule hides, answered role_refusals %+v and topics %v, want none and %v, the answer stating no epoch",
+							epochs, privOwner, registered.RoleRefusals, registered.Interest.Topics, unstated.Interest.Topics)
+					}
+				}
+			}
+			if after := epochLeaderClaim(t, rig.deps.registry, row.role); !reflect.DeepEqual(after, standing) {
+				t.Fatalf("after the reader's requests the leader holds %+v for %s, want %s's claim %+v at its revision: they write nothing over another session's claim", after, row.role, privOwner, standing)
 			}
 		})
 	}
