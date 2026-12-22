@@ -248,7 +248,6 @@ exports_files(
     ],
     visibility = [
         "//packages/claude-envoy:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
@@ -474,7 +473,6 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
 )

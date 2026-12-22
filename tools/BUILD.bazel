@@ -27,7 +27,6 @@ exports_files(
     ],
     visibility = [
         "//:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/platform/pg:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
@@ -58,20 +57,9 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "@go_module_proxy_go_licenses//:__pkg__",
     ],
-)
-
-# keep
-filegroup(
-    name = "pinned_gopls",
-    srcs = [
-        "pinned/gopls/go.mod",
-        "pinned/gopls/go.sum",
-    ],
-    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # keep
