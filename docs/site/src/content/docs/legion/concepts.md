@@ -338,8 +338,6 @@ A step a plan leaves out hands its duty on.
 With no preceding tester step, the reviewer runs the applicable non-CI checks itself with their controls at the reviewed head, beside whatever a step of a role of the deployment records as its prompt file asks.
 At every acceptance with neither preceding tester nor reviewer, the architect independently decides those checks.
 An implementation author's pass is not independent evidence.
-With no reviewer step, no reviewer approves the head, so on a base that
-requires an approving review the merger waits and tells the architect which review is missing.
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
 at each round, and before each completion, its retro's included, answers and resolves each bot
 review thread still open, naming each one it declined to the architect. With no acceptance step,
@@ -669,10 +667,9 @@ GitHub enforces any repository rule that requires another approval at the head t
   (`LEGION_REVIEW_HEAD` for the task's own pull request). A moved head can refuse a submission
   with `REVIEW_HEAD_MOVED`. The review appears in the issue record's `submittedReviews`.
   GitHub reviews, including approvals, changes requested and dismissals, never decide the round.
-  In `review_on_github: approve`, the reviewer uses `event: approve` separately when GitHub needs
-  an approval it can count from the reviewer. In `comment` mode, the daemon refuses that submission
-  (`REVIEW_APPROVAL_FORBIDDEN`).
-  If GitHub still requires an approval, the architect arranges one from an eligible reviewer.
+  In `review_on_github: approve`, the reviewer can also post a separate approval when GitHub
+  needs one it can count. In `comment` mode, the daemon refuses that submission
+  (`REVIEW_APPROVAL_FORBIDDEN`). In either mode the architect arranges a missing required review.
 - **CI** on the pull request's head is information, not a verdict. When GitHub's checks settle, the
   daemon names every check GitHub reported, with the conclusion GitHub gave it, and judges none of
   them: it sends one message each to the architect that owns the issue, the worker of the issue's
@@ -852,12 +849,9 @@ holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the qu
 `Waiting for #` (a layer below it in its stack must enter the merge queue first), while it is any
 other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
 waits; the window's success reaches it as a CI settlement. A pull request already in the merge
-queue stays there. When GitHub requires an approval it has not counted, the merger can ask the
-reviewer for that approval in `approve` mode. In `comment` mode, or if no reviewer step ran or
-GitHub cannot count the reviewer's approval, the architect arranges an eligible approval
-separately. A merge of `main` leaves the review verdict in place. If GitHub dismisses an approval
-or requires approval of the latest push, satisfy that rule at the new head without another
-Legion review round.
+queue stays there. A merge of `main` leaves the review verdict in place. The merger waits
+for the new head's required checks and tells the architect if GitHub reports a missing required
+review.
 
 When a merge fails, the decision is the merger's, on GitHub's own answer: wait for what GitHub
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a

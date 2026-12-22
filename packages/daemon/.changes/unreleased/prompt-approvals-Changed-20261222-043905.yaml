@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  The Legion merger reports a missing required review to the architect in both review modes.
+  In comment mode, the reviewer posts findings as comments and records the verdict separately.
+time: 2026-12-22T04:39:05Z
+custom:
+  Issue: INFRA-3570

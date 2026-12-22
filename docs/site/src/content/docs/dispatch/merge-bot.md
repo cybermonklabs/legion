@@ -120,6 +120,10 @@ head-check list and requires strict success, so neutral and skipped runs do not 
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
 `merge-window` or `Legion merge order`, and the bot's `merge-bot` check.
 
+Legion reviewers post findings as comment reviews, which do not satisfy a required review. Until
+the window and bot use GitHub's readiness answer, the bot reads review evidence when deciding
+which pull requests to stage.
+
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
 `required_approving_review_count` requires, by distinct reviewers, and, under

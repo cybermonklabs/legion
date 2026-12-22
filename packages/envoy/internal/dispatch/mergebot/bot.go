@@ -429,9 +429,9 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	if latest > seen.evaluation.Judgement {
 		return true
 	}
-	// The window judges every open pull request of a bot repository (spec R12); the group is
-	// built from the ones it judged before, so an unapproved pull request, which Ready refuses,
-	// adds no left-out entry to every group of the day (mergewindow.ApprovalSubject).
+	// The window judges every open pull request. The group records only the ones with evidence
+	// from the repository's configured approval source, so absent reviews do not add a left-out
+	// entry to every group.
 	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {

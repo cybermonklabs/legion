@@ -46,10 +46,8 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	}
 }
 
-// The project's `review_on_github` reaches both of its readers: the engine, where under `comment`
-// no review of the review App decides a round, and the role prompts boot composes (prepare), whose
-// reviewer's and merger's texts are that review's composition (prompts.NewForReview). A project
-// that leaves it at `approve` gives neither.
+// Boot applies the project's review setting to the reviewer and architect. Both modes give the
+// merger the same route for a missing required review: tell the architect.
 func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 	t.Parallel()
 	for _, review := range []prompts.Review{prompts.ReviewComment, prompts.ReviewApprove} {
@@ -73,22 +71,18 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 					t.Fatalf("compose the prompts for %q: %v", each, err)
 				}
 			}
-			for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleMerger} {
-				texts := make(map[prompts.Review]string, len(composers))
-				for each, composer := range composers {
-					texts[each] = composedText(t, composer, role)
+			for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleArchitect, claim.RoleMerger} {
+				approve := composedText(t, composers[prompts.ReviewApprove], role)
+				comment := composedText(t, composers[prompts.ReviewComment], role)
+				if differ := approve != comment; differ != (role != claim.RoleMerger) {
+					t.Errorf("the %s's approve and comment prompts differ = %t", role, differ)
 				}
-				if texts[prompts.ReviewApprove] == texts[prompts.ReviewComment] {
-					t.Fatalf("the %s's compositions for approve and comment are the same, so this test cannot tell which one boot composed", role)
+				want := approve
+				if review == prompts.ReviewComment {
+					want = comment
 				}
-				booted, matched := composedText(t, p.prompts, role), "neither review"
-				for each, text := range texts {
-					if booted == text {
-						matched = string(each)
-					}
-				}
-				if matched != string(review) {
-					t.Errorf("the %s's prompt boot composed is the composition for %s, want %q", role, matched, review)
+				if booted := composedText(t, p.prompts, role); booted != want {
+					t.Errorf("boot picked the wrong %s prompt for %s mode", role, review)
 				}
 			}
 		})

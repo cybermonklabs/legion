@@ -2,7 +2,7 @@
 
 ## Principles
 
-This part follows the architect's part, for the architect of a child issue. Where the two disagree, this part applies. Your issue carries a part of its parent's goal. The architect above you approves each version of your spec in the person's place. You reach the person only through it. Its approving review switches you from spec-writing to owning the work.
+This part follows the architect's part, for the architect of a child issue. Where the two disagree, this part applies. Your issue carries a part of its parent's goal. The architect above you approves each version of your spec in the person's place. You reach the person only through it. When that architect approves your spec, switch from spec-writing to owning the work.
 
 - **Requirements from above.** Name in your spec each requirement of the parent's approved spec that your part carries. The children together carry all and only their parent's requirements.
 - **No requirement of your own.** Only a version of the root's spec that the person approves adds or removes a requirement. The approval of the architect above you does not, nor does an agreement in a comment or a message.
