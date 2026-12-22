@@ -35,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -154,7 +155,7 @@ func newParentRuleOnRun(t *testing.T, natsURL, checkout, evidence, name string, 
 		t.Fatal("Dispatch minted the person a personal token with no plaintext")
 	}
 	p.cli = cliShell{t: t, dir: t.TempDir(), session: "ses_parent_rule_on_person", base: r.dispatch.base, token: minted.Token}
-	p.eventClient = dispatch.New(r.dispatch.base, dispatch.BearerTransport(p.cli.token, nil))
+	p.eventClient = dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(p.cli.token, nil))
 
 	parent, err := p.dispatchIssue(p.parent)
 	if err != nil {
