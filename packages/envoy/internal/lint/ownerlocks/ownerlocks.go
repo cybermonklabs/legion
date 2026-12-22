@@ -53,20 +53,12 @@ var Analyzer = &analysis.Analyzer{
 // module that declares them, each named as sqltext names where a statement is: a function, a
 // method as "Recv.Name", or a package-level value. They are the events' lockEventOwner, which
 // takes the row at the no-key-update level when the transaction appends, under the owner's
-// advisory lock it takes first; an issue create's share lock of its parent's row
-// (server.createIssueFrom, the create both versions run); and the issue_last_event boot fill's
-// lock of its batch's issue rows (store's fillIssueLastEventIDsBatch). The create's lock runs only
-// with the parent-status rule on, in the create's write phase, after the update of the project's
-// next_number gives the transaction its id, just before the issue's insert. It orders the create
-// against a close of that parent. If the close updates first, the create waits and reads `done`.
-// If the create takes the share lock first, the close waits and sees the new child in its second
-// read. The create takes no row lock in the read phase and still takes the advisory lock. The boot
-// fill takes its batch's issue rows `for no key update skip locked` before it writes each one's
-// row of issue_last_event, so it never waits on a row a writer holds, holds the lock only for its
-// short batch transaction, takes no other owner row's lock after it, and runs before the process
-// serves.
+// advisory lock it takes first; and the issue_last_event boot fill's lock of its batch's issue
+// rows (store's fillIssueLastEventIDsBatch). The boot fill takes its batch's issue rows `for no
+// key update skip locked` before it writes each one's row of issue_last_event, so it never waits
+// on a row a writer holds, holds the lock only for its short batch transaction, takes no other
+// owner row's lock after it, and runs before the process serves.
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/api/issue_create.go":            {"server.createIssueFrom"},
 	"internal/dispatch/events/broker.go":               {"lockEventOwner"},
 	"internal/dispatch/store/issue_last_event_fill.go": {"fillIssueLastEventIDsBatch"},
 }
@@ -120,7 +112,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.fillIssueLastEventIDsBatch; api's server.createIssueFrom): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.fillIssueLastEventIDsBatch): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}

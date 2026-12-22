@@ -34,8 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain removes the binaries the tests built (cmdtest) and drops the template the list seed's
-// test clones its database from (storetest).
+// TestMain removes the binaries the tests built (cmdtest) and runs the tests through
+// storetest.Main, which storetest.Open needs.
 func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Run(func() int { return storetest.Main(m) }))
 }
