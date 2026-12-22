@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -413,6 +414,8 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	rig.publisher.setAbsent(topic)
 	rig.enqueue(t, ask)
 	id := noticeRowID(t, rig.pool)
+	// Read while the row stands: its key names its created_at too (record.OutboxPublishKey).
+	key := publishKey(t, rig.pool, id)
 
 	rig.waits(t, "before the boot's start of the claim has run")
 	rig.start(t, machine, stored)
@@ -426,7 +429,7 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	rig.run(t)
 	attempts, delivered := rig.publisher.snapshot()
 	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
-		delivered[0].key != record.OutboxKey(id) || delivered[0].message != ask.MessageOf("LEGION-208", pull, false) {
+		delivered[0].key != key || delivered[0].message != ask.MessageOf("LEGION-208", pull, false) {
 		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want the ask published once to %s under its row's key, unkept",
 			attempts, delivered, topic)
 	}
@@ -580,7 +583,7 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 		role  claim.Role
 		by    supervise.SuspendSource
 		start record.SuperviseRequest
-		// entry is the entry the role's phases row names, 0 for no row.
+		// entry is the entry the role's run names, 0 for none raised.
 		entry   int64
 		started bool
 	}{
@@ -601,11 +604,13 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			machine := rig.supervise(t, stored)
 			rig.sup.deps.Conns.(*fake.Conns).Register(stored.Token, fake.NewConn())
 			if tc.entry > 0 {
+				// A phase worker's entry is its run's (record.RunEntry), never its phases row's.
 				if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-					return rig.records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: stored.Token,
-						Entry: tc.entry, EntryTask: "the work of entry 2", EntryRaisedAt: rig.clock.Now()})
+					_, err := recordtest.SeedEntry(ctx, tx, rig.records, "LEGION-208", tc.role,
+						record.RunEntry{Entry: tc.entry, Task: "the work of entry 2"}, rig.clock.Now())
+					return err
 				}); err != nil {
-					t.Fatalf("move the role's phases row to entry %d: %v", tc.entry, err)
+					t.Fatalf("move the role's run to entry %d: %v", tc.entry, err)
 				}
 			}
 			start := tc.start
