@@ -445,6 +445,13 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			*a = *dispatchClusterOnlyArgs()
 			a.Hostname = "ex--dispatch"
 		}, err: []string{`hostname: host label "ex--dispatch"`}},
+		// The app's ServiceAccount is <hostname>, so this hostname would make it the merge bot
+		// runner's, which the component also renders in the same namespace.
+		{name: "the merge bot runner's account as the hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "merge-bot-runner" }, err: []string{`hostname "merge-bot-runner"`, "merge bot runner's ServiceAccount"}},
+		{name: "the merge bot runner's account as a cluster-only hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) {
+			*a = *dispatchClusterOnlyArgs()
+			a.Hostname = "merge-bot-runner"
+		}, err: []string{`hostname "merge-bot-runner"`, "merge bot runner's ServiceAccount"}},
 		{name: "an invalid tailnet DNS name", input: "tailnetDnsName", edit: func(a *gcp.DispatchArgs) { a.TailnetDnsName = "Example-Tailnet.ts.net" }, err: []string{"tailnetDnsName", "ts.net"}},
 		{name: "no tags", input: "tags", edit: func(a *gcp.DispatchArgs) { a.Tags = nil }, err: []string{"tags", "at least one"}},
 		{name: "an invalid tag", input: "tags", edit: func(a *gcp.DispatchArgs) { a.Tags = []string{"example-dispatch"} }, err: []string{"tags[0]", "tag:"}},
@@ -454,6 +461,12 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an unpinned front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/envoy:latest" }, err: []string{"frontDoorToolsImage", "@sha256:"}},
 		{name: "no front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "" }, err: []string{"frontDoorToolsImage", "pinned by digest"}},
 		{name: "an unpinned merge window image", input: "mergeWindowImage", edit: func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/envoy-merge-window:latest" }, err: []string{"mergeWindowImage", "@sha256:"}},
+		{name: "a merge bot runner Google account that is a person's address", input: "mergeBotRunnerGoogleServiceAccount", edit: func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "reader@example.com"
+		}, err: []string{"mergeBotRunnerGoogleServiceAccount", "<account>@<project>.iam.gserviceaccount.com"}},
+		{name: "a merge bot runner Google account that is a Compute Engine default", input: "mergeBotRunnerGoogleServiceAccount", edit: func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "123456789012-compute@developer.gserviceaccount.com"
+		}, err: []string{"mergeBotRunnerGoogleServiceAccount", "<account>@<project>.iam.gserviceaccount.com"}},
 		{name: "no region", input: "region", edit: func(a *gcp.DispatchArgs) { a.Region = "" }, err: []string{"region", "required"}},
 		{name: "no sign-in client ID", input: "signInClientId", edit: func(a *gcp.DispatchArgs) { a.SignInClientId = "" }, err: []string{"signInClientId", "required"}},
 		{name: "an invalid sign-in domain", input: "signInDomain", edit: func(a *gcp.DispatchArgs) { a.SignInDomain = "Example.COM" }, err: []string{"signInDomain", "lowercase DNS name"}},
@@ -872,6 +885,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed in the Cloud SQL proxy image", "cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = "example.invalid/" + seed + digest }},
 		{"a seed in the front-door tools image", "frontDoorToolsImage", func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/" + seed + digest }},
 		{"a seed in the merge window image", "mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/" + seed + digest }},
+		{"a seed in the merge bot runner's Google account", "mergeBotRunnerGoogleServiceAccount", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = lower + "@example-project.iam.gserviceaccount.com"
+		}},
 		{"a seed in a merge window repository", "mergeWindowRepos[0]", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/" + seed}
@@ -1844,7 +1860,7 @@ func TestDispatchFrontDoorAloneWritesItsTLSSecret(t *testing.T) {
 		}
 	}
 
-	require.ElementsMatch(t, []string{"example-dispatch", "example-dispatch-listener", "example-dispatch-tailnet"},
+	require.ElementsMatch(t, []string{"example-dispatch", "example-dispatch-listener", "example-dispatch-tailnet", "example-dispatch-merge-bot-runner"},
 		registrationNames(registrationsOf(m, "kubernetes:core/v1:ServiceAccount")))
 	for _, workload := range dispatchWorkloads {
 		require.Equal(t, workload.deployment, deploymentPodTemplate(t, m, workload.deployment)["spec"].(map[string]any)["serviceAccountName"],

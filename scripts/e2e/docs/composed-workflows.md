@@ -74,8 +74,8 @@ The proof checks one Dispatch receipt and one adopted generation for each accept
 
 
 The previous Dispatch build creates and migrates the reader case's database.
-The production build migrates it forward before the case's first step.
-The `issue` attribute is readable from schema 17, and the production build creates it.
+The server built with `testhooks` migrates it forward before the case's first step.
+The `issue` attribute is readable from schema 17, and this build can create it.
 The reader case writes the new issue attribute with that build itself, through the real CLI and with no test hook.
 The evidence records that writer beside the unchanged pinned producer's captures.
 The reader preserves the exact `issue` kind and value, `steps`, text and ids through actual HTTP version blocks, the daemon's client and CLI listing.

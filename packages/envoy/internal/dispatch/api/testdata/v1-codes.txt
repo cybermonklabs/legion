@@ -281,7 +281,6 @@ UNKNOWN_CHECK 400
 WAIT_INPUT 400
 
 # Added on main after c8a44f97.
-ACCEPTANCE_UNDO_SUPERSEDED 409 # #9762, the proven daemon's undo of its own acceptance close is refused once a person closed an ancestor after it
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
 ANSWERS_CURSOR_STALE 409 # INFRA-3663, a session reads what changed in its answers since a cursor, and a cursor the log no longer holds is read whole again
 ANSWER_NOT_CURRENT 409 # INFRA-8121, a person marks the answer they agree with, and only the answer the ask holds now

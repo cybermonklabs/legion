@@ -754,3 +754,28 @@ func TestClosingOrDeferringALegionChildLocksForeignAncestors(t *testing.T) {
 		})
 	}
 }
+
+// TestAPersonsPodTokenHasNoPersonsStatusRights: a person's pod token holds the person scope but is
+// never the person (personPodRequest), so its move of a Legion child to backlog and its removal of
+// the legion label are refused as any agent's are and change nothing; the same person's own token
+// takes the move.
+func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.issue(t, nil, root, "in_progress")
+	caller := newBrokerCaller(t)
+	own := personScopedTokenAnswer(caller.jkt)
+	pod := own
+	pod.PersonPod = true
+	rig.broker.Says("pod-token", pod)
+	rig.broker.Says("person-token", own)
+	before := childStatusSnapshotOf(t, rig, root, child)
+	requireChildStatusRefusal(t, rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "pod-token",
+		map[string]any{"status": "backlog"})), "STATUS_WRITE_NOT_PERMITTED", "backlog")
+	requireChildStatusRefusal(t, rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+root, "pod-token",
+		map[string]any{"labels": []string{}})), "LEGION_LABEL_NOT_PERMITTED", "legion label")
+	requireChildStatusUnchanged(t, rig, before, root, child)
+	requireTaken(t, "the person's own token parks the child", rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "person-token",
+		map[string]any{"status": "backlog"})), http.StatusOK)
+}

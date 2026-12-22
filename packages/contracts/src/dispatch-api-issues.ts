@@ -258,8 +258,9 @@ export const issueEventChangesFields = {
     .optional(),
   /** The status that a project's proven Legion daemon can restore when it undoes this close. */
   acceptance_previous_status: issueFields.status.optional(),
-  /** Present only on a close whose writer's credential held the person scope: a person's close
-   *  that the proven daemon's undo keeps, though a bearer records its actor as a session. */
+  /** Present only on a close whose writer's credential held the person scope and was no person's
+   *  pod's token: a person's close that the proven daemon's undo keeps, though a bearer records
+   *  its actor as a session. */
   closed_by_person: z.literal(true).optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
@@ -520,9 +521,13 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  and true only then, marks an event that tells a follower of no change it can act on, which
  *  reaches no follower of the issue as a card: a state a release that withheld the event stored
  *  before the publishing process started, unchanged since (the backlog the first start of a
- *  release that appends it publishes), or a state `no` for `no_result` before any CI run of its
- *  check ended, on a head that held no state (each check of a push's new head) or after a state
- *  of no result there.
+ *  release that appends it publishes); a state `no` for `no_result` before any CI run of its
+ *  check ended, where the check held no state at the head (each check of a push's new head, a
+ *  check a version of the Verification document adds) or after a state of no result there; the
+ *  `yes` of a check new at a head that already holds states, since a check added alone makes no
+ *  head ready; or the set form of a head whose set lost checks, unless the loss made the head
+ *  ready: every state it still holds is `yes`, and a check it lost was not `yes` there. At a head
+ *  a removal made ready no event is quiet, an added check's `yes` included.
  *  `fixtures/dispatch-events/check-state-changed.json` holds both forms as Go writes them. */
 export const CheckStateChangedEventPayloadSchema = z
   .strictObject({
