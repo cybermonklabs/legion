@@ -18,17 +18,21 @@ func (s *server) requestApproval(exec func(string, ...any)) error {
 
 // queueApprovalReviews writes a person's review, beside its judgment of the documents.
 func (s *server) queueApprovalReviews() error {
-	if err := s.approvalDocuments(); err != nil {
+	if err := s.lockedApprovalDocuments(); err != nil {
 		return err
 	}
 	return docs.QueueReview(docs.ReviewKindPerson) // allowed: the one api writer of a person's review, which formgate.ApprovalCallers names
 }
 
 // carryBreaksForm is the gate a carry asks.
-func (s *server) carryBreaksForm() error { return s.approvalDocuments() }
+func (s *server) carryBreaksForm() error { return s.lockedApprovalDocuments() }
 
 // approvalDocuments judges each document an approval covers.
 func (s *server) approvalDocuments() error { return s.refuseSpecForm() }
+
+// lockedApprovalDocuments is approvalDocuments with each root's list locked before it is read,
+// for a writer.
+func (s *server) lockedApprovalDocuments() error { return s.lockedRefuseSpecForm() }
 
 // judgeAskAnswer and judgeApprovalRequest are the capability check's judges of an answer and of
 // an approval request, which judge as the writes do, on a read-only transaction.
@@ -52,6 +56,8 @@ func (s *server) openRestoredRequests(requests []string) {
 func (s *server) getArtifactSpecForm() error { return s.specFormOf() }
 
 func (s *server) refuseSpecForm() error { return s.specFormUnder() }
+
+func (s *server) lockedRefuseSpecForm() error { return s.specFormUnder() }
 
 func (s *server) specFormUnder() error { return nil }
 

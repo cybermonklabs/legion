@@ -16,15 +16,17 @@ func (s *server) requestApproval(exec func(string, ...any)) error {
 }
 
 func (s *server) queueApprovalReviews() error {
-	if err := s.approvalDocuments(); err != nil {
+	if err := s.lockedApprovalDocuments(); err != nil {
 		return err
 	}
 	return docs.QueueReview(docs.ReviewKindPerson)
 }
 
-func (s *server) carryBreaksForm() error { return s.approvalDocuments() }
+func (s *server) carryBreaksForm() error { return s.lockedApprovalDocuments() }
 
 func (s *server) approvalDocuments() error { return s.refuseSpecForm() }
+
+func (s *server) lockedApprovalDocuments() error { return s.lockedRefuseSpecForm() }
 
 func (s *server) judgeAskAnswer() error { return s.approvalDocuments() }
 
@@ -43,6 +45,8 @@ func (s *server) openRestoredRequests(requests []string) {
 func (s *server) getArtifactSpecForm() error { return s.specFormOf() }
 
 func (s *server) refuseSpecForm() error { return s.specFormUnder() }
+
+func (s *server) lockedRefuseSpecForm() error { return s.specFormUnder() }
 
 func (s *server) specFormUnder() error { return nil }
 
