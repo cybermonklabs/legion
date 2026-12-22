@@ -28,7 +28,8 @@ claude-envoy is the same design for Claude Code.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
 
 - A `task` subagent registers no session, since it would heartbeat a row for the life of its parent's process.
-  Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`), and never an unrelated session's.
+  Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`): the one that has held the root id the host's roster records for the subagent, or else the one its transcript path leads to, and never an unrelated session's.
+  The record is the main thread's: a subagent the host runs on a worker thread, whose `globalThis` holds none of it, asks the main thread for the same answer.
 
 - A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
 
