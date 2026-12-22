@@ -50,6 +50,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":event-jobs_lib"],
     deps = [
+        "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
     ],
