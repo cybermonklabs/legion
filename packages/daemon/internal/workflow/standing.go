@@ -133,10 +133,10 @@ func workingCopyOffer(branch, name string) string {
 // (--sparse-patterns full), and named for its directory, as ProvisionTask names it.
 func taskCopyFallback(branch, name string) string {
 	dir := shellprefix.Word(strings.ToLower(name))
-	at, origin := shellprefix.Word(branch), shellprefix.Word(branch+"@origin")
+	at, origin, row := shellprefix.Word(branch), shellprefix.Word(branch+"@origin"), shellprefix.Word(jjrevset.OneOrigin(branch))
 	return `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/` + dir +
 		` && { test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch ` + at +
-		` && jj --ignore-working-copy log --no-graph -r ` + origin + ` -T commit_id >/dev/null && jj --ignore-working-copy bookmark track ` + origin +
+		` && jj --ignore-working-copy log --no-graph -r ` + row + ` -T commit_id >/dev/null && jj --ignore-working-copy bookmark track ` + origin +
 		` && jj workspace add "$d" --name ` + dir + ` --revision ` + at + ` --sparse-patterns full; }; })`
 }
 

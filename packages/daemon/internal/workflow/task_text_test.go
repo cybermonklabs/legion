@@ -244,7 +244,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 		"`legion working-copy --branch legion/LEGION-208.b` makes this task's working copy where it is not there yet and prints its directory. " +
 		copyFallbackLabel + `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/legion-208.b && ` +
 		`{ test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-208.b && ` +
-		`jj --ignore-working-copy log --no-graph -r 'legion/LEGION-208.b@origin' -T commit_id >/dev/null && ` +
+		`jj --ignore-working-copy log --no-graph -r 'exactly(remote_bookmarks(exact:"legion/LEGION-208.b", exact:"origin"), 1)' -T commit_id >/dev/null && ` +
 		`jj --ignore-working-copy bookmark track 'legion/LEGION-208.b@origin' && ` +
 		`jj workspace add "$d" --name legion-208.b --revision legion/LEGION-208.b --sparse-patterns full; }; })` + "`.\n" +
 		"Continue root. Issue: LEGION-208. Phase: "
