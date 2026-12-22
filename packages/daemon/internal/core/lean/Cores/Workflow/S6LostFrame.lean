@@ -374,8 +374,8 @@ theorem Lw.waitAttestation {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (wait
   ok_unfold [Workflow.waitAttestation]
   repeat' lw_step
 
-theorem Lw.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Lw W st) :
-    Lw W (mergerCompleted st r entry) := by
+theorem Lw.mergerCompleted {st : Stepping} {task : Task} {r : Report} {entry : Run} (h : Lw W st) :
+    Lw W (mergerCompleted st task r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' lw_step
 
@@ -638,7 +638,7 @@ theorem Reach.lw {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
     unfold takenWith
     exact Lw.closeOwed rfl
   | keep _ _ _ ih => exact Lw.keepAttestations ih
-  | merger _ _ ih => exact Lw.mergerCompleted ih
+  | merger _ _ _ ih => exact Lw.mergerCompleted ih
   | plain f _ _ ih => exact lw_emit ih
   | rows _ _ ih => exact ih
   | moveOn _ _ _ _ _ ih => exact Lw.moveOn ih

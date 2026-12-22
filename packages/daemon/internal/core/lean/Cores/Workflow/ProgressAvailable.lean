@@ -53,7 +53,7 @@ theorem removeAgentWait_stale_keeps {P : List (String × Int64)} {st : Stepping}
     ProgressEntry.Keeps P (removeAgentWait st i) := by
   refine h.step (grows_removeAgentWait st i) fun hinv => Or.inr ?_
   obtain ⟨hc, hN, hL, hO⟩ := (invAt_iff.mp hinv).1
-  obtain ⟨c1, c2, c6, c7, c8, c9, c11⟩ := hc.parts
+  obtain ⟨c1, c2, c6, c7, c8, c9⟩ := hc.parts
   have hsub : ∀ w ∈ (removeAgentWait st i).s.agentWaiters, w ∈ st.s.agentWaiters := fun w hw =>
     mem_of_drop_one (l := st.s.agentWaiters) hw
   have hheld : ∀ t, (∃ j, HeldStart st.s t j) → ∃ j, HeldStart (removeAgentWait st i).s t j := fun t hh => by
@@ -61,7 +61,7 @@ theorem removeAgentWait_stale_keeps {P : List (String × Int64)} {st : Stepping}
     refine heldStart_iff.mpr ⟨w, mem_drop_one hw fun he => hi ?_, hW⟩
     rw [← he]
     exact hW.2.2.2.2
-  refine ⟨contract0_mk c1 c2 (fun w hw => c6 w (hsub w hw)) c7 c8 c9 (noMergeWaits_sub c11 hsub),
+  refine ⟨contract0_mk c1 c2 (fun w hw => c6 w (hsub w hw)) c7 c8 c9,
     hN,
     fun t ht => ⟨(hL t ht).1, fun hr hwa => hheld t ((hL t ht).2.1 hr hwa), fun hq => ?_⟩, hO⟩
   exact ProgressSettle.carried_of ((hL t ht).2.2 hq) (hheld t) rfl rfl fun _ hic => hic

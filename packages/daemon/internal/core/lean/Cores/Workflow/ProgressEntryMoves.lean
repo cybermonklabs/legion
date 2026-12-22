@@ -97,12 +97,13 @@ theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   · exact h1.trans (grows_rememberHeldRetroAgent _ _)
   · exact h1.trans (grows_enterRest _ _ _ _ _ _ _)
 
-/-- The busy read is false at a merge (`agentBusyUnder`, `Step.lean:186-187`): the core waits for no merge's agent. -/
+/-- A busy merge start needs a merger; a merge that opens no merger start never waits for the agent. -/
 theorem agentBusyUnder_merging {s : State} {t : Task} {step : LineStep} {claim : String} {identity : AgentIdentity}
-    (h : agentBusyUnder s t step claim identity = true) : step.phase ≠ Merging := by
-  intro hm
+    (h : agentBusyUnder s t step claim identity = true) (hm : step.phase = Merging) :
+    ¬ startsNoMerger s t = true := by
+  intro hskip
   unfold agentBusyUnder at h
-  simp [hm] at h
+  simp [hm, hskip] at h
 
 /-- `enterRest` keeps the invariant: the task, idle at its step and exempt, accepts at an acceptance (carried by
 the acceptance), waits for its busy agent, or enters ready; its exemption leaves the list. -/
@@ -120,7 +121,7 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   cases ha : ((stepAt t t.«at»).1.phase == Accepting)
   · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
     · rw [enterRest_ready st t mb c reason n ha hb]
-      exact enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc) hPQ _ mb c reason n fresh
+      exact enterReady_keeps h hi ht hrun hw hstep rfl hP hPQ _ mb c reason n fresh
     · rw [enterRest_busy st t mb c reason n ha hb]
       dsimp only
       have hE := keeps_entered h (fun _ => htm) hw hP (stepAt t t.«at»).1 st.s.agentWaiters (Or.inl rfl)
@@ -128,7 +129,7 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
           putRow st.s.rows (enteredRow st.s t (stepAt t t.«at»).1).1 else st.s.rows)
         st.effects st.s.lastEffect (grows_of_eq rfl rfl)
       exact tellEnded_keeps (waitAgent_keeps hE hi ht hrun hstep rfl rfl (by rw [hw]; decide) (fun _ => hocc hI) hPQ
-        st.«at» (agentBusyUnder_merging hb)) n
+        st.«at») n
   · rw [enterRest_accepting st t mb c reason n ha]
     refine tellEnded_keeps ?_ n
     have hR := putRun_keeps h { (default : Run) with
@@ -693,8 +694,8 @@ theorem setAgentWaitFailure_keeps {P : List (String × Int64)} {st : Stepping} (
   have hwm : w ∈ st.s.agentWaiters := hjw ▸ List.getElem_mem hjl
   refine core_waiters hc (by same_rfl) (fun y hy => ?_) ?_
   · rcases List.mem_or_eq_of_mem_set hy with hy | rfl
-    · exact ⟨hc.contract.episodes y hy, hc.contract.noMergeWaits y hy⟩
-    · exact ⟨hc.contract.episodes w hwm, hc.contract.noMergeWaits w hwm⟩
+    · exact hc.contract.episodes y hy
+    · exact hc.contract.episodes w hwm
   · intro t _ _ _ ⟨y, hy, hY⟩
     obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hy
     by_cases hkj : k = j

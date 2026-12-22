@@ -43,9 +43,12 @@ def staleWait (s : State) (w : AgentWaiter) : Core.Withdrawal :=
   else match taskWithId s w.task with
     | none => Core.TaskWithdrawn
     | some t =>
-      if ¬ KeepsWaitAt t w.place then Core.EntrySuperseded
-      else if ¬ WantsWait s t w then Core.NoLongerWanted
-      else ""
+      if let some read := w.start.auxiliaryRead then
+        if auxiliaryWaitCurrent s w read then "" else Core.NoLongerWanted
+      else
+        if ¬ KeepsWaitAt t w.place then Core.EntrySuperseded
+        else if ¬ WantsWait s t w then Core.NoLongerWanted
+        else ""
 
 /-- `a` and `b` are one agent: the same logical agent or the same claim agent, not empty. -/
 def SameAgent (a b : AgentIdentity) : Prop :=
@@ -76,13 +79,31 @@ def RunsUnder (s : State) (except : String) (a : AgentIdentity) : Prop :=
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (RunsUnder s except a) := by
   unfold RunsUnder; infer_instance
 
-/-- A task other than `except` reserves the agent `a`: where `s` knows its running agents, a held start of
-the current generation that is not stale and does not belong to the task named by `childrenWait.owner`;
-else a running task waiting for its agent. -/
+/-- Another task's merger holds `a` while the task stands at its merge, running or held and not
+waiting, if the merge needs a merger. The running-agent snapshot does not record this hold. -/
+def MergerHeld (s : State) (except : String) (a : AgentIdentity) : Prop :=
+  ∃ u ∈ s.tasks, u.id ≠ except ∧ (stepAt u u.«at»).2 = true ∧
+    (stepAt u u.«at»).1.phase = Merging ∧ (u.state = TaskRunning ∨ u.state = TaskHeld) ∧
+    u.wait = "" ∧ startsNoMerger s u = false ∧
+    SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
+
+instance (s : State) (except : String) (a : AgentIdentity) : Decidable (MergerHeld s except a) := by
+  unfold MergerHeld; infer_instance
+
+/-- An auxiliary run can hold the agent of any step. Otherwise a merge checks other merges and
+an ordinary step checks the running agents. -/
+def HoldsForStep (s : State) (except : String) (step : LineStep) (a : AgentIdentity) : Prop :=
+  auxiliaryAgentHeld s a = true ∨ (if step.phase = Merging then MergerHeld s except a else RunsUnder s except a)
+
+instance (s : State) (except : String) (step : LineStep) (a : AgentIdentity) :
+    Decidable (HoldsForStep s except step a) := by unfold HoldsForStep; infer_instance
+
+/-- A current, non-stale waiter reserves its agent unless its task owns the child wait.
+A task's own auxiliary waiter counts; an ordinary waiter for that same task does not. -/
 def WaitsFor (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
-    ∃ w ∈ s.agentWaiters, w.task ≠ except ∧ w.generation = s.generation ∧ s.childrenWait.owner ≠ w.task ∧
-      staleWait s w = "" ∧ SameAgent a ⟨w.agent, w.claimAgent⟩
+    ∃ w ∈ s.agentWaiters, (w.task ≠ except ∨ w.start.auxiliaryRead.isSome = true) ∧
+      w.generation = s.generation ∧ s.childrenWait.owner ≠ w.task ∧ staleWait s w = "" ∧ SameAgent a ⟨w.agent, w.claimAgent⟩
   else
     ∃ u ∈ s.tasks, u.id ≠ except ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧ u.wait = WaitAgent ∧
       SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
@@ -90,14 +111,13 @@ def WaitsFor (s : State) (except : String) (a : AgentIdentity) : Prop :=
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (WaitsFor s except a) := by
   unfold WaitsFor; infer_instance
 
-/-- The agent `a` is busy for `t`'s step `step` under `claim` (doc.go 597-603, 86-89): a step or retro place, not
-the owner's and not the merge, of a task with an id and a claim, waits for its agent where another task runs under
-the same logical or claim agent, or already waits for one; never for another agent of the issue. A retro's agent is
-the implementer (R13), who does one step at a time, so a retro waits like a step
-(`retro_place_waits_for_its_own_busy_agent`). -/
+/-- A step of a task with an id and a claim waits for its agent when another task holds it or already waits for it
+(doc.go 597-603, 86-89). Owner steps and merges that start no merger do not wait. A merge that needs a merger
+checks the holds of other merges (D4); other steps, including the implementer's retro (R13), check the holds of
+the running agents. -/
 def AgentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) : Prop :=
-  t.id ≠ "" ∧ claim ≠ "" ∧ step.phase ≠ Merging ∧ step.owner = false ∧
-    (RunsUnder s t.id a ∨ WaitsFor s t.id a)
+  t.id ≠ "" ∧ claim ≠ "" ∧ ¬ (step.phase = Merging ∧ startsNoMerger s t = true) ∧ step.owner = false ∧
+    (HoldsForStep s t.id step a ∨ WaitsFor s t.id a)
 
 instance (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
     Decidable (AgentBusyUnder s t step claim a) := by unfold AgentBusyUnder; infer_instance
@@ -107,9 +127,8 @@ agent before it asks. -/
 def AgentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Prop :=
   AgentBusyUnder s t step claim (agentOfStep step claim)
 
-/-- The rule a start handed to the core reads: the agent that start runs as (`startIdentity`), the stored claim of
-the task's own open run at that place where the record holds one, since a run admitted before the upgrade that
-moved a cross-role step onto its own role's claim keeps the agent-named claim it was stored with. -/
+/-- The rule a start handed to the core reads: the agent that start runs as (`startIdentity`).
+A merge uses the line's agent; for other steps the task's own open run can supply the stored claim agent. -/
 def StartBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Prop :=
   AgentBusyUnder s t step claim (startIdentity s t step claim)
 
@@ -120,23 +139,34 @@ instance (s : State) (t : Task) (step : LineStep) (claim : String) : Decidable (
   unfold StartBusy; infer_instance
 
 /-- The agent the held start `w` waits for: the one a start of its task at its place runs as now
-(`startIdentity`, as `AgentBusy` reads it), and the names the wait recorded where the state holds no such task or
+(`startIdentity`, as `StartBusy` reads it), and the names the wait recorded where the state holds no such task or
 no step at that place. -/
 def WaitAgentOf (s : State) (w : AgentWaiter) : AgentIdentity :=
   match taskWithId s w.task with
-  | some t => if (stepAt t w.place).2 = true then startIdentity s t (stepAt t w.place).1 w.claim
+  | some t => if (!w.start.auxiliaryRead.isSome && (stepAt t w.place).2) = true then
+                startIdentity s t (stepAt t w.place).1 w.claim
               else ⟨w.agent, w.claimAgent⟩
   | none => ⟨w.agent, w.claimAgent⟩
 
-/-- The held start `j` of `s` may start (doc.go 333-336, 341-343): its task is running, no other task runs under
-either agent its start runs as (`WaitAgentOf`), and no earlier held start of the current generation that is not
-stale and whose task is running shares either agent by the names it recorded. -/
+/-- The step at the wait's recorded place, or the empty step if the task is gone. -/
+def WaitStepOf (s : State) (w : AgentWaiter) : LineStep :=
+  (stepAt ((taskWithId s w.task).getD default) w.place).1
+
+/-- A held start must have a task, an available agent, and no eligible earlier start
+for that agent. Ordinary starts require a running task; auxiliary starts instead wait for
+any verifying task to finish (`workflow/step.go`, `agentWaitReady`). -/
 def WaitReady (s : State) (j : Nat) : Prop :=
-  (taskWithId s (s.agentWaiters.getD j default).task).any (fun t => t.state == TaskRunning) = true ∧
-    ¬ RunsUnder s (s.agentWaiters.getD j default).task (WaitAgentOf s (s.agentWaiters.getD j default)) ∧
+  let w := s.agentWaiters.getD j default
+  let auxiliary := w.start.auxiliaryRead.isSome
+  let step := WaitStepOf s w
+  let agent := if auxiliary then ⟨w.agent, w.claimAgent⟩ else WaitAgentOf s w
+  (taskWithId s w.task).any
+      (fun t => if auxiliary then !aTaskVerifies s.tasks else t.state == TaskRunning) = true ∧
+    ¬ (if auxiliary then HoldsForStep s "" step agent ∨ MergerHeld s "" agent
+       else HoldsForStep s w.task step agent) ∧
     ∀ e ∈ s.agentWaiters.take j, e.generation = s.generation → staleWait s e = "" →
-      (taskWithId s e.task).any (fun u => u.state == TaskRunning) = true →
-        ¬ SameAgent (WaitAgentOf s (s.agentWaiters.getD j default)) ⟨e.agent, e.claimAgent⟩
+      (taskWithId s e.task).any (fun u => u.state == TaskRunning || e.start.auxiliaryRead.isSome) = true →
+        ¬ SameAgent agent ⟨e.agent, e.claimAgent⟩
 
 instance (s : State) (j : Nat) : Decidable (WaitReady s j) := by unfold WaitReady; infer_instance
 
@@ -225,7 +255,10 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
   by_cases hg : w.generation = s.generation
   · cases found
     · simp [hg]
-    · by_cases hk : KeepsWaitAt t w.place
+    · cases haux : w.start.auxiliaryRead
+      all_goals try (simp [hg, haux]; done)
+      simp only [haux]
+      by_cases hk : KeepsWaitAt t w.place
       · obtain ⟨hk1, hk2, hk3⟩ := hk
         have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
             ¬t.state = TaskHeld) := by
@@ -336,42 +369,71 @@ theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
         rw [skip_or_done]
         split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
 
+/-- The merger hold rule is the copy's `mergerHeld`. -/
+theorem mergerHeld_iff (s : State) (except : String) (a : AgentIdentity) :
+    MergerHeld s except a ↔ mergerHeld s except a = true := by
+  rw [mergerHeld, List.any_eq_true]
+  unfold MergerHeld
+  refine exists_congr fun u => and_congr Iff.rfl ?_
+  cases h : stepAt u u.«at» with
+  | mk step found =>
+    simp only [mergerHolds, h, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+      bne_iff_ne, beq_iff_eq, ← sameAgent_iff, and_assoc]
+
+/-- The hold rule for the step is the copy's `agentHeld`. -/
+theorem holdsForStep_iff (s : State) (except : String) (step : LineStep) (a : AgentIdentity) :
+    HoldsForStep s except step a ↔ agentHeld s except step a = true := by
+  by_cases h : step.phase = Merging
+  · simp [HoldsForStep, agentHeld, Bool.or_eq_true, beq_iff_eq, h, ← mergerHeld_iff]
+  · simp [HoldsForStep, agentHeld, Bool.or_eq_true, beq_iff_eq, h, ← runsUnder_iff]
+
+/-- A fresh or queued auxiliary start sees the ordinary hold and the merger hold. Both request
+and wake call this same predicate (`auxiliary.go`, `agent_wait.go`, `8165d029`). -/
+theorem auxiliaryStartHeld_iff (s : State) (step : LineStep) (a : AgentIdentity) :
+    HoldsForStep s "" step a ∨ MergerHeld s "" a ↔ auxiliaryStartHeld s step a = true := by
+  simp only [auxiliaryStartHeld, Bool.or_eq_true, holdsForStep_iff, mergerHeld_iff]
+
 /-- The busy rule under one agent is the copy's `agentBusyUnder`. -/
 theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
     AgentBusyUnder s t step claim a ↔ agentBusyUnder s t step claim a = true := by
   unfold AgentBusyUnder agentBusyUnder
-  by_cases hg : (t.id == "" || claim == "" || step.phase == Merging || step.owner) = true
+  by_cases hg : (t.id == "" || claim == "" || step.owner || (step.phase == Merging && startsNoMerger s t)) = true
   · simp only [hg, ↓reduceIte]
     refine iff_of_false ?_ (by intro h; cases h)
     rintro ⟨h1, h2, h3, h4, -⟩
-    simp [h1, h2, h3, h4] at hg
+    exact h3 (by simpa [h1, h2, h4] using hg)
   · have hg' := hg
-    simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
-    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hg'
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
+    obtain ⟨⟨⟨h1, h2⟩, h4⟩, h3⟩ := hg'
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    by_cases hr : agentRunning s t.id a = true
+    by_cases hr : agentHeld s t.id step a = true
     · simp only [hr, ↓reduceIte]
-      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((runsUnder_iff _ _ _).2 hr)⟩ rfl
-    · have hnr : ¬ RunsUnder s t.id a := fun h => hr ((runsUnder_iff _ _ _).1 h)
+      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((holdsForStep_iff _ _ _ _).2 hr)⟩ rfl
+    · have hnr : ¬ HoldsForStep s t.id step a := fun h => hr ((holdsForStep_iff _ _ _ _).1 h)
       simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, h4, hnr, false_or, true_and, ne_eq,
         not_false_eq_true]
       unfold WaitsFor
       by_cases hk : s.runningAgentsKnown = true
       · simp only [hk, ↓reduceIte, Id.run_bind]
         rw [forIn_any]
-        by_cases hany : (s.agentWaiters.any fun w => w.task != t.id && w.generation == s.generation &&
+        by_cases hany : (s.agentWaiters.any fun w => (w.task != t.id || w.start.auxiliaryRead.isSome) &&
             s.childrenWait.owner != w.task && invalidAgentWait s w == "" &&
             agentsMatch a { planned := w.agent, claim := w.claimAgent }) = true
         · simp only [hany, ↓reduceIte]
           obtain ⟨w, hw, hc⟩ := List.any_eq_true.1 hany
-          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at hc
-          exact iff_of_true ⟨w, hw, hc.1.1.1.1, hc.1.1.1.2, hc.1.1.2, by rw [staleWait_eq]; exact hc.1.2,
+          simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, beq_iff_eq] at hc
+          have hg : w.generation = s.generation := by
+            by_contra h
+            have hs := hc.1.2
+            simp [invalidAgentWait, h, Core.RunEnd] at hs
+          exact iff_of_true ⟨w, hw, hc.1.1.1, hg, hc.1.1.2, by rw [staleWait_eq]; exact hc.1.2,
             (sameAgent_iff _ _).2 hc.2⟩ rfl
         · simp only [hany, Bool.false_eq_true, ↓reduceIte]
           refine iff_of_false ?_ (by intro h; cases h)
           rintro ⟨w, hw, c1, c2, c3, c4, c5⟩
           rw [staleWait_eq] at c4
-          exact hany (List.any_eq_true.2 ⟨w, hw, by simp [c1, c2, c3, c4, (sameAgent_iff _ _).1 c5]⟩)
+          exact hany (List.any_eq_true.2 ⟨w, hw, by
+            rcases c1 with c1 | c1 <;> simp [c1, c2, c3, c4, (sameAgent_iff _ _).1 c5]⟩)
       · have hk' : s.runningAgentsKnown = false := by simpa using hk
         simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
         let Q := fun u : Task => u.id ≠ t.id ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧
@@ -401,69 +463,105 @@ theorem startBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) 
     StartBusy s t step claim ↔ startBusy s t step claim = true :=
   agentBusyUnder_iff s t step claim (startIdentity s t step claim)
 
+private theorem waitGuard_iff (ok aux running child held verifying : Bool) :
+    (!ok || !aux && !running || child || held || aux && verifying) = false ↔
+      (ok && ((running || aux) && !held)) = true ∧ (child || aux && verifying) = false := by
+  cases ok <;> cases aux <;> cases running <;> cases child <;> cases held <;> cases verifying <;> decide
+
 /-- The ready rule is the copy's `agentWaitReady`. -/
 theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s j = true := by
-  unfold WaitReady agentWaitReady WaitAgentOf
+  unfold WaitReady agentWaitReady WaitAgentOf WaitStepOf
   simp only [taskWithId_any]
   generalize s.agentWaiters.getD j default = w
   cases hti : taskIndex s.tasks w.task with
   | mk ti ok =>
   dsimp only
-  by_cases hg : (!ok || (s.tasks.getD ti default).state != TaskRunning) = true
+  let t := s.tasks.getD ti default
+  let aux := w.start.auxiliaryRead.isSome
+  let Q := fun e : AgentWaiter => e.generation = s.generation ∧ staleWait s e = "" ∧
+    ((taskIndex s.tasks e.task).2 &&
+      ((s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning || e.start.auxiliaryRead.isSome)) = true
+  by_cases hg : (!ok || !aux && t.state != TaskRunning || aux && aTaskVerifies s.tasks) = true
   · simp only [hg, ↓reduceIte]
     refine iff_of_false ?_ (by intro h; cases h)
-    rintro ⟨h1, -, -⟩
-    simp only [Bool.and_eq_true, beq_iff_eq] at h1
-    rw [h1.1, h1.2] at hg
-    exact absurd hg (by decide)
-  · have hg' := hg
-    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, not_or, ne_eq, Classical.not_not,
-      Bool.not_eq_true] at hg'
-    obtain ⟨hok, hst⟩ := hg'
-    have hok2 : ok = true := by simpa using hok
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    simp only [taskWithId_eq, hti, hok2, ↓reduceIte]
-    generalize hid : (if (stepAt (s.tasks.getD ti default) w.place).2 = true then
-      startIdentity s (s.tasks.getD ti default) (stepAt (s.tasks.getD ti default) w.place).1 w.claim
-      else ({ planned := w.agent, claim := w.claimAgent } : AgentIdentity)) = I
-    by_cases hr : agentRunning s w.task I = true
-    · simp only [hr, ↓reduceIte]
+    rintro ⟨he, -, -⟩
+    cases ha : aux <;>
+      simp_all [ha, aux, t, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq]
+  have valid : ok = true := by cases ok <;> simp_all
+  have he : (ok && (if aux then !aTaskVerifies s.tasks else t.state == TaskRunning)) = true := by
+    cases ha : aux <;> simp_all [ha, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
+      beq_iff_eq, not_or, Classical.not_not]
+  simp only [hg, Bool.false_eq_true, ↓reduceIte, taskWithId_eq, hti, valid, he, true_and]
+  let step := (stepAt t w.place).1
+  let agent : AgentIdentity := if !aux && (stepAt t w.place).2 then startIdentity s t step w.claim
+    else ⟨w.agent, w.claimAgent⟩
+  let heldAgent := if aux then auxiliaryStartHeld s step agent else agentHeld s w.task step agent
+  have hagent : (if aux then ({ planned := w.agent, claim := w.claimAgent } : AgentIdentity)
+      else if (stepAt t w.place).2 then startIdentity s t step w.claim else ⟨w.agent, w.claimAgent⟩) = agent := by
+    cases h : aux <;> simp [agent, h]
+  rw [hagent]
+  have hold_iff :
+      (if aux then HoldsForStep s "" step agent ∨ MergerHeld s "" agent
+       else HoldsForStep s w.task step agent) ↔ heldAgent = true := by
+    cases hb : aux <;>
+      simp [heldAgent, hb, auxiliaryStartHeld, Bool.or_eq_true, holdsForStep_iff, mergerHeld_iff]
+  by_cases hheld : heldAgent = true
+  · simp [hold_iff, hheld, heldAgent, agent, step, aux, t]
+  simp only [hold_iff, hheld, Bool.false_eq_true, ↓reduceIte, not_false_eq_true, true_and, Id.run_bind]
+  let E := fun e : AgentWaiter => Q e ∧ SameAgent agent ⟨e.agent, e.claimAgent⟩
+  rw [forIn_congr _ _ (g := fun e _ =>
+    if decide (E e) = true then pure (ForInStep.done (some false, ())) else pure (ForInStep.yield (none, ()))) ?_,
+    forIn_any]
+  · by_cases earlier : ((s.agentWaiters.take j).any fun e => decide (E e)) = true
+    · simp only [earlier, ↓reduceIte]
       refine iff_of_false ?_ (by intro h; cases h)
-      rintro ⟨-, h2, -⟩
-      exact h2 ((runsUnder_iff _ _ _).2 hr)
-    · simp only [hr, Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-      let E := fun e : AgentWaiter => e.generation = s.generation ∧ staleWait s e = "" ∧
-        ((taskIndex s.tasks e.task).2 && (s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning) =
-          true ∧
-        SameAgent I { planned := e.agent, claim := e.claimAgent }
-      rw [forIn_congr _ _ (g := fun e _ => if decide (E e) = true then pure (ForInStep.done (some false, ()))
-        else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
-      · have hpre : (true && ((s.tasks.getD ti default).state == TaskRunning)) = true := by rw [hst]; rfl
-        have hnr : ¬ RunsUnder s w.task I :=
-          fun h => hr ((runsUnder_iff _ _ _).1 h)
-        by_cases hany : ((s.agentWaiters.take j).any fun e => decide (E e)) = true
-        · simp only [hany, ↓reduceIte]
-          refine iff_of_false ?_ (by intro h; cases h)
-          rintro ⟨-, -, h3⟩
-          obtain ⟨e, he, hp⟩ := List.any_eq_true.1 hany
-          obtain ⟨e1, e2, e3, e4⟩ := of_decide_eq_true hp
-          exact h3 e he e1 e2 e3 e4
-        · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-          refine iff_of_true ⟨hpre, hnr, fun e he e1 e2 e3 e4 => ?_⟩ rfl
-          exact hany (List.any_eq_true.2 ⟨e, he, decide_eq_true ⟨e1, e2, e3, e4⟩⟩)
-      · intro e b
-        simp only [E, staleWait_eq]
-        split
-        · rename_i hk
-          rw [ite_eq_right]
-          rintro hp
-          obtain ⟨e1, e2, -, -⟩ := of_decide_eq_true hp
-          simp [e1, e2] at hk
-        · rename_i hk
-          simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Classical.not_not] at hk
-          obtain ⟨k1, k2⟩ := hk
-          simp only [k1, k2, true_and, decide_eq_true_eq]
-          split <;> (try split) <;> first | rfl | (exfalso; simp_all [sameAgent_iff]; done)
+      intro ready
+      obtain ⟨e, hm, hp⟩ := List.any_eq_true.1 earlier
+      obtain ⟨⟨h1, h2, h3⟩, h4⟩ := of_decide_eq_true hp
+      exact ready e hm h1 h2 h3 h4
+    · simp only [earlier, Bool.false_eq_true, ↓reduceIte]
+      refine iff_of_true (fun e hm h1 h2 h3 h4 => earlier ?_) rfl
+      exact List.any_eq_true.2 ⟨e, hm, decide_eq_true ⟨⟨h1, h2, h3⟩, h4⟩⟩
+  · intro e b
+    simp only [E, Q, staleWait_eq]
+    split
+    · rename_i hk
+      rw [ite_eq_right]
+      rintro hp
+      obtain ⟨⟨h1, h2, -⟩, -⟩ := of_decide_eq_true hp
+      simp [h1, h2] at hk
+    · rename_i hk
+      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Classical.not_not] at hk
+      obtain ⟨h1, h2⟩ := hk
+      simp only [h1, h2, true_and, decide_eq_true_eq]
+      split <;> (try split) <;>
+        first | rfl | (exfalso; simp_all [sameAgent_iff, agent, t, aux, Bool.and_assoc]; done)
+
+/-- A completed tester can resume a valid auxiliary wait, but not an ordinary wait. -/
+example :
+    let step : LineStep :=
+      { (default : LineStep) with phase := Testing, role := Tester, claim := "tester", attests := true }
+    let tester : Task :=
+      { (default : Task) with
+        id := "t", state := TaskDone, line := [step], needs := ["a"], attestationTargets := some ["a"] }
+    let a := { (default : Task) with
+      id := "a", state := TaskPassed, passedHead := "ha"
+      line := [{ (default : LineStep) with phase := Implementing, implements := true }] }
+    let read : AuxiliaryRead := ⟨"ht", some [{ key := "a", head := "ha" }], by decide⟩
+    let w : AgentWaiter :=
+      { (default : AgentWaiter) with
+        generation := 1, task := "t", place := 1, role := Tester, claim := "tester", episode := 1,
+        agent := "tester"
+        start := { (default : Owe) with auxiliaryRead := some read } }
+    let s : State := { (default : State) with
+      tasks := [a, tester], attests := true, generation := 1, agentWaiters := [w], runningAgentsKnown := true }
+    let agent : AgentIdentity := ⟨"tester", ""⟩
+    (invalidAgentWait s w = "" ∧ WaitReady s 0) ∧
+      ¬ WaitReady { s with agentWaiters := [{ w with start.auxiliaryRead := none }] } 0 ∧
+      ¬ WaitsFor { s with childrenWait.owner := "t" } "m" agent ∧
+      WaitsFor { s with childrenWait.owner := "other" } "m" agent := by
+  simp only [waitReady_iff]
+  decide +kernel
 
 /-- info: 'Workflow.staleWait_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms staleWait_eq
@@ -509,7 +607,52 @@ theorem retro_place_waits_for_its_own_busy_agent :
       ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
   decide +kernel
 
-/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext] -/
+/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
+
+namespace MergeWait
+
+private def merge : LineStep :=
+  { (default : LineStep) with phase := Merging, role := Merger, claim := "LEG-7/merger" }
+
+private def a : Task :=
+  { (default : Task) with id := "a", line := [merge], «at» := 1, state := TaskRunning }
+
+private def b : Task := { a with id := "b", wait := WaitAgent }
+
+private def waiter : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := b.id, place := b.«at», role := merge.role
+    claim := merge.claim, claimAgent := merge.claim, episode := 1
+    start := { (default : Owe) with
+      task := b.id, place := b.«at», role := merge.role, claim := merge.claim, phase := merge.phase } }
+
+private def waiting (known : Bool) : State :=
+  { (default : State) with
+    issue := "LEG-7", generation := 3, tasks := [a, b]
+    runningAgentsKnown := known, agentWaiters := [waiter] }
+
+private def freed (known : Bool) : State :=
+  { waiting known with tasks := [{ a with state := TaskDone }, b] }
+
+/-- D4: while `a`'s merger works, `b`'s start waits for the same merger even if the record knows the
+running agents. Once `a` finishes, `b` is ready. No running-agent row supplies the merger's identity. -/
+theorem shared_merger_waits_until_free (known : Bool) :
+    staleWait (waiting known) waiter = "" ∧
+      AgentBusy (waiting known) b merge merge.claim ∧ StartBusy (waiting known) b merge merge.claim ∧
+      ¬ WaitReady (waiting known) 0 ∧ WaitReady (freed known) 0 := by
+  cases known <;> decide +kernel
+
+private def missingStep (running : List AgentOccupant) : State :=
+  { waiting true with agentWaiters := [{ waiter with place := 2 }], runningAgents := running }
+
+/-- If `b`'s held place is missing, readiness checks its recorded claim against running agents,
+not against the merger `a` still holds. `staleWait` separately rejects this outdated start. -/
+theorem missing_step_uses_recorded_agent :
+    ¬ WaitReady (missingStep [{ task := "c", place := 1, agent := "", claimAgent := merge.claim }]) 0 ∧
+      WaitReady (missingStep []) 0 := by
+  decide +kernel
+
+end MergeWait
 
 end Workflow
