@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ghRelayKeyMarker is the hidden marker a keyed comment's body ends with: an attempt's random id,
@@ -350,7 +352,7 @@ func TestAPostAnsweredWhileTheJournalIsLockedIsStillJournaled(t *testing.T) {
 	if run := ghRelayRun(t, env, "api", "--method", "POST", comments[1:], "-f", "body=Review done."); run.code != 0 {
 		t.Fatalf("the post = exit %d: %s", run.code, run.stderr)
 	}
-	<-given
+	testwait.Receive(t, "the journal's lock to be given back", given)
 
 	if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
 		t.Fatalf("the journal's attempt = %+v, want it answered: GitHub answered 201 while the lock was held", attempt)
@@ -471,7 +473,7 @@ func TestTwoIdenticalPostsAtOnceMakeTwoComments(t *testing.T) {
 	case <-time.After(10 * time.Second):
 	}
 	close(release)
-	a, b := <-runs, <-runs
+	a, b := testwait.Receive(t, "the first post's run", runs), testwait.Receive(t, "the second post's run", runs)
 
 	if !arrived {
 		t.Fatalf("the second post did not reach GitHub while the first's answer was pending: the second run = exit %d, stderr %q",

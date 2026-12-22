@@ -311,6 +311,17 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // cannot be made, keeps that pod.
 const BreakingDrift = "[breaks the pod] "
 
+// CredentialRefreshCaller is the caller kind (githubrate.WithCaller) of the GitHub calls a
+// runtime's refresh of its processes' credentials makes: each tick's mints of the roles' bundles,
+// of the pods' provisioning tokens and of the repository caches' tokens. A read inside a mint that
+// names a narrower kind keeps it (token mode's check of a released token, token_identity). The
+// daemon's rate reading and its GitHub call series count those calls by it.
+const CredentialRefreshCaller = "credential_refresh"
+
+// OrphanSweepCaller distinguishes token mints from the repository cache pass, which runs after
+// boot and on each orphan sweep tick, from the separate credential refresh pass.
+const OrphanSweepCaller = "orphan_sweep"
+
 // Breaks is whether reason is of a drift that breaks the pod: it opens on BreakingDrift. It reads
 // a round's recorded reasons (RoundReasons): those open on the mark exactly where one of the
 // round's reasons does, and the mark inside a displayed value further on says nothing.

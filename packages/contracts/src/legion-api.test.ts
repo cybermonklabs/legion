@@ -577,7 +577,7 @@ const schemas: Record<string, z.ZodType> = {
     ended: z.array(z.enum(LEGION_RELEASED_CLAIM_ENDS)),
   }),
   // `api.HandoffCompleteRequest` as the completion that ends the retro sends it, rated: the one
-  // request of the route a plugin at contract 168 must send, written by `internal/api`'s
+  // request of the route that carries the rating the retro asks for, written by `internal/api`'s
   // TestHandoffCompleteRequestRatedGolden from Go's own struct. The request schema is strict, so
   // a name of the rating Go writes and the contract does not read fails the gate above, and the
   // case "the rated completion the daemon reads parses under the contract's names" below.
