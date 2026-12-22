@@ -667,6 +667,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		}
 		l.omp = omp
 	}
+	if r.captureSessionEvidence && !l.runsClaude() && l.omp.session == "" {
+		return launch{}, refuse("session evidence requires a named Oh My Pi session")
+	}
 	if err := l.kind.prepare(&l); err != nil {
 		return launch{}, refuse("%v", err)
 	}

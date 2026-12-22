@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
@@ -131,6 +132,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case IssueRelease:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
+		}
+		if value.ReadScope != "" && value.ReadScope != shimwire.ReadScopeAllHeads && value.ReadScope != shimwire.ReadScopeOrdinary {
+			return fmt.Errorf("an issue release names the scope of its workspace read as %q or %q, or names none, not %q",
+				shimwire.ReadScopeAllHeads, shimwire.ReadScopeOrdinary, value.ReadScope)
 		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
@@ -472,6 +477,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Reason == "" {
 			return fmt.Errorf("check wake requires the reason it wakes the check")
+		}
+		if value.RecheckHold && (value.OpenedAt.IsZero() || !value.WakeAt.IsZero()) {
+			return fmt.Errorf("a check hold recheck must name its opening and no ordinary wake")
 		}
 	case CheckLook:
 		if value.Look <= 0 {

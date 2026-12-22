@@ -201,7 +201,12 @@ type roleSend struct {
 	// scope is the edge's scope of the request (edgeScopeOf), nil on every other listener: the
 	// holders this send's answers may name (edgeScope.holderConfirmed).
 	scope *edgeScope
-	item  contracts.Envelope
+	// private is the private rule's hold of the request (privateProjects.holdOf), nil on an edge
+	// listener and for a request that presented no broker token: its answers name no holder the
+	// rule hides from the token (privateHold.hidesHolder), and the send forwards to the holder all
+	// the same.
+	private *privateHold
+	item    contracts.Envelope
 	// expectsReply is the request's own expects_reply bytes, whichever of the field's spellings
 	// it wrote, which each answer writes back for the envelope it answers (expectsReplyAnswer,
 	// api.go): the forwarded envelope's, or the kept copy's for a repeat a keep answers (kept). The
@@ -254,17 +259,24 @@ type roleSend struct {
 }
 
 // shownHolder is the holder this send's answers may name: result for a holder the scope shows and the
-// stream's leader confirms is a writer's record (edgeScope.holderConfirmed), and the resolution of a
-// role no claim holds for any other - a server-written holder record, and a confirmation read that
-// did not answer, among them. The send forwards to result.Holder whatever this names, so a read that
-// did not answer fails closed to naming no holder rather than refusing a delivery that still happens.
-// A nil scope names result as it is, at no read's cost.
+// stream's leader confirms is a writer's record (edgeScope.holderConfirmed) and the private rule does
+// not hide from the request's broker token (privateHold.hidesHolder), and the resolution of a role
+// no claim holds for any other - a server-written holder record, a holder of a private project the
+// token does not name, and a confirmation read or a private decision that could not be made, among
+// them. The send forwards to result.Holder whatever this names, so a read that did not answer fails
+// closed to naming no holder rather than refusing a delivery that still happens. A nil scope and a
+// nil hold name result as it is, at no read's cost.
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
 	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	shown, err := s.scope.holderConfirmed(readCtx, s.d.sessions, result)
 	if err != nil {
 		return roles.Resolution{State: roles.Unclaimed}
+	}
+	if shown.State != roles.Unclaimed {
+		if hidden, err := s.private.hidesHolder(s.d.sessions, s.d.known, shown.Holder, shown.Entry); err != nil || hidden {
+			return roles.Resolution{State: roles.Unclaimed}
+		}
 	}
 	return shown
 }
@@ -331,9 +343,10 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 // error names recipient's agent subject: refused judges the holder this send resolved
 // (shownForwardError), and an echo's earlier holder, which this send did not resolve, is named at
 // the edge only where the stream's leader confirms its record is a writer's registration the
-// scope shows (edgeScope.namesHolderConfirmed), and otherwise answered in the listener's own words
-// (hideHolder); a confirmation read that does not answer fails closed to naming no holder, as
-// shownHolder does.
+// scope shows (edgeScope.namesHolderConfirmed), on every other listener only where the private
+// rule does not hide it from the request's broker token (privateHold.hidesSession), and otherwise
+// answered in the listener's own words (hideHolder); a confirmation read or a private decision
+// that could not be made fails closed to naming no holder, as shownHolder does.
 func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
 	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
 	if err == nil {
@@ -346,9 +359,16 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 		readCtx, cancel := clock.WithShownTimeout(s.d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
 		cancel()
+		if namedErr == nil && named {
+			hidden, hideErr := s.private.hidesSession(s.d.sessions, s.d.known, recipient)
+			named = hideErr == nil && !hidden
+		}
+		line := "listener read no stored copy of a role forward to an earlier holder the private rule may hide; its answer names no holder"
+		if s.scope != nil {
+			line = "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder"
+		}
 		if namedErr != nil || !named {
-			err = hideHolder(s.d.delivery.logger, "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder",
-				s.role, recipient, "read role "+s.role+"'s forward to its earlier holder", err)
+			err = hideHolder(s.d.delivery.logger, line, s.role, recipient, "read role "+s.role+"'s forward to its earlier holder", err)
 		}
 	}
 	s.refused(err)
@@ -556,7 +576,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		s.refused(err)
 		return
 	case handed != nil:
-		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: handed.TargetSession, Duplicate: duplicate, Warnings: s.warnings})
+		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
 		s.holder = handed.TargetSession
 		s.settle(sendHandedOff)
 		return
@@ -606,6 +626,28 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		outcome = sendUnclaimed
 	}
 	s.settle(outcome)
+}
+
+// shownRecipient is id, the stopped session this send's message was handed to, where this send's
+// answers may name it: the edge's scope shows it, confirmed by its stored record
+// (edgeScope.namesHolderConfirmed), and the private rule does not hide it from the request's broker
+// token, judged by its gone entry and its known-session record (privateHold.hidesSession), since a
+// role of no project or of a public project does not make its holder's scope public. Any other id,
+// and one either check could not judge, is answered as "": the hand-off stands, and the answer
+// names no recipient. A nil scope and a nil hold name id at no read's cost.
+func (s *roleSend) shownRecipient(id string) string {
+	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	named, err := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, id)
+	if err == nil && named {
+		var hidden bool
+		hidden, err = s.private.hidesSession(s.d.sessions, s.d.known, id)
+		named = !hidden
+	}
+	if err != nil || !named {
+		return ""
+	}
+	return id
 }
 
 // keepNotSent answers a send whose keep stored nothing, counted and logged failed. Nothing was
@@ -706,10 +748,11 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 }
 
 // unresolved answers a first resolution of the holder that did not resolve, as a failed read of
-// the role's claim is answered (refuseRoleClaimRead), each under its own outcome; at the edge a
-// holder's session read that did not answer names no holder (edgeScope.unresolved).
+// the role's claim is answered (refuseRoleClaimRead), each under its own outcome; at the edge, and
+// for a broker token the private rule may hide a session from, a holder's session read that did not
+// answer names no holder (unresolvedHolder).
 func (s *roleSend) unresolved(err error) {
-	refuseRoleClaimRead(s.w, s.record, s.role, s.scope.unresolved(s.role, err, s.d.delivery.logger))
+	refuseRoleClaimRead(s.w, s.record, s.role, unresolvedHolder(s.scope, s.private, s.role, err, s.d.delivery.logger))
 	s.settle(sendFailed)
 }
 
@@ -950,13 +993,14 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // settled is the 503 maybe_stored (maybeStored), never 200. The request's own expects_reply bytes
 // are what each answer writes back for the envelope it answers (expectsReplyAnswer, api.go); the
 // envelope this send forwards and keeps carries the envelope's own value. scope is the edge's
-// scope of the request, nil on every other listener: an answer names only a holder it shows
-// (edgeScope.holderConfirmed), and the send forwards to the holder whatever it names. sender is
+// scope of the request, nil on every other listener, and private the private rule's hold of it,
+// nil where the rule holds nothing: an answer names only a holder both show (shownHolder), and the
+// send forwards to the holder whatever it names. sender is
 // who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
 // lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
 // form.
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep) {
-	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep) {
+	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}

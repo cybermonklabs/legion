@@ -112,9 +112,9 @@ func (e Envelope) Validate() error {
 		return err
 	}
 	switch e.Source {
-	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "legion-daemon":
+	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon":
 	default:
-		return fmt.Errorf("source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, legion-daemon")
+		return fmt.Errorf("source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon")
 	}
 	if e.Urgency != "" {
 		switch e.Urgency {
@@ -235,7 +235,7 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"event_id": {kind: "string",
 			minLength: 1},
 		"source": {kind: "string",
-			values: []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "legion-daemon"}},
+			values: []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"}},
 		"source_event_id": {kind: "string",
 			minLength: 1},
 		"source_session": {kind: "string"},

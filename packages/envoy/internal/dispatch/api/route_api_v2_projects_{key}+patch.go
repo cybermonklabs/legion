@@ -32,10 +32,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +
 			"proven-sessions setting on (true) or off (false): with it on, a role-holder publication passes only on " +
 			"a credential that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
-			"broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise), a result recorded on an issue of the " +
-			"project stores the role its session holds only on a credential that proves that session, and a parent's " +
-			"architect files a child with no priority under a P0 issue of the project without the p0 scope only on a " +
-			"credential that proves its session. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
+			"broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise). Where the child-status rule applies, " +
+			"setting a child to todo as architect requires both the architect's own credential and a holder published " +
+			"with the daemon's proof. The same proof is needed for the architect exception when a child inherits " +
+			"priority zero, and to record a result with a role. " +
+			"After every Dispatch replica runs this release, restart the project's Legion daemon with its own " +
+			"broker token. Wait for its boot publications to record proof for each issue with a live role claim " +
+			"before enabling the setting. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
 			"does not exist and for a private project that it does not name. The event of proven_sessions false names " +
 			"its writer. A list, a default repository or a setting the project already holds changes " +
 			"nothing and appends no event; another appends project.updated. A body that names none of the " +

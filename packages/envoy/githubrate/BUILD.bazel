@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "events.go",
         "githubrate.go",
+        "graphql_quota.go",
         "limits.go",
         "native.go",
         "native_reader.go",

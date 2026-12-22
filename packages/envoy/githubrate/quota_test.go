@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -58,6 +59,80 @@ func TestGitHubQuotaConcurrentResetWindows(t *testing.T) {
 	}
 	if len(snapshot.Refusals) != 1 || snapshot.Refusals[0].Installation != "" || snapshot.Refusals[0].Class != "primary" {
 		t.Errorf("refusals = %+v, want one actual primary with no invented installation", snapshot.Refusals)
+	}
+}
+
+func TestHTTPQuotaRequiresAnAffirmativeGitHubRefusal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body, retryAfter string
+		kind                   LimitKind
+		inspected              bool
+	}{
+		{"permission that quotes a name", `{"message":"Resource not accessible by integration for 'rate limit docs'."}`, "", NoLimit, true},
+		{"incidental secondary wording", `{"message":"Resource not accessible by integration for 'secondary rate limit'."}`, "", NoLimit, true},
+		{"documentation is not a message", `{"message":"Resource not accessible by integration","documentation_url":"https://example.test/secondary rate limit"}`, "", NoLimit, true},
+		{"primary wording without a header", `{"message":"API rate limit exceeded for installation ID 101."}`, "", SecondaryLimit, true},
+		{"provider secondary wording", `{"message":"You have exceeded a secondary rate limit."}`, "", SecondaryLimit, true},
+		{"duplicate messages", `{"message":"You have exceeded a secondary rate limit.","message":"Resource not accessible by integration"}`, "", NoLimit, false},
+		{"malformed reply keeps retry header", `{"message":"You have exceeded a secondary rate limit."`, "30", SecondaryLimit, false},
+		{"non-numeric retry header is not proof", `{"message":"Resource not accessible by integration."}`, "no retry", NoLimit, true},
+		{"negative retry header is not proof", `{"message":"Resource not accessible by integration."}`, "-30", NoLimit, true},
+		{"HTTP-date retry header survives invalid body", `{"message":`, "Wed, 21 Oct 2015 07:28:00 GMT", SecondaryLimit, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"X-Ratelimit-Remaining": {"20"}},
+				Body:       io.NopCloser(strings.NewReader(row.body)),
+			}
+			if row.retryAfter != "" {
+				response.Header.Set("Retry-After", row.retryAfter)
+			}
+			count := 0
+			ObserveHTTPQuotaResponse("101", "/repos/acme/widgets", response, time.Now(), func(answer QuotaResponse, inspected bool) {
+				count++
+				if answer.Kind != row.kind || inspected != row.inspected {
+					t.Errorf("receipt = (%v, inspected=%t), want (%v, inspected=%t)", answer.Kind, inspected, row.kind, row.inspected)
+				}
+			})
+			body, err := io.ReadAll(response.Body)
+			if closeErr := response.Body.Close(); err != nil || closeErr != nil || string(body) != row.body {
+				t.Fatalf("body changed: got %q, read error %v, close error %v", body, err, closeErr)
+			}
+			if count != 1 {
+				t.Fatalf("observed %d replies, want one", count)
+			}
+		})
+	}
+}
+
+func TestCountedQuotaDoesNotPublishLegacyPacingAsARefusal(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const body = `{"message":"Resource not accessible by integration for 'rate limit docs'."}`
+	url := refusingServer(t, http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"20"}}, body)
+	counter := NewCounterWithClock(func() time.Time { return now })
+	quota := counter.EnableQuotaObservation()
+	counter.Register("fixture", "101")
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"/repos/acme/widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer fixture")
+	response, err := counter.Transport("", nil).RoundTrip(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(response.Body)
+	if closeErr := response.Body.Close(); err != nil || closeErr != nil || string(got) != body {
+		t.Fatalf("body changed: got %q, read error %v, close error %v", got, err, closeErr)
+	}
+	if until := counter.SecondaryUntil("101"); !until.Equal(now.Add(time.Minute)) {
+		t.Errorf("legacy hold = %s, want %s", until, now.Add(time.Minute))
+	}
+	if got := quota.Snapshot().Refusals; len(got) != 0 {
+		t.Errorf("permission reply appeared as a quota refusal: %v", got)
 	}
 }
 
