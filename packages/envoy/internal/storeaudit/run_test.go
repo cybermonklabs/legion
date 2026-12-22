@@ -60,6 +60,12 @@ type run struct {
 	// hold, where set, is how long a served start runs after its serving point, in place of the
 	// window after its events.
 	hold time.Duration
+	// until, where set, ends each start once it answers true of the process's output, in place of
+	// the rest of the wait for the serving point and the window.
+	until func(out string) bool
+	// drives, where set, names the events of the register the run drives (drive): each other is left
+	// undriven. Unset, it drives each one.
+	drives func(event string) bool
 }
 
 // operatorMade is the setting the switch reads.
@@ -206,9 +212,13 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
 		s := l.start(t, name)
 		report := startReport{}
+		var until func() bool
+		if r.until != nil {
+			until = func() bool { return r.until(s.Output.String()) }
+		}
 		var served time.Time
 		if r.process.ServingPoint != "" {
-			if after, ok := l.servingPoint(s, r.serving); ok {
+			if after, ok := l.servingPoint(s, r.serving, until); ok {
 				served = s.began.Add(after)
 				report.ServedAfter = after.Round(time.Millisecond).String()
 			}
@@ -238,6 +248,12 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			}
 			wait := time.NewTimer(time.Until(end))
 			samples := time.NewTicker(sampleEvery)
+			var check *time.Ticker
+			var checks <-chan time.Time
+			if until != nil {
+				check = time.NewTicker(100 * time.Millisecond)
+				checks = check.C
+			}
 		window:
 			for {
 				select {
@@ -249,10 +265,17 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 					if r.sample != nil {
 						r.sample(t)
 					}
+				case <-checks:
+					if until() {
+						break window
+					}
 				}
 			}
 			samples.Stop()
 			wait.Stop()
+			if check != nil {
+				check.Stop()
+			}
 		}
 		if r.during != nil {
 			r.during(t, i, s)
@@ -416,13 +439,14 @@ func namingLines(out string, stores []string) []string {
 	return lines
 }
 
-// drive drives each event of the register that r's process's sites name, once its first start
-// serves, and answers each it drove: a failure names an event the rig has no driver for.
+// drive drives each event of the register that r's process's sites name and r drives, once its
+// first start serves, and answers each it drove: a failure names an event the rig has no driver
+// for.
 func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started) []string {
 	t.Helper()
 	var driven []string
 	for _, event := range list.Events {
-		if event.Process != r.process.Name {
+		if event.Process != r.process.Name || (r.drives != nil && !r.drives(event.Name)) {
 			continue
 		}
 		switch event.Name {

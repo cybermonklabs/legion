@@ -71,6 +71,7 @@ go_test(
         "ownhub_test.go",
         "run_test.go",
         "sites_test.go",
+        "stores_missing_test.go",
     ],
     data = [
         "//packages/envoy:go_tree",
@@ -85,9 +86,9 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
     # Dispatch's runs take databases of the Postgres server the target's services start.
     services = ["postgres"],  # keep
-    # 26 shards, each one top-level test or a short test with a longer one (audit_test.go's order
-    # deals them), each measured under 450 s.
-    shards = 26,  # keep
+    # 39 shards, each one top-level test, or one of the first eight short tests with one of the last
+    # eight (audit_test.go's order deals them), each measured under 450 s.
+    shards = 39,  # keep
     # Each shard's builds Job peaked at 8.20 to 9.32 GiB (the test container, its Bazel build and the
     # test together), and a tenth over that passes CI's local memory (.bazelrc, build:ci
     # --local_resources=memory=9600), so each shard reserves the whole of it and runs alone in its leg.

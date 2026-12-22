@@ -16,8 +16,15 @@ import (
 // settings bring that work sooner; without them only this wait brings a pass.
 const productionInterval = 5*time.Minute + 10*time.Second
 
-// The reach-back Job's only added settings are the rig's connection settings, which the run
-// without the added settings keeps, so it has no pair.
+// The reach-back Job's added settings beside the rig's connection settings are HOME, the directory
+// the command loads its envoy config from, and ENVOY_STOREAUDIT_SITES: without HOME it exits before
+// any NATS request, so its run without them requests nothing, and its pair is short enough to run
+// both builds in one test.
+
+func TestAddedSettingsHideNoStoreInTheReachBackJob(t *testing.T) {
+	t.Run(string(untagged), func(t *testing.T) { addedSettingsHideNoStore(t, storesites.ReachBack) })
+	t.Run(string(storeaudit), func(t *testing.T) { addedSettingsRecord(t, storesites.ReachBack) })
+}
 
 func TestAddedSettingsHideNoStoreInTheWebhookListener(t *testing.T) {
 	addedSettingsHideNoStore(t, storesites.WebhookListener)
@@ -72,8 +79,8 @@ func addedSettingsRecord(t *testing.T, name string) {
 // addedPair runs the process twice in build b, one run after the other on the test's one cluster,
 // each started once on a fresh account the applied hub's makers fill: first with its added
 // settings, then under its production settings with only the rig's connection settings added,
-// held one production interval after its serving point. It fails t on what fails every run and on
-// a write from either, and answers the two results.
+// held one production interval after its serving point, each under the release's grant alone. It
+// fails t on what fails every run and on a write from either, and answers the two results.
 func addedPair(t *testing.T, name string, b build) (with, without *result) {
 	t.Helper()
 	list := register(t)
@@ -85,6 +92,7 @@ func addedPair(t *testing.T, name string, b build) (with, without *result) {
 		fill := c.fillApplied(t, list, acc)
 		r := productionRun(p, appliedHub+" with its added settings", b, true)
 		r.starts = 1
+		r.grant = grantRelease + ", alone: a run with or without its added settings takes no reduced-grant run"
 		if withoutAdded {
 			r.hub = appliedHub + " without its added settings"
 			r.withoutAdded = true

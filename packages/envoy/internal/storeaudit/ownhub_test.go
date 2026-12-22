@@ -27,9 +27,9 @@ import (
 // ownHub is the hub of a process's own runs: R's start set for the run, and no other store.
 const ownHub = "own"
 
-// The two grants of each own-hub run: the release's grant of the process's identity, and that
-// grant less every subject on a store the run's hub lacks, but the stores R lists as needed by the
-// process under the run's settings.
+// The two grants of a run: the release's grant of the process's identity, and that grant less every
+// subject on a store the run's hub lacks, but the stores R lists as needed by the process under the
+// run's settings.
 const (
 	grantRelease    = "release"
 	grantLessAbsent = "less-absent"
@@ -121,7 +121,7 @@ func ownHubPart(units []ownHubUnit, k, parts int) []ownHubUnit {
 }
 
 // The parts below, and the partition test after them, are in the shard deal's order (audit_test.go):
-// the last ten share their shards with audit_test.go's first ten.
+// the last four share their shards with audit_test.go's first four.
 
 func TestTheWebhookListenerServesOnItsOwnHubPart1(t *testing.T) {
 	servesOnItsOwnHub(t, storesites.WebhookListener, 1)
@@ -237,7 +237,7 @@ func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.P
 	r := run{process: p, settings: hr.settings, hub: ownHub, build: b, serving: 90 * time.Second, grant: grant}
 	if grant == grantLessAbsent {
 		var reduced string
-		r.grants, reduced = lessAbsentGrants(t, list, release, p, hr.settings, held)
+		r.grants, reduced, _ = lessAbsentGrants(t, list, release, p, hr.settings, held)
 		fill = append(fill, reduced)
 	}
 	w := c.watch(t, acc, held)
@@ -342,8 +342,9 @@ func releaseGrant(t *testing.T, id identity) natsgrant.Permissions {
 // lessAbsentGrants writes, in a calloutd -service-grants directory it answers, p's release grant
 // less every subject on a store the hub lacks (held are the stores it holds), but the stores R
 // lists as needed by p under run. A subject is on a store when a token names it: the stream's name,
-// or a bucket's own after $KV. It answers the directory and a line of what it took out.
-func lessAbsentGrants(t *testing.T, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string) (string, string) {
+// or a bucket's own after $KV. It answers the directory, a line of what it took out, and whether it
+// took out any subject.
+func lessAbsentGrants(t *testing.T, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string) (string, string, bool) {
 	t.Helper()
 	id := identityOf(p, run)
 	kept := append(slices.Clone(held), release.Needed(p.Name, run)...)
@@ -397,7 +398,7 @@ func lessAbsentGrants(t *testing.T, list storesites.List, release storesites.Rel
 	if err := os.WriteFile(filepath.Join(dir, id.kind+".json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return dir, fmt.Sprintf("grant %s less %v", id.kind, removed)
+	return dir, fmt.Sprintf("grant %s less %v", id.kind, removed), len(removed) > 0
 }
 
 // ownHubWatch is what an own-hub run reads while it runs: when each start began, its output and the

@@ -339,8 +339,8 @@ func (s *started) probe(path, bearer string, timeout time.Duration) (int, error)
 
 // servingPoint waits up to bound for l's serving point to answer 200 (the listeners' /v1/sessions
 // with the bearer, Dispatch's /healthz), and answers how long after the start it did, or false
-// where it did not or the process exited first.
-func (l *launch) servingPoint(s *started, bound time.Duration) (time.Duration, bool) {
+// where it did not, the process exited first, or stop, where set, answered true first.
+func (l *launch) servingPoint(s *started, bound time.Duration, stop func() bool) (time.Duration, bool) {
 	if l.process.ServingPoint == "" {
 		return 0, false
 	}
@@ -349,7 +349,7 @@ func (l *launch) servingPoint(s *started, bound time.Duration) (time.Duration, b
 		bearer = l.apiToken
 	}
 	end := time.Now().Add(bound)
-	for time.Now().Before(end) && !s.exited() {
+	for time.Now().Before(end) && !s.exited() && (stop == nil || !stop()) {
 		if status, err := s.probe(l.process.ServingPoint, bearer, 2*time.Second); err == nil && status == http.StatusOK {
 			return time.Since(s.began), true
 		}

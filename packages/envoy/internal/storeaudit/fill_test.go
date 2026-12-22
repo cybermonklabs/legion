@@ -190,7 +190,7 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 		// Dispatch's start refuses a hub without ENVOY_NOTIFICATIONS, which the session listener's
 		// start makes before its /v1 routes serve, so the makers after it start once it serves.
 		if l.process.Name == storesites.SessionListener && i < len(launches)-1 {
-			if _, ok := l.servingPoint(starts[i], 3*time.Minute); !ok {
+			if _, ok := l.servingPoint(starts[i], 3*time.Minute, nil); !ok {
 				t.Fatalf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, starts[i].Output.String())
 			}
 		}
@@ -220,7 +220,7 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 				t.Errorf("the maker %s did not exit within 3 minutes on %s:\n%s", l.name, acc.name, s.Output.String())
 			}
 		default:
-			if after, ok := l.servingPoint(s, 3*time.Minute); ok {
+			if after, ok := l.servingPoint(s, 3*time.Minute, nil); ok {
 				did = append(did, fmt.Sprintf("%s served after %s", l.name, after.Round(time.Millisecond)))
 			} else {
 				t.Errorf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, s.Output.String())
