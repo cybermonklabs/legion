@@ -142,12 +142,14 @@ go_binary(
 # These tests use synthetic replay bundles and loopback HTTP only.
 # gazelle:exclude replay_plan_bundle_test.go
 # gazelle:exclude replay_plan_test.go
+# gazelle:exclude replay_reconstruction_fixture_test.go
 # keep
 go_test(
     name = "loadtest_replay_plan_test",
     srcs = [
         "replay_plan_bundle_test.go",
         "replay_plan_test.go",
+        "replay_reconstruction_fixture_test.go",
     ],
     embed = [":loadtest_lib"],
     deps = ["//packages/envoy/internal/dispatch/model"],
