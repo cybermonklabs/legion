@@ -41,7 +41,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  AskResolutionSchema,
   CheckStateChangedEventPayloadSchema,
+  type DispatchEvent,
   issueClaimEventPayloadFields,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -452,7 +454,8 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tree since a `check.state_changed` holds no body and no ask: `eventPayloadTexts`); and an
  *  attribution move's whatever it holds, a fixed description of the deciding input that the server
  *  answers no tree for and the event's line draws as characters (`attribution-move-reason`,
- *  `rendered: false`, in `DISPATCH_READING_SURFACES`). */
+ *  `rendered: false`, in `DISPATCH_READING_SURFACES`).
+ *  None of them changes how this guard reads a person's Markdown, such as an ask's resolution. */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
@@ -846,7 +849,7 @@ describe("every committed recording answers the display tree of every stored tex
   });
 });
 
-describe("recorded attribution reasons keep the display-tree boundary", () => {
+describe("recorded event reasons keep the display-tree boundary", () => {
   const directories = temporaryDirectories("attribution-reason-recordings");
   const literalReason = `the body's trailer "Dispatch: CORE-2"`;
   let recording: Har;
@@ -855,7 +858,7 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
   let payload: Record<string, unknown>;
   let drawing: unknown;
 
-  beforeAll(() => {
+  function* issueEventResponses() {
     for (const file of files) {
       const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
       for (const entry of har.log.entries) {
@@ -867,19 +870,23 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
         ) {
           continue;
         }
-        const events = JSON.parse(entry.response.content.text) as RecordedEvent[];
-        const found = events.find(
-          (event) => event.type === "issue.pull_request_attribution_changed"
-        );
-        const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
-        if (found === undefined || tree === undefined) continue;
-        recording = har;
-        response = entry;
-        attribution = { ...found, trees: undefined };
-        payload = { ...(found.payload as Record<string, unknown>), reason: literalReason };
-        drawing = tree;
-        return;
+        const events = JSON.parse(entry.response.content.text) as DispatchEvent[];
+        yield { har, entry, events };
       }
+    }
+  }
+
+  beforeAll(() => {
+    for (const { har, entry, events } of issueEventResponses()) {
+      const found = events.find((event) => event.type === "issue.pull_request_attribution_changed");
+      const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
+      if (found === undefined || tree === undefined) continue;
+      recording = har;
+      response = entry;
+      attribution = { ...found, trees: undefined };
+      payload = { ...found.payload, reason: literalReason };
+      drawing = tree;
+      return;
     }
     throw new Error(
       "No recorded issue events response carries an attribution move and a display tree"
@@ -915,6 +922,49 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
     }
     expect(checkEvents([{ ...event, trees: { [at]: drawing } }])).toBe(1);
   }
+
+  test("recorded check-state reason codes do not hide unknown codes or ask resolution text", () => {
+    for (const { events } of issueEventResponses()) {
+      const state = events.find(
+        (event) => event.type === "check.state_changed" && event.payload.reason !== ""
+      );
+      const ask = events.find(
+        (event) => event.type === "ask.opened" && holdsContent(event.trees?.["payload.question"])
+      );
+      if (state?.type !== "check.state_changed" || ask?.type !== "ask.opened") continue;
+
+      const code = { ...state, trees: undefined };
+      expect(checkEvents([code])).toBe(1);
+      expect(() =>
+        checkEvents([{ ...code, payload: { ...state.payload, reason: "a new reason in prose" } }])
+      ).toThrow("(check.state_changed) answers payload.reason without a display tree");
+      expect(() =>
+        checkEvents([
+          { ...code, payload: { ...state.payload, details: { reason: ask.payload.question } } },
+        ])
+      ).toThrow("(check.state_changed) answers payload.details.reason without a display tree");
+
+      // Use actual recorded prose and its display tree in the resolution field that takes prose.
+      const resolution = AskResolutionSchema.parse({
+        kind: "resolved",
+        reason: ask.payload.question,
+        actor: ask.actor,
+        at: ask.created_at,
+      });
+      const resolved = {
+        ...ask,
+        type: "ask.resolved",
+        payload: { ...ask.payload, state: "resolved", resolution },
+      };
+      expect(() => checkEvents([code, resolved])).toThrow(
+        "(ask.resolved) answers payload.resolution.reason without a display tree"
+      );
+      const trees = { ...ask.trees, "payload.resolution.reason": ask.trees?.["payload.question"] };
+      expect(checkEvents([code, { ...resolved, trees }])).toBe(2);
+      return;
+    }
+    throw new Error("No recorded issue events response carries a check state and an ask tree");
+  });
 
   test("literal attribution reasons need no display tree", () => {
     for (const reason of [
