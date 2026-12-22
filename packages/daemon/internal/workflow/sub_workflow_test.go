@@ -56,6 +56,47 @@ func seedContainingPlan(t *testing.T, rig *waitRig, bound bool) {
 	})
 }
 
+func TestPassedBoundChildStaysOpenForItsContainingMerge(t *testing.T) {
+	t.Parallel()
+	for _, partsOnly := range []bool{true, false} {
+		name := "ordinary task control"
+		if partsOnly {
+			name = "bound work awaiting containing merge"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			seedContainingPlan(t, rig, partsOnly)
+			rig.seedChild(waitChild, phase.Testing, "testing")
+			const task = "work"
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				version := record.PlanVersion{Issue: waitChild, Generation: waitGeneration, Version: 1,
+					Source: record.PlanSourceOwner, ArtifactID: "child-plan", GivenAt: rig.now, PartsOnly: partsOnly}
+				rows := []record.PlanTask{{Issue: waitChild, Generation: waitGeneration, Task: task, PlanVersion: 1,
+					BlockID: task, State: record.TaskPassed, Place: stepPlace(2), PassedHead: headTwo}}
+				steps := []record.PlanStep{
+					{Issue: waitChild, Generation: waitGeneration, Task: task, Position: 1, Role: "implementer", Agent: "implementer"},
+					{Issue: waitChild, Generation: waitGeneration, Task: task, Position: 2, Role: "tester", Agent: "tester"},
+				}
+				return rig.engine.store.PutPlan(t.Context(), tx, version, rows, steps)
+			})
+			child := rig.issue(waitChild)
+			applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.engine.PutTaskStanding(ctx, tx, child, task)
+			})
+			child = rig.issue(waitChild)
+			closes := rig.statusWrites(waitChild, "done")
+			if partsOnly {
+				if !record.InWorkflow(child) || child.Phase == phase.Done || child.Phase == phase.Verifying || closes != 0 {
+					t.Fatalf("passed child before any containing merge: phase %s, status %s, %d close writes; want an open issue not yet verifying", child.Phase, child.Status, closes)
+				}
+			} else if child.Phase != phase.Done || closes != 1 {
+				t.Fatalf("ordinary passed child: phase %s, %d close writes; want done and one write", child.Phase, closes)
+			}
+		})
+	}
+}
+
 // Without recording the parent merge before the child reports, an otherwise valid later report
 // cannot prove inclusion. The same merge with no binding must not reserve an inclusion for the child.
 func TestContainingMergeIsRecordedBeforeTheBoundChildReports(t *testing.T) {
