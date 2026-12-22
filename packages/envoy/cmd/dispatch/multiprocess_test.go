@@ -3927,7 +3927,9 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 // build takes (delivery.intakeHoldName), and so what holds every process but one off it; a name
 // of each process's own would hold nobody off. The Legion state intake's hold is of that shape
 // too, and one per durable like the delivery durables' two: it runs through the same held durable
-// (delivery.NewHeldDurable) in every process with NATS.
+// (delivery.NewHeldDurable) in every process with NATS. So is the CI intake's hold of dispatch-ci,
+// which every process with NATS tries for by that name (delivery.StartCIIntake). The names are in
+// the query's order.
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
 	rows, err := pair.database.Pool.Query(context.Background(),
@@ -3939,8 +3941,8 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	if err != nil {
 		t.Fatalf("read the intakes' holds: %v", err)
 	}
-	want := make([]string, 0, len(deliveryDurables)+1)
-	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchLegionStateDurable) {
+	want := make([]string, 0, len(deliveryDurables)+2)
+	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchCIDurable, bus.DispatchLegionStateDurable) {
 		want = append(want, "delivery-intake-"+durable)
 	}
 	if !slices.Equal(held, want) {
