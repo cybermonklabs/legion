@@ -35,7 +35,7 @@ E2E_OTHER_STEP_SPECS = [
 ]
 
 # The complete nesting-layout specs, which the `chromium-layout` project alone selects
-# (configurations.ts's nestingLayoutSpecs) and the layout target runs, apart from the spec groups.
+# (configurations.ts's nestingLayoutSpecs), run in parts apart from the other spec groups.
 # e2e/__tests__/full-lane.test.ts holds this list to that pattern and to E2E_OTHER_STEP_SPECS.
 E2E_LAYOUT_SPECS = [
     "e2e/deep-layout.e2e.ts",
