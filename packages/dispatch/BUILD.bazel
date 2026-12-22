@@ -416,13 +416,10 @@ planted_fault_tests(
         "bash",
         "packages/dispatch/e2e/tools/check-planted-fault.sh",
     ],
-    data = glob(
-        ["e2e/**/*.ts"],
-        exclude = ["e2e/__tests__/**"],
-    ) + [
+    data = _TYPECHECK_DATA + [
         "e2e/tools/check-planted-fault.sh",
         ":typecheck_app_checkpoint",
-        ":typecheck_web_files",
+        ":typecheck_declarations",
         "//packages/envoy/internal/dispatch/docs:schema_admission.go",
     ],
     directory = ".",
