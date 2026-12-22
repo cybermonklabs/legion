@@ -619,6 +619,7 @@ func TestABootLinkReadTellsOfTheFirstStoppedMergeOnce(t *testing.T) {
 
 // Both merge paths wait for boot's link read. Only the stopped child needs a notice
 // saying that its task stays stopped.
+// The typed-only control daemon-go-hw4lt caught the missing notice when the writer read only stays.
 func TestAMergeWaitingForBootKeepsItsPlaceAndOnlyTellsAStoppedChild(t *testing.T) {
 	t.Parallel()
 	const boot = "boot-with-merges"
@@ -666,7 +667,7 @@ func TestAMergeWaitingForBootKeepsItsPlaceAndOnlyTellsAStoppedChild(t *testing.T
 				if err != nil {
 					return err
 				}
-				if !outcome.waitsForBoot || outcome.moved || len(outcome.holds) != 0 {
+				if !outcome.waitsForBoot || outcome.stays != "" || outcome.moved || len(outcome.holds) != 0 {
 					t.Fatalf("merge before boot = %+v, want only a boot deferral", outcome)
 				}
 				return nil
