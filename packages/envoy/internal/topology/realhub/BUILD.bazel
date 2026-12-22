@@ -37,7 +37,7 @@ go_test(
     ],  # keep
     deadline = 600,  # keep
     # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
-    # Run the route-reload case without other local test targets competing for the same machine.
+    # Run these clusters without other local test targets competing for the same machine.
     tags = [
         "cpu:16",
         "exclusive-if-local",

@@ -36,8 +36,8 @@ var madeLines = []string{
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
 
-//nolint:paralleltest // the route-reload case must run before the other clusters start.
 func TestTopologyCommandsOnARealHub(t *testing.T) {
+	t.Parallel()
 	bin := binaries{
 		server:  bazelBinary(t, "nats-server", *serverPath),
 		infra:   bazelBinary(t, "envoy-infra", *infraPath),
@@ -126,6 +126,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	// no 10005 answer to meet: that forcing missed and decides nothing, and a later forcing, each on
 	// a fresh hub, decides instead.
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
+		t.Parallel()
 		const poolSize, hold, offline = 4, 15 * time.Second, "peer offline (status 400, error code 10005)"
 		end, bounded := testwait.GiveUpAt(t)
 		took := false
