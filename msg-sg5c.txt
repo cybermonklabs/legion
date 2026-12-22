@@ -1,0 +1,7 @@
+chore(cipher): merge sg5 7ad28b14 into legion/INFRA-7125 (INFRA-7125, rehearsal)
+
+Merges the merge train's sg5 chain, on sg4's re-pushed head, into #7530's
+merge of sg4, carrying the resolutions of the sg5r rehearsal 2d3b5135, whose
+every carried path sg5's chain holds unchanged. The one new conflict is
+release.yaml's legion paths, which keep #7530's internal/cipher/jws/ and sg4's
+internal/cipher/wire/.
