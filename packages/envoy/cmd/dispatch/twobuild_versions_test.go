@@ -27,11 +27,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1010,69 +1007,6 @@ type writtenVersion struct {
 	holds    string
 }
 
-// settleThroughTheSocket types paragraph at the end of the document through a document socket of
-// writer's process, opened with the page parameters writer's own page presents and authenticated
-// with that page's token, as a person typing in that build's page does, once the socket's copy
-// holds held. A socket joins its room read-only, and the answer to its token is what makes it
-// writable (docs' Service.authorizeSchemaVersion), so the socket must answer writable before
-// anything is typed. The room's settlement then writes the next version; it answers that
-// version's number and true.
-//
-// Where the page admission's rule (admittedScope) admits writer's own page read-only while both
-// builds serve - as it does on both builds once the newer one creates elements of a manifest
-// version the older one cannot read, until the older build is gone - no person can type in that
-// page, so no settlement writes a version. Then it opens the socket, requires the server to admit
-// it read-only, as the rule says, and answers false.
-func settleThroughTheSocket(t *testing.T, builds *twoBuilds, writer documentSide, artifactID, held, paragraph string) (int, bool) {
-	t.Helper()
-	if scope := admittedScope(writer, writer, builds.fleet(t)); scope != writableScope {
-		socket := openDocumentSocket(t, writer.process, artifactID, writer.page)
-		if socket.scope != scope {
-			t.Fatalf("the %s admits its own page's socket (%s) as %q while both builds serve, want %q", writer.name, writer.page, socket.scope, scope)
-		}
-		t.Logf("the %s admits its own page's socket (%s) as %q while both builds serve, so no settlement writes a version of %s", writer.name, writer.page, socket.scope, artifactID)
-		return 0, false
-	}
-	before, _ := latestVersionOf(t, writer.process, artifactID)
-	address := "ws://127.0.0.1:" + strconv.Itoa(writer.process.port) + "/ws/doc/" + artifactID + "?" + writer.page.query.Encode()
-	editor := docstest.Dial(t, address, http.Header{"X-Dispatch-User": {dispatchTestLogin}}, artifactID, crdt.New())
-	defer editor.Close()
-	if scope, err := editor.AwaitAuthentication(t, writer.page.token); err != nil || scope != writableScope {
-		t.Fatalf("the %s admits its own page's socket (%s) with scope %q, %v; want %q, as the page admission states", writer.name, writer.page, scope, err, writableScope)
-	}
-	holding := func(peer *docstest.Peer) string {
-		if rendered := markdown(peer); !strings.Contains(rendered, held) {
-			return rendered
-		}
-		return held
-	}
-	if err := editor.AwaitText(t, holding, held); err != nil {
-		t.Fatalf("the %s's document socket for %s: %v", writer.name, artifactID, err)
-	}
-	typed, err := pmdoc.Parse(paragraph + "\n")
-	if err != nil {
-		t.Fatalf("parse %q: %v", paragraph, err)
-	}
-	fragment := editor.Doc.GetXmlFragment("prosemirror")
-	var changeErr error
-	if _, err := editor.Send(func(txn *crdt.Transaction) {
-		tree, err := pmdoc.ReadInTransaction(txn, fragment)
-		if err != nil {
-			changeErr = err
-			return
-		}
-		tree.Children = append(tree.Children, typed.Children...)
-		changeErr = pmdoc.Update(txn, fragment, tree)
-	}); err != nil || changeErr != nil {
-		t.Fatalf("type %q on the %s's document socket: %v %v", paragraph, writer.name, err, changeErr)
-	}
-	settled := testwait.Until(t, fmt.Sprintf("the %s's settlement of %s to write a version holding %q", writer.name, artifactID, paragraph), func() (int, bool) {
-		number, stored := latestVersionOf(t, writer.process, artifactID)
-		return number, number > before && strings.Contains(stored, paragraph)
-	})
-	return settled, true
-}
-
 // versionMarkdownThrough is the markdown of version number of the document as p serves it (GET
 // /api/v1/artifacts/{id}/versions/{n}).
 func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string, number int) string {
@@ -1092,10 +1026,10 @@ const registeredVersionForms = 2
 // migrations ran beside it. The previous build creates the issue, whose spec it writes, and makes
 // the plan, stored as a file by an older upload (seedFileUnderRoleName), a document with a Markdown
 // upload. Then each build writes a document of its own: an upload that creates it, an upload of its
-// next version, an edit, a named version, and a settlement through the document socket its own page
-// opens, where the page admission lets that page write (settleThroughTheSocket); the test records
-// which build wrote each version. The other build reads each document and each version through the
-// routes that return version text (servedDocument.reads), and the current build's answer to each
+// next version, an edit, a named version, and a version written when the document settles an ask
+// resolved through the writer's API. The test records which build wrote each version. The other
+// build reads each document and each version through the routes that return version text
+// (servedDocument.reads), and the current build's answer to each
 // read equals the previous build's, whichever build wrote, as
 // answerDifference holds this build's answer to the previous release's: the test names in its
 // output each member the previous build does not send, and compares the rest of the answer. Each
@@ -1109,6 +1043,7 @@ const registeredVersionForms = 2
 // its own migrations made that table. Last, the CLI of each build, against the other build's
 // server, reads the plan's former file version, the plan's document version and a version the
 // other build wrote (`dispatch doc-read --version <n>`), each as it is stored.
+// A reader asked to parse that last settled version refuses it if its declared schema is too new.
 func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
@@ -1145,17 +1080,28 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	own := map[*documentSide]*servedDocument{}
 	for _, writer := range []*documentSide{previousSide, currentSide} {
 		// The texts name the build by a plain word, so its markdown renders as written.
-		label := strings.Fields(writer.name)[0] + " build"
-		p, name := writer.process, "written-by-the-"+strings.Fields(writer.name)[0]+".md"
+		build := strings.Fields(writer.name)[0]
+		label := build + " build"
+		p, name := writer.process, "written-by-the-"+build+".md"
 		id, first := uploadText(t, p, issueArtifacts, name, "# Written by the "+label+"\n\nThe first upload of the "+label+".\n", nil)
 		secondText := "The second upload of the " + label + "."
-		_, second := uploadText(t, p, issueArtifacts, name, "# Written by the "+label+"\n\n"+secondText+"\n", p.uploadBase(t, issueArtifacts, name))
+		blockID := "versionform" + build
+		question := "\n:::ask{#" + blockID + " urgency=\"med\" multiple=\"false\"}\n" +
+			"Ship the version?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
+		_, second := uploadText(t, p, issueArtifacts, name, "# Written by the "+label+"\n\n"+secondText+"\n"+question, p.uploadBase(t, issueArtifacts, name))
 		edit := "The edit of the " + label + "."
 		appendParagraph(t, p, id, edit)
 		edited, _ := latestVersionOf(t, p, id)
 		named := nameVersion(t, p, id, "The "+label+"'s edit, named")
-		typed := "Typed on the document socket of the " + label + "."
-		settled, settles := settleThroughTheSocket(t, builds, *writer, id, edit, typed)
+		askID := waitForBlockAsk(t, p, issue, blockID)
+		waitForSettled(t, builds, id)
+		before, _ := latestVersionOf(t, p, id)
+		p.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", `{"kind":"resolved","reason":"Settled in the thread."}`, http.StatusOK)
+		const resolved = ` state="resolved"`
+		settled := testwait.Until(t, "the "+label+" to settle the resolved ask into a new version of "+name, func() (int, bool) {
+			number, stored := latestVersionOf(t, p, id)
+			return number, number > before && strings.Contains(stored, resolved)
+		})
 		waitForSettled(t, builds, id)
 		document := readServedDocument(t, p, id, issueArtifacts, twinRoute)
 		own[writer] = document
@@ -1164,10 +1110,8 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 			writtenVersion{document: document, number: second, writer: writer, how: "an upload", holds: secondText},
 			writtenVersion{document: document, number: edited, writer: writer, how: "an edit", holds: edit},
 			writtenVersion{document: document, number: named, writer: writer, how: "a named version", holds: edit},
+			writtenVersion{document: document, number: settled, writer: writer, how: "settlement of an ask resolved through the API", holds: resolved},
 		)
-		if settles {
-			written = append(written, writtenVersion{document: document, number: settled, writer: writer, how: "a settlement through the document socket", holds: typed})
-		}
 	}
 
 	// Each read below is made through both builds, one after the other, so every pass the writes
@@ -1313,6 +1257,26 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 				t.Errorf("the %s against the %s prints %s version %d as\n%s\nwant its text\n%s", run.cli.name, run.server.name, version.document.name, version.number, printed, want)
 			}
 		}
+	}
+
+	// The last row is the current build's settlement, whose text above read as written.
+	// The plain Markdown read is not an admission check: ask the current server to parse its blocks.
+	settled := written[len(written)-1]
+	target := "/api/v1/artifacts/" + settled.document.id + "/versions/" + strconv.Itoa(settled.number) + "?blocks=true"
+	currentSide.process.call(t, http.MethodGet, target, "", http.StatusOK)
+	if tag, err := builds.database.Pool.Exec(ctx, `
+		update artifact_version_forms f set schema_version = $3
+		  from artifact_versions v
+		 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = $2`,
+		settled.document.id, settled.number, pmdoc.SchemaVersion()+1); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("declare the settled version's newer schema: %v (%d rows)", err, tag.RowsAffected())
+	}
+	refused := currentSide.process.call(t, http.MethodGet, target, "", http.StatusConflict)
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(refused, &refusal); err != nil || refusal.Code != "DOC_NEWER_CONTENT" {
+		t.Fatalf("read of the newer settled version returned %s, want DOC_NEWER_CONTENT: %v", refused, err)
 	}
 	t.Logf("the %s and the %s each read every version the other wrote:\n%s", builds.previousName(), builds.currentName(), writtenText(written))
 }
