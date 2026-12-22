@@ -245,17 +245,6 @@ func noticeSentences(reason string) []string {
 	return strings.Split(strings.TrimSuffix(strings.TrimSpace(reason), "."), ". ")
 }
 
-// sentencesNaming counts the sentences of reason that name both a and b.
-func sentencesNaming(reason, a, b string) int {
-	n := 0
-	for _, s := range noticeSentences(reason) {
-		if strings.Contains(s, a) && strings.Contains(s, b) {
-			n++
-		}
-	}
-	return n
-}
-
 // mergedFrom is the branch row's start of a next change that starts from a merge of nextMergedHead
 // into base.
 func mergedFrom(base string) *record.BranchFrom {

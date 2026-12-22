@@ -21,6 +21,8 @@ done
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 if ! require_loopback_env db_host DATABASE_URL "this run creates and drops scratch databases there"; then
@@ -188,8 +190,9 @@ case "$mode" in
     ;;
   seed)
     # A baseline is a real recorded tree, never a switch that disables the feature in head.
+    # One commit deep into a shallow checkout, with its history into a whole one (fetch_base_commit).
     fetch_baseline() {
-      git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$root" fetch --depth 1 origin "$base"
+      fetch_base_commit "$root" "$base"
     }
     archive_baseline() {
       git -C "$root" archive --format=tar "$base" | tar -xf - -C "$work/base"

@@ -1,7 +1,7 @@
 import type { IssueDetails } from "../../../api/types";
 import {
   isParentStatusConflict,
-  issueHasParentOrOpenChild,
+  issueClosesOverOpenChild,
   type ParentStatusQuestion,
   useParentStatusMove,
 } from "./useParentStatusMove";
@@ -9,16 +9,16 @@ import {
 /** What an issue header's status writes take from the rule's question (R24, D13). */
 export interface IssueStatusMove {
   /** Makes the header's write of `status` (`patch`, the issue's `PATCH`) through the question:
-   *  for an issue the page knows has a parent or an open child, the dry run first, then `patch`,
+   *  for a close of an issue the page knows has an open child, the dry run first, then `patch`,
    *  or the question where Dispatch's rule would refuse it. A pick the rule asks nothing of is
    *  saved even if the header has gone by the time the dry run answers; a question nobody is
    *  left to answer writes nothing. */
   readonly move: (status: string, patch: () => unknown) => void;
   /** The `onError` of each header write of `key` that can carry a status: where the write set the
-   *  status and Dispatch refused it under the rule - the page read the parent or the children
-   *  before they changed - it asks the question, as a refused dry run does. Each such write
-   *  carries one field, so a write that sets the status sets nothing else. Any other refusal
-   *  stays the header's to show. */
+   *  status and Dispatch refused it under the rule - the page read the children before they
+   *  changed, or could not see an open issue below a closed child - it asks the question, as a
+   *  refused dry run does. Each such write carries one field, so a write that sets the status
+   *  sets nothing else. Any other refusal stays the header's to show. */
   readonly onError: (
     error: unknown,
     key: string,
@@ -41,16 +41,14 @@ export interface IssueStatusMove {
  * rows - goes through `move`, and each write that can carry a status hands its refusal to
  * `onError`.
  */
-export function useIssueStatusMove(
-  issue: Pick<IssueDetails, "children" | "key" | "parent">
-): IssueStatusMove {
+export function useIssueStatusMove(issue: Pick<IssueDetails, "children" | "key">): IssueStatusMove {
   const parentStatus = useParentStatusMove();
   return {
     move: (status, patch) => {
       void parentStatus.move({
         key: issue.key,
         patch,
-        related: issueHasParentOrOpenChild(issue),
+        refusable: issueClosesOverOpenChild(issue, status),
         status,
       });
     },

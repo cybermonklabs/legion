@@ -131,13 +131,14 @@ func VerdictOf(err error) Verdict {
 }
 
 // Unlanded says whether err, the answer to one unkeyed write (HTTPClient.SetStatusAt,
-// HTTPClient.HandOver), is Dispatch's own refusal of that very request, which never lands: a 4xx
+// HTTPClient.HandOver), says that very request never lands: Dispatch's own refusal of it, a 4xx
 // carrying one of Dispatch's codes, but a 401, a 408 and a 429, the statuses Dispatch's keyed
-// layer stores no verdict for (storedKeyStatus). A 5xx, a transport failure and a codeless 4xx of
-// whatever stands in front of Dispatch say nothing of whether the write landed. It says nothing of
-// any earlier request either: a write sent again after an answer that settled nothing may meet
-// the refusal its own first request's landing caused (ISSUE_CHANGED).
+// layer stores no verdict for (storedKeyStatus), or its answer that it kept the issue as it stands
+// (StatusKept). A 5xx, a transport failure and a codeless 4xx of whatever stands in front of
+// Dispatch say nothing of whether the write landed. It says nothing of any earlier request either:
+// a write sent again after an answer that settled nothing may meet the refusal its own first
+// request's landing caused (ISSUE_CHANGED).
 func Unlanded(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Code != "" && storedKeyStatus(refusal.Status)
+	return Kept(err) || (errors.As(err, &refusal) && refusal.Code != "" && storedKeyStatus(refusal.Status))
 }

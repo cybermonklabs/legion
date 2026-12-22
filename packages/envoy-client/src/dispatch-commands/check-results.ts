@@ -332,7 +332,7 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
 /** Under a check's head line: the line of each head a pass of the check must stand at,
  *  `  - <place> at <commit> (<when Dispatch learned it>): <state>` in the words the Verification
  *  tab shows too (`subjectStateWords`), the time as the head line names a basis's
- *  (`learnedText`), each followed, on a check CI proves, by the pull-request body line of that
+ *  (`learnedText`), each followed, on a check CI proves, by the pull request line of that
  *  head; then, where an open pull request's head is one, the line that counts the merged pull
  *  requests the check compared with, which decide nothing while one is open and get no line of
  *  their own. */
@@ -415,14 +415,14 @@ function resultLines(
  *  why, in the sentence Dispatch wrote. The check's words end the line. Whether a pass stands
  *  follows, from the same `pass_stands` and in the same words as a recorded check's head line, so
  *  the gate reads both kinds alike, then the line of each head (`subjectLines`), each with the
- *  pull-request body line Dispatch wrote for that head, which the implementer copies into that
- *  pull request's body. A server that names no read at each head gets the one body line of `ci`
- *  under the pass line instead, and so does no issue with no pull request head (`no_head`), which
- *  has no body to write it in. Then the run's reading: its conclusion, output and URL. The
- *  results derived at the other heads follow, in the order the API serves them, as a recorded
- *  result prints (`resultLines`). In a read at a commit (`at`), `ci` is the read at that commit,
- *  and the line is the result that read derived (`ci.result`), or that read's reason for none: a
- *  result derived at another head is never the line's answer at that commit. */
+ *  pull request line Dispatch wrote for that head. A server that names no read at each head
+ *  gets the one pull request line of `ci` under the pass line instead, but for an issue with no
+ *  pull request head (`no_head`), which has no pull request. Then the run's reading: its conclusion,
+ *  output and URL. The results derived at the other heads follow, in the order the API serves
+ *  them, as a recorded result prints (`resultLines`). In a read at a commit (`at`), `ci` is the
+ *  read at that commit, and the line is the result that read derived (`ci.result`), or that
+ *  read's reason for none: a result derived at another head is never the line's answer at that
+ *  commit. */
 function ciCheckLines(
   check: CheckBlock,
   ci: CheckCI,
