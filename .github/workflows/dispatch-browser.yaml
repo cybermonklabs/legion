@@ -206,27 +206,66 @@ jobs:
           bazel test --config=ci --test_env=GITHUB_WORKSPACE
           --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_layout
+      - name: Collect both layout shards' test outputs
+        id: outputs
+        if: always()
+        shell: bash
+        working-directory: packages/dispatch
+        run: |
+          logs=$(bazel info --config=ci bazel-testlogs)/packages/dispatch
+          out=$(mktemp -d "$RUNNER_TEMP/layout-outputs.XXXXXXXX")
+          echo "dir=$out" >> "$GITHUB_OUTPUT"
+          mkdir -p "$out/"{shard-blobs,blob-report,rows,dispatch-e2e-record,test-results}
+          for shard in 1 2; do
+            src="$logs/e2e_layout_shard_$shard/test.outputs"
+            if [[ -d "$src/blob-report" ]]; then
+              cp -a -- "$src/blob-report/." "$out/shard-blobs/"
+            fi
+            if [[ -d "$src/rows" ]]; then
+              cp -a -- "$src/rows/." "$out/rows/"
+            fi
+            for dir in dispatch-e2e-record test-results; do
+              if [[ -d "$src/$dir" ]]; then
+                cp -a -- "$src/$dir" "$out/$dir/shard-$shard"
+              fi
+            done
+          done
+          total=0
+          for shard in 1 2; do
+            test -s "$out/shard-blobs/report-layout-shard-$shard.zip"
+            count=$(cat "$out/rows/layout-shard-$shard.txt")
+            [[ $count =~ ^[0-9]+$ ]]
+            total=$((total + 10#$count))
+          done
+          # The merge job expects one blob and one count for the layout leg, not one per shard.
+          status=0
+          PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report" \
+            PLAYWRIGHT_BLOB_OUTPUT_NAME=report-alone-chromium-layout.zip \
+            bunx playwright merge-reports --reporter=blob "$out/shard-blobs" || status=$?
+          if [[ ! -s "$out/blob-report/report-alone-chromium-layout.zip" ]]; then
+            echo "::error::The layout shard reports did not merge into a blob (exit $status)"
+            exit 1
+          fi
+          printf '%s\n' "$total" > "$out/rows/alone-chromium-layout.txt"
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: ${{ inputs.job }}-blob-alone-chromium-layout-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/leg-report
-      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
-      - name: What the run left behind
-        if: always()
-        run: .github/scripts/dispatch-browser-alone-record.sh
+          path: |
+            ${{ steps.outputs.outputs.dir }}/blob-report
+            ${{ steps.outputs.outputs.dir }}/rows
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: ${{ inputs.job }}-record-alone-chromium-layout-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dispatch-e2e-record
+          path: ${{ steps.outputs.outputs.dir }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#alone-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: ${{ inputs.job }}-test-results-alone-chromium-layout-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ steps.outputs.outputs.dir }}/test-results
           if-no-files-found: ignore
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
@@ -444,11 +483,15 @@ jobs:
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
       # why: .github/ci-notes/dispatch-browser.md#embedder
+      - name: Find the target's test outputs
+        id: outputs
+        if: failure()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_embedder/test.outputs" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ steps.outputs.outputs.dir }}/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
   visual:
