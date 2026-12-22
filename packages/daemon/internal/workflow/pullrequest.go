@@ -2707,11 +2707,11 @@ type MergeAt struct {
 	Issue       *record.Issue
 	PullRequest *record.PullRequest
 	Task        string
-	// Merger is the merger a message about the pull request reaches. It is "" while a task of the
-	// plan stands at its merge with no merge run open: its merger's start is owed and waits, for
-	// the merger's agent while another task's merge holds it, and the message waits for that
-	// start. A run with no plan rows has one merge, so its merger is the claim of its open merge run,
-	// else the merger's own claim (noPlanMergeRun).
+	// Merger is the merger a message about the pull request reaches. It is "" while the task stands
+	// at its merge with no merge run open: its merger's start is owed and waits, for the merger's
+	// agent while another task's merge holds it, and the message waits for that start. A run with no
+	// plan rows never stands at its merge (noPlanScope), so its pull request is left, never waited
+	// for.
 	Merger claim.Token
 	Left   string
 }
@@ -2796,19 +2796,12 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	if at.Left = leftMergingAt(s, lingers, *pr, own, head); at.Left != "" {
 		return at, nil
 	}
-	var run record.Run
-	var found bool
-	switch {
-	case s.run != (record.StepRef{}):
-		if run, found, err = store.Run(ctx, tx, s.run); err != nil {
-			return MergeAt{}, err
-		}
-	case stored != nil:
+	if s.run == (record.StepRef{}) {
 		return at, nil
-	default:
-		if run, found, err = noPlanMergeRun(ctx, store, tx, *issue); err != nil {
-			return MergeAt{}, err
-		}
+	}
+	run, found, err := store.Run(ctx, tx, s.run)
+	if err != nil {
+		return MergeAt{}, err
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -2816,23 +2809,6 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	}
 	at.Merger, err = record.RunWorker(project, key, claim.RoleMerger, run, found)
 	return at, err
-}
-
-// noPlanMergeRun is the open merge run of issue's generation, and false where none is open, for a
-// run with no plan rows: its scope names no task row, so no run is attached to it (scopeWithRun).
-// Such a run has one task and one merge, so no other merge holds its merger, and with no merge run
-// open the message reaches the merger's own claim (record.RunWorker), whose start it waits for.
-func noPlanMergeRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (record.Run, bool, error) {
-	runs, err := store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return record.Run{}, false, err
-	}
-	for _, run := range runs {
-		if run.Ref.Generation() == issue.Generation && run.Ref.Kind() == record.PlaceMerge {
-			return run, true, nil
-		}
-	}
-	return record.Run{}, false, nil
 }
 
 // leftMergingAt says why the workflow no longer works the merge of s's task at head of pr, the pull

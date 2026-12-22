@@ -409,30 +409,23 @@ func mergingAtOf(t *testing.T, m mergingIssue, number int, head string) MergeAt 
 	return at
 }
 
-// The merge queue's removal of the pull request of a run with no plan rows reaches its merger: such
-// a run has one merge, and with no merge run open its merger is the merger's own claim
-// (noPlanMergeRun), which the message waits for as it waits for any merger's session. LEGION-209
-// stands in merging with no plan rows and its own pull request #43 open at head-43. The fault it
-// catches is the reading that attached no run to a scope with no task row and answered no merger,
-// under which the removal waited for a start no task owes, for good.
-func TestAMergeQueueRemovalOfARunWithNoPlanRowsReachesItsMerger(t *testing.T) {
+// The merge queue's removal of the pull request of a run with no plan rows is left, with its
+// reason, and never waited for: such a run stands where its issue's own states put it, never at its
+// merge (noPlanScope), whatever phase its record's copy names, so no merger start is owed for it
+// to wait on. LEGION-209's record names merging, its run holds no plan rows, and its own pull
+// request #43 is open at head-43. The fault it catches is a read that took such a run as merging,
+// under which the removal finds no merge run (scopeWithRun attaches none to a scope with no task
+// row) and waits, answering no merger and no reason, for good.
+func TestAMergeQueueRemovalOfARunWithNoPlanRowsIsLeftNotWaitedFor(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 	child := stepChildOn(t, pool, "LEGION-209", phase.Merging, func() {})
 	seedChildPR(t, pool, record.PullRequestOpen)
 	m := mergingIssue{pool: pool, engine: returnEngine()}
-	project, err := claim.ProjectToken(child.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	merger, err := claim.NewToken(project, child.Key, claim.RoleMerger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if at := mergingAtOf(t, m, 43, "head-43"); at.Left != "" || at.Merger != merger {
-		t.Fatalf("the removal of #43 of %s, a run with no plan rows, reads left %q and merger %q; want it merging, for %s",
-			child.Key, at.Left, at.Merger, merger)
+	if at := mergingAtOf(t, m, 43, "head-43"); !strings.Contains(at.Left, "not merging") || at.Merger != "" {
+		t.Fatalf("the removal of #43 of %s, a run with no plan rows, reads left %q and merger %q; want it left as not merging, with no merger",
+			child.Key, at.Left, at.Merger)
 	}
 }
 

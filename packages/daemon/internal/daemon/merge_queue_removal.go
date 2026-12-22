@@ -139,10 +139,9 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // that task stands at its merge with no merge run open, its merger's start is owed and waits, for
 // the merger's agent while another task's merge holds it, and the row waits for that start: the
 // message is for the merger of that task's merge, never for the session that works another task's
-// merge on the same claim. A run with no plan rows has one merge, so its message reaches the
-// claim of its open merge run, else the merger's own claim (workflow.MergeAt.Merger). What
-// follows - a claim that failed or retired, the design gate and the news the merger is owed, the
-// wake and the publish - is deliverHeld's.
+// merge on the same claim. A run with no plan rows never stands at its merge, so its row finishes
+// undelivered at its first attempt. What follows - a claim that failed or retired, the design gate
+// and the news the merger is owed, the wake and the publish - is deliverHeld's.
 //
 // A merger the design gate holds may not know the gate closed, and woken by this message it could
 // enqueue the pull request again against the gate, which holds the merge; a merger woken before
