@@ -389,10 +389,7 @@ type phaseOwners struct {
 // root's row because a row says the daemon has started that one issue and nothing about the
 // tree: a root that arrived from another tree carries one while the tree of its own has still to
 // be opened (record.KeepsSlot).
-// A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
-// root whose pull request merged into another issue's branch stands in merging, since that merge
-// moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and resuming
-// its merger there would hand it the same phase again at every boot, for days.
+// A phase its own terminating fact has already met is given no owner either (PhaseFinished).
 // The owner of admitted and of accepting is an architect and no phase worker, so no issue in
 // either is given one. On a root it is the root's own architect, which admission starts with the
 // tree. On a child it is the architect that owns it: its own while that claim holds its role,
@@ -566,8 +563,7 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // boot's fact (AwaitBoot); the boot moves it into verifying, whose close
 // waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
 // child's close may have moved the merged issues above it. An issue it moves is told close-waits
-// once, at that move. The sweep skips merges recorded as merges into other issues' branches
-// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
+// once, at that move. The sweep moves nothing of an issue whose
 // merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
@@ -597,9 +593,6 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			if err != nil {
 				return err
 			}
-			continue
-		}
-		if pr.MergedIntoIssueBase {
 			continue
 		}
 		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)

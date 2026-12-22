@@ -1,5 +1,0 @@
-kind: Fixed
-body: When a task’s pull request merges into another issue’s branch, Legion tells the task’s own issue architect instead of starting the notice at the parent. If the task still awaits its merge, its architect opens a new pull request to main instead of closing the issue.
-time: 2026-12-22T17:49:50.174041697Z
-custom:
-    Issue: pr12247

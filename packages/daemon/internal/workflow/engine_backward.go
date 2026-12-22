@@ -155,8 +155,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// The merge of the task's own pull request refuses the move in every phase: in merging, which
 	// the merged pull request has finished (PhaseFinished) and which the merge leaves for verifying
 	// (closeMerged), and in an earlier phase whose pull request merged early, which the architect is
-	// told of (merged). A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-	// is no merge of the issue and refuses nothing.
+	// told of (merged).
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err

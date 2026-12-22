@@ -924,9 +924,7 @@ var witnessesMergedGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.Wit
 	"Workflow.Witnesses.MergedGate.merged_lacking_moves",
 	"Workflow.Witnesses.MergedGate.merged_holding_moves",
 	"Workflow.Witnesses.MergedGate.open_lacking_returns",
-	"Workflow.Witnesses.MergedGate.issue_base_lacking_returns",
-	"Workflow.Witnesses.MergedGate.merged_unread_moves",
-	"Workflow.Witnesses.MergedGate.issue_base_passed_returns")
+	"Workflow.Witnesses.MergedGate.merged_unread_moves")
 
 func TestLean_Witnesses_MergedGate_merged_lacking_moves(t *testing.T) {
 	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.merged_lacking_moves")
@@ -940,16 +938,8 @@ func TestLean_Witnesses_MergedGate_open_lacking_returns(t *testing.T) {
 	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.open_lacking_returns")
 }
 
-func TestLean_Witnesses_MergedGate_issue_base_lacking_returns(t *testing.T) {
-	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.issue_base_lacking_returns")
-}
-
 func TestLean_Witnesses_MergedGate_merged_unread_moves(t *testing.T) {
 	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.merged_unread_moves")
-}
-
-func TestLean_Witnesses_MergedGate_issue_base_passed_returns(t *testing.T) {
-	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.issue_base_passed_returns")
 }
 
 var faultsMergedGateWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedGateWaits",
@@ -2154,8 +2144,7 @@ var faultsMergedStands = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faul
 	"Workflow.Faults.MergedStands.site5_facts",
 	"Workflow.Faults.MergedStands.refutes_pull_request",
 	"Workflow.Faults.MergedStands.refutes_open",
-	"Workflow.Faults.MergedStands.refutes_told",
-	"Workflow.Faults.MergedStands.refutes_merged_into_issue")
+	"Workflow.Faults.MergedStands.refutes_told")
 
 func TestLean_Faults_MergedStands_controls(t *testing.T) {
 	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.controls")
@@ -2179,10 +2168,6 @@ func TestLean_Faults_MergedStands_refutes_open(t *testing.T) {
 
 func TestLean_Faults_MergedStands_refutes_told(t *testing.T) {
 	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.refutes_told")
-}
-
-func TestLean_Faults_MergedStands_refutes_merged_into_issue(t *testing.T) {
-	faultsMergedStands.Check(t, "Workflow.Faults.MergedStands.refutes_merged_into_issue")
 }
 
 var faultsSilentRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SilentRound",
@@ -2450,7 +2435,6 @@ var heldCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldComp
 	"Workflow.HeldCompletion.refused_entry",
 	"Workflow.HeldCompletion.refused_next_move",
 	"Workflow.HeldCompletion.ended_hold_next_move",
-	"Workflow.HeldCompletion.Cases.merged_other_head_ends_hold",
 	"Workflow.HeldCompletion.Cases.closed_after_hold_ends_hold",
 	"Workflow.HeldCompletion.Cases.merged_to_main_applies",
 	"Workflow.HeldCompletion.Cases.closed_on_main_applies",
@@ -2522,10 +2506,6 @@ func TestLean_HeldCompletion_refused_next_move(t *testing.T) {
 
 func TestLean_HeldCompletion_ended_hold_next_move(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.ended_hold_next_move")
-}
-
-func TestLean_HeldCompletion_Cases_merged_other_head_ends_hold(t *testing.T) {
-	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.merged_other_head_ends_hold")
 }
 
 func TestLean_HeldCompletion_Cases_closed_after_hold_ends_hold(t *testing.T) {

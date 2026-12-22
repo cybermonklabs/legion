@@ -2391,7 +2391,6 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindCloseRead:        false,
 		record.OutboxKindMergeRead:        false,
 		record.OutboxKindForwardMergeRead: false,
-		record.OutboxKindStackedCarryRead: false,
 		// Records write the history of work to Dispatch, not to a role.
 		record.OutboxKindStepRecord:        false,
 		record.OutboxKindPlanRecord:        false,

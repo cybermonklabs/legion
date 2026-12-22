@@ -106,7 +106,7 @@ func (g *codecGen) told() workflow.Told {
 
 func (g *codecGen) pullRequest() workflow.PullRequest {
 	return workflow.PullRequest{State: g.text(), Head: g.text(), Draft: g.flag(), Repo: g.text(), Number: g.num(), Task: g.text(),
-		Branch: g.text(), MergedIntoIssueBase: g.flag(), WorkingCopy: g.text(), MergeForward: g.mergeForward(),
+		Branch: g.text(), WorkingCopy: g.text(), MergeForward: g.mergeForward(),
 		Pushes: codecList(g, (*codecGen).push), MergeState: g.text(), Mergeability: g.text(),
 		HeadChecks: g.text(), Checks: g.text(), ReviewRequests: g.num(), ReviewRequestsRead: g.flag(),
 		NullMergeableReads: g.num(), NullMergeableSince: core.Time(g.num()), StateReadAt: core.Time(g.num()),
@@ -163,7 +163,7 @@ func (g *codecGen) task() workflow.Task {
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
+		PullMergeForward: g.mergeForward(), AgentHeldByChildren: g.flag(),
 		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
 		Forward: g.forward()}
 }

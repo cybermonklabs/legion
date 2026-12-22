@@ -830,10 +830,8 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // close would wait for an opening that nothing makes. The merges are its merge snapshot
 // (Issue.Merge), whose check the term waits for, and each other merge its record admits as its
 // run's (mergesOfRun), with its own merge (mergeOf), so each merge of the set, a linked one
-// included, has a check of its own and none replaces another. A merge
-// into another issue's branch (record.PullRequest.MergedIntoIssueBase) opens none here: its change
-// reaches the default branch only through a later merge, which the leave follows
-// (checkPathsAtClose). The read in verifying (openCheckAtRead) and the end of a next change with no
+// included, has a check of its own and none replaces another. The read in verifying
+// (openCheckAtRead) and the end of a next change with no
 // pull request (endChange) open the checks of an issue in verifying here. No check opens here while
 // this process's boot has still to take the links of the running issues (awaitsBoot): until then
 // the store lacks each link Dispatch gained while no daemon of this release ran, so the hold of the
@@ -847,7 +845,7 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	merges := []record.Merge{issue.Merge}
 	for _, pr := range runs {
-		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
+		if pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo) {
 			merges = append(merges, e.mergeOf(issue, *pr))
 		}
 	}
@@ -1890,12 +1888,9 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // back. Where the rule does not count the row, the row counts where the leave would take it: the
 // merged row the issue's snapshot names, while the record holds it (heldSnapshotMerge, the one rule
 // of the leave and of this door; decision
-// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c). A row whose merge was
-// recorded as one into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no phase, and its
-// architect ends the issue with done (otherIssueBaseReason). It is the one statement of the rule
-// for a child's architect's done (closesByChecks) and a root's close_root (closeRootRefusal, which
-// closeRoot and the route's CloseRootRefusal both call).
+// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c). It is the one statement of
+// the rule for a child's architect's done (closesByChecks) and a root's close_root
+// (closeRootRefusal, which closeRoot and the route's CloseRootRefusal both call).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil

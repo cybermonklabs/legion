@@ -584,14 +584,13 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 	}
 }
 
-// A member's pull request has merged, for its news, only where its merge is the member's own: one
-// that merged into another issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the
-// member, which stays where it stands, so the facts every reader of the tree's news reads
-// (TreeNewsFacts) hold it unmerged and it is owed the version its holder has not taken. A member
-// whose pull request merged into the default branch, the control, is merged and owed nothing
-// (UntoldMerged), which is the one member the root architect's summary tells that merged work
-// never moves back.
-func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *testing.T) {
+// A member's pull request has merged, for its news, onto whatever base it merged. LEGION-331's
+// pull request merged into its root's branch, its row marked as the release before marked a merge
+// into another issue's branch (pull_requests.merged_into_issue_base), which this release reads
+// nowhere: the facts every reader of the tree's news reads (TreeNewsFacts) hold it merged, and it
+// is owed nothing (UntoldMerged), as is LEGION-332, the control, whose pull request merged into the
+// default branch. The root, whose news its holder has not taken, is owed spec version 5.
+func TestTheNewsFactsReadAMergeIntoAnyBaseAsTheMembersMerge(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -615,9 +614,9 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
 		}
 		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 5}), at))
-		intoRoot := pullRequest(stacked, 43, "legion/"+root.Key)
-		intoRoot.MergedIntoIssueBase = true
-		must(t, records.PutPullRequest(ctx, tx, intoRoot))
+		must(t, records.PutPullRequest(ctx, tx, pullRequest(stacked, 43, "legion/"+root.Key)))
+		_, err := tx.Exec(ctx, `update pull_requests set merged_into_issue_base = true where number = 43`)
+		must(t, err)
 		must(t, records.PutPullRequest(ctx, tx, pullRequest(merged, 44, merged.DefaultBranch)))
 	})
 	var facts NewsFacts
@@ -626,22 +625,21 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 		facts, err = TreeNewsFacts(ctx, records, tx, []DesignStep{DesignStepSpec}, root.Key)
 		must(t, err)
 	})
-	if want := map[string]bool{root.Key: false, stacked.Key: false, merged.Key: true}; !reflect.DeepEqual(facts.Merged, want) {
-		t.Fatalf("the merged members of %s's tree = %v, want %v: a merge into another issue's branch is no merge of the member",
+	if want := map[string]bool{root.Key: false, stacked.Key: true, merged.Key: true}; !reflect.DeepEqual(facts.Merged, want) {
+		t.Fatalf("the merged members of %s's tree = %v, want %v: a merge into any base is the member's merge",
 			root.Key, facts.Merged, want)
 	}
 	news := OwedNews(facts)
-	if got := news.Untold[merged.Key]; got != UntoldMerged {
-		t.Fatalf("why %s is owed nothing = %q, want %q: its own pull request merged", merged.Key, got, UntoldMerged)
-	}
-	if why, untold := news.Untold[stacked.Key]; untold {
-		t.Fatalf("%s is owed nothing (%q), want it owed spec version 5: its pull request merged into another issue's branch", stacked.Key, why)
+	for _, member := range []string{stacked.Key, merged.Key} {
+		if got := news.Untold[member]; got != UntoldMerged {
+			t.Fatalf("why %s is owed nothing = %q, want %q: its own pull request merged", member, got, UntoldMerged)
+		}
 	}
 	owed := false
 	for _, member := range news.Members {
-		owed = owed || member.Issue == stacked.Key && len(member.Items) == 1 && member.Items[0].Step == DesignStepSpec && member.Items[0].To == 5
+		owed = owed || member.Issue == root.Key && len(member.Items) == 1 && member.Items[0].Step == DesignStepSpec && member.Items[0].To == 5
 	}
 	if !owed {
-		t.Fatalf("the news owed to %s's members = %+v, want %s owed spec version 5", root.Key, news.Members, stacked.Key)
+		t.Fatalf("the news owed to %s's members = %+v, want %s owed spec version 5", root.Key, news.Members, root.Key)
 	}
 }

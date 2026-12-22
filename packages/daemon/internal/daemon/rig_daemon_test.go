@@ -130,11 +130,8 @@ func TestRigDaemon(t *testing.T) {
 			token, first.session, taken.session, spawned.Spec.Generation)
 	})
 
-	// The stacked merge: in merging, ACME-1's pull request merges into the branch of its parent
-	// ACME-0's open pull request (newStackedRigDaemon), which is no merge of ACME-1. The store
-	// records the pull request merged with that decision and holds no merge snapshot of ACME-1,
-	// which stays in merging with no Dispatch status written. An architect is told once, through a
-	// redelivery of the merge and a restart.
+	// ACME-1's own pull request merges into the branch of ACME-0's open pull request. The
+	// resulting issue merge survives redelivery and restart without a branch-specific notice.
 	t.Run("the stacked merge", func(t *testing.T) {
 		t.Parallel()
 		r := newStackedRigDaemon(t)
@@ -143,27 +140,18 @@ func TestRigDaemon(t *testing.T) {
 		recordOutboxWrites(t, r.st.Pool())
 
 		commit := r.merge()
-		r.wantPhaseAfter("the stacked merge", phase.Merging)
-		if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 0 {
-			t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want none", got, r.key)
-		}
-		r.wantStackedMerge(commit)
-		r.wantStackedMergeNotice()
+		r.wantOwnMergeRecorded(commit)
 
 		// A distinct envelope reaches the workflow rather than stopping at intake's deduplication.
 		r.awaitProcessed("github", r.publishPullAs(r.number, "closed", fmt.Sprintf("pr-%d-closed-redelivery", r.number)))
-		r.wantStackedMergeNotice()
+		r.wantOwnMergeRecorded(commit)
 
 		r.restart()
-		r.wantPhaseAfter("the boot sweep", phase.Merging)
-		r.wantStackedMerge(commit)
-		r.wantStackedMergeNotice()
+		r.wantOwnMergeRecorded(commit)
 	})
 
-	// The stacked merge before merging: the same merge while ACME-1 stands in reviewing moves no
-	// phase. ACME-1 then walks its remaining steps and its retro into merging, its pull request
-	// still recorded as merged into another issue's branch and no merge snapshot of its own, and an
-	// architect is told once.
+	// The same merge while ACME-1 is still reviewing does not end its review. Its recorded merge
+	// survives the remaining steps and the retro.
 	t.Run("the stacked merge before merging", func(t *testing.T) {
 		t.Parallel()
 		r := newStackedRigDaemon(t)
@@ -175,8 +163,7 @@ func TestRigDaemon(t *testing.T) {
 		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
 		r.passSteps(1, len(rigDaemonSteps))
 		r.retro()
-		r.wantStackedMerge(doneByChecksMergeCommit)
-		r.wantStackedMergeNotice()
+		r.wantOwnMergeRecorded(doneByChecksMergeCommit)
 	})
 
 	t.Run("the moments", testRigMoments)
@@ -247,10 +234,9 @@ func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
 	}, rigWorldFile{})
 }
 
-// newStackedRigDaemon is newRigDaemon on rigDaemonSteps with ACME-1 filed as a child of
-// rigStackedIssue and its pull request based on rigStackedBase, the branch of its parent's open
-// pull request, which the store records and GitHub holds before the boot. So a merge of ACME-1's
-// pull request goes into another issue's branch (workflow's Engine.OtherIssueBase).
+// newStackedRigDaemon is newRigDaemon on rigDaemonSteps with ACME-1's pull request based on
+// the branch of its parent's open pull request. The store and GitHub both have the parent
+// pull request before boot.
 func newStackedRigDaemon(t *testing.T) *rigDaemon {
 	t.Helper()
 	base := stepRecordsPullRequest(rigStackedIssue, rigStackedPull)
@@ -424,28 +410,17 @@ func (r *rigDaemon) wantPhaseAfter(action string, want phase.Phase) {
 	}
 }
 
-func (r *rigDaemon) wantStackedMergeNotice() {
-	r.t.Helper()
-	got := writtenNotices(r.t, r.st.Pool(), r.key, record.PRMergedIntoBaseNotice)
-	if len(got) != 1 || got[0].Role != claim.RoleArchitect ||
-		!strings.Contains(got[0].Reason, fmt.Sprintf("#%d", r.number)) || !strings.Contains(got[0].Reason, r.world.base) {
-		r.t.Fatalf("%s notices for %s = %+v, want one for its architect naming #%d and %s", record.PRMergedIntoBaseNotice, r.key, got, r.number, r.world.base)
-	}
-}
-
-// wantStackedMerge fails unless the store records the issue's pull request merged at commit into
-// the world's base with the merge's decision that this base is another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), and the issue holds no merge snapshot: a merge into
-// another issue's branch is no merge of the issue (workflow's Engine.merged).
-func (r *rigDaemon) wantStackedMerge(commit string) {
+func (r *rigDaemon) wantOwnMergeRecorded(commit string) {
 	r.t.Helper()
 	pr := recordedPull(r.t, r.st.Pool(), r.key)
-	if pr.Number != r.number || pr.State != record.PullRequestMerged || pr.MergeSHA != commit || pr.Base != r.world.base || !pr.MergedIntoIssueBase {
-		r.t.Fatalf("%s's pull request is #%d %s at %q into %q, merged into another issue's branch %t; want #%d merged at %s into %s, merged into another issue's branch",
-			r.key, pr.Number, pr.State, pr.MergeSHA, pr.Base, pr.MergedIntoIssueBase, r.number, commit, r.world.base)
+	if pr.Number != r.number || pr.State != record.PullRequestMerged || pr.MergeSHA != commit || !pr.MergedAsOwn {
+		r.t.Fatalf("%s's pull request = %+v, want #%d merged as its own at %s", r.key, pr, r.number, commit)
 	}
-	if got := r.issueRow(r.key).Merge; got.Merged() {
-		r.t.Fatalf("%s's merge snapshot = %+v, want none: a merge into another issue's branch is no merge of the issue", r.key, got)
+	if got := r.issueRow(r.key).Merge; got.Number != r.number || got.Head != pr.HeadSHA || got.SHA != commit {
+		r.t.Fatalf("%s's merge snapshot = %+v, want #%d at head %s merged as %s", r.key, got, r.number, pr.HeadSHA, commit)
+	}
+	if got := writtenNotices(r.t, r.st.Pool(), r.key, "pr-merged-into-base"); len(got) != 0 {
+		r.t.Fatalf("%s's merge wrote branch notices %+v, want none", r.key, got)
 	}
 }
 

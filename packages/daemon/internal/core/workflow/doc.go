@@ -51,11 +51,9 @@
 //     (issues.status) is one record.OutOfWorkflow names, or its phase is done.
 //   - PullRequest: the pull request the record holds for the task the event names (workflow's
 //     scopePullRequestRow, a pull_requests row): State "" (none), "open", "merged" or "closed"; its
-//     Head, Repo, Number and Branch, and the Task whose pull request it is; MergedIntoIssueBase,
-//     whether it merged into another issue's branch or a join branch (merged_into_issue_base),
-//     which is no merge of the issue; WorkingCopy, the working copy a jj command of a remedy names
-//     for Branch (workflow's Engine.WorkingCopyArg of the issue and Branch); and MergeForward, the
-//     record's ask that a role
+//     Head, Repo, Number and Branch, and the Task whose pull request it is; WorkingCopy, the working
+//     copy a jj command of a remedy names for Branch (workflow's Engine.WorkingCopyArg of the issue
+//     and Branch); and MergeForward, the record's ask that a role
 //     merge Base forward onto Head (record.PullRequest.MergeForward), which the merge-forward fence
 //     reads: the Role asked ("" the implementer's), the Phase it was asked in, Own (asked at the
 //     task's implementation step), Landed (the head the merge left, "" until it lands), Earlier
@@ -81,16 +79,13 @@
 //     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
 //     re-admission leaves the join wait it carries from a generation the issue left;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
-//     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
-//     pull request merged into another issue's branch or a join branch, which is no merge of the
-//     task's work (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records
-//     the merge);
-//     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
-//     branch, the fact the loader reads with each task. Its work is on main (onMain) by either of
-//     two ways: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
-//     or a person merged that work outside Legion's merge (PassedHeadOnMain). Every rule of merged
-//     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
-//     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
+//     merge-forward ask on it (as PullRequest.MergeForward); and PassedHeadOnMain, that its last
+//     passed head is an ancestor of the head of the issue's base branch, the fact the loader reads
+//     with each task. Its work is on main (onMain) by either of two ways: its own pull request
+//     merged (PullState merged; the merge of the task's own pull request is its merge, wherever it
+//     went), or a person merged that work outside Legion's merge (PassedHeadOnMain). Every rule of
+//     merged work below reads that one fact; the move that takes a merge (take_merge) reads the own
+//     pull request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
 //     Forward is Dispatch's answer, of that pull request's newest forward-merge observation, to
 //     whether only merges of main lead From one head To another (record.PullRequest.ForwardRead,
@@ -544,11 +539,10 @@
 //     row that requested changes), whether or not Attests and whatever inputs it names: no step
 //     changes a task whose work is on main except to close it; and HANDOFF_NO_PULL_REQUEST where T
 //     stands at implementing and its own pull request can change no more and does not hold
-//     r.Commit: closed without merging, or merged, into any branch, at another Head; the words give
-//     the reason and, for a merge, name the merged head and the route that works: after a merge into
-//     another issue's branch, a pull request of the task's branch to its base; after a merge to main,
-//     the implementer tells its architect, which stops the task with stop_task and gives a plan version
-//     with a new task in its place; and the issue stays in implementing, as the completion
+//     r.Commit: closed without merging, or merged at another Head; the words give the reason and,
+//     for a merge, name the merged head and the route that works: the implementer tells its
+//     architect, which stops the task with stop_task and gives a plan version with a new task in its
+//     place; and the issue stays in implementing, as the completion
 //     route refuses it before the fact. A completion with no pull request known yet is taken and
 //     held (rule 17) until a pull request at the commit it reports moves T on.
 //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
@@ -597,9 +591,8 @@
 //     reviewer's run's step record (report_step, as a report of an ended run's) where row names a
 //     Record; nothing moves. Otherwise, current, by phase(T):
 //     planning and retro move on, the retro's Rating written (rate_retro) where r rates the plan;
-//     implementing moves on where PullRequest lets an implementation move (open, or merged other
-//     than into another issue's branch) or is merged into another issue's branch (a merged one at
-//     another head than r.Commit was refused at 14c), but where GitHubUnread and it is open at
+//     implementing moves on where PullRequest is open or merged (a merged one at another head than
+//     r.Commit was refused at 14c), but where GitHubUnread and it is open at
 //     another head than r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull
 //     request event moves it on;
 //     testing and step move on at pass and return at fail;
@@ -651,8 +644,8 @@
 // a pass carried nor a merge of the pull request proves it, and a read answers only for the inputs
 // it compared), its needs are done, its join is current, every attester of
 // T and of each input they co-read covered its inputs, and T's join holds the head at which each
-// input was attested by an attester that does not read T. A merge into another issue's branch is no
-// merge to main. Before the gate is read, each task whose attestation is complete is made done, and,
+// input was attested by an attester that does not read T. Before the gate is read, each task whose
+// attestation is complete is made done, and,
 // where T's work is not on main, the ancestry read T's attestation waits for is asked
 // (read_attestations), once in a step, where no read of T's own current head stands for the inputs
 // it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
@@ -716,7 +709,7 @@
 // accepting place is the owner's acceptance: it keeps a run of its role and claim with no entry,
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where T's own pull
-// request merged to main (PullState merged, not PullMergedIntoIssueBase), never the pull request
+// request merged (PullState merged), never the pull request
 // PullRequest holds, and CloseHeld is false (the engine's
 // mergeClosesAtMove; where CloseHeld, the merger is owed as at any place, and after the move's
 // phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the
@@ -725,11 +718,7 @@
 // place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
 // whether a run of the merger given its task stands there, the highest entry (the engine's
 // mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
-// merge. Where T's own pull request merged into another issue's branch or a join branch
-// (PullMergedIntoIssueBase), a merging place starts no merger and takes nothing (the engine's
-// startStandingStep): the row loses its completion,
-// a task still owed there is mooted, T stands running at its merge with no entry raised and no task
-// owed, and the move's phase-finished notice follows.
+// merge.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
 // phase T stood at:
 //   - The place is T's retro, or its merge on the line of the retro beside the merge, which holds
@@ -742,8 +731,8 @@
 //     which exempts a task whose last step is the owner's acceptance; no report moves a task out of
 //     that step.
 //   - from and the place's phase are each one of planning, implementing, testing, reviewing, step
-//     and accepting, PullRequest has not merged as the issue's own (merged, not
-//     MergedIntoIssueBase), ChildrenWait holds no start, Tasks holds one task, and OpenChildren is
+//     and accepting, PullRequest has not merged, ChildrenWait holds no start, Tasks holds one task,
+//     and OpenChildren is
 //     not empty. T is awaiting_children there; ChildrenWait is T's, the place's phase, the reason
 //     (the review's approval or request for changes from reviewing, else the left role's completion
 //     of from, and the open children), t and the children's keys; ChildrenWaitedAt is t, and every
@@ -794,18 +783,18 @@
 // its steps not passed (a passed task holds no completion, on main or not, and its event moves
 // nothing), and row, the row of the step T stands at (that step's role's row at T's place, as the
 // settle reads it), holds a completion (a Commit or a Record): where PullRequest is closed without
-// merging (a reopen is a new pull request), or merged (into any branch) at another head than row's
+// merging (a reopen is a new pull request), or merged at another head than row's
 // Commit, and the tree does not linger, the event ends the hold: where T's work is on main (T on
-// main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
+// main, or PullRequest merged), T moves on as a report's move does, carrying row's
 // report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
 // head was already its PassedHead (the loader computes the fact at the passed head), the held Commit
 // staying in row and in the run's end for the close's unmerged heads (no more work is
 // asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place again moved
 // back with no report, its start owed with the words of the refusal the completion would have had
-// (closed without merging, or naming the merged head), and row's run ends failed, returned to T's
+// (closed without merging), and row's run ends failed, returned to T's
 // place. Else at p's Head equal to row's Commit, T moves on as a report's move does, carrying row's
 // report under the implement word, telling Owner phase-finished and ending row's run, where the tree
-// does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at
+// does not linger and PullRequest is open or merged, and MovedAt is t; at
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
 // the tree lingers, nothing ends a hold. Anything else changes nothing more.
 //
@@ -838,7 +827,7 @@
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.
 //   - Where Attests and Lingers is false, each task of the state this pass begins with whose work is
-//     not on main (a merge into another issue's branch is no merge of its work), that passed or
+//     not on main, that passed or
 //     merges and waits for attestation at the merge's gate, that has an implementation step and
 //     that is in one of three cases returns as To return the inputs returns an input: at its last
 //     implementation step, running, its Pass raised, entered moved back, its start owed or held

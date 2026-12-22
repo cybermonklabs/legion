@@ -78,8 +78,7 @@ func TestMergeNoticesStartAtTheirIssue(t *testing.T) {
 		fromParent  bool
 	}{
 		{child, child, "pr-merged", false},
-		{child, child, PRMergedIntoBaseNotice, false},
-		{root, root, PRMergedIntoBaseNotice, false},
+		{root, root, "pr-merged", false},
 		{child, root, "child-closed", true},
 	} {
 		fromParent := NoticeStartsAtParent(tc.kind, claim.RoleArchitect)

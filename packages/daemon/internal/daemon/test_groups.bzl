@@ -1822,7 +1822,7 @@ GROUPS = [
         "TestAMergeAtAnUnrecordedHeadIsRecordedFromARead",
         "TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndelivered",
         "TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk",
-        "TestAMergeReadJudgesEachCandidatesBase",
+        "TestAMergeReadDoesNotUseTheCandidatesBase",
         "TestAMergeReadJudgesTheKnownMergesPullRequest",
         "TestAMergeReadRecoversTheSnapshot",
         "TestAMergeReadResumesItsPageAndBudget",

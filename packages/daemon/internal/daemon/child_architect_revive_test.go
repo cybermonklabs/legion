@@ -120,27 +120,36 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 	}
 }
 
-func TestCrossIssueMergeNotifiesTheTasksOwnArchitect(t *testing.T) {
+func TestTheTasksOwnMergeDoesNotDependOnItsBaseBranch(t *testing.T) {
 	t.Parallel()
-	rig := newChildArchitectRig(t)
-	rig.put(rig.member(doorChild, doorRoot, phase.Merging, "merging", "V"))
-	holdSlot(t, rig.pool, doorChild)
-	architectClaim(t, rig.sup, doorChild, supervise.StateWorking)
-	pr := record.PullRequest{Issue: doorChild, Repo: "acme/widgets", Number: 43,
-		Branch: claim.IssueBranch(doorChild), Base: claim.TaskBranch(doorRoot, "carrier"),
-		HeadSHA: "head-43", State: record.PullRequestOpen}
-	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.PutPullRequest(ctx, tx, pr)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	rig.apply("merged-43", intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, Base: pr.Base,
-		HeadSHA: pr.HeadSHA, MergeSHA: "merge-43"})
-	rig.drain()
-	child, parent := rig.noticesTo(doorChild), rig.noticesTo(doorRoot)
-	if !holdsNotice(child, record.PRMergedIntoBaseNotice, claim.RoleArchitect) ||
-		holdsNotice(parent, record.PRMergedIntoBaseNotice, claim.RoleArchitect) {
-		t.Fatalf("cross-issue merge notices to the child's architect = %+v, parent's = %+v; want the child's own architect alone", child, parent)
+	const legacyNotice record.NoticeKind = "pr-merged-into-base"
+	for _, base := range []string{"main", claim.TaskBranch(doorRoot, "carrier")} {
+		t.Run(base, func(t *testing.T) {
+			t.Parallel()
+			rig := newChildArchitectRig(t)
+			rig.put(rig.member(doorChild, doorRoot, phase.Merging, "merging", "V"))
+			holdSlot(t, rig.pool, doorChild)
+			architectClaim(t, rig.sup, doorChild, supervise.StateWorking)
+			pr := record.PullRequest{Issue: doorChild, Repo: "acme/widgets", Number: 43,
+				Branch: claim.IssueBranch(doorChild), Base: base, HeadSHA: "head-43", State: record.PullRequestOpen}
+			if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.records.PutPullRequest(ctx, tx, pr)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rig.apply("merged-43", intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, Base: base,
+				HeadSHA: pr.HeadSHA, MergeSHA: "merge-43"})
+			rig.drain()
+			issue := readIssue(t, rig.pool, doorChild)
+			if issue.Merge.Number != pr.Number || issue.Merge.Head != pr.HeadSHA {
+				t.Errorf("task's merge into %s: issue merge = %+v, want pull request #%d at %s", base, issue.Merge, pr.Number, pr.HeadSHA)
+			}
+			for _, key := range []string{doorChild, doorRoot} {
+				if notices := rig.noticesTo(key); holdsNotice(notices, legacyNotice, claim.RoleArchitect) {
+					t.Errorf("merge into %s sent a branch notice to %s: %+v", base, key, notices)
+				}
+			}
+		})
 	}
 }
 

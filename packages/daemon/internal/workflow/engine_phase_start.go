@@ -119,9 +119,7 @@ type moveStart struct {
 //     the hold that tells it to wait for the merge.
 //   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
 //     the merge's own move, into verifying, where the close waits, or into done, where it waits
-//     for nothing. A merge into another issue's branch takes nothing, and the issue stays in
-//     merging until a person for a root, or a person or its architect for a child, writes done and
-//     ends the standing step. The issues beneath the issue are a term of what its close waits for
+//     for nothing. The issues beneath the issue are a term of what its close waits for
 //     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of
 //     its close wait names them (enterVerifying).
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
@@ -203,15 +201,13 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 }
 
 // mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
-// request row, nil for none: pr merged before the move into merging (record.MergedInMerging), into
-// no other Legion issue's branch (record.PullRequest.MergedIntoIssueBase). The move takes it
-// (closeMerged): the issue waits in verifying for its close, or closes where its close waits for
-// nothing. A merge into such a branch takes nothing, at the move as at the merge (merged) and the
-// boot's sweep (sweepMerged): the issue stays in merging. It is the statement that the move's take
+// request row, nil for none: pr merged before the move into merging (record.MergedInMerging),
+// whatever base it merged into. The move takes it (closeMerged): the issue waits in verifying for
+// its close, or closes where its close waits for nothing. It is the statement that the move's take
 // (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task
 // says the merger merges beside it only where a merger starts.
 func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
-	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase
+	return record.MergedInMerging(pr, into)
 }
 
 // markRunStarted records that issue's run started now, at its own first phase: the run of issue

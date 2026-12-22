@@ -28,7 +28,7 @@ func TestStepAgreesWithLean_UnrelatedMootFault(t *testing.T) {
 	s.Runs[0].Task = "b"
 	s.Owed = []workflow.Owed{{Effect: 9, Claim: "m", Task: "a", Place: 1, Role: workflow.Merger, Entry: 1}}
 	s.LastEffect = 9
-	s.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, MergedIntoIssueBase: true}
+	s.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged}
 	e := cases[i].events[0]
 	e.Report.Task = "b"
 

@@ -17,7 +17,6 @@
     "Number": 0,
     "Task": "",
     "Branch": "",
-    "MergedIntoIssueBase": false,
     "WorkingCopy": "",
     "MergeForward": {
       "Head": "",
@@ -112,7 +111,6 @@
         "Earlier": null,
         "Withdrawn": false
       },
-      "PullMergedIntoIssueBase": false,
       "AgentHeldByChildren": false,
       "PassedHeadOnMain": false,
       "ReadCompared": null,
@@ -184,7 +182,6 @@
         "Earlier": null,
         "Withdrawn": false
       },
-      "PullMergedIntoIssueBase": false,
       "AgentHeldByChildren": false,
       "PassedHeadOnMain": false,
       "ReadCompared": null,

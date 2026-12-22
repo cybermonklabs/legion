@@ -409,3 +409,63 @@ func architectNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 	}
 	return notices
 }
+
+// A task's own pull request merged into the join branch record.StoredPlan.BaseOf gives it, as a
+// task with two needs that is not the task that merges, is that task's own merge and re-asks its
+// review round as any merge of its own pull request does (reaskRound): an approval at the merged
+// head settles the round, and the task moves on from its review. LEGION-208's task b needs a and c,
+// which are done, and z, the task that merges, needs b. b stands at its review with an approval of
+// head-b, its reviewer's completion in, and its pull request #45 on legion/LEGION-208.b, based on
+// legion/LEGION-208.b.join, holds a merge state that alone settles nothing (blocked). #45 merges
+// into legion/LEGION-208.b.join: b leaves its reviewer's step, #45 is recorded as b's own merge
+// (record.PullRequest.MergedAsOwn), nothing closes, since b is not the task that merges, and no
+// pr-merged-into-base notice is sent.
+//
+// The fault it catches is a merge of a task's own pull request that re-asks the round only for a
+// pull request the issue links, under which b's approval holds it in reviewing, as no read of a
+// merged pull request's merge state ever comes.
+func TestANonMergingTasksMergeIntoItsJoinBranchSettlesItsReviewRound(t *testing.T) {
+	t.Parallel()
+	const repo, branch, join = "sjawhar/legion", "legion/LEGION-208.b", "legion/LEGION-208.b.join"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone},
+		planTask{id: "b", steps: []string{"implementer", "reviewer", "tester"}, agents: []claim.Agent{"implementer-2", "reviewer-2", "tester-2"},
+			needs: []string{"a", "c"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-4"}, needs: []string{"b"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
+	seedTaskBranch(t, pool, root.Key, "c", "legion/LEGION-208.c")
+	seedTaskBranch(t, pool, root.Key, "b", branch)
+	seedTaskBranch(t, pool, root.Key, "z", claim.IssueBranch(root.Key))
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: 45, Branch: branch, Base: join,
+		HeadSHA: "head-b", Failing: []string{}, Cancelled: []string{}, CheckRuns: []record.AttemptRun{},
+		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked})
+	reviewer := agentClaim(t, root.Key, "reviewer-2")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2,
+		Decision: &record.ReviewDecision{State: "approved", Head: "head-b"}, HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
+		record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: b. Phase: reviewing. Pull request: #45."}, stepClock, true)
+	seedClaimSession(t, pool, reviewer, "ses-reviewer-2")
+	if got := tasksOf(t, pool, engine, root.Key)["b"]; got.State != record.TaskRunning || got.Place != stepPlace(2) {
+		t.Fatalf("premise: task b is %s at %+v, want running at its review", got.State, got.Place)
+	}
+
+	mustTake(t, "the merge of #45 into "+join, applyFacts(t, pool, engine)("merged-45",
+		intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-b", MergeSHA: "merge-b", Base: join}))
+
+	if got := tasksOf(t, pool, engine, root.Key)["b"]; got.State != record.TaskRunning || got.Place.Kind != record.PlaceStep || got.Place.Position <= 2 {
+		t.Errorf("after #45 merged into %s task b is %s at %+v, want it running past its review: the approval of head-b settles the round", join, got.State, got.Place)
+	}
+	if pr := storedPullRequest(t, pool, repo, 45); pr == nil || pr.State != record.PullRequestMerged || pr.Base != join || !pr.MergedAsOwn {
+		t.Errorf("#45 after its merge into %s = %+v, want it merged there as task b's own merge", join, pr)
+	}
+	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+		t.Errorf("the rows that close pull requests after #45 merged into %s = %+v, want none: b is not the task that merges", join, closes)
+	}
+	if told := noticesOf(t, pool, root.Key, record.NoticeKind("pr-merged-into-base")); len(told) != 0 {
+		t.Errorf("%s holds pr-merged-into-base %+v after #45 merged into %s, want none", root.Key, told, join)
+	}
+}

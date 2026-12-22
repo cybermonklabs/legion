@@ -14,8 +14,8 @@ import (
 // fixed seeds must reach it (INFRA-6532 spec R9 and R10: "A generator makes sequences that reach
 // every input of R9"): Dispatch issue events and statuses, late (a lifecycle fact of a generation
 // that ended, a wait withdrawn because a plan change left its agent unwanted or its task gone),
-// GitHub merges late or never (a merged pull request, one merged into another issue's base, one that
-// comes after its task left implementing), and reports and results late or repeated (a delivery of a
+// GitHub merges late or never (a merged pull request, one that comes after its task left
+// implementing), and reports and results late or repeated (a delivery of a
 // task already delivered, a work point after its obligation closed). The hand cases of
 // TestAgentWaitAgreesWithLean compare the withdrawals no_longer_wanted and task_withdrawn once
 // each; no generated sequence, and so no fuzz input, reaches them.
@@ -24,7 +24,6 @@ var r9WorkflowInputs = []string{
 	"settle withdraws an owed task as run end",
 	"moot run_end", "moot no_longer_wanted", "moot task_withdrawn",
 	"pull request event of a merged pull request",
-	"pull request event merged into another issue's base",
 	"pull request event after its task left implementing",
 	"delivered of a task already delivered",
 	"work point after its obligation closed",
@@ -58,9 +57,6 @@ func r9Reach(seen map[string]bool, closed map[core.EffectID]bool, before workflo
 		p := e.PullRequest
 		if before.OwnsPullRequest(p.PullRequest) && p.PullRequest.State == workflow.PullRequestMerged {
 			seen["pull request event of a merged pull request"] = true
-			if p.PullRequest.MergedIntoIssueBase {
-				seen["pull request event merged into another issue's base"] = true
-			}
 		}
 		if i := slices.IndexFunc(before.Tasks, func(t workflow.Task) bool { return t.ID == p.Task }); before.OwnsPullRequest(p.PullRequest) && i >= 0 {
 			t := before.Tasks[i]

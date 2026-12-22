@@ -516,9 +516,9 @@ func (g *wfGen) issue(key string) workflow.State {
 
 // wfOnMain draws, on p, what the loader reads of work on main: issue LEG-6 (wfMergeIssue), whose task x
 // has passed or still runs, and for each task of every issue its own pull request and on-main facts.
-// Two tasks in three get a pull request open, merged (into another issue's branch one time in three) or
-// closed, at one of the heads; each task with a pull request names one of two repositories and numbers;
-// and one task in four has its passed head on main by another route (PassedHeadOnMain).
+// Two tasks in three get a pull request open, merged or closed, at one of the heads; each task with a
+// pull request names one of two repositories and numbers; and one task in four has its passed head on
+// main by another route (PassedHeadOnMain).
 func wfOnMain(s daemon.WorkflowState, p *rand.Rand) daemon.WorkflowState {
 	gate := wfMergeIssue()
 	if p.IntN(2) == 0 {
@@ -533,7 +533,6 @@ func wfOnMain(s daemon.WorkflowState, p *rand.Rand) daemon.WorkflowState {
 			if p.IntN(3) != 0 {
 				t.PullState = []string{workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestClosed}[p.IntN(3)]
 				t.PullHead = []string{is.PullRequest.Head, "h1", "h2"}[p.IntN(3)]
-				t.PullMergedIntoIssueBase = t.PullState == workflow.PullRequestMerged && p.IntN(3) == 0
 			}
 			if t.PullState != "" {
 				t.PullRepo, t.PullNumber = []string{"acme/widgets", "o/r"}[p.IntN(2)], []int64{7, 42}[p.IntN(2)]
@@ -634,7 +633,6 @@ func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
 	}
 	pr.State = []string{workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen,
 		workflow.PullRequestMerged, workflow.PullRequestClosed}[r.IntN(5)]
-	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
 	if r.IntN(5) == 0 {
 		pr.Number++
 	}
@@ -760,11 +758,11 @@ var wfRules = []string{
 	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
 }
 
-// wfStandingOnMain says whether t passed and its work is on main, by its own pull request merged to
-// main or its passed head on main (the core's standsOnMain short of done).
+// wfStandingOnMain says whether t passed and its work is on main, by its own pull request merged or
+// its passed head on main (the core's standsOnMain short of done).
 func wfStandingOnMain(t workflow.Task) bool {
 	return t.State == workflow.TaskPassed &&
-		(t.PullState == workflow.PullRequestMerged && !t.PullMergedIntoIssueBase || t.PassedHeadOnMain)
+		(t.PullState == workflow.PullRequestMerged || t.PassedHeadOnMain)
 }
 
 // wfOnMainReached marks the rules of work on main that a core event of one issue reaches, from the
@@ -1171,7 +1169,7 @@ func wfRevokeIgnoresOnMain(l daemon.Limits, s daemon.WorkflowState, e daemon.Wor
 	issues := slices.Clone(s.Issues)
 	issues[i].Tasks = slices.Clone(issues[i].Tasks)
 	for j, t := range issues[i].Tasks {
-		onMain := t.PullState == workflow.PullRequestMerged && !t.PullMergedIntoIssueBase || t.PassedHeadOnMain
+		onMain := t.PullState == workflow.PullRequestMerged || t.PassedHeadOnMain
 		if !onMain || t.ID != rep.Task && !slices.Contains(rep.FailedTasks, t.ID) {
 			continue
 		}

@@ -18,10 +18,9 @@
 #     stands on the merged head and refreshes jj's remote state, and the completion the real
 #     findHandoffReport builds from a report naming that head carries the merged head and is
 #     taken, the issue moving into testing;
-#   - arm-two-merge-into-another-issue-refused: an issue whose pull request merged into another
-#     issue's branch, which is no merge of the issue, keeps its own branch on origin at the merged
-#     head once its branch row settles; the report the real reporter builds there carries that head,
-#     and the daemon refuses it 409 HANDOFF_NO_PULL_REQUEST, the issue staying in implementing;
+#   - arm-two-merge-into-another-issue-taken: an issue whose own pull request merged into another
+#     issue's branch keeps its existing branch at the merged head. The reporter carries that
+#     head and the daemon takes the completion, moving into testing;
 #   - arm-three-next-change-branch-at-base: a next change of an issue whose pull request merged into
 #     main, its branch missing, has the branch made at main's head once its branch row settles.
 #

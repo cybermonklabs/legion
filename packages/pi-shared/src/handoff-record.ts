@@ -55,11 +55,8 @@ import { staleGitLockNote } from "./git-lock";
  * the merged head, and one standing on it whose report names another head is told to set the
  * report's head to that head, with no push, since a
  * push would make the branch again. The daemon applies an implementing completion with no open
- * pull request when its record holds that pull request merged, except one merged into another
- * issue's branch (`record.LetsImplementationMove`, `MergedIntoIssueBase`), which the record serves
- * as `merged` too: the pane lets that one through, and the daemon refuses it
- * `HANDOFF_NO_PULL_REQUEST` (`packages/daemon/internal/api/handoff.go`,
- * `implementationPullRequest`). This deleted-branch exception completes the already merged work.
+ * pull request when its record holds that task's own pull request merged. This deleted-branch
+ * exception completes the already merged work.
  * It does not resolve a next change that opened no own pull request and corrected only an external
  * record. That change takes the route the refusal's own message names, without a completion claim.
  * These checks hold in the phase the implementer works alone.

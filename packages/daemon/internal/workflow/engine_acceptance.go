@@ -30,19 +30,6 @@ func endChildrenFirst(hold string) string {
 // instead.
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
-const otherIssueMergeWords = "A merge into another issue's branch is no merge of the task's work. Do not close the issue for this merge."
-
-// joinMergeWords says why a merge into a join branch leaves the issue open in the merge notice,
-// in a carried root's first task and in the retro beside that merge.
-const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge that carries the task's branch to the default branch."
-
-func stackedMergeWords(base string) string {
-	if claim.JoinedBranch(base) != base {
-		return joinMergeWords
-	}
-	return otherIssueMergeWords
-}
-
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
 // children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
 // not the architect's to release or end (otherProjectChild), and a released child and an

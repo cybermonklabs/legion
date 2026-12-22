@@ -450,8 +450,7 @@ func generateMergedGate(seed uint64) (workflow.State, []workflow.Event) {
 	s.CloseHeld = r.IntN(6) == 0
 	s = pullDraws(s, r)
 	x := s.Tasks[0]
-	s.PullRequest = workflow.PullRequest{State: x.PullState, Head: x.PullHead, Repo: x.PullRepo, Number: x.PullNumber, Task: "x",
-		MergedIntoIssueBase: x.PullMergedIntoIssueBase}
+	s.PullRequest = workflow.PullRequest{State: x.PullState, Head: x.PullHead, Repo: x.PullRepo, Number: x.PullNumber, Task: "x"}
 	done := takeOwnReport()
 	if r.IntN(4) == 0 {
 		done.Commit = "x2"
@@ -486,7 +485,7 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 		pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: heads[r.IntN(len(heads))], Repo: genRepo,
 			Number: 42, Branch: "legion/LEG-7"}
 		if r.IntN(4) == 0 {
-			pr.State, pr.MergedIntoIssueBase = workflow.PullRequestMerged, r.IntN(3) == 0
+			pr.State = workflow.PullRequestMerged
 		}
 		if r.IntN(5) == 0 {
 			pr.Number = 43
@@ -845,9 +844,9 @@ func withRunningAgents(s workflow.State) workflow.State {
 
 // pullDraws gives each task of s its own pull request and on-main facts as the loader reads them, drawn
 // on r, a stream of its own, so the seed's other draws stay as they were. Two tasks in three get a pull
-// request open, merged (into another issue's branch one time in three) or closed, at the head they
-// joined most of the time; each task with a pull request names one of two repositories and numbers; a
-// pull request off the joined head holds Dispatch's answer of the pair half the time (Task.Forward);
+// request open, merged or closed, at the head they joined most of the time; each task with a pull
+// request names one of two repositories and numbers; a pull request off the joined head holds
+// Dispatch's answer of the pair half the time (Task.Forward);
 // and one task in four has its passed head on main by another route (PassedHeadOnMain).
 func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
 	s.Tasks = slices.Clone(s.Tasks)
@@ -859,7 +858,6 @@ func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
 			if r.IntN(5) == 0 {
 				t.PullHead = "h9"
 			}
-			t.PullMergedIntoIssueBase = t.PullState == workflow.PullRequestMerged && r.IntN(3) == 0
 		}
 		if t.PullState != "" {
 			t.PullRepo, t.PullNumber = []string{genRepo, "o/r"}[r.IntN(2)], []int64{7, 42}[r.IntN(2)]
@@ -953,8 +951,7 @@ func (g *stepGen) start() workflow.State {
 			// An approval the round moves on: the record's pull request is open at the head it approved,
 			// in a merge state that ends the round.
 			pr := &g.s.PullRequest
-			pr.State, pr.Head, pr.MergeState, pr.Pushes, pr.MergedIntoIssueBase = workflow.PullRequestOpen, "c1",
-				workflow.MergeStateClean, nil, false
+			pr.State, pr.Head, pr.MergeState, pr.Pushes = workflow.PullRequestOpen, "c1", workflow.MergeStateClean, nil
 		}
 	default:
 		g.s.Attests = r.IntN(8) == 0
@@ -1078,7 +1075,6 @@ func (g *stepGen) pullRequest(task string) workflow.PullRequest {
 		WorkingCopy: `"$LEGION_WORKSPACE"`,
 		State: g.pick(workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen,
 			workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestMerged, workflow.PullRequestClosed)}
-	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
 	if r.IntN(2) == 0 {
 		g.mergeState(&pr)
 	}
@@ -1149,7 +1145,7 @@ func (g *stepGen) since(read core.Time) core.Time {
 // on reads since a first one, or review requests still open, each read with its evidence.
 func (g *stepGen) holdingMergeState(pr *workflow.PullRequest) {
 	r := g.r
-	pr.State, pr.MergedIntoIssueBase, pr.ConflictRead, pr.ConflictingHead, pr.Pushes = workflow.PullRequestOpen, false, "", "", nil
+	pr.State, pr.ConflictRead, pr.ConflictingHead, pr.Pushes = workflow.PullRequestOpen, "", "", nil
 	pr.MergeState, pr.Checks, pr.HeadChecks, pr.EvidenceReadAt = workflow.MergeStateBlocked, genChecks, "concluded", pr.StateReadAt
 	if r.IntN(3) != 0 {
 		pr.MergeState = g.pick(workflow.MergeStateBlocked, workflow.MergeStateUnknown)
@@ -1234,7 +1230,7 @@ func (g *stepGen) reviewRound() {
 	r := g.r
 	pr := &g.s.PullRequest
 	if pr.State == "" || r.IntN(4) != 0 {
-		pr.State, pr.MergedIntoIssueBase = workflow.PullRequestOpen, false
+		pr.State = workflow.PullRequestOpen
 	}
 	if pr.Head == "" {
 		pr.Head, pr.Repo, pr.Number = g.head(), genRepo, 42
@@ -1941,7 +1937,6 @@ func (g *stepGen) pullRequestEvent() workflow.Event {
 	}
 	pr.State = g.pick(workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestMerged,
 		workflow.PullRequestClosed)
-	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
 	if r.IntN(5) == 0 {
 		pr.Number++
 	}
@@ -2355,11 +2350,11 @@ func isStartedClose(f workflow.Effect) bool {
 	return f.Kind == workflow.EffectClose && f.Close.Kind == "start" && f.Close.Outcome == core.Started
 }
 
-// genStandingOnMain says whether t passed and its work is on main, by its own pull request merged to
-// main or its passed head on main (the core's standsOnMain short of done).
+// genStandingOnMain says whether t passed and its work is on main, by its own pull request merged or
+// its passed head on main (the core's standsOnMain short of done).
 func genStandingOnMain(t workflow.Task) bool {
 	return t.State == workflow.TaskPassed &&
-		(t.PullState == workflow.PullRequestMerged && !t.PullMergedIntoIssueBase || t.PassedHeadOnMain)
+		(t.PullState == workflow.PullRequestMerged || t.PassedHeadOnMain)
 }
 
 // genMergedInputStands says whether a step kept an input whose work stands on main where it would move
@@ -2696,7 +2691,7 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 			// pullRequestEvent's linger test (held.go:27): in a lingering tree, an own pull request at
 			// the held completion's commit that would let the implementation move moves nothing.
 			if p, pr := e.PullRequest, e.PullRequest.PullRequest; before.OwnsPullRequest(pr) && before.Lingers && (pr.State == workflow.PullRequestOpen ||
-				pr.State == workflow.PullRequestMerged) && !pr.MergedIntoIssueBase {
+				pr.State == workflow.PullRequestMerged) {
 				t, ok := genTask(before.Tasks, p.Task)
 				if ok && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) && t.At >= 1 &&
 					t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Implementing {
@@ -3241,20 +3236,14 @@ func stepCases() []stepCase {
 	noPull.PullRequest = workflow.PullRequest{}
 	closedPull := caseAt(2, false)
 	closedPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestClosed, Repo: genRepo, Number: 42}
-	// The pull request #42 of the held-completion webhooks at h7: merged into another issue's branch, merged to main,
-	// and closed without merging.
-	mergedOtherH7 := workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42, MergedIntoIssueBase: true}
-	mergedMainH7 := workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42}
+	// The pull request #42 of the held-completion webhooks at h7: merged, and closed without merging.
+	mergedH7 := workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42}
 	closedH7 := workflow.PullRequest{State: workflow.PullRequestClosed, Head: "h7", Repo: genRepo, Number: 42}
 	implemented := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
-	mergedOther := caseAt(2, false)
-	mergedOther.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42,
-		MergedIntoIssueBase: true}
-	mergedToMain := caseAt(2, false)
-	mergedToMain.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42}
-	mergedInto := caseAt(2, false)
-	mergedInto.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h2", Repo: genRepo, Number: 42,
-		MergedIntoIssueBase: true}
+	mergedOtherHead := caseAt(2, false)
+	mergedOtherHead.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42}
+	mergedOwnHead := caseAt(2, false)
+	mergedOwnHead.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h2", Repo: genRepo, Number: 42}
 
 	testingOpen := caseAt(3, false)
 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
@@ -3274,10 +3263,6 @@ func stepCases() []stepCase {
 	merged.Tasks[0].PullState, merged.Tasks[0].PullRepo, merged.Tasks[0].PullNumber = workflow.PullRequestMerged, "o/r", 7
 	heldMerge := merged
 	heldMerge.CloseHeld = true
-	otherBase := merged
-	otherBase.PullRequest.MergedIntoIssueBase = true
-	otherBase.Tasks = slices.Clone(merged.Tasks)
-	otherBase.Tasks[0].PullMergedIntoIssueBase = true
 	treeMerge := merged
 	treeMerge.Beneath = []string{"LEG-8"}
 
@@ -3318,15 +3303,6 @@ func stepCases() []stepCase {
 					workflow.EffectNotice, workflow.EffectTellCloseHolds, workflow.EffectEndStep)
 				if states[0].Tasks[0].State != workflow.TaskRunning || effects[0][3].Merge.Number != 7 {
 					t.Fatalf("held merge state/effects: %+v %+v", states[0].Tasks[0], effects[0])
-				}
-			},
-		},
-		{
-			name: "merged_other_issue_base", start: otherBase, events: []workflow.Event{workflow.NewReport(200, testerPass)},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "other issue base", effects[0], workflow.EffectNotice, workflow.EffectEndStep)
-				if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 4 {
-					t.Fatalf("other issue base state: %+v", states[0].Tasks[0])
 				}
 			},
 		},
@@ -3539,44 +3515,23 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// LEGION 2026-12-18 16:29Z, the copy's HeldCompletion.Cases.merged_other_head_ends_hold: the completion held
-			// at h2 ends when the pull request, which the loader reads as task a's, merges into another issue's branch at
-			// h7: the implementer is owed again at place 2 with the words naming h7 and no report, and the held run ends
-			// failed, returned to place 2.
-			name:  "held_completion_merged_other_head",
-			start: noPull,
-			events: []workflow.Event{workflow.NewReport(200, implemented),
-				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Tells: true, PullRequest: mergedOtherH7})},
-			between: loadedAt(mergedOtherH7),
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the merge at another head", effects[1], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
-				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
-					"If h7 holds your work, complete again with a report whose head is h7; otherwise open a pull request of the task's branch to its base and complete again."
-				o, end := effects[1][0].Owe, effects[1][2].Step
-				if o.Place != 2 || o.Role != workflow.Implementer || o.Reason != words || o.Report != (workflow.Handoff{}) ||
-					end.Result != workflow.ResultFailed || end.ReturnedTo != 2 || states[1].Tasks[0].At != 2 {
-					t.Fatalf("the merge at h7 owed %+v and ended %+v, leaving a at %d; want the implementer owed at 2 with %q and no report, the held run failed and returned to 2",
-						o, end, states[1].Tasks[0].At, words)
-				}
-			},
-		},
-		{
 			// LEGION 2026-12-18 20:12Z, the copy's HeldCompletion.Cases.merged_to_main_applies: the completion held at h2
-			// ends when the pull request, which the loader reads as task a's, merges to main at h7 by applying the task's
-			// step as work on main: a moves on to place 3, its passed head h7, and the implementer's row keeps h2.
+			// ends when the pull request, which the loader reads as task a's, merges at h7, the task's own merge, by
+			// applying the task's step as work on main: a moves on to place 3, its passed head h7, and the implementer's
+			// row keeps h2.
 			name:  "held_completion_merged_to_main",
 			start: noPull,
 			events: []workflow.Event{workflow.NewReport(200, implemented),
-				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Tells: true, PullRequest: mergedMainH7})},
-			between: loadedAt(mergedMainH7),
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Tells: true, PullRequest: mergedH7})},
+			between: loadedAt(mergedH7),
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				for _, f := range effects[1] {
 					if f.Kind == workflow.EffectRefuse || f.Kind == workflow.EffectOweTask && f.Owe.Role == workflow.Implementer {
-						t.Fatalf("the merge to main at h7 emitted %+v; want the hold ended as work on main, with no refusal and no implementer owed", f)
+						t.Fatalf("the merge at h7 emitted %+v; want the hold ended as work on main, with no refusal and no implementer owed", f)
 					}
 				}
 				if a := states[1].Tasks[0]; a.At != 3 || a.PassedHead != "h7" {
-					t.Fatalf("the merge to main at h7 left a at %d with passed head %q; want 3 and h7", a.At, a.PassedHead)
+					t.Fatalf("the merge at h7 left a at %d with passed head %q; want 3 and h7", a.At, a.PassedHead)
 				}
 			},
 		},
@@ -3635,31 +3590,14 @@ func stepCases() []stepCase {
 		},
 		{
 			// LEGION 2026-12-18 15:40Z, the copy's HeldCompletion.Cases.merged_other_head_refused: a pull request merged
-			// into another issue's branch at h7 holds no completion at h2; it is refused with words naming h7.
+			// at h7 holds no completion at h2; it is refused with words naming h7 and the route that works (tell the
+			// architect, stop_task, plan version).
 			name:   "merged_other_head_refused",
-			start:  mergedOther,
+			start:  mergedOtherHead,
 			events: []workflow.Event{workflow.NewReport(200, implemented)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the completion at another head than the merged one", effects[0], workflow.EffectRefuse)
-				want := mergedOther
-				want.LastEffect = 1
-				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
-					"If h7 holds your work, complete again with a report whose head is h7; otherwise open a pull request of the task's branch to its base and complete again."
-				if r := effects[0][0].Refuse; r.Status != 409 || r.Code != "HANDOFF_NO_PULL_REQUEST" || r.Words != words || !reflect.DeepEqual(states[0], want) {
-					t.Fatalf("the completion was answered %+v and left %+v; want 409 HANDOFF_NO_PULL_REQUEST %q and the state as it was but for LastEffect 1",
-						r, states[0], words)
-				}
-			},
-		},
-		{
-			// A pull request merged to main at h7 holds no completion at h2; it is refused with words naming h7
-			// and the route that works (tell the architect, stop_task, plan version).
-			name:   "merged_to_main_other_head_refused",
-			start:  mergedToMain,
-			events: []workflow.Event{workflow.NewReport(200, implemented)},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the completion at another head than the one merged to main", effects[0], workflow.EffectRefuse)
-				want := mergedToMain
+				want := mergedOtherHead
 				want.LastEffect = 1
 				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
 					"If h7 holds your work, complete again with a report whose head is h7; otherwise tell your architect what h7 lacks: it stops task a with stop_task, then gives a plan version with a new task in its place for that work."
@@ -3671,9 +3609,9 @@ func stepCases() []stepCase {
 		},
 		{
 			// LEGION 2026-12-18 15:40Z, the copy's HeldCompletion.Cases.merged_own_head_applies: at the merged head the
-			// completion applies, whichever branch the pull request merged into.
-			name:   "merged_into_issue_branch_applies",
-			start:  mergedInto,
+			// completion applies.
+			name:   "merged_own_head_applies",
+			start:  mergedOwnHead,
 			events: []workflow.Event{workflow.NewReport(200, implemented)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the completion at the merged head", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
@@ -3773,7 +3711,7 @@ func stepCases() []stepCase {
 			// pull request merged to main, as the issue's: m stands as merged at the gate, and its merge takes the
 			// merge already made: m is verifying at its merge.
 			name:   "merged_gate_lacking_moves",
-			start:  gateMergedHead(false, true),
+			start:  gateMergedHead(true),
 			events: []workflow.Event{workflow.NewSettle(100)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the settle of a merged gate whose read lacks an input", effects[0], workflow.EffectNotice,
@@ -3784,24 +3722,10 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The spec's R24 at v105, the copy's issue_base_lacking_returns: m's pull request merged into another
-			// issue's branch, which is no merge of its work: the settle returns m as merge_gate_lacking_returns.
-			name:   "issue_base_gate_lacking_returns",
-			start:  gateMergedHead(true, true),
-			events: []workflow.Event{workflow.NewSettle(100)},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the settle of a gate merged into another issue's branch", effects[0], workflow.EffectOweTask,
-					workflow.EffectOpen)
-				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Pass != 1 {
-					t.Fatalf("the settle left m %s at %d, Pass %d; want it returned to 1 at Pass 1", m.State, m.At, m.Pass)
-				}
-			},
-		},
-		{
 			// The copy's Witnesses/MergedGateUnloaded.lean unloaded_takes_merge: as merged_gate_lacking_moves with no
 			// pull request of the issue in the state: the move reads m's own pull request, so it takes m's merge, #7.
 			name:   "merged_gate_unloaded_takes_merge",
-			start:  gateMergedHead(false, false),
+			start:  gateMergedHead(false),
 			events: []workflow.Event{workflow.NewSettle(100)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the settle of a merged gate with no pull request loaded", effects[0], workflow.EffectNotice,
@@ -4846,25 +4770,24 @@ func gateLackingHead() workflow.State {
 	}
 }
 
-// gateMergedHead is gateLackingHead with m's own pull request #7 merged, into another issue's branch
-// where intoBase, and, where loaded, as the issue's pull request.
-func gateMergedHead(intoBase, loaded bool) workflow.State {
+// gateMergedHead is gateLackingHead with m's own pull request #7 merged and, where loaded, as the
+// issue's pull request.
+func gateMergedHead(loaded bool) workflow.State {
 	s := gateLackingHead()
 	s.Issue, s.Generation, s.Owner = "L-1", 1, "arch"
-	s.Tasks[1].PullState, s.Tasks[1].PullMergedIntoIssueBase = workflow.PullRequestMerged, intoBase
+	s.Tasks[1].PullState = workflow.PullRequestMerged
 	s.Tasks[1].PullRepo, s.Tasks[1].PullNumber = "o/r", 7
 	s.Rows[0].Commit = "h"
 	if loaded {
-		s.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h", Repo: "o/r", Number: 7, Task: "m",
-			MergedIntoIssueBase: intoBase}
+		s.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h", Repo: "o/r", Number: 7, Task: "m"}
 	}
 	return s
 }
 
-// gateMergedUnread is gateMergedHead(false, true) with no read of m's head h, and, where shut, a task o
+// gateMergedUnread is gateMergedHead(true) with no read of m's head h, and, where shut, a task o
 // that implements and runs, so the gate stays shut: Witnesses/MergedGate.lean's and Main9982.lean's fixture.
 func gateMergedUnread(shut bool) workflow.State {
-	s := gateMergedHead(false, true)
+	s := gateMergedHead(true)
 	s.Tasks[1].JoinedInputs = nil
 	if shut {
 		impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
@@ -5432,9 +5355,9 @@ func lackingBothHead() workflow.State {
 }
 
 // mergedShutGateHead is the copy's shutGate PullRequestMerged: m at its merge's gate with no read of h,
-// its own pull request merged to main and the issue's, while o, which implements, runs.
+// its own pull request merged and the issue's, while o, which implements, runs.
 func mergedShutGateHead() workflow.State {
-	s := gateMergedHead(false, true)
+	s := gateMergedHead(true)
 	s.Tasks[1].JoinedInputs = nil
 	s.Tasks = append(s.Tasks, workflow.Task{ID: "o", At: 1, State: workflow.TaskRunning,
 		Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}}})
@@ -5960,7 +5883,7 @@ func revokeIgnoresOnMain(s workflow.State, e workflow.Event) (workflow.State, []
 	kept := map[string]workflow.Task{}
 	off := slices.Clone(s.Tasks)
 	for i, t := range off {
-		onMain := t.PullState == workflow.PullRequestMerged && !t.PullMergedIntoIssueBase || t.PassedHeadOnMain
+		onMain := t.PullState == workflow.PullRequestMerged || t.PassedHeadOnMain
 		if !onMain || t.ID != rep.Task && !slices.Contains(rep.FailedTasks, t.ID) {
 			continue
 		}

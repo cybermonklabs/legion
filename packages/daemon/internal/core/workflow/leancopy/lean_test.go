@@ -969,13 +969,8 @@ func TestLean_Faults_ReturnOweFailure_refutes_from(t *testing.T) {
 }
 
 var mergedEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullRequestMergeWitness",
-	"Workflow.PullRequestMergeWitness.merged_event_enters_merge",
-	"Workflow.PullRequestMergeWitness.merged_into_issue_base_enters_merge")
+	"Workflow.PullRequestMergeWitness.merged_event_enters_merge")
 
 func TestLean_merged_event_enters_merge(t *testing.T) {
 	mergedEvent.Check(t, "Workflow.PullRequestMergeWitness.merged_event_enters_merge")
-}
-
-func TestLean_merged_into_issue_base_enters_merge(t *testing.T) {
-	mergedEvent.Check(t, "Workflow.PullRequestMergeWitness.merged_into_issue_base_enters_merge")
 }

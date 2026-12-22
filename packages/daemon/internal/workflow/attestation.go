@@ -439,7 +439,7 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 }
 
 // ownPullRequestMerged is whether task's own pull request merged as the issue's work, whoever merged
-// it (record.IssueMerged). A merge into another issue's branch is no such merge.
+// it (record.IssueMerged).
 func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
 	s, _ := scopeOn(issue, stored, task.Task)
 	pr, err := e.scopePullRequestRow(ctx, tx, s)

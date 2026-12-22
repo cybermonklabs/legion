@@ -2,10 +2,9 @@
 
 // The live proof of an issue's branch row once the issue's pull request has merged. A run that is
 // no next change makes no branch where the record holds the issue's own merge, so the implementer's
-// completion at the merged head, which the plugin builds while the branch is on origin at no
-// commit, is taken. A pull request merged into another issue's branch is no merge of the issue: its
-// branch stays, and the completion the plugin builds there is refused. A next change's branch row
-// makes the missing branch at the head of the base its merge went into.
+// completion at the merged head is taken without recreating a deleted branch. If the head branch
+// still exists after a merge into another issue's branch, it stays where it is and the completion
+// at the recorded merged head is also taken. A next change makes a missing branch at its base head.
 // scripts/e2e/issue-branch-after-merge.sh builds this driver with `-tags e2e` and owns the
 // nats-server and the PostgreSQL it runs against.
 //
@@ -35,7 +34,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,7 +106,7 @@ func TestIssueBranchAfterMergeLive(t *testing.T) {
 	l.note("Dispatch %s, project %s, issues %s (its own merge), %s (merged into %s's branch), %s (a next change) and %s; daemon at %s; origin %s",
 		l.dispatch.base, l.cfg.Project, l.issues[0].key, l.issues[1].key, l.issues[3].key, l.issues[2].key, l.issues[3].key, l.d.base, l.origin.Dir())
 	l.check("arm-one-no-branch-after-own-merge-completion-at-merged-head-taken", l.ownMerge)
-	l.check("arm-two-merge-into-another-issue-refused", l.mergeIntoAnotherIssue)
+	l.check("arm-two-merge-into-another-issue-taken", l.mergeIntoAnotherIssue)
 	l.check("arm-three-next-change-branch-at-base", l.nextChange)
 }
 
@@ -141,7 +139,7 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 //     own merge;
 //   - the second: its pull request merged into the fourth issue's branch, its own branch kept at
 //     the pull request's head (mergedInto), and the record of that pull request merged into the
-//     fourth's branch (MergedIntoIssueBase), which is no merge of the second issue;
+//     fourth's branch as the second issue's own merge;
 //   - the third: as the first on origin, and in the store as the start of a next change leaves it
 //     (workflow's StartNextChange): generation 2, its next change open at it, the merge its branch
 //     starts from (Issue.NextChangeStart) and the merge snapshot (Issue.Merge) naming its pull
@@ -238,14 +236,12 @@ func changeOf(issue string) map[string]string {
 }
 
 // mergedRow is the record of issue's pull request as the daemon keeps it once GitHub merged it
-// (priorMerge): merged onto its base at its head, the issue's own merge where that base is main,
-// and no merge of the issue where it is another issue's branch (MergedIntoIssueBase).
+// (priorMerge): merged onto its base at its head, as the issue's own merge regardless of base.
 func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) record.PullRequest {
 	m := l.merges[issue.key]
-	intoIssue := m.base != "main"
 	return record.PullRequest{State: record.PullRequestMerged, Issue: issue.key, Repo: liveRepo, Number: issue.number,
 		Branch: claim.IssueBranch(issue.key), Base: m.base, HeadSHA: m.head, MergeSHA: m.mergeSHA, MergedAt: at, HeadUpdatedAt: at,
-		MergedIntoIssueBase: intoIssue, MergedAsOwn: !intoIssue, Failing: []string{}}
+		MergedAsOwn: true, Failing: []string{}}
 }
 
 // ownMerge is arm one, on the first issue, whose pull request merged into main and whose branch
@@ -296,19 +292,16 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 	}
 }
 
-// mergeIntoAnotherIssue is arm two, on the second issue, whose pull request merged into the fourth
-// issue's branch, which is no merge of the second issue, and whose own branch stays on origin at
-// the merged head. Once its task starts again and the branch row has settled, that branch still
-// stands at the head. The implementer stands on it and completes through the plugin's code with a
-// report naming it: the completion carries that head, and the daemon refuses it
-// 409 HANDOFF_NO_PULL_REQUEST, the issue staying in implementing.
+// mergeIntoAnotherIssue is arm two: the issue's own pull request merged into a different issue's
+// branch while keeping its head branch. The implementer completes the recorded merged head and
+// the daemon takes it, as it does for a pull request merged into main.
 func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	t := l.t
 	issue, carrier := l.issues[1], l.issues[3]
 	l.on(issue.key)
 	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
-	l.note("before the boot: %s's pull request #%d merged into %s at head %s as the merge commit %s, %s kept on origin at %s; the record holds #%d merged into %s's branch (MergedIntoIssueBase)",
-		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, merged.head, issue.number, carrier.key)
+	l.note("before the boot: %s's own pull request #%d merged into %s at head %s as the merge commit %s, %s kept on origin at %s; the merge destination was %s's branch",
+		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, merged.head, carrier.key)
 	implementer := l.startTask()
 	tip := l.origin.Head(t, branch)
 	l.note("%s's plan given and its gate opened; the implementer's task delivered and no issue_branch row of %s unfinished; origin's branches: %s",
@@ -321,8 +314,6 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 		workspace, l.standing(workspace), branch, merged.head)
 	outcome, line := l.completeAsPlugin(implementer, workspace, report)
 	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
-	stands := l.holdsIn(issue.key, phase.Implementing)
-	l.note("%s stands in %s for %s after the answer", issue.key, stands, liveSettle)
 	var failures []string
 	if tip != merged.head {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %q once the branch row settled, want it still at the merged head %s", branch, tip, merged.head))
@@ -330,11 +321,10 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
 	}
-	if err := refused(outcome.clientOutcome, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST"); err != nil {
-		failures = append(failures, err.Error())
-	}
-	if stands != phase.Implementing {
-		failures = append(failures, fmt.Sprintf("%s moved to %s after the answer, want it to stay in implementing", issue.key, stands))
+	if !outcome.OK {
+		failures = append(failures, fmt.Sprintf("the client %s, want the completion taken", outcome))
+	} else if stands := l.phaseAfterWait(issue.key, phase.Testing); stands != phase.Testing {
+		failures = append(failures, fmt.Sprintf("%s stands in %s after completion, want testing", issue.key, stands))
 	}
 	if len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "; "))
