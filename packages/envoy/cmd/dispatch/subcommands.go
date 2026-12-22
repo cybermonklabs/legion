@@ -349,7 +349,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateForServing(ctx); err != nil {
 		fmt.Fprintf(out, "%s: migrate database: %v\n", label, err)
 		database.Pool.Close()
 		return nil, false
@@ -357,11 +357,9 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 	return database, true
 }
 
-// openUnmigrated opens the database a dry run works on without writing to it: where this
-// binary's migrations are not all applied (store.CheckVersions, which migrates nothing and reads
-// in a read-only transaction), it refuses on out under the subcommand's label, since applying
-// them is a write; otherwise it opens the store and installs its block schema, as openMigrated
-// does after its migration run. The caller closes the returned store's pool.
+// openUnmigrated opens the database a dry run works on without writing to it.
+// It requires the serving schema, but not the optional indexes built after startup.
+// The caller closes the returned store's pool.
 //
 // kept for one release: decisions-step
 func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
@@ -369,7 +367,7 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	check, err := store.CheckVersions(ctx, databaseURL)
+	check, err := store.CheckRequiredVersions(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: read which migrations the database has still to apply: %v\n", label, err)
 		return nil, false
