@@ -90,6 +90,7 @@ go_test(
         "shown_body_test.go",
         "shown_err_test.go",
         "token_bound_test.go",
+        "untagged_frames_test.go",
         "user_scopes_test.go",
     ],
     embed = [":githubapp"],

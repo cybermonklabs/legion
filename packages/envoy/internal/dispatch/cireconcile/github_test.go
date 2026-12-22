@@ -735,6 +735,14 @@ func (f *fakeGitHub) refuseStatuses(repository, sha string) {
 	f.refusedStatuses[repository+"@"+sha] = struct{}{}
 }
 
+// allowStatuses undoes refuseStatuses for one commit: its statuses are read again as the token's
+// grant allows.
+func (f *fakeGitHub) allowStatuses(repository, sha string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.refusedStatuses, repository+"@"+sha)
+}
+
 // rateLimitEverything answers every request from now on as GitHub answers an exhausted limit.
 func (f *fakeGitHub) rateLimitEverything() {
 	f.mu.Lock()
