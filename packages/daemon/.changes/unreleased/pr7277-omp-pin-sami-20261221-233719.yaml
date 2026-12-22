@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  `.omp-pin` moves from `v18.18.6-sami.20261221-184018` to Oh My Pi `v18.18.6-sami.20261221-233719`
+  (`8ab453ca`) of cybermonklabs/oh-my-pi, for worker images. What it changes for a worker, by the
+  release that carries each change:
+
+  - `20261221-233719`: from the next upgrade on, the first `omp stats` open finds the rows its cost
+    repairs rewrite through indexes instead of reading every stored message; the first open of this
+    version reads every message once for each index a pending repair builds, holding the write lock
+    while it does.
+    Forgetting or trimming a mnemopi memory deletes its gists through an index of their memory ids.
+  - `20261221-210343`: a forced reinstall of a marketplace plugin keeps the active copy until the
+    replacement is complete.
+  - `20261221-194218`: storing a fact again no longer leaves its old words in mnemopi's facts
+    full-text indexes, and a facts trigram index that holds such words is made again once, at the
+    first open that finds the write lock free; fact recall's substring search in a session that sees
+    at most 5,000 facts reads that session's facts through its index; memory startup claims no
+    stage-1 job under the write lock when there is none to claim.
+time: 2026-12-21T23:51:49Z
+custom:
+  Issue: pr7277

@@ -47,6 +47,36 @@ function standIn(provisioner: { readonly exit: number }): {
   return { binary, dir };
 }
 
+describe("DISPATCH_E2E_GITHUB_BODIES", () => {
+  test(
+    "every harness importer refuses a value other than 1 or unset, and 1 outside an events run",
+    async () => {
+      const provisioned = standIn({ exit: 0 });
+      try {
+        const events = {
+          ...oidc,
+          DISPATCH_E2E_GITHUB_EVENTS: "1",
+          DISPATCH_E2E_LISTENER_BIN: provisioned.binary,
+        };
+        const wrong = await importPorts({ ...events, DISPATCH_E2E_GITHUB_BODIES: "on" });
+        expect(wrong.code).not.toBe(0);
+        expect(wrong.stderr).toContain('DISPATCH_E2E_GITHUB_BODIES must be "1" or unset, not "on"');
+        const outside = await importPorts({ ...oidc, DISPATCH_E2E_GITHUB_BODIES: "1" });
+        expect(outside.code).not.toBe(0);
+        expect(outside.stderr).toContain(
+          "DISPATCH_E2E_GITHUB_BODIES=1 needs DISPATCH_E2E_GITHUB_EVENTS=1"
+        );
+        const accepted = await importPorts({ ...events, DISPATCH_E2E_GITHUB_BODIES: "1" });
+        expect(accepted.stderr).toBe("");
+        expect(accepted.code).toBe(0);
+      } finally {
+        rmSync(provisioned.dir, { force: true, recursive: true });
+      }
+    },
+    rowLimit("short", "short", "short")
+  );
+});
+
 describe("run-github-listener.sh", () => {
   const stack = {
     DISPATCH_E2E_GITHUB_WEBHOOK_SECRET: "throwaway-webhook-secret-of-the-stack",
@@ -169,5 +199,45 @@ describe("run-github-listener.sh", () => {
       }
     },
     rowLimit("short", "short")
+  );
+
+  test(
+    "DISPATCH_E2E_GITHUB_BODIES=1 turns the listener's bodies on, unset leaves them off, and any other value starts nothing",
+    async () => {
+      const { binary, dir } = standIn({ exit: 0 });
+      try {
+        const bodies = (stdout: string) =>
+          stdout
+            .split("\n")
+            .filter((line) => line.startsWith("ENVOY_GITHUB_BODIES="))
+            .map((line) => line.slice("ENVOY_GITHUB_BODIES=".length));
+        const on = await run(["bash", runGithubListener], {
+          ...stack,
+          DISPATCH_E2E_GITHUB_BODIES: "1",
+          DISPATCH_E2E_LISTENER_BIN: binary,
+        });
+        expect(on.code).toBe(0);
+        expect(bodies(on.stdout)).toEqual(["on"]);
+        expect(on.stdout).not.toContain("DISPATCH_E2E_GITHUB_BODIES=");
+        const off = await run(["bash", runGithubListener], {
+          ...stack,
+          DISPATCH_E2E_LISTENER_BIN: binary,
+          ENVOY_GITHUB_BODIES: "on",
+        });
+        expect(off.code).toBe(0);
+        expect(bodies(off.stdout), "a caller's own ENVOY_GITHUB_BODIES is swept").toEqual([]);
+        const refused = await run(["bash", runGithubListener], {
+          ...stack,
+          DISPATCH_E2E_GITHUB_BODIES: "on",
+          DISPATCH_E2E_LISTENER_BIN: binary,
+        });
+        expect(refused.code).toBe(2);
+        expect(refused.stderr).toContain("DISPATCH_E2E_GITHUB_BODIES must be 1 or unset, not on");
+        expect(refused.stdout).not.toContain("argc=");
+      } finally {
+        rmSync(dir, { force: true, recursive: true });
+      }
+    },
+    rowLimit("short", "short", "short")
   );
 });
