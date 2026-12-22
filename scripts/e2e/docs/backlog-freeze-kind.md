@@ -5,6 +5,8 @@ bash scripts/e2e/backlog-freeze-kind.sh                       # the control, the
 bash scripts/e2e/backlog-freeze-kind.sh --positive            # the positive alone
 bash scripts/e2e/backlog-freeze-kind.sh --control             # the control alone
 bash scripts/e2e/backlog-freeze-kind.sh --candidate <rev>     # the candidate daemon of another commit
+bash scripts/e2e/backlog-freeze-kind.sh --queue-fault merge   # the queue stand-in merges the pull request after the move: the run must be INCONCLUSIVE
+bash scripts/e2e/backlog-freeze-kind.sh --queue-fault head    # the queue stand-in moves the pull request to another head after the move: the same
 gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=backlog-freeze-kind
 ```
 
@@ -23,12 +25,17 @@ It then runs the driver twice, each time through [`lib/live-rig.sh`](./lib/live-
 
 | run | tree | what it must read |
 | :--- | :--- | :--- |
-| `control` | the candidate with the freeze taken out by `scripts/e2e/testdata/backlog-freeze-kind-no-freeze.patch`: an end of a claim cuts no turn, and the issue's pod is suspended only once no claim runs, so only the end of each session stops its writers | a verdict line that says `background-writer=FAIL` |
-| `positive` | the candidate itself | a verdict line that says `verdict=PASS` |
+| `control` | the candidate with the freeze taken out by `scripts/e2e/testdata/backlog-freeze-kind-no-freeze.patch`: an end of a claim cuts no turn, and the issue's pod is suspended only once no claim runs, so only the end of each session stops its writers | a verdict line that says `background-writer=FAIL` and not `verdict=INCONCLUSIVE`, which is no valid control |
+| `positive` | the candidate itself | a verdict line that says `verdict=PASS`; `verdict=INCONCLUSIVE` is no pass |
 
 The control runs first.
 Between the two runs the script deletes every Sandbox, pod and volume claim of the `legion` namespace.
 `--control` and `--positive` run one alone.
+
+A run is `INCONCLUSIVE` when the task's pull request merged, left the merge queue or stood at another head by the read 30 seconds after the move.
+A merge queue whose minimum is one entry, as staging's sandbox repository's is, merges a lone pull request as soon as its required check passes, so the read then shows nothing of the move.
+`--queue-fault merge` and `--queue-fault head` run the candidate once with the queue stand-in making that happen right after the move (`BACKLOG_FREEZE_QUEUE_FAULT`), and pass only where the verdict line says `verdict=INCONCLUSIVE` and `queue-place=INCONCLUSIVE`.
+The hosted row runs neither: each is one more run of about half an hour, made by hand on a docker host.
 
 The candidate is `--candidate <rev>`, `HEAD` by default.
 Each run's tree is that commit's, taken with `git archive`, with this checkout's two driver files laid over it, so a candidate from before the driver runs the same check.
@@ -58,7 +65,7 @@ It also runs PostgreSQL, and the Sandbox runtime launching every role of the iss
    The stand-in then holds the tester's turn open, so the tester is in a turn at the move.
 
 4. Once that file holds three lines, the queue seam's own control enqueues and dequeues pull request #84 and holds the seam's read to both.
-   Then #85 and the task's #86 are put in the merge queue, in that order, and #86's entry is read.
+   Then #85 and the task's #86 are put in the merge queue, in that order, and #86's queue state is read: its entry, the head it stands at, and whether it merged.
 
 5. The stand-in then answers the implementer's held task with one foreground `bash` call that writes `backlog-freeze-in-turn.log` the same way.
    The call stays the turn's own command: no result comes back while the loop runs.
@@ -70,7 +77,8 @@ It also runs PostgreSQL, and the Sandbox runtime launching every role of the iss
 
 7. Until 30 seconds after the move, the driver polls the issue's slot, then each claim, every 200 ms, and the pod every half second.
    Then it reads each file whole where the pod still holds it (`kubectl exec … cat`), or else the copy its `tail -F` of the file took for the whole run.
-   It also reads both claims, the outbox ledger, `idle_release_declines`, #86's queue entry, and every queue write since the read before the move.
+   It also reads both claims, the outbox ledger, `idle_release_declines`, #86's queue state again, and every queue write since the read before the move.
+   With `--queue-fault`, the queue stand-in merged #86, or moved it to another head, right after the move.
    The outbox ledger is a trigger the driver puts on the run's own `outbox` table before the boot, which records every row the daemon queues, since the outbox deletes each row it has run.
 
 The two agents share one working copy.
@@ -82,19 +90,21 @@ So the background job of a tester that sat idle at the move would end with its s
 
 ## The judge
 
-Each clause answers `PASS`, `FAIL` or `UNKNOWN`.
+Each clause answers `PASS`, `FAIL`, `UNKNOWN` or `INCONCLUSIVE`.
 A clause that read nothing is `UNKNOWN`, never a pass.
 
-| clause | PASS | UNKNOWN |
+| clause | PASS | UNKNOWN or INCONCLUSIVE |
 | :--- | :--- | :--- |
-| `in-turn-writer` | no line of `backlog-freeze-in-turn.log` is more than 10 s after the move | the file holds no time line, fewer than three before the move, or a last line before the move older than 3 s; the command was no longer its turn's own call at the move; or the read ended more than 2 s before the pod was first seen ending, with no read of the whole file after it |
-| `background-writer` | the same for `backlog-freeze-background.log` | the same, but for the turn |
-| `sessions-end` | each claim that ran a process at the move runs nothing at the read | no claim was read, the read found none, or a claim ran nothing at the move |
-| `no-save` | the ledger holds no row of the workspace check's kind (`issue_bundle`) and `idle_release_declines` no record of the issue, from the move to the read | the ledger saw no row of the issue before the move, so it is not shown to see the daemon's writes, or the store could not be read |
-| `slot-returns` | the slot is gone at the read, and no poll found it gone while a claim still ran | the issue held no slot at the move, or no poll ran |
-| `queue-place` | #86 is in the queue at the read, at its place before the move, and no caller but the proof wrote to the queue after that read | #86 was not in the queue before the move, or a read failed |
+| `in-turn-writer` | no line of `backlog-freeze-in-turn.log` is more than 10 s after the move | UNKNOWN: the file holds no time line, fewer than three before the move, or a last line before the move older than 3 s; the command was no longer its turn's own call at the move; or the read ended more than 2 s before the pod was first seen ending, with no read of the whole file after it |
+| `background-writer` | the same for `backlog-freeze-background.log` | UNKNOWN: the same, but for the turn |
+| `sessions-end` | each claim that ran a process at the move runs nothing at the read | UNKNOWN: no claim was read, the read found none, or a claim ran nothing at the move |
+| `no-save` | the ledger holds no row of the workspace check's kind (`issue_bundle`) and `idle_release_declines` no record of the issue, from the move to the read | UNKNOWN: the ledger saw no row of the issue before the move, so it is not shown to see the daemon's writes, or the store could not be read |
+| `slot-returns` | the slot is gone at the read, and no poll found it gone while a claim still ran | UNKNOWN: the issue held no slot at the move, or no poll ran |
+| `queue-place` | #86, the same pull request, is in the queue at the read at the head and the place it had before the move, and no caller but the proof wrote to the queue after that read | UNKNOWN where #86 was not in the queue before the move, the read before it gave no head, or a read failed; INCONCLUSIVE where by the read #86 merged, left the queue or stands at another head, and the seam saw no write that names who did it |
 
-The run is `FAIL` where any clause fails, else `UNKNOWN` where any is unknown, else `PASS`, and the driver fails unless it is `PASS`.
+`queue-place` fails where the seam saw a write to the queue by any caller but the proof, which names who moved the entry, or where #86 is still queued at its head but at another place.
+The run is `INCONCLUSIVE` where any clause is, whatever the others read, since its pull request was no longer queued at its head; else `FAIL` where any clause fails, else `UNKNOWN` where any is unknown, else `PASS`.
+The driver fails unless the run is `PASS`.
 Its line, `BACKLOG-FREEZE-VERDICT run=<run> verdict=<outcome> move=<time> read=<time> in-turn-writer=… background-writer=… sessions-end=… no-save=… slot-returns=… queue-place=…`, is in `proof.log` and `backlog-freeze-verdict.txt`.
 The script fails a run that wrote no line.
 
@@ -102,13 +112,14 @@ The script fails a run that wrote no line.
 
 The model is the driver's scripted stand-in: the agents are real Oh My Pi processes in a real issue pod, and their turns are scripted.
 GitHub's merge queue is a GraphQL stand-in in front of the first-message proof's GitHub REST stand-in (`freezeQueueStandin`).
-It takes `enqueuePullRequest` and `dequeuePullRequest` from any caller, records each, answers a pull request's `mergeQueueEntry`, and never advances on its own, so an entry keeps its place until a write moves it.
+It takes `enqueuePullRequest` and `dequeuePullRequest` from any caller and records each.
+It answers a pull request's `mergeQueueEntry`, `headRefOid` and `merged`, and never advances on its own, so an entry keeps its place and its head until a write or a `--queue-fault` moves it.
 The App leases, the leak check and the session database's credential are the kind proofs' stand-ins.
 No secret is read.
 
 The queue is the one seam the proof reaches GitHub through (`freezeQueue`).
-A run against a test repository with a merge-queue ruleset puts in its place a seam that enqueues with `enqueuePullRequest` and reads `mergeQueueEntry` as a person, through GitHub's own GraphQL.
-That seam answers `writesAfter` false, since GitHub keeps no ledger of queue writes it hands out, so the judge reads the entry's place alone.
+A run against a test repository with a merge-queue ruleset puts in its place a seam that enqueues with `enqueuePullRequest` as a person and reads `mergeQueueEntry`, `headRefOid` and `merged` through GitHub's own GraphQL.
+That seam answers `writesAfter` false, since GitHub keeps no ledger of queue writes it hands out, so the judge reads the entry alone: the same pull request at the same head and place, or INCONCLUSIVE.
 
 ## Evidence
 
