@@ -48,7 +48,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/daemon:go_tree",  # keep
     ],
-    embed = [":fault"],
     services = ["postgres"],
     tools = [
         "cc",
@@ -56,14 +55,12 @@ go_test(
         "source_tree",
     ],
     deps = [
+        ":fault",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testtypes",
-        "//packages/daemon/internal/testwait",
-        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -73,6 +70,5 @@ go_test(
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@org_golang_x_sys//unix",
-        "@org_golang_x_tools//go/cfg",
     ],
 )
