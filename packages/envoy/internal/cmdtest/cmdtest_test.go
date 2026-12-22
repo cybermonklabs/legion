@@ -48,7 +48,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(buildChildEnv) == "main" {
 		os.Exit(Main(m))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // heldPortChildCopy is the path of this test binary, which a test runs as the held-port child with

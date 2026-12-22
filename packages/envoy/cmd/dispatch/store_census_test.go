@@ -299,13 +299,11 @@ func baseBuildOf(t *testing.T, commit, variable string) string {
 	if err := extract.Wait(); err != nil {
 		t.Fatalf("extract the tree of %s: %v", commit, err)
 	}
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:   "envoy-dispatch-base",
-		Dir:    filepath.Join(source, "packages", "envoy"),
-		Target: "./cmd/dispatch",
-		Flags:  []string{"-ldflags", "-X main.buildCommit=" + commit},
-		Env:    os.Environ(),
-	})
+	command := cmdtest.StampedCommand("envoy-dispatch-base", commit, serverTag)
+	command.Dir = filepath.Join(source, "packages", "envoy")
+	command.Target = "./cmd/dispatch"
+	command.Env = os.Environ()
+	binary := cmdtest.BuildCommand(t, command)
 	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)
 	return binary
 }
@@ -691,7 +689,7 @@ func requireInventoryCarriesEveryKind(t *testing.T, inventory []inventoryRow) {
 // deployment runs once the new binary serves.
 func runBackfill(t *testing.T, databaseURL string) {
 	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "backfill-graph-store")
+	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "backfill-graph-store")
 	t.Logf("backfill-graph-store:\n%s", out)
 	if code != 0 {
 		t.Fatalf("backfill-graph-store exited %d", code)
@@ -1256,7 +1254,7 @@ type kindCensus struct {
 // one entry per kind. A census that refuses fails the run, with its whole report.
 func runStoreCensus(t *testing.T, databaseURL string) []kindCensus {
 	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "census", "--store")
+	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "census", "--store")
 	t.Logf("census --store:\n%s", out)
 	if code != 0 {
 		t.Fatalf("census --store exited %d, want 0: the store and its projections disagree", code)
@@ -1395,7 +1393,7 @@ func requireTheSizingRunsBeforeTheMigration(t *testing.T, databaseURL string) {
 	if err := censusConnect(t, ctx, databaseURL).QueryRow(ctx, `select to_regclass('graph_nodes') is not null`).Scan(&held); err != nil {
 		t.Fatalf("read whether the older build holds graph_nodes: %v", err)
 	}
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "census", "--store", "--sizing")
+	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "census", "--store", "--sizing")
 	t.Logf("census --store --sizing before this build's migrations (graph_nodes held=%t):\n%s", held, out)
 	if code != 0 {
 		t.Fatalf("census --store --sizing exited %d over the database before this build's migrations, want 0: the growth pass reads only what exists before them", code)

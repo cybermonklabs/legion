@@ -5,7 +5,7 @@ import Cores.Workflow.SettlePasses
 /-!
 # A run end that ends a run that is not over is no `SettleStart` and no `Settle`
 
-doc.go:675-685 and 702-705: a `Settle`, and a `SettleStart`, end each run of `OpenRuns` that is over (another
+doc.go "A Settle" and "A SettleStart": a `Settle`, and a `SettleStart`, end each run of `OpenRuns` that is over (another
 generation, a task no longer in the state or standing in no step at the run's place, a linger, or, for a `SettleStart`,
 the place starting again), and moot as run end only the tasks owed for such a run. A run whose task stands in its step
 is not over and is not ended.

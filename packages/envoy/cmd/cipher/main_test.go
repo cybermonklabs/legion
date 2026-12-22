@@ -58,7 +58,7 @@ func buildAgentSecrets(t *testing.T) string {
 // for the longest path these tests put there: the default helper socket a test's XDG_RUNTIME_DIR
 // holds, agent-secrets/helper.sock (hostmode_test.go). TMPDIR places it, and the helper falls
 // back to /tmp for that length alone, where t.TempDir()'s path carries the whole of the test's
-// name and passes the limit testtmp.Dir holds a unix socket path to (docs/testing.md).
+// name and passes the limit testtmp.Dir holds a unix socket path to (docs/testing/unix-sockets-in-go-tests.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join("agent-secrets", "helper.sock"))
@@ -1287,7 +1287,7 @@ func (c *call) says(t *testing.T, line string, times int, when string) {
 }
 
 // end waits for the call to exit and returns its exit code; c.err is then what its Wait returned.
-// The wait is testwait.Receive on the call's exit (docs/testing.md), named for the command: it
+// The wait is testwait.Receive on the call's exit (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md), named for the command: it
 // sets no span of its own, so a call that is merely slow on a loaded machine still ends the row,
 // and one that never exits fails it by name 30 s before the test binary's deadline. A row whose
 // verdict needs the call to end within a span waits for that itself, before it calls end.

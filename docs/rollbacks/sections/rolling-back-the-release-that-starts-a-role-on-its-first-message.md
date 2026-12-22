@@ -5,14 +5,14 @@ The start brings the role up so that the kept message is the first thing it read
 This change adds no database migration and no outbox kind.
 An earlier daemon decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`) and does not know `firstMessage`, so a queued row that carries it fails its decode at every attempt and is retried on its backoff for good.
 
-At the rollback, with every daemon of the database stopped (step 2 of "How to run them" in [The ways back a rollback runs](../../kubernetes.md#the-ways-back-a-rollback-runs)) and before the earlier image is pinned (its step 7), run [first_message_way_back.sql](../../../packages/daemon/internal/store/first_message_way_back.sql) once for each project that rolls back, with `<PROJECT>` the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
+At the rollback, with every daemon of the database stopped (step 2 of "How to run them" in [The ways back a rollback runs](../../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs)) and before the earlier image is pinned (its step 7), run [first_message_way_back.sql](../../../packages/daemon/internal/store/first_message_way_back.sql) once for each project that rolls back, with `<PROJECT>` the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
 It belongs to no migration, so it holds no place of its own in the order of the ways back, and no way back reads the key: run it at step 3, beside the deletes of queued rows of kinds the target release does not know, before the first way back.
 It takes the key off each queued `supervise` row of that project that carries it and changes nothing else of the payload, so each row keeps its retry state.
 The outbox is shared by every project's daemon on the database, so the statement takes only the rows of the project that rolls back (`split_part(issue, '-', 1)` is the row's project, since a project key holds no hyphen).
 The outbox deletes finished rows, so the statement has no completion flag to check.
 A second run changes nothing.
 
-From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):
+From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand):
 
 ```sh
 sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/first_message_way_back.sql

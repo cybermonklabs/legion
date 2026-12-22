@@ -23,7 +23,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"current deploy where a body with no generation names that build again. 400 " +
 			"DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the " +
 			"repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's " +
-			"current one, a new generation among them, or a generation below the program's newest. A deploy is a " +
+			"current one, a new generation among them, or a generation below the program's newest. A repeat, the " +
+			"program's current commit again or a stored generation at its own commit, is answered from the stored " +
+			"row with no GitHub read, even where GitHub no longer holds the commit. A deploy is a " +
 			"deployment-wide fact, so a credential scoped to one project is refused it.",
 		Handler:  s.createDeployV2,
 		Resource: "deploys", Kind: kindCollection,

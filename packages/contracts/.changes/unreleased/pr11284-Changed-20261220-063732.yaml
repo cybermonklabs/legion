@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A held issue's `holdReason` takes `plan-sinks` (daemon API contract entry 20261220062702,
+  plan-sinks-hold): the issue's plan has two or more tasks and records no needs for any of them,
+  which no writer of this release stores, and Legion holds it until its architect registers a new
+  version. A caller below that entry is served such an issue
+  with no `holdReason`. `plan-sinks-held.json` holds the code `PLAN_SINKS_HELD` and the words its
+  refusal tells the worker.
+time: 2026-12-20T06:37:32Z
+custom:
+    Issue: pr11284

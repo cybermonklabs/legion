@@ -86,8 +86,9 @@ The browser suite starts `packages/dispatch/e2e/fake-model.ts` and hands its URL
 A person's Rewrite of an ask and a person's Define that name one call it in place of Rewrite and Define's group, with that group's bounds.
 The models of a kind are read as one model group of that kind, `DISPATCH_TEST_MODELS_AZURE_*` (`_ENDPOINT`, `_API_VERSION`, `_SCOPE`, `_TOKENS_PER_MINUTE`, with the shared Azure sign-in) or `DISPATCH_TEST_MODELS_ANTHROPIC_*` (`_ENDPOINT`, `_KEY_FILE`, `_TOKENS_PER_MINUTE`), each model's name, or its id where the name holds an effort, being the deployment its requests name.
 Beside `DISPATCH_TEST_MODEL_URL` they call the stand-in and take only `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`.
-A name may also be `<id>:<effort>`: that test model calls deployment `<id>` and asks it for that reasoning effort, one of `off`, `minimal`, `low`, `medium` and `high`, the words agentloop takes; any other effort refuses the boot, naming it.
-A name of the id alone asks for its kind's own effort, as the model group does: no thinking on `anthropic`, no reasoning effort at all on `azure`.
+A name may also be `<id>:<effort>`: that test model calls deployment `<id>` and asks it for that reasoning effort, one of the words `testModelEfforts` lists in `writing_settings.go`, such as `off`, `low` or `high`; any other effort refuses the boot, naming it.
+A name of the id alone asks for its kind's own effort, as the model group does: `off` on `anthropic`, thinking disabled at effort low, and no reasoning effort at all on `azure`.
+Where a model's effort is `off`, a Rewrite asks it instead for `thinking-off` (`agentloop.EffortThinkingOff`, through `rewriteEffort` in `internal/dispatch/reviewer/rewrite.go`) and Define keeps `off`: on `anthropic` that is thinking disabled at the provider's default effort, with no effort low, and on `azure` it is sent as `off` is.
 So one list can hold a model at its own effort and at another, each under its own name, and the header picks one by its whole name.
 The model group takes no effort setting.
 The test models serve Rewrite and Define's calls, so each kind's `_TOKENS_PER_MINUTE`, and the quota that paces a test model's deployment, is held to the least charge of those calls as the group's is.

@@ -661,9 +661,10 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 // starts, each completion root's planner, whose current task's confirmation (TaskConfirmed, a fact
 // that owes a pass) neither committed, in processed_events, nor failed since the last boot, in the
 // daemon's log (confirmationsSettled); or a task confirmation of any claim, such as the architect
-// of a root a step admitted, committed or failed in the last 5 s. A planner's confirmation is read
-// under the daemon's own event id, task-confirmed:<claim>:<the id of its pending delivery> or,
-// with no pending delivery, :<the claim's generation> (workflow_supervision.go's taskConfirmed),
+// of a root a step admitted, whose processed_at falls in, or that failed in, the last 5 s. A
+// planner's confirmation is read under the daemon's own event id,
+// task-confirmed:<claim>:<the id of its pending delivery> or, with no pending delivery,
+// :<the claim's generation> (workflow_supervision.go's taskConfirmed),
 // whenever it committed: a restart sends a task whose confirmation it holds in doubt again under
 // the same delivery id, and that confirmation is then the row an earlier boot committed. A failed
 // confirmation is dropped for the next tick to decide (taskConfirmed), and at INFRA's hourly wake

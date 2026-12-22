@@ -42,7 +42,7 @@ An issue whose pod this rule has already released stands with no Sandbox and no 
 The release that lets a wake run while its release stands (cybermonklabs/legion#4194) adds one step too.
 Each wake's start that it queues carries the wake's detail beside its kind (`wakeDetail`, `record.SuperviseRequest.WakeDetail`).
 A release before it decodes an outbox row strictly (`record.DecodeOutboxPayload`) and refuses an unknown key, so a start that still carries `wakeDetail` is a row that release retries for ever.
-Stop this release's daemon and run the way back in the header of `20261126001514_pod_release_give_ups.up.sql`, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image starts.
+Stop this release's daemon and run the way back in the header of `20261126001514_pod_release_give_ups.up.sql`, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image starts.
 
 Each start keeps its task, its wake kind and the rest of its payload, which the earlier release reads.
 A later upgrade back needs no step: this release reads a start with no detail too, and keeps that start's task as it is where a cancel or a release's record would tell it again (`retellStarts`, `internal/store/release_records.go`).

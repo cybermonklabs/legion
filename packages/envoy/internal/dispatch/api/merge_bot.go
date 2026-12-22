@@ -118,17 +118,18 @@ type mergeBotRankBaseV2 struct {
 }
 
 // mergeBotLeftOutV2 is one omitted pull request, its judged head, its delivery rank, and its
-// reason code. Rank is answered as a member's is (mergeBotRankV2Of). Check is the failed check for
-// check_not_passed, Behind the lower pull request for waits_for_layer, and Fact the unread fact for
-// fact_not_read. Check is empty when the caller cannot see the issue.
+// reason code. On a stack_not_proven row, OwnReadiness gives ready or the layer's readiness reason.
+// Check names a failed check and is empty when the caller cannot see the issue. Behind names a
+// lower pull request and Fact names an unread fact.
 type mergeBotLeftOutV2 struct {
-	Number int            `json:"number"`
-	Head   string         `json:"head"`
-	Rank   mergeBotRankV2 `json:"rank"`
-	Reason string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging"`
-	Check  string         `json:"check"`
-	Behind int            `json:"behind"`
-	Fact   string         `json:"fact"`
+	Number       int            `json:"number"`
+	Head         string         `json:"head"`
+	Rank         mergeBotRankV2 `json:"rank"`
+	Reason       string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging"`
+	Check        string         `json:"check"`
+	Behind       int            `json:"behind"`
+	Fact         string         `json:"fact"`
+	OwnReadiness string         `json:"own_readiness,omitempty"`
 }
 
 // mergeBotQueueReadV2 is one mergebot.QueueRead: a read of the merge queue, begun at read_at, with
@@ -178,7 +179,11 @@ var mergeBotDayRefusals = []apicode.Refusal{
 // YYYY-MM-DD, as the start of that day. A repo GitHub allows no such name for is 400
 // INVALID_REPOSITORY and a day that is no date 400 INVALID_QUERY, written to w, and ok is false.
 func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, ok bool) {
-	query := v2Query[mergeBotDayQuery](r)
+	return parseMergeBotDayQuery(w, r, v2Query[mergeBotDayQuery](r))
+}
+
+// parseMergeBotDayQuery is parseMergeBotDay of a route whose query embeds mergeBotDayQuery.
+func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
 	owner, name, err := parseSourceRepo(query.Repo)
 	if err != nil {
 		writeError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
@@ -201,7 +206,8 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
-		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Rank, viewer), Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact}
+		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Rank, viewer),
+			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact, OwnReadiness: left.OwnReadiness}
 		if mergeBotSees(viewer, left.Rank) {
 			answer.Check = left.Check
 		}

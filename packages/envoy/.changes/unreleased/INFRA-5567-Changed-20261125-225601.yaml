@@ -1,0 +1,53 @@
+kind: Changed
+body: |-
+  Dispatch's document socket (`GET /ws/doc/{room}`) admits an access token that the secrets
+  broker issued, presented under DPoP, beside a person's sign-in. The socket decides such a token
+  as the API decides it: each refusal is the API's own code (`BROKER_TOKEN_*`), and each limited
+  token is answered as on `GET /ws/live`: a read-only token `403 READ_ONLY_TOKEN`, or
+  `403 AS_OF_TOKEN_NOT_SERVED` where it carries a cut, a results token `403 RESULTS_ONLY_TOKEN`
+  and an approve-only token `403 APPROVE_ONLY_TOKEN`. The connection is the session that the
+  token names, recorded as an API write with the same token records it. A token's connection is
+  read-only for its whole life, whatever the token may write: its token message is answered
+  `readonly`, and the room takes no update it sends. Its presence and cursors still reach the
+  document's other readers, and theirs reach it. A program writes a document through
+  `POST /api/v1/artifacts/{id}/edits`, the one write path that holds every document rule. A
+  person's sign-in opens the socket as before: writable where the issue is open and the live
+  servers admit the page.
+
+  A connection admitted read-only - a token's, or a browser's on a closed issue or a page the live
+  servers do not admit - is never credited with an edit. It cannot send one, so the person who
+  types beside it is the edit's sole sender: the edit and its version list that person alone, its
+  edit notice names that person as the last editor, and an ask block the person types is theirs.
+  Before, every connection in the room was credited with each edit, so a read-only reader beside
+  an editor was listed as an author, held the editor's notice as naming nobody, and made the
+  editor's ask block the settlement's.
+
+  A token's socket reads its room's project as `GET /api/v1/artifacts/{id}` reads it for the same
+  token: with the token's own list, never as the browser of the token's person. A room the token
+  does not see, such as a document of a private project its list does not name, is refused `404`
+  as a room no document has, even when the token's person is on that project. The socket's
+  heartbeat asks that again, so a token socket whose project becomes private outside the token's
+  list, or whose person leaves a private project the token lists, closes at its next heartbeat
+  with no close frame, as a sign-in's socket closes when its person no longer sees the project.
+
+  The socket still reads no bearer. It looks up no personal token, verifies no Kubernetes
+  service-account token and compares no shared token. A request whose sign-in does not resolve,
+  with such a bearer beside it, is `401 DOC_SOCKET_CREDENTIAL_REFUSED`. With no bearer, a sign-in
+  that does not resolve is answered as the API answers it, `401 NO_IDENTITY` or
+  `503 SIGNIN_UNAVAILABLE`. Before, the socket answered such requests as text, a broker token
+  among them. Now each refusal is JSON and names nothing of the credential. Each refusal carries
+  `X-Dispatch-Process`, and so do the `400` answers to a room id or a query parameter that
+  Dispatch cannot store.
+
+  The heartbeats of both sockets, `GET /ws/live` and `GET /ws/doc/{room}`, ask one check of a
+  broker token: the broker's introspection answer alone (`api.brokerTokenStillLive`). That check
+  no longer spends the source address's introspection bucket, so a stranger who empties the
+  bucket of an address that many clients share closes no socket opened from it. A token that the
+  broker revoked, or that expired, still closes its socket once the answer Dispatch reuses runs
+  out.
+
+  A `409 EDIT_LOST_TO_CONCURRENT_CHANGE`'s `participants` can now name a broker token's session
+  connected to the document.
+time: 2026-11-25T22:56:01Z
+custom:
+  Issue: INFRA-5567

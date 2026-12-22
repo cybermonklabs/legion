@@ -14,11 +14,20 @@ import { defaultScheduler } from "@tanstack/react-query";
  * observers are told in a task of their own and can force a React commit of their own. Told in
  * one task, their updates can be batched by React instead. The app's entry (`main.tsx`) installs
  * it; the unit tests keep their own scheduler (`__tests__/setup.ts`).
+ *
+ * `queued()` is how many notifications wait for a run and have not been told, which the test
+ * build's activity reading (`api/query-activity.ts`) counts: a notification still queued can
+ * start a read once it is told, so a page that holds one has not finished loading.
  */
+export interface OneTaskScheduler {
+  (notify: () => void): void;
+  queued(): number;
+}
+
 export function oneTaskNotifications(
   later: (run: () => void) => void = defaultScheduler,
   report: (error: unknown) => void = reportError
-): (notify: () => void) => void {
+): OneTaskScheduler {
   let waiting: (() => void)[] = [];
   const tellWaiting = () => {
     const queued = waiting;
@@ -31,8 +40,9 @@ export function oneTaskNotifications(
       }
     }
   };
-  return (notify) => {
+  const schedule = (notify: () => void) => {
     waiting.push(notify);
     if (waiting.length === 1) later(tellWaiting);
   };
+  return Object.assign(schedule, { queued: () => waiting.length });
 }
