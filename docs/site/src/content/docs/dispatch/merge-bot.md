@@ -388,10 +388,11 @@ In the one-job workflow, the reader takes `bep.json` at the root of `bazel-bep`.
 It can report failed tests and targets that failed to build.
 Their labels alone cannot identify which member broke them.
 Failed target labels without input files leave the cause incomplete, even when a member changed a file in the same package.
-The bot keeps the cause unknown if a test failed after a signal or a signal stopped it before
-Bazel wrote a summary. This holds even when the same invocation reported a compile error.
-A passing summary takes precedence over a signal from an earlier attempt. A build failure caused
-by infrastructure or a signal, or one without a failure class and diagnostic, also stays unknown.
+The bot keeps the cause unknown if a signal ended a test and Bazel did not report a pass for
+that test in the same configuration. A summary from a different configuration or an incomplete
+summary cannot clear the signal, even when the same invocation reported a compile error.
+A build failure caused by infrastructure or a signal, or one without a failure class and
+diagnostic, also stays unknown.
 Missing or unreadable evidence leaves the cause unknown and splits a group, or ends a one-unit group as `unknown`.
 For one unit, a known failed test or target action ends the staging as `failed_alone` only if
 `oom-kills.json` in the same archive reports at least one readable count and no increase.

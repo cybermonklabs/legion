@@ -13,8 +13,8 @@ import (
 type bazelFailedTargetEvent struct {
 	runner.BazelBEPFrame
 	ID struct {
-		Summary   *struct{ Label string }         `json:"testSummary"`
-		Result    *struct{ Label string }         `json:"testResult"`
+		Summary   *configuredBazelTest            `json:"testSummary"`
+		Result    *configuredBazelTest            `json:"testResult"`
 		Completed *struct{ Label, Aspect string } `json:"targetCompleted"`
 	}
 	Summary *runner.BazelTestSummary `json:"testSummary"`
@@ -28,22 +28,42 @@ type bazelFailedTargetEvent struct {
 	Aborted *struct{}
 }
 
+type configuredBazelTest struct {
+	Label         string
+	Configuration struct{ ID string }
+}
+
+func (id configuredBazelTest) normalized() (configuredBazelTest, bool) {
+	id.Label = strings.TrimPrefix(id.Label, "@@")
+	return id, runner.ValidBazelLabel(id.Label)
+}
+
+type bazelTestEvidence struct {
+	summary string
+	signal  int32
+}
+
 // FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
 // Without source inputs, the labels cannot name a member or clear the group.
 func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
-	summaries := map[string]string{}
+	tests := map[configuredBazelTest]bazelTestEvidence{}
 	var failedBuilds map[string]FailedTarget
-	var testSignals map[string]int32
 	var buildFailure bool
 	run, err := runner.ScanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
-		event.Summary.Record(event.ID.Summary, summaries)
-		if event.Result != nil && event.ID.Result != nil && event.Result.ExecutionInfo.ExitCode >= 128 {
-			label := strings.TrimPrefix(event.ID.Result.Label, "@@")
-			if runner.ValidBazelLabel(label) {
-				if testSignals == nil {
-					testSignals = make(map[string]int32)
+		if id := event.ID.Summary; id != nil && event.Summary != nil {
+			if key, valid := id.normalized(); valid {
+				test := tests[key]
+				if test.summary == "" || test.summary == "PASSED" {
+					test.summary = event.Summary.OverallStatus
+					tests[key] = test
 				}
-				testSignals[label] = event.Result.ExecutionInfo.ExitCode
+			}
+		}
+		if id := event.ID.Result; id != nil && event.Result != nil && event.Result.ExecutionInfo.ExitCode >= 128 {
+			if key, valid := id.normalized(); valid {
+				test := tests[key]
+				test.signal = max(test.signal, event.Result.ExecutionInfo.ExitCode)
+				tests[key] = test
 			}
 		}
 		if event.Finished != nil {
@@ -81,17 +101,7 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 	}
 	// A compile error can determine the invocation's exit code even when a test also failed.
 	if run.Command == "test" && (run.ExitCode == 3 || failedToBuild) {
-		for label, status := range summaries {
-			switch status {
-			case "FAILED", "FLAKY", "TIMEOUT":
-				file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status, Exit: testSignals[label]})
-			}
-			delete(testSignals, label)
-		}
-		// A signal can stop a test before Bazel writes its summary.
-		for label, exit := range testSignals {
-			file.Targets = append(file.Targets, FailedTarget{Label: label, Status: "FAILED", Exit: exit})
-		}
+		file.Targets = appendBazelFailedTests(file.Targets, tests)
 	}
 	if len(file.Targets) == 0 {
 		return nil, nil
@@ -103,6 +113,36 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 		return strings.Compare(a.Status, b.Status)
 	})
 	return file, nil
+}
+
+func appendBazelFailedTests(targets []FailedTarget, tests map[configuredBazelTest]bazelTestEvidence) []FailedTarget {
+	byLabel := map[string]FailedTarget{}
+	for id, test := range tests {
+		// Neither an absent configuration nor an incomplete summary proves recovery.
+		if id.Configuration.ID != "" && test.summary == "PASSED" {
+			continue
+		}
+		status := test.summary
+		switch status {
+		case "FAILED", "FLAKY", "TIMEOUT":
+		default:
+			if test.signal == 0 {
+				continue
+			}
+			status = "FAILED"
+		}
+		// Only fold configurations after deciding whether each signal was cleared.
+		target := byLabel[id.Label]
+		if target.Status == "" || status < target.Status {
+			target.Label, target.Status = id.Label, status
+		}
+		target.Exit = max(target.Exit, test.signal)
+		byLabel[id.Label] = target
+	}
+	for _, target := range byLabel {
+		targets = append(targets, target)
+	}
+	return targets
 }
 
 func bazelFailedBuild(label string, detail json.RawMessage) FailedTarget {

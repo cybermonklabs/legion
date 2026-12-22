@@ -131,9 +131,9 @@ func TestFailedTargetsFromBEPBuildFailure(t *testing.T) {
 
 func TestFailedTargetsFromBEPDoesNotKeepASignalForAPassedTest(t *testing.T) {
 	t.Parallel()
-	const attempts = `{"id":{"testResult":{"label":"//:retried_test","attempt":1}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}
-{"id":{"testResult":{"label":"//:retried_test","attempt":2}},"testResult":{"status":"PASSED","executionInfo":{"exitCode":0}}}
-{"id":{"testSummary":{"label":"//:retried_test"}},"testSummary":{"overallStatus":"PASSED"}}
+	const attempts = `{"id":{"testResult":{"label":"//:retried_test","configuration":{"id":"k8"},"attempt":1}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}
+{"id":{"testResult":{"label":"//:retried_test","configuration":{"id":"k8"},"attempt":2}},"testResult":{"status":"PASSED","executionInfo":{"exitCode":0}}}
+{"id":{"testSummary":{"label":"//:retried_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"PASSED"}}
 {"id":{"testSummary":{"label":"//:other_failed_test"}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
 `
@@ -142,6 +142,36 @@ func TestFailedTargetsFromBEPDoesNotKeepASignalForAPassedTest(t *testing.T) {
 	want := []FailedTarget{{Label: "//:other_failed_test", Status: "FAILED"}}
 	if err != nil || file == nil || !reflect.DeepEqual(file.Targets, want) {
 		t.Fatalf("failed-target file = %+v, error = %v; want only %+v, without the passed test or its signal", file, err, want)
+	}
+}
+
+func TestFailedTargetsFromBEPRetainsUnrecoveredConfiguredSignals(t *testing.T) {
+	t.Parallel()
+	const killed = `{"id":{"testResult":{"label":"//:signalled_test","configuration":{"id":"k8"}}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}
+`
+	const testStart = `{"id":{"started":{}},"started":{"command":"test"}}
+`
+	for _, tc := range []struct {
+		name, summary string
+	}{
+		{"a different configuration passed", `{"id":{"testSummary":{"label":"//:signalled_test","configuration":{"id":"arm64"}}},"testSummary":{"overallStatus":"PASSED"}}`},
+		{"the signalled configuration has an incomplete summary", `{"id":{"testSummary":{"label":"//:signalled_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"INCOMPLETE"}}`},
+		{"the passing summary does not identify a configuration", `{"id":{"testSummary":{"label":"//:signalled_test"}},"testSummary":{"overallStatus":"PASSED"}}`},
+		{"the signalled configuration has no status", `{"id":{"testSummary":{"label":"//:signalled_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"NO_STATUS"}}`},
+		{"the signalled configuration has a remote failure", `{"id":{"testSummary":{"label":"//:signalled_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"REMOTE_FAILURE"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := FailedTargetsFromBEP(strings.NewReader(testStart + killed + tc.summary + "\n" + bazelFailedCompletion + bazelBuildFailureFinish + bazelLastEvent))
+			if err != nil || file == nil {
+				t.Fatalf("failed-target file = %+v, error = %v", file, err)
+			}
+			file.OOMKills = &OOMKills{Machine: new(0)}
+			cause := FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: file}}}, nil)
+			if !strings.Contains(cause.Unknown, "exit 137") || len(cause.Targets) != 2 ||
+				cause.Targets[0].Label != "//:signalled_test" || cause.Targets[1].Label != "//:uses_bad" {
+				t.Fatalf("want unknown with both targets and the recorded signal, got %+v", cause)
+			}
+		})
 	}
 }
 
