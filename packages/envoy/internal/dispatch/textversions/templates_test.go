@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"time"
 
@@ -62,9 +63,10 @@ var sweepWritten sweepVersions
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion clones, as its later leaves do
 // where specVectorsHeldSwitch is set, and sweptSizeTemplate copies: project ACME, a fixture of
 // production's shape at sizeScale (textversionstest.WriteProductionShape), and the fill of its
-// events with every row whole (fillTemplateEvents), which does not rest between its batches: no
-// process serves beside the template, so a rest would only lengthen every run of the binary.
-// TestMain names it (storetest.MainEager), so the binary writes it once, before the tests.
+// events with every row whole as a fill of a build before this one wrote production's rows
+// (rulesWritingMessages), which does not rest between its batches: no process serves beside the
+// template, so a rest would only lengthen every run of the binary. TestMain names it
+// (storetest.MainEager), so the binary writes it once, before the tests.
 var sizeTemplate = storetest.Filled{Key: "the size test's production shape", Fill: fillSizeTemplate}
 
 // sweptSizeTemplate is the template the size test's later leaves read where specVectorsHeldSwitch
@@ -138,7 +140,10 @@ func fillSweepTemplate(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// fillSizeTemplate is sizeTemplate's Fill, which writes and fills as fillKindsTemplate does.
+// fillSizeTemplate is sizeTemplate's Fill, which writes as fillKindsTemplate does and fills as
+// fillTemplateEvents does, under rulesWritingMessages: production's table holds the rows the fills
+// of the builds before this one wrote, each message's of kind message, and this build rewrites
+// none of them.
 func fillSizeTemplate(ctx context.Context, database *store.Store) error {
 	var shape textversionstest.ProductionShape
 	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
@@ -147,10 +152,43 @@ func fillSizeTemplate(ctx context.Context, database *store.Store) error {
 	}); err != nil {
 		return fmt.Errorf("write the production shape at scale %d: %w", sizeScale, err)
 	}
-	if err := fillTemplateEvents(ctx, database); err != nil {
+	earlier := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
+	earlier.rules = &rulesWritingMessages
+	if err := earlier.toHorizon(ctx); err != nil {
 		return fmt.Errorf("fill the fixture's %d events: %w", shape.Events, err)
 	}
 	return nil
+}
+
+// rulesWritingMessages stands for the rules a fill of a build before this one runs: this build's,
+// but a message's event starts, and compares against, a version of kind message, the message's
+// own, where this build's starts one of the comment with the message's id. A test runs it on a
+// filler (filler.rules) to write the rows such a fill wrote.
+var rulesWritingMessages = newRuleSet(RulesVersion, messageKindRules(), postBody, true)
+
+// messageKindRules is versionRules with each message.* rule deciding under kind message: the
+// latest version it reads of the post's comment is the message's, and the version it starts is
+// of kind message.
+func messageKindRules() map[string]rule {
+	rules := maps.Clone(versionRules)
+	for eventType, decide := range versionRules {
+		if !strings.HasPrefix(eventType, "message.") {
+			continue
+		}
+		rules[eventType] = func(e event, latest latestVersion) (version, bool, error) {
+			v, started, err := decide(e, func(kind, id string) *version {
+				if kind == kindComment {
+					kind = kindMessage
+				}
+				return latest(kind, id)
+			})
+			if started {
+				v.Kind = kindMessage
+			}
+			return v, started, err
+		}
+	}
+	return rules
 }
 
 // fillSweptSizeTemplate is sweptSizeTemplate's Fill: on sizeTemplate's rows it runs one whole sweep
