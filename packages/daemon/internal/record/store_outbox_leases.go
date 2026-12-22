@@ -208,6 +208,16 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 	return stored, nil
 }
 
+// AcceptRoleNotice records the listener's acceptance while the publishing attempt holds its
+// lease. The marker lives with the first publish: a retry sends those bytes again, but a newly
+// queued message that reuses the row starts with neither.
+func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || '{"notice_recorded":true}'::jsonb
+		where id = $1 and `+heldUnder("$2")+` and first_publish is not null
+		and not first_publish ? 'notice_recorded'`, row.ID, row.LeaseToken)
+	return tag.RowsAffected() != 0, err
+}
+
 // FinishStateRows finishes head while its lease still holds it, and with it every row of head's
 // transaction whose sequence is above head's and at most through: the rows published beside head
 // in one message (StateRowsAfter). A lease no longer head's is ErrOutboxLeaseLost, as

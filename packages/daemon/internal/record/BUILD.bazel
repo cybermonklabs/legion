@@ -155,6 +155,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

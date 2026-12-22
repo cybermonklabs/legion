@@ -186,7 +186,7 @@ Each event of a Legion daemon's state messages, one row for each deployment, pro
 
 ### events.legion_worker_events
 
-Each event of a Legion daemon's worker lane: worker launches, prompts and their outcomes, releases and ends, one row for each deployment, project, run, outbox key and place in the message.
+Each event of a Legion daemon's worker lane: worker launches, prompts and their outcomes, releases, ends, role notices and send-backs, one row for each deployment, project, run, outbox key and place in the message.
 `legion_reader` reads them through `events.legion_worker_events_public`.
 
 | Column | Type | Meaning |
@@ -196,12 +196,12 @@ Each event of a Legion daemon's worker lane: worker launches, prompts and their 
 | `run` | `String` | The id of the daemon run that queued the event. |
 | `outbox_key` | `String` | The key the daemon publishes the outbox row under, `legion-outbox:<row>:<created_at in µs>` (`legion-outbox:<row>` from a daemon before INFRA-7852), which every publish of the row repeats. |
 | `event_index` | `UInt32` | The event's place in its message, from 0. |
-| `kind` | `LowCardinality(String)` | `launch`, `prompt`, `prompt_result`, `prompt_confirmed`, `prompt_refused`, `release` or `end`. |
-| `issue_key` | `String` | The issue the worker works. |
-| `role` | `LowCardinality(String)` | The worker's role. |
-| `session` | `String` | The worker's session id, which the transcript store keys its sessions by. |
+| `kind` | `LowCardinality(String)` | `launch`, `prompt`, `prompt_result`, `prompt_confirmed`, `prompt_refused`, `release`, `end`, `notice` or `send_back`. |
+| `issue_key` | `String` | The issue the event is about. |
+| `role` | `LowCardinality(String)` | The worker's role, the recipient role for a notice, or the sending role for a send-back. |
+| `session` | `String` | The session id, which the transcript store keys its sessions by. Empty for a send-back or a notice whose listener response named no session. |
 | `at` | `DateTime64(3, 'UTC')` | When the daemon queued the event. |
-| `event` | `String` | The event as the daemon sent it, JSON. |
+| `event` | `String` | The event as the daemon sent it, JSON. A `notice` or `send_back` carries `text_sha256`, the SHA-256 of what its recipient was given (packages/contracts README, "Legion worker events"), never the text. |
 | `project_key` | `String` | The project the message names, as `project`. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 

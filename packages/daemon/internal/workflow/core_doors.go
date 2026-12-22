@@ -40,6 +40,11 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
+	if movedBack && handoff.Role != "" {
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), handoff.Role, from, s.walk.placePhase(), string(coreTrigger(handoff, true))); err != nil {
+			return false, err
+		}
+	}
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
@@ -242,6 +247,15 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, nil, handoff, pr, reason)
 	if err != nil {
 		return false, err
+	}
+	if movedBack {
+		sender := handoff.Role
+		if sender == "" && standing {
+			sender = claim.Role(left.role)
+		}
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), sender, from, to, string(coreTrigger(handoff, true))); err != nil {
+			return false, err
+		}
 	}
 	switch {
 	case standing && wasNamed:

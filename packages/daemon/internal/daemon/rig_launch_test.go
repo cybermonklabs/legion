@@ -117,7 +117,7 @@ func TestRigLaunch(t *testing.T) {
 		sent := launched[0]
 		// The default transport, which TestMain's testtransport.Install keeps open while the
 		// listeners of the parallel subtests close beside this publish.
-		if _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
+		if _, _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
 			json.RawMessage(sent.Payload), sent.Key); err != nil {
 			t.Fatalf("publish the launch's notice with the daemon's publisher: %v", err)
 		}

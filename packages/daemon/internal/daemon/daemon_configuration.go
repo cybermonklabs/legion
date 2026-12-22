@@ -533,6 +533,7 @@ type plan struct {
 	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.
 	launchStarted func(c supervise.Claim) bool
 	workerEvent   func(context.Context, workerevent.Event) error
+	workerPrompt  func(context.Context, workerevent.Event, supervise.Delivery, string) error
 	workerRelease string
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
 	// and why, and that a start could not reach the session store at all; nil without a

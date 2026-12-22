@@ -134,6 +134,9 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 	var launch uint64
 	var asked bool
 	if err := store.TransactScoped(ctx, r.pool, "end a merge-forward ask", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
 		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}

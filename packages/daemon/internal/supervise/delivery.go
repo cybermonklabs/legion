@@ -2582,7 +2582,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 			err = errSendAnswered
 		}
 		if err == nil && recordsPrompt {
-			written := m.writeWorkerEvent(working, workerEvent)
+			written := m.writePromptEvent(working, workerEvent, d, prompt)
 			switch {
 			case m.answeredBeforePrompt(send):
 				err = errSendAnswered

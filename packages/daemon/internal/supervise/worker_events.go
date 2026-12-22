@@ -240,9 +240,24 @@ const workerEventWriteLine = "supervise: recording a worker event"
 // The line is at Error, but at Info for a write the daemon's own stop cut short (cutByStop,
 // logStoreFailure).
 func (m *Machine) writeWorkerEvent(ctx context.Context, event workerevent.Event) error {
+	return m.writeWorkerLane(ctx, event, func(ctx context.Context) error { return m.deps.WorkerEvent(ctx, event) })
+}
+
+// writePromptEvent is writeWorkerEvent for a prompt's record. A phase assignment's prompt goes
+// through Deps.WorkerPrompt, which records in the same write the send_back that a move back left
+// for the delivery, hashed over text, the prompt the worker receives; any other prompt is
+// writeWorkerEvent's.
+func (m *Machine) writePromptEvent(ctx context.Context, event workerevent.Event, delivery Delivery, text string) error {
+	if m.deps.WorkerPrompt == nil || !delivery.PhaseAssignment {
+		return m.writeWorkerEvent(ctx, event)
+	}
+	return m.writeWorkerLane(ctx, event, func(ctx context.Context) error { return m.deps.WorkerPrompt(ctx, event, delivery, text) })
+}
+
+func (m *Machine) writeWorkerLane(ctx context.Context, event workerevent.Event, write func(context.Context) error) error {
 	bounded, cancel := m.bounded(ctx)
 	defer cancel()
-	err := m.deps.WorkerEvent(bounded, event)
+	err := write(bounded)
 	if err != nil {
 		m.logStoreFailure(ctx, err, slog.LevelError, storeFailureLines{workerEventWriteLine, workerEventWriteLine},
 			"kind", event.Kind, "session", event.Session, "delivery", event.Delivery, "send", event.Send)

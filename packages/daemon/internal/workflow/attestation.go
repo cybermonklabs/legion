@@ -316,6 +316,9 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
+		if err := record.RememberSendBack(ctx, tx, back.issue, back.pullRequestTask(), report.row.Role, s.at(), to, string(trigger)); err != nil {
+			return err
+		}
 		reportText := joinedText
 		if reportText == "" {
 			reportText = attestationReport(s.issue, report.row)

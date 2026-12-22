@@ -5,7 +5,11 @@
 // share it without one owning the others' wire shape.
 package workerevent
 
-import "encoding/json"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+)
 
 // The kinds of a worker event.
 const (
@@ -16,6 +20,8 @@ const (
 	PromptRefused   = "prompt_refused"
 	Release         = "release"
 	End             = "end"
+	Notice          = "notice"
+	SendBack        = "send_back"
 )
 
 // The outcomes of a prompt_result whose send was written and left unanswered: timeout from
@@ -38,20 +44,32 @@ const (
 // one delivery can be sent more than once. It is written by MarshalJSON, in each kind's shape;
 // the tags are what a reader decodes it by.
 type Event struct {
-	Kind     string `json:"kind"`
-	Issue    string `json:"issue"`
-	Role     string `json:"role"`
-	Session  string `json:"session"`
-	Delivery string `json:"delivery"`
-	Send     string `json:"send"`
-	Model    string `json:"model"`
-	Release  string `json:"release"`
-	Image    string `json:"image"`
-	Start    string `json:"start"`
-	Resumes  string `json:"resumes"`
-	Reason   string `json:"reason"`
-	Outcome  string `json:"outcome"`
-	Pod      string `json:"pod"`
+	Kind       string `json:"kind"`
+	Issue      string `json:"issue"`
+	Role       string `json:"role"`
+	Session    string `json:"session"`
+	Delivery   string `json:"delivery"`
+	Send       string `json:"send"`
+	Model      string `json:"model"`
+	Release    string `json:"release"`
+	Image      string `json:"image"`
+	Start      string `json:"start"`
+	Resumes    string `json:"resumes"`
+	Reason     string `json:"reason"`
+	Outcome    string `json:"outcome"`
+	Pod        string `json:"pod"`
+	Notice     string `json:"notice"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	TextSHA256 string `json:"text_sha256"`
+}
+
+// TextDigest is a notice's or a send-back's text_sha256: the lowercase hex SHA-256 of the exact
+// text sent, which lets a reader tell texts apart and match a text it holds without the lane
+// carrying the text.
+func TextDigest(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }
 
 // MarshalJSON writes each kind's fields and no other, a launch's model and a release's pod
@@ -99,6 +117,28 @@ func (e Event) MarshalJSON() ([]byte, error) {
 			identity
 			Pod string `json:"pod"`
 		}{id, e.Pod})
+	case End:
+		return json.Marshal(id)
+	case Notice:
+		return json.Marshal(struct {
+			Kind       string `json:"kind"`
+			Issue      string `json:"issue"`
+			Role       string `json:"role"`
+			Session    string `json:"session,omitempty"`
+			Notice     string `json:"notice"`
+			Reason     string `json:"reason"`
+			TextSHA256 string `json:"text_sha256"`
+		}{e.Kind, e.Issue, e.Role, e.Session, e.Notice, e.Reason, e.TextSHA256})
+	case SendBack:
+		return json.Marshal(struct {
+			Kind       string `json:"kind"`
+			Issue      string `json:"issue"`
+			Role       string `json:"role"`
+			From       string `json:"from"`
+			To         string `json:"to"`
+			Reason     string `json:"reason"`
+			TextSHA256 string `json:"text_sha256"`
+		}{e.Kind, e.Issue, e.Role, e.From, e.To, e.Reason, e.TextSHA256})
 	default:
 		return json.Marshal(id)
 	}

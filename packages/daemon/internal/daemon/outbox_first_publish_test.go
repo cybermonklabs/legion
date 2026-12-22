@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -115,11 +117,36 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	d.runner.notices = notify.New(server.URL, "")
+	events := &workflowRuntime{records: d.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	d.runner.queueWorkerEvent = events.queueWorkerEvent
+	readNotices := func() []workerevent.Event {
+		t.Helper()
+		rows, err := d.pool.Query(ctx, `select payload from outbox where kind = 'worker_event' order by id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var found []workerevent.Event
+		for rows.Next() {
+			var message record.WorkerEvent
+			if err := rows.Scan(&message); err != nil {
+				t.Fatal(err)
+			}
+			found = append(found, message.Events...)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
 
 	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
 	failed := d.runner.notice(ctx, leased, queued)
 	if failed == nil {
 		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
+	}
+	if got := readNotices(); len(got) != 0 {
+		t.Fatalf("listener did not take the notice, but the worker lane holds %+v", got)
 	}
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
 		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
@@ -135,6 +162,18 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 		t.Fatalf("UNKNOWN: the first publish %+v states no spec at version 7, so a tree read again at the retry could state the same", sent)
 	}
 	sameEnvelopeAgain(t, "the catch-up", sent)
+	if err := d.runner.notice(ctx, leased, queued); err != nil {
+		t.Fatalf("retry the accepted notice before the row finishes: %v", err)
+	}
+	if got := listener.envelopes(); len(got) != 3 || got[2] != sent[0] {
+		t.Fatalf("the accepted notice did not retry under its original envelope: %+v", got)
+	}
+	got := readNotices()
+	if len(got) != 1 || got[0].Kind != "notice" || got[0].Issue != "LEGION-1" || got[0].Role != "architect" ||
+		got[0].Session != "" || got[0].Notice == "" || got[0].Reason == "" ||
+		got[0].TextSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(sent[0].payload))) {
+		t.Fatalf("worker lane = %+v, want one notice of the accepted catch-up with the digest of the first payload, which carries its instructions", got)
+	}
 	if left := catchUpRows(t, d.pool, "LEGION-1"); len(left) != 1 {
 		t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the retry, want its row alone, for the lane's finish", len(left))
 	}

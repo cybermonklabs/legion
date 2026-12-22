@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -64,8 +65,12 @@ func TestWorkerEventsGolden(t *testing.T) {
 	release.Kind, release.Pod = "release", "pod-1"
 	end := identity
 	end.Kind = "end"
+	notice := workerevent.Event{Kind: "notice", Issue: "LEGION-1", Role: "architect", Session: "session-2",
+		Notice: "phase-finished", Reason: "phase finished", TextSHA256: strings.Repeat("a", 64)}
+	sendBack := workerevent.Event{Kind: "send_back", Issue: "LEGION-1", Role: "tester", From: "testing",
+		To: "implementing", Reason: "tester_failed", TextSHA256: strings.Repeat("b", 64)}
 	payload := record.WorkerEvent{Project: "LEGION", Run: stateTestRun, At: at,
-		Events: []workerevent.Event{launch, prompt, result, refused, timedOut, confirmed, release, end, resume}}
+		Events: []workerevent.Event{launch, prompt, result, refused, timedOut, confirmed, release, end, resume, notice, sendBack}}
 	row, err := record.NewOutboxRow("LEGION", payload, at)
 	if err != nil {
 		t.Fatal(err)
@@ -201,5 +206,81 @@ func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
 	rig.runRow(t, string(record.OutboxKindSupervise), "start")
 	if pending := rig.machine.Claim().Pending; pending == nil || pending.Reason != "wake checks: head1 failed build" {
 		t.Fatalf("the implementer's task = %+v, want it to carry the wake's kind and detail as its reason", pending)
+	}
+}
+
+// A move back is taken by the prompt of the start it raised, once: the tester's fail kept on the
+// implementer's task and bound to the entry its start raised is the send_back of the first prompt
+// of that entry's delivery, hashed over the prompt's text, and a second send of the delivery
+// records only its prompt. The delivery of a claim's own role names no role
+// (supervise.Delivery.Role), so the prompt's role is the role the move was bound to; a delivery of
+// another entry takes nothing.
+func TestAMoveBackIsTakenOnceByThePromptOfTheStartItRaised(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	w := &workflowRuntime{records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	ctx := context.Background()
+	issue := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1",
+		Project: "LEGION", Title: "a send-back", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true}
+	const entry = 4
+	write := func(what string, body func(context.Context, pgx.Tx) error) {
+		t.Helper()
+		if err := store.Transact(ctx, r.pool, body); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	write("seed the issue and its move back", func(ctx context.Context, tx pgx.Tx) error {
+		seeded, err := seedIssueAt(ctx, tx, r.records, issue, phase.Implementing)
+		if err != nil {
+			return err
+		}
+		if err := record.RememberSendBack(ctx, tx, seeded, "", claim.RoleTester, phase.Testing, phase.Implementing, "tester_failed"); err != nil {
+			return err
+		}
+		return record.BindSendBack(ctx, tx, seeded, "", claim.RoleImplementer, phase.Implementing, entry)
+	})
+	prompt := func(send string, delivery supervise.Delivery) workerevent.Event {
+		return workerevent.Event{Kind: workerevent.Prompt, Issue: issue.Key, Role: string(claim.RoleImplementer), Session: "session-1",
+			Delivery: delivery.ID, Send: send, Reason: "implementer start"}
+	}
+	const text = "Implement again: the tester failed the head."
+	other := supervise.Delivery{ID: "delivery-3", Generation: 1, PhaseAssignment: true, PhaseAssignmentEntry: entry - 1}
+	write("prompt a delivery of another entry", func(ctx context.Context, tx pgx.Tx) error {
+		return w.queueWorkerPrompt(ctx, tx, prompt("delivery-3.a", other), other, text)
+	})
+	started := supervise.Delivery{ID: "delivery-4", Generation: 1, PhaseAssignment: true, PhaseAssignmentEntry: entry}
+	for _, send := range []string{"delivery-4.a", "delivery-4.b"} {
+		write("prompt "+send, func(ctx context.Context, tx pgx.Tx) error {
+			return w.queueWorkerPrompt(ctx, tx, prompt(send, started), started, text)
+		})
+	}
+	rows, err := r.pool.Query(ctx, `select payload from outbox where kind = 'worker_event' order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []workerevent.Event
+	for rows.Next() {
+		var message record.WorkerEvent
+		if err := rows.Scan(&message); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, message.Events...)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, event := range got {
+		kinds = append(kinds, event.Kind+" "+event.Send)
+	}
+	if want := []string{"prompt delivery-3.a", "prompt delivery-4.a", "send_back ", "prompt delivery-4.b"}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("worker lane = %q, want %q: one send_back, after the first prompt of the entry the move was bound to", kinds, want)
+	}
+	back := got[2]
+	want := workerevent.Event{Kind: workerevent.SendBack, Issue: issue.Key, Role: string(claim.RoleTester), From: string(phase.Testing),
+		To: string(phase.Implementing), Reason: "tester_failed", TextSHA256: workerevent.TextDigest(text)}
+	if back != want {
+		t.Fatalf("send_back = %+v, want %+v", back, want)
 	}
 }
