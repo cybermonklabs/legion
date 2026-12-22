@@ -118,6 +118,8 @@ RUNS = {'c-airlock-port': ('From packages/envoy: go doc ./internal/cipher/proxy 
         'c-component-file': ('From packages/envoy: GOMAXPROCS=2 GOGC=30 go run ./cmd/architecture-check ../../.dispatch/architecture. A temporary Go reader used the same notes.ReadSet and notes.Parse APIs and inspected only Component.Paths for every changed package.', comp_obs, comp_neg, ok_comp),
         'c-nats-hub-expiry': ("From the repository root, in CI's test-arm64 leg: bazel test --config=ci //packages/envoy/internal/cipher/natscallout:natscallout_natslive_test", nats_obs, nats_neg, ok_nats)}
 for cid, (run, obs, neg, ok) in RUNS.items():
+    if os.environ.get('ONLY') and cid != os.environ['ONLY']:
+        continue
     print(cid, 'OK' if ok else 'NOT OK', len(obs), neg[:160])
     if RECORD and ok:
         d = f'{T}/rec/{cid}'
