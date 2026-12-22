@@ -81,7 +81,9 @@ dispatch_root=$(cd "${REGISTER_GATE_BASIS_DISPATCH_ROOT:-$root}" && pwd) || {
   echo "FAIL prerequisites: REGISTER_GATE_BASIS_DISPATCH_ROOT=${REGISTER_GATE_BASIS_DISPATCH_ROOT:-$root} is not a directory" >&2
   exit 1
 }
-[ -f "$dispatch_root/packages/envoy/go.mod" ] || {
+# A Bazel target hands the driver its Dispatch build (LEGION_TEST_BUILD_DISPATCH), so nothing is
+# built from dispatch_root then.
+[ -n "${LEGION_TEST_BUILD_DISPATCH:-}" ] || [ -f "$dispatch_root/packages/envoy/go.mod" ] || {
   echo "FAIL prerequisites: $dispatch_root has no packages/envoy/go.mod, so no Dispatch is built from it" >&2
   exit 1
 }
