@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -165,7 +166,20 @@ func TestARetryNamesTheStuckPullRequestWithoutTakingALegacyVote(t *testing.T) {
 				}
 			}
 			r.clock.Advance(time.Second)
-			applyRoundLoadFact(r, "fail-reviewer", intake.ClaimFailed{Issue: issueKey, Role: claim.RoleReviewer})
+			// Exercise release of a stored hold, not the automatic resend after a lost worker.
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				issue, err := records.Issue(ctx, tx, issueKey)
+				if err != nil {
+					return err
+				}
+				issue.Hold = &record.Hold{From: phase.Reviewing}
+				_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Held)
+				return err
+			})
+			if starts := r.starts(); len(starts) != 0 {
+				t.Fatalf("starts before the architect's retry = %+v, want none", starts)
+			}
 			applyRoundLoadFact(r, "retry-reviewer", intake.RetryOrEscalate{Issue: issueKey, Decision: intake.RetryDecision})
 			starts := r.starts()
 			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Phase != phase.Reviewing ||

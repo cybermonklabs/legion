@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -104,7 +103,10 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			}
 			done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", tc.first).Entry.Entry
 			if tc.first == claim.RoleReviewer {
-				seedJoinedReviewRead(t, f, "b", "a", done)
+				done.AttestationRead = &intake.AttestationRead{
+					Task: "b", Position: 1, Entry: done.Entry, Attempt: joined.JoinAttempt,
+					Head: forward, Inputs: map[string]string{"a": "head-a"},
+				}
 			}
 			mustTake(t, "B's "+string(tc.first)+" step", completeRaw(t, f.pool, f.engine, "b-"+string(tc.first), done))
 			if tc.later {
@@ -142,17 +144,4 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			}
 		})
 	}
-}
-
-// A review of the forward head needs a read proving that the new head still contains A.
-func seedJoinedReviewRead(t *testing.T, f *attestationFixture, task, input string, report intake.HandoffComplete) {
-	t.Helper()
-	records := record.NewStore()
-	onTask(t, f.pool, f.engine, f.issue.Key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		attester, _ := s.plan.TaskOf(task)
-		read, _ := s.plan.TaskOf(input)
-		return records.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: input,
-			Attester: task, Position: s.walk.Place.Position, Entry: report.Entry, Attempt: attester.JoinAttempt,
-			SourceHead: read.PassedHead, ReadHead: report.Commit, Verdict: "read", Report: report.HandoffRecord})
-	})
 }

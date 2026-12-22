@@ -60,22 +60,20 @@ func assertEndPairs(t *testing.T, run string, start, end *record.StepRecord) {
 	}
 }
 
-// Each run of a task names the pull request it worked on, on its end alone: LEGION-208's
-// implementer ends its first run while #42 is the own pull request of the task's branch, so that
-// end names #42 and its start names none. #42 then closes and #43 opens on the same branch while
-// the reviewer works, the reviewer's request for changes sends the task back to its implementer,
-// and the implementer's second run of the same step ends naming #43. The two runs of one task stay
-// apart, which is what a reader of the records needs to tell which pull request each run worked on.
+// The first implementation run records #42. The reviewer returns work on the pull request it
+// was given; the second implementation run records #43, which replaces #42 while it is open.
 func TestEachRunOfATaskNamesItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, engine := reviewingRun(t)
-	replacePullRequest(t, pool)
 	report := reviewCompletion(t, pool, "LEGION-208", "head", "fail")
 	report.Summary = "Rename the widget."
 	mustTake(t, "the reviewer's request for changes", complete(t, pool, engine, "returned", report))
 	if got := issueOf(t, pool, engine, "LEGION-208").Phase; got != phase.Implementing {
 		t.Fatalf("after the request for changes LEGION-208 stands in %s, want implementing", got)
 	}
+	applyRefusingNothing(t, pool, engine,
+		intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head"},
+		intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43, Branch: claim.IssueBranch("LEGION-208"), Base: "main", HeadSHA: headTwo})
 	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 
 	for _, run := range []struct {

@@ -277,10 +277,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
-		// open run of that run's task at the issue's generation, as the record holds it now.
+		// open run of the task the move names, else of the run's task, at the issue's generation, as the
+		// record holds it now. A task with no open run carries an empty run, whose empty task would read
+		// another task's run.
 		if e.Backward.Role == workflow.Architect {
 			var open record.StepEntry
-			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, e.Backward.Run.Task); err == nil {
+			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, cmp.Or(e.Backward.Task, e.Backward.Run.Task)); err == nil {
 				s.OpenStep = StepEntryOf(open)
 			}
 		}
