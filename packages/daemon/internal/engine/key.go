@@ -48,9 +48,8 @@ type Key struct {
 	a, b string
 }
 
-// Global is the one key every task of the global serializer takes: its database lock is the fact
-// lock (pg.KeyApplyFact), so a site that still takes that lock directly waits for the key too. A
-// task on Global holds no other key.
+// Global is the single key an engine task can take to serialize with other Global tasks.
+// It is not the project barrier. A task on Global holds no other key.
 func Global() Key { return Key{kind: kindGlobal} }
 
 // Tree is the key of a workflow tree, named by its root issue.

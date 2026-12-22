@@ -67,10 +67,9 @@ func withoutFirst(ctx context.Context) context.Context {
 	return context.WithValue(ctx, firstKey{}, (*firstState)(nil))
 }
 
-// admitFirst refuses declared statements that are neither a Write nor a Lock, that their
-// constructor refused, or that take the fact lock outside class facts (errFactLockClass, as
-// TakeLock refuses it).
-func admitFirst(statements []Statement, class Class) error {
+// admitFirst refuses declared statements that are neither a Write nor a Lock, or that their
+// constructor refused.
+func admitFirst(statements []Statement) error {
 	for _, s := range statements {
 		if err := s.refusal(); err != nil {
 			return err
@@ -78,8 +77,6 @@ func admitFirst(statements []Statement, class Class) error {
 		switch {
 		case s.kind != KindWrite && s.kind != KindLock:
 			return fmt.Errorf("platform/pg: a declared first statement is a %s or a %s, not a %s", KindWrite, KindLock, s.kind)
-		case s.fact && class != ClassFacts:
-			return errFactLockClass
 		}
 	}
 	return nil

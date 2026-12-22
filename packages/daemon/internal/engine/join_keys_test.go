@@ -7,8 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // An engine transaction may join only keys it already holds: in particular Global cannot silently
@@ -65,17 +70,39 @@ func TestJoinedTasksCannotTakeEachOthersKeys(t *testing.T) {
 	wg.Wait()
 }
 
-// A transaction opened outside the engine can still join a task on its chosen key.
-func TestJoinedTaskOutsideAnEngineCanAcquireKeys(t *testing.T) {
+func TestJoinedTaskOutsideAnEngineCannotAcquireKeys(t *testing.T) {
 	t.Parallel()
-	st := storeRig(t, `create table joined_control (v text not null)`)
+	st := storeRig(t, "")
+	pool := testpg.ForProject(st.Pool())
 	e := newEngine(t, engine.Config{Pool: st.PG()})
-	err := st.PG().Write(context.Background(), func(ctx context.Context, _ pg.Tx) error {
-		_, err := e.Submit(ctx, writeTask(st, "joined", engine.TreeRoot("A"), "joined_control", "ok", engine.Tree("A")))
-		return err
-	})
-	if err != nil || count(t, st, `select count(*) from joined_control`) != 1 {
-		t.Fatalf("join into a non-engine transaction: %v; want its write committed", err)
+	for _, row := range []struct {
+		name string
+		run  func(context.Context, func(context.Context) error) error
+	}{
+		{"write", func(ctx context.Context, join func(context.Context) error) error {
+			return st.PG().Write(ctx, func(ctx context.Context, _ pg.Tx) error { return join(ctx) })
+		}},
+		{"project barrier", func(ctx context.Context, join func(context.Context) error) error {
+			return store.TransactScoped(ctx, pool, "join probe", treelock.Exclusive(),
+				func(ctx context.Context, _ pgx.Tx) error { return join(ctx) })
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, submitter := range []engine.Submitter{e, engine.Alone()} {
+				var joined error
+				opened := false
+				err := row.run(context.Background(), func(ctx context.Context) error {
+					_, joined = submitter.Submit(ctx, task("joined", func(context.Context) error {
+						opened = true
+						return nil
+					}, engine.Tree("A")))
+					return nil
+				})
+				if err != nil || opened || !errors.Is(joined, engine.ErrInvalidTask) {
+					t.Errorf("%T: outer error %v, joined error %v, opened %t; want ErrInvalidTask before opening", submitter, err, joined, opened)
+				}
+			}
+		})
 	}
 }
 

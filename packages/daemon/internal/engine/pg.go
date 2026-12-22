@@ -10,11 +10,11 @@ import (
 // This file builds every statement the engine sends; the fact marks' statements are the record
 // layer's, which holds every statement on the tables intake owns.
 
-// lockStatement takes the fact lock for Global, or the registered engine locks in numeric hash
-// order. All non-global locks are one statement so hash collisions cannot reverse lock order.
+// lockStatement takes one engine lock for Global and takes other keys in numeric hash order.
+// Sending the other keys in one statement prevents hash collisions from reversing lock order.
 func lockStatement(keys []Key) pg.Statement {
 	if keys[0].kind == kindGlobal {
-		return pg.Lock(pg.KeyApplyFact)
+		return pg.Lock(pg.KeyEngine, keys[0].String())
 	}
 	texts := make([]string, len(keys))
 	for i, key := range keys {

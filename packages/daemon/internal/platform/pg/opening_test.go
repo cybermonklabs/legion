@@ -112,7 +112,7 @@ func TestADeclaredFirstStatementIsSentInTheOpeningBatch(t *testing.T) {
 	}
 	defer pool.Close()
 
-	declared := WithFirst(InClass(ctx, ClassFacts), Write("insert into statement_probe values (7)"), Lock(KeyApplyFact))
+	declared := WithFirst(ctx, Write("insert into statement_probe values (7)"), Lock(KeyLeader, "opening"))
 	err = pool.Write(declared, func(ctx context.Context, tx Tx) error {
 		opened := Opened(ctx)
 		if len(opened) != 2 || opened[0].RowsAffected() != 1 {
@@ -135,7 +135,7 @@ func TestADeclaredFirstStatementIsSentInTheOpeningBatch(t *testing.T) {
 		t.Fatalf("the declared insert committed %d rows, want 1", n)
 	}
 	got := trips.take()
-	if len(got) == 0 || !strings.Contains(got[0], "insert into statement_probe values (7)") || !strings.Contains(got[0], takeApplyFact) {
+	if len(got) == 0 || !strings.Contains(got[0], "insert into statement_probe values (7)") || !strings.Contains(got[0], takeLeader) {
 		t.Fatalf("round trips = %q, want the declared statements in the opening batch", got)
 	}
 

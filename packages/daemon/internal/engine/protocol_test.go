@@ -19,10 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A task on the global key takes the fact lock: while a transaction outside the engine holds it,
-// the task's backend waits on an advisory lock and commits nothing; once that transaction ends,
-// the task commits.
-func TestTheGlobalKeyTakesTheFactLock(t *testing.T) {
+// The global engine key must serialize engine work across database connections.
+func TestTheGlobalKeyTakesTheEngineLock(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table written (v text not null)`)
 	ctx := context.Background()
@@ -31,7 +29,7 @@ func TestTheGlobalKeyTakesTheFactLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`); err != nil {
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1208006, hashtext('global'))`); err != nil {
 		t.Fatal(err)
 	}
 	e := newEngine(t, engine.Config{Pool: st.PG()})
@@ -45,7 +43,7 @@ func TestTheGlobalKeyTakesTheFactLock(t *testing.T) {
 			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`) == 1
 	})
 	if got := count(t, st, `select count(*) from written`); got != 0 {
-		t.Fatalf("the global task wrote %d rows while the fact lock was held elsewhere, want 0", got)
+		t.Fatalf("the global task wrote %d rows while its key was held elsewhere, want 0", got)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -54,7 +52,7 @@ func TestTheGlobalKeyTakesTheFactLock(t *testing.T) {
 		t.Fatalf("Submit of the global task: %v", err)
 	}
 	if got := count(t, st, `select count(*) from written`); got != 1 {
-		t.Fatalf("the global task wrote %d rows once the fact lock was free, want 1", got)
+		t.Fatalf("the global task wrote %d rows once its key was free, want 1", got)
 	}
 }
 
