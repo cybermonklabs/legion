@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -101,7 +102,8 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 	if report.Project == "" {
 		report.Project = cfg.Project
 	}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	// The report never takes an epoch, so its pool refuses writes before sending SQL.
+	st, err := store.OpenGated(ctx, cfg.PostgresDSN, pg.Gate{Project: cfg.Project}, nil)
 	if err != nil {
 		return fail("connect", err)
 	}
