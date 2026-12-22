@@ -316,9 +316,10 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		}
 		legacyRoot(t, pool, issue.key, at, heldFrom, PhaseStatus(issue.at))
 		if issue.held {
-			// This is the predecessor's phases row, where the numbered entry still lived.
-			execSQL(t, pool, `insert into phases (issue, role, step_task, step_place, claim, entry, entry_task)
-				values ($1, $2, 'a', $3, $4, 7, 'Test the widget.')`,
+			// This is the predecessor's phases row, where the numbered entry still lived; its
+			// handoff_commit, rounds and verdict are not null and have no default there.
+			execSQL(t, pool, `insert into phases (issue, role, step_task, step_place, claim, entry, entry_task, handoff_commit, rounds, verdict)
+				values ($1, $2, 'a', $3, $4, 7, 'Test the widget.', '', 0, '')`,
 				issue.key, string(issue.runs), issue.place.Position, treeRoleToken(t, issue.key, issue.runs))
 		}
 		// The pull request is written in the release before's columns: this release's write of one

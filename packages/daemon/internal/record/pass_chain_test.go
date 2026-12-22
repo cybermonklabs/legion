@@ -68,14 +68,17 @@ func allocated(do func()) uint64 {
 // tree of its own that no walk climbs, so one copy of them outweighs everything else the pass,
 // its line and its held list allocate. Their bytes, less those of the read of those records
 // (ReadParents, which ReadLineFacts makes as it is), are a whole number of chains, each the bytes
-// of one build (chainOf). The band around one catches a walk that builds a copy of its own, which
-// adds one chain: a line and a held list that each build their own bring the pass to three.
+// of one build (chainOf). The started root's child carries a Dispatch blocker on the done issue
+// the root was filed under, so the children-first cycle walk reads the chain (childWaits) and
+// names no cycle, since that blocker is done. The band around one catches a walk that builds a
+// copy of its own, which adds one chain: a line and a held list that each build their own bring
+// the pass to three.
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 	const (
 		started      = "LEGION-960" // a root in implementing, filed under a done issue
 		held         = "LEGION-961" // a root waiting on its children (awaiting_children)
 		filedUnder   = "LEGION-962" // the done issue the started root was filed under
-		startedChild = "LEGION-963" // filed under the started root, never released
+		startedChild = "LEGION-963" // filed under the started root, never released, blocked by filedUnder
 		heldChild    = "LEGION-964" // filed under the waiting root, never released
 		acceptedRoot = "LEGION-965" // the root of a running tree, at admitted
 		merging      = "LEGION-966" // a member of that tree in merging, so accepted
@@ -102,7 +105,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, reading := range []DispatchReading{
-			{Key: startedChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(started), Blockers: Carry[[]string](nil)},
+			{Key: startedChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(started), Blockers: Carry([]string{filedUnder})},
 			{Key: heldChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(held), Blockers: Carry[[]string](nil)},
 		} {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
@@ -130,9 +133,9 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 			heldRows = HeldList(issues, nil, line, dropped, facts)
 		})
 		must(t, err)
-		if len(facts.Parents) != aboveRecords || len(facts.StartedParentWaits[started].Open) != 1 || len(facts.StartedParentWaits[held].Open) != 1 ||
-			len(line)+len(heldRows) != len(issues) {
-			t.Fatalf("the pass holds %d records above it, the open children %+v of %s and %+v of %s, and its line and held list place %d of its %d issues; want %d, %s and %s open, and every issue placed",
+		if len(facts.Parents) != aboveRecords || len(facts.StartedParentWaits[started].Open) != 1 || facts.StartedParentWaits[started].Open[0].Cycle != "" ||
+			len(facts.StartedParentWaits[held].Open) != 1 || len(line)+len(heldRows) != len(issues) {
+			t.Fatalf("the pass holds %d records above it, the open children %+v of %s and %+v of %s, and its line and held list place %d of its %d issues; want %d, %s open in no cycle and %s open, and every issue placed",
 				len(facts.Parents), facts.StartedParentWaits[started].Open, started, facts.StartedParentWaits[held].Open, held,
 				len(line)+len(heldRows), len(issues), aboveRecords, startedChild, heldChild)
 		}

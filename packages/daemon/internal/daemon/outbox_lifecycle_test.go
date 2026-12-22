@@ -1245,6 +1245,22 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
 				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
+			// The plan in force gives the replacing task t-mechanism its implementer's step, whose open
+			// run the implementer's claim runs at the entry the start names, as the workflow writes a
+			// start: the outbox fences a start on the run of the plan task it names (outboxStartStands).
+			version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, Source: record.PlanSourceOwner,
+				ArtifactID: "plan-" + issue.Key, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+			tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: replacing.PlanTask, PlanVersion: 1,
+				BlockText: "Build the mechanism.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
+			steps := []record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: replacing.PlanTask, Position: 1,
+				Role: string(claim.RoleImplementer), Type: "implementation"}}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return seedRunningPlan(ctx, tx, records, version, tasks, steps,
+					map[string]record.RunEntry{replacing.PlanTask: {Entry: replacing.Entry, Task: replacing.Task, Given: replacing.Task}},
+					map[string]claim.Token{replacing.PlanTask: token})
+			}); err != nil {
+				t.Fatalf("seed the plan of %s whose %s the implementer runs: %v", issue.Key, replacing.PlanTask, err)
+			}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
 			conn := fake.NewConn()

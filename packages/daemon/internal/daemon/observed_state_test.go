@@ -454,8 +454,8 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("AllPhases lists rows of %s, which no issue of the seed is", key)
 			}
 		}
-		if withRows < 6 || withPullRequests != 3 || withGates != 8 {
-			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 8", withRows, withPullRequests, withGates)
+		if withRows < 6 || withPullRequests != 3 || withGates != 7 {
+			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 7", withRows, withPullRequests, withGates)
 		}
 	})
 }

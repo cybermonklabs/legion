@@ -651,9 +651,12 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// Retrying an entered worker re-sends its own entry. An unrelated open child does not turn
-// that retry into a new phase start or a child wait.
-func TestAnOpenChildDoesNotBlockRetryOfAnEnteredStep(t *testing.T) {
+// An open child holds the operator's retry of an entered worker, as it holds any retried start:
+// the retry of the current tester, whose run stands on an entry, puts the issue in awaiting_children
+// holding the start of testing of its task default for the open child, and starts no tester. The
+// wait ends when the child closes: the return takes the issue back into testing and starts the
+// tester once.
+func TestAnOpenChildHoldsTheRetryOfAnEnteredStep(t *testing.T) {
 	t.Parallel()
 	engine := engineRunningByDefault(t, "implementer", "tester")
 	pool := migratedPool(t)
@@ -670,10 +673,18 @@ func TestAnOpenChildDoesNotBlockRetryOfAnEnteredStep(t *testing.T) {
 		intake.RestartPhase{Issue: root.Key, Role: claim.RoleTester, Claim: run.Claim}))
 	got := issueOf(t, pool, engine, root.Key)
 	starts := phaseStartsOf(supervisesSince(t, pool, root.Key, mark), phase.Testing)
-	if got.Phase != phase.Testing || got.ChildrenWait != nil || len(starts) != 1 ||
-		starts[0].Entry != run.Entry.Entry || starts[0].Role != claim.RoleTester || !starts[0].ResendEntry {
-		t.Fatalf("retry with child open left %s with wait %+v and starts %+v; want one resend of tester entry %d",
-			got.Phase, got.ChildrenWait, starts, run.Entry.Entry)
+	if got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Testing ||
+		got.ChildrenWait.Owner.String() != defaultTask || !slices.Equal(got.ChildrenWait.Children, []string{cwChild}) || len(starts) != 0 {
+		t.Fatalf("retry with child open left %s with wait %+v and starts %+v; want awaiting_children holding the start of testing of task %s for %s, and no start",
+			got.Phase, got.ChildrenWait, starts, defaultTask, cwChild)
+	}
+
+	returnsFromChildren(t, pool, engine, root.Key)
+	back := issueOf(t, pool, engine, root.Key)
+	starts = phaseStartsOf(supervisesSince(t, pool, root.Key, mark), phase.Testing)
+	if back.Phase != phase.Testing || back.ChildrenWait != nil || len(starts) != 1 || starts[0].Role != claim.RoleTester {
+		t.Fatalf("after %s closed, %s stands in %s holding %+v with starts %+v; want testing, no wait, and the tester started once",
+			cwChild, root.Key, back.Phase, back.ChildrenWait, starts)
 	}
 }
 
@@ -782,16 +793,16 @@ func TestAnEntryFromBeforeAStoredChildWaitIsRefused(t *testing.T) {
 }
 
 // Two deployment roles share the same displayed phase. The operator names the current
-// linter claim. The earlier checker's run cannot substitute for the linter's own entry:
-// a default task with no linter entry waits for its child, but an entered linter retries.
+// linter claim. An open child holds the retry of the linter's step, as it holds any retried
+// start, whether only the earlier checker entered or the linter itself did: the issue waits in
+// awaiting_children holding step for task a, and no linter is started.
 func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		entered claim.Role
-		held    bool
 	}{
-		{name: "only the earlier checker entered", entered: "checker", held: true},
+		{name: "only the earlier checker entered", entered: "checker"},
 		{name: "the linter itself entered", entered: "linter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -817,16 +828,9 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 
 			issue := issueOf(t, pool, engine, root.Key)
 			starts := roleStartsOf(t, pool, root.Key, "linter")
-			if tc.held {
-				if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Step ||
-					issue.ChildrenWait.Owner.String() != "a" || !slices.Equal(issue.ChildrenWait.Children, []string{cwChild}) || len(starts) != 0 {
-					t.Fatalf("%s after the retry stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
-						root.Key, issue.Phase, issue.ChildrenWait, starts)
-				}
-				return
-			}
-			if issue.Phase != phase.Step || issue.ChildrenWait != nil || len(starts) != 1 || starts[0].Entry != 1 {
-				t.Fatalf("%s after the retry stands in %s holding %+v, with the linter's starts %+v; want step and the linter started once",
+			if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Step ||
+				issue.ChildrenWait.Owner.String() != "a" || !slices.Equal(issue.ChildrenWait.Children, []string{cwChild}) || len(starts) != 0 {
+				t.Fatalf("%s after the retry stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
 					root.Key, issue.Phase, issue.ChildrenWait, starts)
 			}
 		})

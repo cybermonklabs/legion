@@ -19,8 +19,9 @@ import (
 // two-task owner plan: task a is done, its pull request #42 merged on the issue branch; task b
 // depends on a and runs at its merge, whose start the wait holds (record.ChildrenWait at merging,
 // owned by b, with no saved text or children), with #45 open on its own branch. The child's
-// departure ends the wait. The helper returns the store, the engine and the outbox mark taken
-// before that departure.
+// departure and then the reconciliation the admission pass runs (ReconcileChildrenWait, which the
+// admission stub of these fixtures does not run) end the wait. The helper returns the store, the
+// engine and the outbox mark taken before that departure.
 func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -70,6 +71,9 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	}
 	mark := lastOutboxID(t, pool)
 	childLeavesDone(t, pool, engine)
+	if !reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+		t.Fatalf("the child's leave did not release %s's saved merge", root.Key)
+	}
 	return pool, engine, mark
 }
 
