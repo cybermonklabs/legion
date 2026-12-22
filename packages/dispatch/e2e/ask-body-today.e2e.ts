@@ -1335,6 +1335,8 @@ test("a cold Conversation defers GitHub facts and reuses the exact Dashboard cou
   const data = await seed();
   const pull = (await getIssue(data.key)).pull_request;
   if (pull === undefined) throw new Error("The issue has no attributed pull request");
+  expect(pull.number, "the issue attributes the earlier seeded pull").toBe(8);
+  const pullTitle = `${data.key} the first tiles`;
   await wide(page);
   await holdReadMarks(page);
   const traffic = await watchLoad(page);
@@ -1355,7 +1357,7 @@ test("a cold Conversation defers GitHub facts and reuses the exact Dashboard cou
   expect(gitReads()).toEqual([]);
 
   await request.getByRole("button", { name: /^Show GitHub details/ }).click();
-  await expect(request.getByRole("link")).toContainText(`${data.key} the Dashboard`);
+  await expect(request.getByRole("link")).toContainText(pullTitle);
   await expect(request.getByText(/^checks: (success|failure|pending)$/)).toBeVisible();
   expect(gitReads().some((path) => path.endsWith(`/pulls/${pull.number}`))).toBe(true);
 
@@ -1363,12 +1365,14 @@ test("a cold Conversation defers GitHub facts and reuses the exact Dashboard cou
   const count = countOf(waitingOf(page.locator("#issue-dashboard-panel")));
   await expect(count).toHaveText(/^[1-9]\d*$/);
   const whole = await count.innerText();
-  await expect(turn).toHaveText(`Waiting on you · ${whole}`);
+  await expectNothingLater(page, traffic, () =>
+    expect(turn).toHaveText(`Waiting on you · ${whole}`)
+  );
   const warmedGitReads = gitReads();
   await page.getByRole("tab", { name: "Conversation" }).click();
   await expectNothingLater(page, traffic, async () => {
     await expect(turn).toHaveText(`Waiting on you · ${whole}`);
-    await expect(request.getByRole("link")).toContainText(`${data.key} the Dashboard`);
+    await expect(request.getByRole("link")).toContainText(pullTitle);
     await expect(request.getByText(/^checks: (success|failure|pending)$/)).toBeVisible();
   });
   expect(gitReads()).toEqual(warmedGitReads);
