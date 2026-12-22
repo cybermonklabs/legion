@@ -1,5 +1,11 @@
 kind: Changed
-body: The using-dispatch skill keeps its guidance on issue records, waits, delivery, and evidence in a single shorter file.
+body: >-
+  The using-dispatch skill is about a third shorter. It removes guidance already
+  covered by command help, plain-words, asking-well, dispatch-writing-specs and
+  ARCHITECTURE.md. Read each related issue that Dispatch suggests after creating
+  an issue, before filing its plan. Use `dispatch result` to record a pass only
+  for a requested check that passed. Edit an open ask to correct it, not to send
+  a reminder.
 time: 2026-12-22T00:54:37Z
 custom:
     Issue: pr11707
