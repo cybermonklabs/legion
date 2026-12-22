@@ -284,10 +284,9 @@ async function expectShellNavigation(
     await expect(sidebar, `${at}: the sidebar beside the compact bar`).toBeHidden();
     await expect(rail, `${at}: the rail beside the compact bar`).toBeHidden();
     const bar = await edgesOf(page.locator("header").filter({ has: menu }), "the compact bar");
-    expect(
-      overlap(bar, await edgesOf(main, "main")),
-      `${at}: the compact bar over main`
-    ).toBe(false);
+    expect(overlap(bar, await edgesOf(main, "main")), `${at}: the compact bar over main`).toBe(
+      false
+    );
     expect(
       overlap(bar, await edgesOf(firstItem, "the page's first item")),
       `${at}: the compact bar over the page's first item`
