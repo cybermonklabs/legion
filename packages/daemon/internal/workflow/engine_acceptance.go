@@ -48,10 +48,7 @@ const (
 // architectAct names an operation that a child wait can refuse.
 type architectAct string
 
-const (
-	actBackwardMove architectAct = "request_backward_move"
-	actStopTask     architectAct = "stop_task"
-)
+const actStopTask architectAct = "stop_task"
 
 // childrenOpen is each Dispatch child of issue that is still open (record.ChildOpen), with the
 // status Dispatch shows it in, whether the daemon released it, and the issue above it its own

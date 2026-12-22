@@ -1192,9 +1192,6 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 				{"KeepStartTotals", func(tx pgx.Tx) error {
 					return store.KeepStartTotals(t.Context(), tx, ref, StartTotals{})
 				}},
-				{"GiveRunTask", func(tx pgx.Tx) error {
-					return store.GiveRunTask(t.Context(), tx, ref, "given task", PullRequestSnapshot{})
-				}},
 				{"PullRequestOfRun", func(tx pgx.Tx) error {
 					_, err := store.PullRequestOfRun(t.Context(), tx, ref)
 					return err

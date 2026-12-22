@@ -113,8 +113,8 @@ const (
 // RunEntry is the phase entry a run's start raised (workflow's enter), as the run's row keeps it,
 // the one record of a phase worker's entry (run_entries.go): the number, which stays one count for
 // each issue and role, one above the highest the role held (RoleEntryRun); the text sent, the
-// task with the daemon's decorations of its send; the task composed, or the one a retry of the
-// entry gave (GiveRunTask); the phase the start moved the issue from; and whether that move was a
+// task with the daemon's decorations of its send; the task composed; the phase the start moved the
+// issue from; and whether that move was a
 // move back. The run's start moment (Run.StartedAt) is when the entry was raised. A new
 // generation's clear empties the two texts and their saved selection, and keeps the rest
 // (Store.ClearGeneration). The zero RunEntry is a start that raised no entry: the owner's acceptance, the boot's open of an

@@ -1046,10 +1046,6 @@ type Store interface {
 	// reader of a phase worker's entry reads it from (Postgres.EntryRuns, RoleEntryRun,
 	// EntryRunAt).
 	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
-	// GiveRunTask writes task and its composed selection as the work the role of the run ref
-	// names was given for that run's entry (RunEntry.Given, GivenPull), for a retry of the entry
-	// (workflow's restart); a run the store does not hold is refused (Postgres.GiveRunTask).
-	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
 	// MarkSignedOff records the obligation of task's acceptance without creating a run.
 	// The next start clears it. A replay at the same generation and head keeps its first time.
 	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time, head string) error
