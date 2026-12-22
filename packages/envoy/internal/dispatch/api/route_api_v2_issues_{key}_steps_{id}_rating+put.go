@@ -16,8 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"reason, not blank and at most %d characters counted as Unicode code points. The Legion daemon writes it under the id of the "+
 			"retro's run, with the fields PUT /api/v2/issues/{key}/steps/{id} takes, which make the record where "+
 			"the retro's start and end have not landed yet; each field the record does not hold yet is set and "+
-			"every field it holds is left, but returned_to, which only the write that sets the result sets, so the "+
-			"rating is written once and lands before or after the retro's end. The actor must be session "+
+			"every field it holds is left, except pull_requests and returned_to. Only the write that sets the result "+
+			"sets returned_to. The rating is written once and lands before or after the retro's end. "+
+			stepPullRequestsWriteText+"The actor must be session "+
 			"legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another project's daemon "+
 			"whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before the airlock a "+
 			"bearer caller names its own session, so a caller whose credential proves no session and acts for no "+

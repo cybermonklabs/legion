@@ -60,7 +60,7 @@ func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[s
 // Rating, a nil Experiment and a nil PullRequest are a run that has none, which the record carries
 // as null, the rating and its reason both, the experiment and the variant both, and the repo and
 // the pull_request both; a return to place 0 carries 0. Answers the node does not hold are null,
-// and an empty list of them is [].
+// and an empty list of them is []. The record omits pull_requests where the node holds none.
 func (step StepRead) Record() model.StepRecord {
 	record := model.StepRecord{
 		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
@@ -69,6 +69,7 @@ func (step StepRead) Record() model.StepRecord {
 		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
 		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
 		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
+		PullRequests: step.PullRequests,
 	}
 	if step.Answers != nil {
 		record.Answers = make([]model.StepAnswer, len(*step.Answers))

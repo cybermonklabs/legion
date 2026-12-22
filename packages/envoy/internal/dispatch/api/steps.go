@@ -107,10 +107,9 @@ func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
 // out, or sends null or "", states nothing, so the write leaves it to the write that knows it. A
 // first write of a run names its task, step, kind, role and generation. returned_to 0 is place 0
 // and states it, and answers [] states a run whose agent made no call (workflowstore.StepWrite).
-// repo and pull_request are the pull request the run worked on, stated together
-// (workflowstore.StepPullRequest): a Dispatch of the release before ignores both, as decodeJSON
-// ignores a member a body's route does not declare, and a daemon of the release before sends
-// neither, which states none. The result's enum tag is the words of contracts' STEP_RESULTS, which a
+// repo and pull_request are the primary pull request the run worked on, stated together
+// (workflowstore.StepPullRequest). A Dispatch build that does not declare these members or
+// pull_requests ignores them. The result's enum tag is the words of contracts' STEP_RESULTS, which a
 // tag cannot name; TestTheStepRouteNamesContractsWords holds it to those.
 type stepRecordInput struct {
 	stepIdentityInput
@@ -126,7 +125,14 @@ type stepRecordInput struct {
 	Report      *string            `json:"report"`
 	Repo        *string            `json:"repo"`
 	PullRequest *int               `json:"pull_request"`
+
+	PullRequests []model.StepPullRequest `json:"pull_requests"`
 }
+
+var stepPullRequestsWriteText = fmt.Sprintf("The daemon can add other pull requests the run worked on with pull_requests: "+
+	"at most %d {repo, pull_request} pairs per write, each with an owner/name and a positive number. "+
+	"The record keeps at most %d distinct pairs in first-written order, ignoring repository case when comparing pairs. "+
+	"An omitted, null or empty list does not remove any pair. ", contracts.StepPullRequestsMax, contracts.StepPullRequestsMax)
 
 // stepWriteInput is the body PUT /api/v1/issues/{key}/steps/{id} and its /api/v2 route take: the
 // shared body (stepRecordInput) and end_commit, the head a person's acceptance accepts, which it
@@ -158,6 +164,7 @@ func (input stepRecordInput) write() workflowstore.StepWrite {
 	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
 	write.Result, write.Report, write.ReturnedTo = input.Result, input.Report, input.ReturnedTo
 	write.StartedAt, write.EndedAt = input.StartedAt, input.EndedAt
+	write.PullRequests = input.PullRequests
 	if input.Answers != nil {
 		answers := make([]workflowstore.StepAnswer, len(*input.Answers))
 		for index, answer := range *input.Answers {
@@ -362,7 +369,8 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 // person's or the daemon's run is refused even where the body changes nothing, and a write that
 // sets nothing appends nothing there.
 func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	if unchanged != nil && !assignee {
+	// Only the transaction can validate additions against the latest stored list.
+	if unchanged != nil && !assignee && len(write.PullRequests) == 0 {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
 			if err != nil {

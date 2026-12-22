@@ -63,22 +63,29 @@ function profileWords(record: StepRecord): string[] {
   return profile === "" ? [] : ["profile", profile];
 }
 
-/** What a run's line says of the pull request the run worked on, after its profile:
+/** What a run's line says of its primary pull request, after its profile:
  *  `pr <owner/name>#<number>` where the record names one, and nothing where it names none, as a
- *  record of a Legion daemon before the field and a record an older Dispatch answers do. Dispatch
- *  holds the repository to the owner/name form GitHub allows, which holds no space, so it keeps the
- *  line's columns. */
+ *  record of a Legion daemon before the field and a record an older Dispatch answers do. Other
+ *  pull requests print as `prs [<owner/name>#<number>,...]`. Dispatch holds the repository to the
+ *  owner/name form GitHub allows, which holds no space or comma, so each list stays one field. */
 function pullRequestWords(record: StepRecord): string[] {
   const repo = record.repo ?? "";
   const number = record.pull_request ?? null;
-  return repo === "" || number === null ? [] : ["pr", `${repo}#${number}`];
+  const words = repo === "" || number === null ? [] : ["pr", `${repo}#${number}`];
+  if (record.pull_requests?.length) {
+    words.push(
+      "prs",
+      `[${record.pull_requests.map((pull) => `${pull.repo}#${pull.pull_request}`).join(",")}]`
+    );
+  }
+  return words;
 }
 
 /** One run of a step: where it stands in its task, who ran it on which model, and how it ended.
  *  A run that has not ended holds no end and no result, and prints `running` for both. The model
  *  is the one that answered last. Then `set` names the model the run's role was set to, and
  *  `answered` the models that answered its agent (`setModelText`, `answeredText`); then the role
- *  profile its agent's launch ran (`profileWords`), the pull request it worked on
+ *  profile its agent's launch ran (`profileWords`), the pull requests it worked on
  *  (`pullRequestWords`), and last its commits and the check a fix fixes (`commitsAndFix`). */
 function stepLine(record: StepRecord): string {
   return [

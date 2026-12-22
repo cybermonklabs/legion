@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "pull_request": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "pull_request"
+  ],
+  "type": "object"
+}

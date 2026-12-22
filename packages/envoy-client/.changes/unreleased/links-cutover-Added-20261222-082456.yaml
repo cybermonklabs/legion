@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `dispatch steps` prints a run's other pull requests as `prs [acme/docs#3,acme/helpers#7]` when the record names any.
+time: 2026-12-22T08:24:56Z
+custom:
+  Issue: INFRA-3570

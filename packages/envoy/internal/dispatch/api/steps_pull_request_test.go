@@ -26,11 +26,17 @@ var stepRouteVersions = []string{"/api/v1", "/api/v2"}
 // does not carry is empty.
 func pullRequestOfRecord(t *testing.T, raw json.RawMessage) string {
 	t.Helper()
+	members := stepMembers(t, raw)
+	return string(members["repo"]) + " " + string(members["pull_request"])
+}
+
+func stepMembers(t *testing.T, raw json.RawMessage) map[string]json.RawMessage {
+	t.Helper()
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &members); err != nil {
 		t.Fatalf("decode the record %s: %v", raw, err)
 	}
-	return string(members["repo"]) + " " + string(members["pull_request"])
+	return members
 }
 
 // putStepAt writes body as the step record id of issue at the step route's path under version,
@@ -45,11 +51,11 @@ func putStepAt(t *testing.T, handler http.Handler, version, issue, id string, bo
 	return pullRequestOfRecord(t, response.Body.Bytes())
 }
 
-// pullRequestsRead is each run's pull request as GET /api/v1/issues/{key}/steps and GET
-// /api/v2/issues/{key}/steps list them, by the read's name and then by the run's id.
-func pullRequestsRead(t *testing.T, handler http.Handler, issue string) map[string]map[string]string {
+// pullRequestsRead returns the records from GET /api/v1/issues/{key}/steps and GET
+// /api/v2/issues/{key}/steps by the read's name and then by the run's id.
+func pullRequestsRead(t *testing.T, handler http.Handler, issue string) map[string]map[string]json.RawMessage {
 	t.Helper()
-	reads := map[string]map[string]string{}
+	reads := map[string]map[string]json.RawMessage{}
 	v1 := wantStatus(t, "the /api/v1 read", dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice"), http.StatusOK)
 	var tasks struct {
 		Tasks []struct {
@@ -74,7 +80,7 @@ func pullRequestsRead(t *testing.T, handler http.Handler, issue string) map[stri
 		"GET /api/v1/issues/{key}/steps": v1Runs,
 		"GET /api/v2/issues/{key}/steps": listed.Items,
 	} {
-		reads[name] = map[string]string{}
+		reads[name] = map[string]json.RawMessage{}
 		for _, run := range runs {
 			var id struct {
 				ID string `json:"id"`
@@ -82,32 +88,50 @@ func pullRequestsRead(t *testing.T, handler http.Handler, issue string) map[stri
 			if err := json.Unmarshal(run, &id); err != nil {
 				t.Fatalf("decode the id of %s: %v", run, err)
 			}
-			reads[name][id.ID] = pullRequestOfRecord(t, run)
+			reads[name][id.ID] = run
 		}
 	}
 	return reads
 }
 
-// A run's record takes its pull request once, at either path of the step route: the start names
-// acme/widgets#12 and the end, which names none, keeps it; a later write naming #13 or another
-// repository answers the first. A second run of the same step names #13 and keeps its own, and a
-// third, written without one, serves both members as null. Both reads list each run with its own.
+// A run's record takes its primary pull request once, at either path of the step route: the start
+// names acme/widgets#12 and the end, which names no primary pull request, keeps it; a later write naming
+// #13 or another repository answers the first. A second run of the same step names #13 and keeps
+// its own, and a third, written without one, serves both members as null. Other pull requests accumulate separately.
 func TestTheStepRouteWritesItsPullRequestOnce(t *testing.T) {
 	t.Parallel()
 	daemon := daemonSessionOf("LEG")
 	pull12 := map[string]any{"repo": "acme/widgets", "pull_request": 12}
+	otherPulls := []map[string]any{
+		{"repo": "Acme/Docs", "pull_request": 2},
+		{"repo": "acme/helpers", "pull_request": 2},
+	}
 	for _, version := range stepRouteVersions {
 		t.Run(version, func(t *testing.T) {
 			handler := newTestHandler(t)
 			issue := createTestIssue(t, handler, "LEG", "A run of steps on a pull request at "+version)
 			first, second, none := uuid.NewString(), uuid.NewString(), uuid.NewString()
 
-			if got := putStepAt(t, handler, version, issue, first, withFields(implementerStart(daemon), pull12)); got != `"acme/widgets" 12` {
+			start := withFields(implementerStart(daemon), pull12)
+			start["pull_requests"] = otherPulls
+			if got := putStepAt(t, handler, version, issue, first, start); got != `"acme/widgets" 12` {
 				t.Fatalf("the start answers repo and pull_request %s, want \"acme/widgets\" 12", got)
 			}
-			if got := putStepAt(t, handler, version, issue, first, implementerEnd(daemon, "passed", stepEnd)); got != `"acme/widgets" 12` {
-				t.Fatalf("the end, which names none, answers %s, want \"acme/widgets\" 12 kept", got)
+			const initial = `[{"repo":"Acme/Docs","pull_request":2},{"repo":"acme/helpers","pull_request":2}]`
+			for name, records := range pullRequestsRead(t, handler, issue) {
+				if got := string(stepMembers(t, records[first])["pull_requests"]); got != initial {
+					t.Errorf("%s lists pull_requests %s, want %s", name, got, initial)
+				}
 			}
+			end := withFields(implementerEnd(daemon, "passed", stepEnd), map[string]any{"pull_requests": []map[string]any{
+				{"repo": "acme/docs", "pull_request": 2},
+				{"repo": "acme/docs", "pull_request": 3},
+				{"repo": "ACME/DOCS", "pull_request": 3},
+			}})
+			if got := putStepAt(t, handler, version, issue, first, end); got != `"acme/widgets" 12` {
+				t.Fatalf("the end, which names no primary pull request, answers %s, want \"acme/widgets\" 12", got)
+			}
+			putStepAt(t, handler, version, issue, first, withFields(stepIdentity(daemon), map[string]any{"pull_requests": []any{}}))
 			for _, other := range []map[string]any{
 				{"repo": "acme/widgets", "pull_request": 13},
 				{"repo": "other/widgets", "pull_request": 12},
@@ -124,7 +148,16 @@ func TestTheStepRouteWritesItsPullRequestOnce(t *testing.T) {
 			}
 
 			want := map[string]string{first: `"acme/widgets" 12`, second: `"acme/widgets" 13`, none: "null null"}
-			for name, got := range pullRequestsRead(t, handler, issue) {
+			const expanded = `[{"repo":"Acme/Docs","pull_request":2},{"repo":"acme/helpers","pull_request":2},{"repo":"acme/docs","pull_request":3}]`
+			for name, records := range pullRequestsRead(t, handler, issue) {
+				got := make(map[string]string, len(records))
+				for id, record := range records {
+					got[id] = pullRequestOfRecord(t, record)
+					list := string(stepMembers(t, record)["pull_requests"])
+					if id == first && list != expanded || id != first && list != "" {
+						t.Errorf("%s lists run %s with unexpected pull_requests %s", name, id, list)
+					}
+				}
 				if !maps.Equal(got, want) {
 					t.Errorf("%s lists repo and pull_request %v, want %v", name, got, want)
 				}
@@ -166,7 +199,7 @@ func TestAStepWriteWithoutAPullRequestIsTakenAsBefore(t *testing.T) {
 }
 
 // At /api/v2 a body every member of which the record holds as sent writes nothing (putIssueStepV2),
-// so a body that adds the pull request to a record that holds every other member it sends is a
+// so a body that adds a pull request to a record that holds every other member it sends is a
 // change, and lands. The same body sent again answers the record as it stands.
 func TestAV2StepWriteThatAddsAPullRequestIsAChange(t *testing.T) {
 	t.Parallel()
@@ -181,8 +214,17 @@ func TestAV2StepWriteThatAddsAPullRequestIsAChange(t *testing.T) {
 			t.Fatalf("%s answers %s, want \"acme/widgets\" 12", write, got)
 		}
 	}
-	if got := pullRequestsRead(t, handler, issue)["GET /api/v2/issues/{key}/steps"][id]; got != `"acme/widgets" 12` {
+	record := pullRequestsRead(t, handler, issue)["GET /api/v2/issues/{key}/steps"][id]
+	if got := pullRequestOfRecord(t, record); got != `"acme/widgets" 12` {
 		t.Fatalf("the read lists %s, want \"acme/widgets\" 12", got)
+	}
+	extra := withFields(body, map[string]any{"pull_requests": []map[string]any{{"repo": "acme/docs", "pull_request": 7}}})
+	for _, write := range []string{"the write that adds the list", "the same write again"} {
+		response := sessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+id, extra)
+		wantStatus(t, write, response, http.StatusOK)
+		if got := string(stepMembers(t, response.Body.Bytes())["pull_requests"]); got != `[{"repo":"acme/docs","pull_request":7}]` {
+			t.Fatalf("%s answers pull_requests %s, want acme/docs#7", write, got)
+		}
 	}
 }
 
@@ -210,14 +252,23 @@ func TestAStepWriteRefusesAPullRequestOutsideItsForm(t *testing.T) {
 				{"a pull_request below 0", map[string]any{"repo": "acme/widgets", "pull_request": -4}, "pull_request"},
 				{"a repo that names no owner", map[string]any{"repo": "widgets", "pull_request": 12}, "repo"},
 				{"a repo of three parts", map[string]any{"repo": "acme/widgets/extra", "pull_request": 12}, "repo"},
+				{"a list entry without its pull_request", map[string]any{"pull_requests": []map[string]any{{"repo": "acme/docs"}}}, "pull_requests"},
+				{"a list entry without its repo", map[string]any{"pull_requests": []map[string]any{{"pull_request": 7}}}, "pull_requests"},
+				{"a list entry of null", map[string]any{"pull_requests": []any{nil}}, "pull_requests"},
+				{"a list entry with an invalid repo", map[string]any{"pull_requests": []map[string]any{{"repo": "docs", "pull_request": 7}}}, "pull_requests"},
+				{"a list entry with an invalid number", map[string]any{"pull_requests": []map[string]any{{"repo": "acme/docs", "pull_request": -4}}}, "pull_requests"},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					response := sessionRequest(t, handler, http.MethodPut, version+"/issues/"+issue+"/steps/"+id, withFields(stepIdentity(daemon), row.body))
 					expectRefusal(t, row.name, response, apicode.StepInput.Status(), apicode.StepInput.Name(), row.says)
 				})
 			}
-			if got := pullRequestsRead(t, handler, issue)["GET /api/v1/issues/{key}/steps"][id]; got != "null null" {
+			record := pullRequestsRead(t, handler, issue)["GET /api/v1/issues/{key}/steps"][id]
+			if got := pullRequestOfRecord(t, record); got != "null null" {
 				t.Fatalf("the refused writes left repo and pull_request %s, want null null", got)
+			}
+			if got := string(stepMembers(t, record)["pull_requests"]); got != "" {
+				t.Fatalf("the refused writes left pull_requests %s, want it omitted", got)
 			}
 			if got := putStepAt(t, handler, version, issue, id, withFields(stepIdentity(daemon), map[string]any{"repo": "acme/widgets", "pull_request": 12})); got != `"acme/widgets" 12` {
 				t.Fatalf("the write in its forms answers %s, want \"acme/widgets\" 12", got)

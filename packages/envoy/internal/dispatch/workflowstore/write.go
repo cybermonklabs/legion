@@ -68,10 +68,10 @@ const RunsChannel = "dispatch_workflow_runs"
 // stands after the write. It sets each field the write states that the node does not hold yet,
 // appending one value tuple for each, and leaves each field the node holds as it is, appending
 // nothing for it. So a start and an end merge in either order, a write that runs again changes
-// nothing, and a later end never replaces an earlier one. The one field taken otherwise is
+// nothing, and a later end never replaces an earlier one. Only the write that sets the result sets
 // returned_to: the result of a run and the step it returned to are one fact, the outcome one end
-// reported, so only the write that sets the result sets it, and a node that holds a result keeps
-// the destination its own end named, none included.
+// reported, so a node that holds a result keeps the destination its own end named, none included.
+// A write can add to the list of additional pull requests but never removes an entry.
 //
 // The write that finds no node makes it, whichever of the two it is, and states the `part_of`
 // relation to the issue; it must name the step's whole identity (task, kind, step, role and
@@ -81,7 +81,7 @@ const RunsChannel = "dispatch_workflow_runs"
 // against the kind the write names and against the kind the node holds (typeOfKind,
 // ratingOfKind), so a run made as a step never takes a rating, whatever kind a later write calls
 // it, and so is a fix_check (fixCheckOfKind), which a run made as a retro or a merge never takes.
-// The commits and the fix_check are set once, as every other field is.
+// The commits and the fix_check are set once.
 //
 // A write that appends a tuple signals its issue on RunsChannel inside tx, so the signal goes at
 // the commit and a write rolled back sends none; a write that sets nothing sends nothing.
@@ -200,6 +200,26 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 	if err != nil {
 		return Step{}, err
 	}
+	var extendPullRequests func(map[string]json.RawMessage) ([]string, error)
+	if len(write.PullRequests) != 0 {
+		if err := validateStepPullRequests(write.PullRequests); err != nil {
+			return Step{}, err
+		}
+		index := len(stated)
+		stated = append(stated, attribute{name: AttributePullRequests})
+		extendPullRequests = func(held map[string]json.RawMessage) ([]string, error) {
+			merged, err := appendedStepPullRequests(held[AttributePullRequests], write.PullRequests)
+			if err != nil || merged == nil {
+				return nil, err
+			}
+			text, err := json.Marshal(merged)
+			if err != nil {
+				return nil, fmt.Errorf("encode %s: %w", AttributePullRequests, err)
+			}
+			stated[index] = attribute{AttributePullRequests, json.RawMessage(text), string(text)}
+			return []string{AttributePullRequests}, nil
+		}
+	}
 	missing := write.missingIdentity()
 	written, appended, err := putNode(ctx, tx, nodeWrite{
 		kind: KindStep, id: id, issue: write.Issue, stated: stated, makes: len(missing) == 0,
@@ -235,6 +255,7 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 			}
 			return nil
 		},
+		replaces: extendPullRequests,
 		// A run's result and the step it returned to are one fact, so the write takes returned_to
 		// only where the node holds no result. attributes() admits returned_to only beside a
 		// failed or stopped result, so the write that states it states a result too.
@@ -713,19 +734,65 @@ func (pull *StepPullRequest) attributes(sentinel error) ([]attribute, error) {
 	if pull == nil {
 		return nil, nil
 	}
-	if pull.Number < 0 {
-		return nil, refusal(sentinel, "pull_request %d is no pull request: a pull request's number counts from 1", pull.Number)
-	}
-	if pull.Repo == "" || pull.Number == 0 {
-		return nil, refusal(sentinel, "repo and pull_request are stated together or not at all: a pull request is named by its repository with its number")
-	}
-	if _, _, err := refs.SplitGitHubRepo(pull.Repo); err != nil {
-		return nil, refusal(sentinel, "repo %q is no repository of the pull request: %v", pull.Repo, err)
+	if err := pull.validate(sentinel); err != nil {
+		return nil, err
 	}
 	return []attribute{
 		{AttributeRepo, pull.Repo, pull.Repo},
 		{AttributePullRequest, int64(pull.Number), strconv.Itoa(pull.Number)},
 	}, nil
+}
+
+func (pull StepPullRequest) validate(sentinel error) error {
+	if pull.Number < 0 {
+		return refusal(sentinel, "pull_request %d is no pull request: a pull request's number counts from 1", pull.Number)
+	}
+	if pull.Repo == "" || pull.Number == 0 {
+		return refusal(sentinel, "repo and pull_request are stated together or not at all: a pull request is named by its repository with its number")
+	}
+	if _, _, err := refs.SplitGitHubRepo(pull.Repo); err != nil {
+		return refusal(sentinel, "repo %q is no repository of the pull request: %v", pull.Repo, err)
+	}
+	return nil
+}
+
+func validateStepPullRequests(pulls []model.StepPullRequest) error {
+	if len(pulls) > contracts.StepPullRequestsMax {
+		return refusal(ErrStepInput, "%s holds %d entries in this write, more than the %d allowed",
+			AttributePullRequests, len(pulls), contracts.StepPullRequestsMax)
+	}
+	for i, pull := range pulls {
+		if err := StepPullRequest(pull).validate(ErrStepInput); err != nil {
+			return fmt.Errorf("%s entry %d: %w", AttributePullRequests, i+1, err)
+		}
+	}
+	return nil
+}
+
+func appendedStepPullRequests(held json.RawMessage, extra []model.StepPullRequest) ([]model.StepPullRequest, error) {
+	var all []model.StepPullRequest
+	if held != nil {
+		if err := json.Unmarshal(held, &all); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", AttributePullRequests, err)
+		}
+	}
+	count := len(all)
+	for _, pull := range extra {
+		if slices.ContainsFunc(all, func(existing model.StepPullRequest) bool {
+			return existing.Number == pull.Number && strings.EqualFold(existing.Repo, pull.Repo)
+		}) {
+			continue
+		}
+		if len(all) == contracts.StepPullRequestsMax {
+			return nil, refusal(ErrStepInput, "%s would exceed the %d distinct pull requests a step record holds",
+				AttributePullRequests, contracts.StepPullRequestsMax)
+		}
+		all = append(all, pull)
+	}
+	if len(all) == count {
+		return nil, nil
+	}
+	return all, nil
 }
 
 // missingIdentity names each field of a step's identity the write does not state, in the order the
@@ -867,13 +934,15 @@ type stepAttributes struct {
 	FixCheck     string        `json:"fix_check"`
 	Repo         string        `json:"repo"`
 	PullRequest  int           `json:"pull_request"`
+
+	PullRequests []model.StepPullRequest `json:"pull_requests"`
 }
 
 // stepFrom reads one node row's attributes as the step they hold, and madeBy, the row's made_by,
 // as the actor that made it. A rating of 0 is a run that holds none, since a write sets a rating
 // and its reason together or neither, an experiment of "" is a run that holds none, since a write
 // sets an experiment and its variant together or neither, and a repo of "" is a run that holds no
-// pull request, for the same reason.
+// primary pull request, for the same reason.
 func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
 	var held stepAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
@@ -887,7 +956,8 @@ func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
 		ID: id, Issue: held.Issue, Project: held.Project, Task: held.Task, Kind: held.Kind,
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
 		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
-		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
+		PullRequests: held.PullRequests,
+		Generation:   held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
 		StartedAt: held.StartedAt, EndedAt: held.EndedAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
 	}

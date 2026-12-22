@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch v1 and v2 step schemas include `pull_requests`, a list of `{repo, pull_request}` pairs in addition to the primary pair.
+time: 2026-12-22T08:24:56Z
+custom:
+  Issue: INFRA-3570

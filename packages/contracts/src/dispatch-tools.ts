@@ -1003,6 +1003,8 @@ export const DISPATCH_HANDOFF_BODY_MAX = 262144;
  *  Legion daemon writes no more. Its shim counts up to four times as many for one launch. */
 export const STEP_ANSWERS_MAX = 16;
 
+export const STEP_PULL_REQUESTS_MAX = 20;
+
 /** A handoff's phase, the `{phase}` segment of the handoff routes: a lowercase slug. Legion writes
  *  `plan`, `implement`, `test` and `review`. Generated into Go as `contracts.HandoffPhasePattern`,
  *  which the server compiles; the `handoffs.phase` check constraint holds the same rule. */
@@ -4269,8 +4271,8 @@ export const dispatchToolSpecs = [
       "percent, as anthropic/claude-opus-5-5=41(93%). It prints running for a run not yet " +
       "ended, unknown where Legion does not know the counts, and none for a step with no call. " +
       "A run whose record names the role profile its agent's launch ran then prints " +
-      "`profile <profile>`, and one whose record names the pull request the run worked on then " +
-      "prints `pr <owner>/<name>#<number>`. " +
+      "`profile <profile>`. A run's primary pull request prints as `pr <owner>/<name>#<number>`, " +
+      "and any additional pull requests print as `prs [<owner>/<name>#<number>,...]`. " +
       "A run whose record holds a commit then prints `at <start>..<end>`: the commits its " +
       "task's head was at when it started and when it ended, each its first 10 characters, or - " +
       "for one not recorded yet. A fix of a failed CI check then prints `fix of <check>`, the " +

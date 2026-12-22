@@ -410,12 +410,12 @@ describe("dispatch steps", () => {
     ]);
   });
 
-  // The pull request a run worked on prints after its profile, as `pr <owner/name>#<number>`,
+  // The primary pull request a run worked on prints after its profile, as `pr <owner/name>#<number>`,
   // where the record names one. Two runs of one step that worked on two pull requests each print
   // their own. A record that names none — null, as a run of a Legion daemon before the field reads
   // — prints nothing of it, and so does one an older Dispatch answers without the keys.
-  test("a run names the pull request it worked on where its record names one, and none otherwise", async () => {
-    const { repo: _repo, pull_request: _number, ...older } = implementer;
+  test("a run names the pull requests it worked on where its record names them", async () => {
+    const { repo: _repo, pull_request: _number, pull_requests: _list, ...older } = implementer;
     const answer: IssueSteps = {
       issue: "LEG-1",
       tasks: [
@@ -424,8 +424,19 @@ describe("dispatch steps", () => {
           needs: null,
           document: null,
           steps: [
-            { ...fixRun, attempt: 1, profile: "rebuilt", repo: "acme/widgets", pull_request: 12 },
+            {
+              ...fixRun,
+              attempt: 1,
+              profile: "rebuilt",
+              repo: "acme/widgets",
+              pull_request: 12,
+              pull_requests: [
+                { repo: "acme/docs", pull_request: 3 },
+                { repo: "acme/helpers", pull_request: 7 },
+              ],
+            },
             { ...implementer, attempt: 2, repo: "acme/widgets", pull_request: 13 },
+            { ...implementer, pull_requests: [{ repo: "acme/helpers", pull_request: 8 }] },
             implementer,
             older as StepRecord,
           ],
@@ -439,8 +450,9 @@ describe("dispatch steps", () => {
     const run =
       "legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown";
     expect(result.text.split("\n").slice(1)).toEqual([
-      `${line} 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T10:30:00Z 2026-11-16T10:50:00Z passed set - answered unknown profile rebuilt pr acme/widgets#12 at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci`,
+      `${line} 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T10:30:00Z 2026-11-16T10:50:00Z passed set - answered unknown profile rebuilt pr acme/widgets#12 prs [acme/docs#3,acme/helpers#7] at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci`,
       `${line} 2 ${run} pr acme/widgets#13`,
+      `${line} 1 ${run} prs [acme/helpers#8]`,
       `${line} 1 ${run}`,
       `${line} 1 ${run}`,
     ]);

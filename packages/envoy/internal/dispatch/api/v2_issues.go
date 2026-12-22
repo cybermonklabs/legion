@@ -44,9 +44,9 @@ var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: a
 const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
 	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
-	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
-	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
-	"where the run holds none"
+	"when it started and when it ended and the block id of the CI check a fix run fixes, repo and " +
+	"pull_request the run's primary pull request, each null where the record holds none, and " +
+	"pull_requests the other pull requests in first-written order, omitted where the record holds none"
 
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).

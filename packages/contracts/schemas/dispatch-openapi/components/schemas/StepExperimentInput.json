@@ -74,6 +74,15 @@
         "integer"
       ]
     },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/StepPullRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "repo": {
       "type": [
         "null",

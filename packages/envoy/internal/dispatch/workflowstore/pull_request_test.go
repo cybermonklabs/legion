@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -113,5 +114,43 @@ func TestAPullRequestWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	landed := put(t, pool, pullRequestOf(implementer(uuid.NewString()), "Acme-Org/widgets.js", 1), minute(2))
 	if landed.PullRequest == nil || *landed.PullRequest != (StepPullRequest{Repo: "Acme-Org/widgets.js", Number: 1}) {
 		t.Fatalf("the write in its forms answers pull request %+v, want Acme-Org/widgets.js#1 as written", landed.PullRequest)
+	}
+}
+
+func TestStepPullRequestListRefusesOverflowWithoutChangingTheRun(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	id := uuid.NewString()
+	write := startOf(implementer(id), minute(0))
+	for number := 1; number <= 20; number++ {
+		write.PullRequests = append(write.PullRequests, model.StepPullRequest{Repo: "Acme/Docs", Number: number})
+	}
+	started := put(t, pool, write, minute(0))
+	if !reflect.DeepEqual(started.PullRequests, write.PullRequests) {
+		t.Fatalf("the start held %v, want all %v", started.PullRequests, write.PullRequests)
+	}
+	before := wholeLog(t, pool)
+
+	repeat := implementer(id)
+	repeat.PullRequests = []model.StepPullRequest{{Repo: "acme/docs", Number: 1}}
+	put(t, pool, repeat, minute(1))
+
+	overflows := endOf(implementer(id), ResultPassed, minute(2))
+	overflows.PullRequests = []model.StepPullRequest{{Repo: "acme/docs", Number: 21}}
+	oversized := implementer(id)
+	oversized.PullRequests = append(append([]model.StepPullRequest(nil), write.PullRequests...), repeat.PullRequests...)
+	for _, input := range []StepWrite{overflows, oversized} {
+		if _, err := tryPut(pool, input, minute(2)); !errors.Is(err, ErrStepInput) || !strings.Contains(err.Error(), "pull_requests") {
+			t.Fatalf("overflow answered %v, want step input naming pull_requests", err)
+		}
+	}
+	if after := wholeLog(t, pool); !reflect.DeepEqual(after, before) {
+		t.Fatalf("repeated and refused writes added %d tuples, want none", len(after)-len(before))
+	}
+	steps := issueSteps(t, pool, "LEG-1")
+	if len(steps) != 1 || steps[0].EndedAt != nil {
+		t.Fatalf("overflow changed the records: %+v, want one running step", steps)
+	}
+	if got := steps[0].Record().PullRequests; !reflect.DeepEqual(got, write.PullRequests) {
+		t.Fatalf("overflow changed the list: %v", got)
 	}
 }

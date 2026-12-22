@@ -15,8 +15,8 @@
 // under one id too, when the work starts and again at each later version of the owner's plan that
 // Legion takes. So a write never refuses for its order, and makes the node when none exists. A
 // run's write sets each field the node does not hold yet, but returned_to, which only the write
-// that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
-// the variant together or neither. A plan's source, document, version and tasks are one fact.
+// that sets the result sets, and pull_requests, which accumulates across writes. It sets the
+// experiment and the variant together or neither. A plan's source, document, version and tasks are one fact.
 // A higher version replaces it whole. The same version of the same source and document can fill
 // missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
 // of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
@@ -151,6 +151,8 @@ const (
 	AttributeFixCheck     = "fix_check"
 	AttributeRepo         = "repo"
 	AttributePullRequest  = "pull_request"
+
+	AttributePullRequests = "pull_requests"
 )
 
 // The attributes of a plan beside its issue, its project and its generation: its source, the
@@ -217,6 +219,7 @@ type Step struct {
 	Rating                                                                                               *StepRating
 	Experiment                                                                                           *StepExperiment
 	PullRequest                                                                                          *StepPullRequest
+	PullRequests                                                                                         []model.StepPullRequest
 	Answers                                                                                              *[]StepAnswer
 	StartedAt, EndedAt                                                                                   *time.Time
 	MadeBy                                                                                               model.Actor
@@ -254,8 +257,8 @@ type StepExperiment struct {
 	Variant    string
 }
 
-// StepPullRequest is the pull request a run worked on: its repository, owner/name as GitHub names
-// it, and its number. They are one value, so a run never holds or is written a repository without
+// StepPullRequest is the primary pull request a run worked on: its repository, owner/name as GitHub
+// names it, and its number. They are one value, so a run never holds or is written a repository without
 // its number, nor a number without its repository. A write's Repo "" or Number 0 states none of
 // that half, which the write refuses. The Legion daemon names the pull request given to the run
 // where one was, and else its task's own pull request on its branch when the run started.
@@ -282,6 +285,7 @@ type StepWrite struct {
 	Rating                                                                                    *StepRating
 	Experiment                                                                                *StepExperiment
 	PullRequest                                                                               *StepPullRequest
+	PullRequests                                                                              []model.StepPullRequest
 	Answers                                                                                   *[]StepAnswer
 	StartedAt, EndedAt                                                                        *time.Time
 }

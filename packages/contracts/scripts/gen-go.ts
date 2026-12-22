@@ -170,6 +170,7 @@ import {
   STEP_INPUT_CODE,
   STEP_KINDS,
   STEP_OTHER_ISSUE_CODE,
+  STEP_PULL_REQUESTS_MAX,
   STEP_RESULTS,
   STEP_TASK_MAX,
   STEP_TASK_PATTERN,
@@ -960,6 +961,8 @@ const StepAgentTextRule = ${JSON.stringify(STEP_AGENT_TEXT_RULE_WORDS)}
 // Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
 // Legion daemon, through github.com/sjawhar/envoy/steprecord, writes no more.
 const StepAnswersMax = ${STEP_ANSWERS_MAX}
+
+const StepPullRequestsMax = ${STEP_PULL_REQUESTS_MAX}
 
 // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
 // plan_task block of an owner's plan: lowercase letters, digits and hyphens, the first a letter or

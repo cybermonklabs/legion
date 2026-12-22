@@ -33,3 +33,4 @@ A run's record at this head carries `start_commit`, `end_commit` and `fix_check`
 The files hold none of the three, and the model reads a record without them as one that holds them null (`stepRow` in `steps-model.ts`), so each row reads the same.
 Capture again, and the files hold the three keys.
 It also carries `repo` and `pull_request`, the pull request the run worked on, both `null` for a run that names none (added for dispatch://INFRA-3570 after the capture); the files hold neither, and the model reads neither.
+The API omits `pull_requests` on runs that name no other pull requests; the model does not read that list.

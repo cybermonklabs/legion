@@ -42,7 +42,10 @@ export function stepRecord(fields: Partial<StepRecord> & Pick<StepRecord, "id">)
  *  implementer's passed run, a review that failed and sent the task back to step 2, the
  *  implementer's second run, still running, and a merge. */
 export const defaultRuns = {
-  implement1: stepRecord({ id: "implement-1" }),
+  implement1: stepRecord({
+    id: "implement-1",
+    pull_requests: [{ repo: "acme/docs", pull_request: 3 }],
+  }),
   review1: stepRecord({
     agent: "legion-core-core-1-reviewer",
     ended_at: "2026-11-16T10:30:00Z",

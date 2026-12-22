@@ -68,6 +68,15 @@
         "integer"
       ]
     },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/StepPullRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "rating": {
       "type": [
         "null",
