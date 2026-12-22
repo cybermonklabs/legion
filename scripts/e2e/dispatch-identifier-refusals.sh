@@ -53,11 +53,20 @@
 #   - IDENTIFIER_REFUSALS_UNION=<dir>: builds nothing; TestIdentifierRefusalsShardUnion checks the
 #     shard records under <dir> (and inside each *.tar.gz there): one passed record per shard, one
 #     head, tested main and input set, every manifest field equal but what each Job stamps itself,
-#     and every unit inventory/every-entry-ran requires run in exactly one shard.
+#     and every unit inventory/every-entry-ran requires run in exactly one shard. Where the shards
+#     ran with the difference inventory, it also reads each shard's copy beside its record and fails
+#     on a shard without a whole inventory whose summary its record names, on each W-to-B
+#     difference group and W-to-H difference the shards recorded, and on each case they recorded
+#     not compared for a reason that fails it outside collect mode; its verdict line counts what it
+#     read.
 #
 # IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference, the areas
-# and bindings of each comparison, by its mode, and every case's compared/not-compared status there
-# (evidence only; no verdict changes) and copies the records into the evidence output.
+# and bindings of each comparison, by its mode, and every case's compared/not-compared status there,
+# and copies the records into the evidence output. In this collect mode the comparisons with W's
+# stored answer (refusal-build, reads, reply-controls, keyed/legacy-refusal-replay and
+# keyed/w-created-replays) record their W-to-B differences and count their W-to-H differences in
+# place of failing on them, and a refusal-build form with no W answer is recorded as not compared;
+# the union of the shards fails on each.
 #
 # IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> keeps the run's record; complete mode requires it. The
 # wrapper then sets IDENTIFIER_REFUSALS_PRIVATE_ANSWERS=<dir>/private-answers, where the comparator
@@ -170,6 +179,7 @@ skipped=''
 passed_count=0
 build_seconds=0
 test_seconds=0
+union_coverage=''
 run_name="dispatch identifier refusals e2e${shard:+ shard $shard}"
 [ -z "$union_dir" ] || run_name="dispatch identifier refusals union"
 
@@ -302,7 +312,10 @@ cleanup() {
     fi
   fi
   local detail="$passed_count subtests passed"
-  [ -z "$union_dir" ] || detail="every shard's record passed the union check"
+  if [ -n "$union_dir" ]; then
+    detail="every shard's record passed the union check"
+    [ -z "$union_coverage" ] || detail+="; $union_coverage"
+  fi
   run_verdict "$rc" \
     "$run_name: PASS in $((SECONDS - started))s (build=${build_seconds}s test=${test_seconds}s): $detail" \
     "$run_name: FAIL at $check after $((SECONDS - started))s (build=${build_seconds}s test=${test_seconds}s)${failed:+, failing: $failed}${skipped:+, skipped: $skipped}${work:+ (logs: $work)}"
@@ -383,6 +396,12 @@ if [ -n "$union_dir" ]; then
   missing=$(go_tests_passed "$log" "${tests[@]}") ||
     fail "$missing printed no --- PASS line (go test exited $status)"
   [ "$status" -eq 0 ] || fail "go test exited $status with no test failed"
+  # Only the verdict line at the union's own head, so no other union's verdict can reach the PASS line.
+  union_coverage=$(sed -n "s/^.* every one of [0-9]* shards passed at head $union_head, .*; \(difference inventories of .*\)\$/\1/p" "$log")
+  # A census whose shards ran with the inventory passes only with the union's coverage on its PASS line.
+  named_inventory=$(grep -rhoE --include="$shard_record_name" '"difference_inventory":"[^"]*"' "$union_dir" "$work/archives" | grep -v '"difference_inventory":"null"' || true)
+  [ -n "$union_coverage" ] || [ -z "$named_inventory" ] ||
+    fail "a shard record names a difference_inventory, and the union's verdict line at head $union_head gave no coverage"
   pass
   run_end
   exit 0
@@ -471,7 +490,7 @@ if [ -n "$difference_inventory" ]; then
     [ -z "$(ls -A "$difference_inventory")" ] ||
       fail "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY '$difference_inventory' must be empty so the records of two runs never mix"
   fi
-  note "W-to-B difference inventory (evidence only, never a verdict) records into $difference_inventory"
+  note "difference inventory records into $difference_inventory: the comparisons with W's stored answer record their W-to-B differences and count their W-to-H differences in place of failing on them, and the union of the shards fails on each"
 fi
 
 [ -z "$caller_private_answers" ] ||

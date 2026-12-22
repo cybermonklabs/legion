@@ -11187,8 +11187,11 @@ func (inv *identifierDifferenceInventory) markMixedBuild(c *identifierInventoryC
 }
 
 // identifierInventoryEnabled reports whether IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY is set: the
-// collect run, whose refusal-build comparisons of W with B and with H record their differences in
-// place of failing on them (identifierWarningComparisonFailure).
+// collect run, whose comparisons with W's stored answer (refusal-build, reads, reply-controls,
+// keyed/legacy-refusal-replay and keyed/w-created-replays) record their W-to-B differences and
+// count their W-to-H differences in place of failing on them (identifierWarningComparisonFailure),
+// and whose refusal-build forms with no W answer are recorded not compared
+// (identifierMissingWarningAnswer).
 func identifierInventoryEnabled() bool {
 	inv, _ := identifierInventoryGlobal()
 	return inv != nil
