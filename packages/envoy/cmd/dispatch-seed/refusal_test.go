@@ -169,6 +169,10 @@ func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("run = %d, stderr %q; want exit 0 with no stderr", code, stderr.String())
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(stdout.Bytes(), &fields); err != nil || len(fields) != 3 {
+		t.Fatalf("stdout = %q; want exactly one JSON object with three fields: %v", stdout.String(), err)
+	}
 	var got searchPlan
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("decode the plan: %v", err)
