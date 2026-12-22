@@ -135,6 +135,17 @@ func ExtractDocument(document string, version int, markdown string) (Extracted, 
 	return e.out, nil
 }
 
+// ExtractStoredDocument is ExtractDocument of a stored version that declares the schema version
+// declared, 0 for none: the version is admitted by that declaration first (pmdoc.AdmitDeclared),
+// so one that declares a schema version this build does not read is an *UnreadableError before
+// any parse, as a version that holds an element this build does not know is.
+func ExtractStoredDocument(document string, version int, markdown string, declared int) (Extracted, error) {
+	if err := pmdoc.AdmitDeclared(declared); err != nil {
+		return Extracted{}, &UnreadableError{document, version, err}
+	}
+	return ExtractDocument(document, version, markdown)
+}
+
 // readFootnotes reads each footnote definition of tree once: its words, the words of each
 // paragraph and heading in it, one to a line, what they hold, and each footnote that they refer to.
 // A footnote that a footnote refers to is read here too, so every text that refers to one shares

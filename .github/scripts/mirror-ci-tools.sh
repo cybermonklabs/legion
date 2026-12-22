@@ -73,15 +73,18 @@
 #   4. It pushes the layer blob, then the config blob, then the manifest at the row's tag, each
 #      with the status the registry API gives it.
 #      Any other status is refused, naming the row, the request and the status.
-#   5. It reads the blob back.
-#      Anything but 200 is refused, naming the row: an asset that answered and a fill that then
-#      did not land is a defect, not an outage.
+#   5. It reads the blob back, up to six times with waits of 1, 2, 4, 8 and 16 seconds between
+#      them, until it answers 200: a registry can answer 404 for a blob it has just written, for
+#      a moment.
+#      Anything but 200 after that is refused, naming the row: an asset that answered and a fill
+#      that then did not land is a defect, not an outage.
 #
 # An `npm` row needs no copy of ours, and this run prints one line per such row and reads
 # nothing for it.
 #
-# It prints exactly one of `held`, `filled` or `cold` per ghcr-mirror row, one line per npm row,
-# and one summary line at the end that counts each.
+# It prints exactly one of `held`, `filled` or `cold` per ghcr-mirror row, one `wait` line before
+# a `filled` one for each read-back that has to wait, one line per npm row, and one summary line
+# at the end that counts each.
 #
 # THE THREE SEAMS, each read with a default, so a CI job sets none of them. They are
 # .github/scripts/ci-tools.sh's own names, so one reader learns one set:
@@ -409,11 +412,20 @@ for name in $rows; do
   push_blob "$name" "$bytes" "$digest" "layer of the copy"
   push_copy "$name" "$digest" "$size" "$media" "$title" "$tag"
 
-  # The one read that says the fill landed. The asset answered, so an absent blob here is a
-  # defect of this run and never an outage.
-  blob_status=$(registry_head "$blob_url")
+  # The one read that says the fill landed. A registry can answer 404 for a blob it has just
+  # written, for a moment, so the read waits that out: six reads, with waits of 1, 2, 4, 8 and 16
+  # seconds between them. The asset answered, so a blob still absent after them is a defect of
+  # this run and never an outage.
+  for wait in 1 2 4 8 16 0; do
+    blob_status=$(registry_head "$blob_url")
+    if [ "$blob_status" = 200 ] || [ "$wait" = 0 ]; then
+      break
+    fi
+    echo "wait $name: a HEAD of $blob_url answered $blob_status; reading it again in ${wait}s"
+    sleep "$wait"
+  done
   if [ "$blob_status" != 200 ]; then
-    error "$name: this run pushed the blob, the config and the manifest, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
+    error "$name: this run pushed the blob, the config and the manifest, and a HEAD of $blob_url then answered $blob_status, the last of six reads with waits of 1, 2, 4, 8 and 16 seconds between them. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
     exit 1
   fi
   echo "filled $name sha256:$digest ($tag)"

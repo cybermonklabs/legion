@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -156,5 +157,41 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 				t.Fatalf("daemon's run_attempt field = %s, want explicit null or attempt 2", wire)
 			}
 		})
+	}
+}
+
+// RecordDeploy answers a repeat with the stored row and records nothing, under the program's lock,
+// whatever its caller read before it: the program's current commit again with no generation, a
+// later deployed_at included, and a stored generation at its own commit. A generation named again
+// at another commit answers that generation's row too.
+func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	first, created, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1))
+	if err != nil || !created {
+		t.Fatalf("record the first deploy = created %v, %v; want a new row", created, err)
+	}
+	again := routeDeploy("renderer", 1)
+	again.DeployedAt = again.DeployedAt.Add(time.Hour)
+	if repeat, created, err := RecordDeploy(ctx, pool, again); err != nil || created || repeat.ID != first.ID {
+		t.Fatalf("record the current commit again = row %d, created %v, %v; want row %d, not created", repeat.ID, created, err, first.ID)
+	}
+	generation := int64(3)
+	generated := routeDeploy("renderer", 2)
+	generated.Generation = &generation
+	second, created, err := RecordDeploy(ctx, pool, generated)
+	if err != nil || !created {
+		t.Fatalf("record generation 3 = created %v, %v; want a new row", created, err)
+	}
+	elsewhere := routeDeploy("renderer", 3)
+	elsewhere.Generation = &generation
+	for name, deploy := range map[string]displaymodel.Deploy{"at its own commit": generated, "at another commit": elsewhere} {
+		if repeat, created, err := RecordDeploy(ctx, pool, deploy); err != nil || created || repeat.ID != second.ID {
+			t.Fatalf("record generation 3 again %s = row %d, created %v, %v; want row %d, not created", name, repeat.ID, created, err, second.ID)
+		}
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from deploys where program = 'renderer'`).Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("the renderer's deploys = %d, %v; want 2", rows, err)
 	}
 }

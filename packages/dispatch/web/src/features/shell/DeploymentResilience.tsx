@@ -19,7 +19,6 @@ import {
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
 
 // The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
@@ -332,12 +331,13 @@ function holdsUnkeptInput(): boolean {
 }
 
 /**
- * Keeps long-lived Dispatch tabs able to render Markdown after a SPA deployment, and offers a
- * deliberate reload once every live server process serves one build other than the page's. A page
- * whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself while it is
- * hidden, holds no write still out and nothing typed or open that a reload would lose
+ * Offers a deliberate reload once every live server process serves one build other than the
+ * page's. A page whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself
+ * while it is hidden, holds no write still out and nothing typed or open that a reload would lose
  * (`holdsUnkeptInput`), and has a recovery reload left; any other retired page offers Reload, even
- * where the reader dismissed the notice before, since its live updates have stopped.
+ * where the reader dismissed the notice before, since its live updates have stopped. It loads no
+ * chunk ahead of a deploy: a long-lived tab that then needs a chunk the new build no longer serves
+ * reloads (`installChunkFailureRecovery`).
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -349,13 +349,6 @@ export function DeploymentResilience(): ReactNode {
   // floor. The hook holds its height, so the status corner keeps clear of it.
   const bannerRef = useRef<HTMLElement>(null);
   useFootInset(bannerRef, updateAvailable, "banner");
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void markdownEngine.warmMarkdownRenderer().catch(() => undefined);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   useEffect(
     () =>
