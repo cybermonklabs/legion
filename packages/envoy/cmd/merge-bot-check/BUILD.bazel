@@ -86,6 +86,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "job-minutes.sh",
+        "//.github/scripts:base-tool.sh",
         "//.github/scripts:leg-failed-targets.sh",
     ],
     embed = [":merge-bot-check_lib"],

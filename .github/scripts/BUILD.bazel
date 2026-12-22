@@ -112,6 +112,8 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        # merge-bot-check's test runs leg-failed-targets.sh, which runs it.
+        "base-tool.sh",
         "bun_test_record.py",
         "bun_test_reports.py",
         "check-intake-receiver-image.sh",

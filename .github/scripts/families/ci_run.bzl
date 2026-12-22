@@ -27,6 +27,7 @@ def ci_run_targets():
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
         data = [
+            "base-tool.sh",
             "ci-leg.sh",
             "dispatch-browser-runtime-inputs.sh",
             "fetch-main-history.sh",

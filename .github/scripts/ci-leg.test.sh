@@ -116,7 +116,7 @@ head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
-cp "$script_dir/ci-leg.sh" "$script_dir/dispatch-browser-runtime-inputs.sh" \
+cp "$script_dir/ci-leg.sh" "$script_dir/dispatch-browser-runtime-inputs.sh" "$script_dir/base-tool.sh" \
   "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
@@ -929,7 +929,7 @@ real_checkout() {
   rgit -C "$dir" checkout -q --detach FETCH_HEAD
   mkdir -p "$dir/.github/scripts"
   cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" \
-    "$script_dir/fetch-main-history.sh" "$dir/.github/scripts/"
+    "$script_dir/base-tool.sh" "$script_dir/fetch-main-history.sh" "$dir/.github/scripts/"
   if [ "${1:-}" = history ]; then
     (cd "$dir" && PATH="$real_stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
       .github/scripts/fetch-main-history.sh) > /dev/null
@@ -2719,16 +2719,16 @@ check "queries the failed targets' own tags and local attribute" \
 check "runs merge-bot-check failed-targets on the verdict" \
   "$(is "$([[ $calls == *"run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets --verdict $temp/leg/ordinary/verdict.json"* ]] && echo yes)" yes)"
 check "builds it from base.txt's commit, in a worktree of its own" \
-  "$(has "$git_calls" "worktree add --quiet --detach $temp/leg-failed-work/base $base_sha")"
-check "runs it there" "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $temp/leg-failed-work/base")"
+  "$(contains "$git_calls" "^worktree add --quiet --detach $temp/base-tool\.[A-Za-z0-9]*/base $base_sha\$")"
+check "runs it there" "$(contains "$calls" "^run //packages/envoy/cmd/merge-bot-check in $temp/base-tool\.[A-Za-z0-9]*/base\$")"
 check "on the files of the checkout under test" "$(is "$([[ $calls == *"--workspace $root --out"* ]] && echo yes)" yes)"
 check "with the rules it read" "$(is "$([[ $calls == *"--rules $temp/leg-failed-work/rules.jsonl"* ]] && echo yes)" yes)"
 check "with the out-of-memory counts the ordinary run recorded" \
   "$(is "$([[ $calls == *"--oom-kills $temp/leg/ordinary/oom-kills.json"* ]] && echo yes)" yes)"
 check "into the file the step uploads" "$(is "$(test -s "$temp/leg-failed/failed-targets.json" && echo yes)" yes)"
-check "then expunges the worktree's output base" "$(has "$calls" "clean --expunge")"
-check "and removes the worktree" "$(has "$git_calls" "worktree remove --force $temp/leg-failed-work/base")"
-check "  which is gone" "$(is "$(test -e "$temp/leg-failed-work/base" && echo yes || echo no)" no)"
+check "then expunges the worktree's output base" "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc clean --expunge")"
+check "and removes the worktree" "$(contains "$git_calls" "^worktree remove --force $temp/base-tool\.[A-Za-z0-9]*/base\$")"
+check "  which is gone" "$(is "$(compgen -G "$temp/base-tool.*" || true)" "")"
 rm "$temp/leg/ordinary/verdict.json"
 leg failed-targets test-arm64 3
 check "no verdict fails" "$(is "$status" 1)"
@@ -2748,10 +2748,11 @@ export STUB_UNBUILDABLE=$root
 leg failed-targets test-arm64 3
 check "exits 0" "$(is "$status" 0)"
 check "writes the file the step uploads" "$(is "$(test -s "$temp/leg-failed/failed-targets.json" && echo yes)" yes)"
-check "builds merge-bot-check in the base's worktree" "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $temp/leg-failed-work/base")"
+check "builds merge-bot-check in the base's worktree" \
+  "$(contains "$calls" "^run //packages/envoy/cmd/merge-bot-check in $temp/base-tool\.[A-Za-z0-9]*/base\$")"
 check "  and not in the tree under test" "$(is "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $root")" false)"
 
-new_case "failed-targets with no change base fails by name, and builds nothing"
+new_case "failed-targets outside Actions with no change base builds merge-bot-check from the checkout"
 event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-1-abc
 actions=false
 select_leg test-arm64 3 '["//b:b_test"]'
@@ -2761,10 +2762,22 @@ printf '%s\n' '{"outcome":"FAIL","complete":true,"reasons":[],"targets":[{"label
   > "$temp/leg/ordinary/verdict.json"
 printf '%s\n' '{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":[]}' > "$temp/ci-targets/ci-executed.json"
 leg failed-targets test-arm64 3
-check "exits 1" "$(is "$status" 1)"
-check "names the missing base" "$(contains "$err" "no change base to build merge-bot-check from: LEGION_BASE_SHA is \"\"")"
-check "runs no merge-bot-check" "$(is "$([[ $calls == *merge-bot-check* ]] && echo yes || echo no)" no)"
+check "exits 0" "$(is "$status" 0)"
+check "says why" "$(contains "$err" "no change base (CI_COMPARISON_KIND=none), so it is built from the checkout")"
+check "runs merge-bot-check in the checkout, under the frozen rc" \
+  "$(is "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $root")$([[ $calls == *"--bazelrc=$temp/runtime.bazelrc run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets"* ]] && echo yes)" trueyes)"
 check "makes no worktree" "$(is "$(count "$git_calls" "worktree")" 0)"
+
+new_case "base-tool.sh with neither a change base nor the no-base fact fails by name, and builds nothing"
+select_leg test-arm64 3 '["//b:b_test"]'
+status=0
+env -u LEGION_BASE_SHA -u CI_COMPARISON_KIND RUNNER_TEMP="$temp" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" \
+  STUB_GIT_LOG="$temp/git.log" bash "$root/.github/scripts/base-tool.sh" "$temp/runtime.bazelrc" //x:x > /dev/null 2> "$work/err" ||
+  status=$?
+check "exits 1" "$(is "$status" 1)"
+check "names the missing base" "$(contains "$(< "$work/err")" "no change base to build it from: LEGION_BASE_SHA is \"\"")"
+check "runs no Bazel and no git" "$(is "$(test -e "$temp/bazel.log" && echo bazel)$(test -e "$temp/git.log" && echo git)" "")"
+
 new_case "a job, leg or argument count it does not know is a usage error"
 select_leg test-arm64 1 '[]'
 leg verdict test-gpu 1
