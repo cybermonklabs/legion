@@ -183,9 +183,9 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 // and nothing is unavailable, though the first read of a filter that holds nothing waits out
 // consumerOldestBound. Read one filter after another, the read of the consumer's first filter,
 // which holds nothing, spent the whole bound and the oldest was unavailable.
+//
+//nolint:paralleltest // its reading holds only while the answering filter's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer(t *testing.T) {
-	// Not parallel: its reading holds only while the answering filter's read beats
-	// consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
 	served, stream := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
