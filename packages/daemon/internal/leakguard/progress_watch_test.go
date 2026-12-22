@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The watch over a read (watchProgress), on the fake clock of a synctest bubble: it ends the read
@@ -52,7 +54,10 @@ func TestTheWatchEndsAReadItsBoundAfterItsLastProgress(t *testing.T) {
 					row.progress(w, &arrived)
 					last = time.Now()
 				}
-				<-read.Done()
+				// The watch arms its timer again each time it fires, so a read the watch never ended
+				// would run the bubble's fake clock on forever rather than block it; each wait for
+				// the read's end gives up at testwait's span on that clock.
+				testwait.Receive(t, "the watch to end the read", read.Done())
 				if quiet := time.Since(last); quiet != bound {
 					t.Errorf("the watch ended the read %s after its last progress, want its bound, %s", quiet, bound)
 				}
@@ -83,7 +88,7 @@ func TestTheWatchNeverEndsAReadWhileARecordIsWithTheRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		left := time.Now()
-		<-read.Done()
+		testwait.Receive(t, "the watch to end the read", read.Done())
 		if quiet := time.Since(left); quiet != bound {
 			t.Errorf("the watch ended the read %s after the record left the rules, want its bound, %s", quiet, bound)
 		}
@@ -156,17 +161,17 @@ func TestTheWatchCountsAPackThatFinishedBetweenTwoSamples(t *testing.T) {
 					}
 					watchOf(read).progressed()
 					answered := time.Now()
-					<-read.Done()
+					testwait.Receive(t, "the watch to end the read", read.Done())
 					if quiet := time.Since(answered); quiet != bound {
 						t.Errorf("the watch ended the read %s after the answer, want its bound, %s", quiet, bound)
 					}
 				case row.renamed:
-					<-read.Done()
+					testwait.Receive(t, "the watch to end the read", read.Done())
 					if ended := time.Since(whole); ended <= bound {
 						t.Errorf("the watch ended the read %s after the pack was whole, want more than its bound, %s: the sample that finds the pack gone starts the bound again", ended, bound)
 					}
 				default:
-					<-read.Done()
+					testwait.Receive(t, "the watch to end the read", read.Done())
 					if quiet := time.Since(lastWrite); quiet != bound {
 						t.Errorf("the watch ended the read %s after the pack's last write, want its bound, %s", quiet, bound)
 					}
@@ -319,9 +324,9 @@ func TestAnotherWorktreesFetchHoldsNothingUp(t *testing.T) {
 					defer close(fetched)
 					row.fetch(packs, read, began)
 				}()
-				<-read.Done()
+				testwait.Receive(t, "the watch to end the read", read.Done())
 				ended := time.Since(began)
-				<-fetched
+				testwait.Receive(t, "the foreign fetch to stop once the read ended", fetched)
 				if ended != bound {
 					t.Errorf("the watch ended the read %s after it began, want its bound, %s: another worktree's fetch is no progress of the read's", ended, bound)
 				}
@@ -341,7 +346,7 @@ func TestTheWatchEndsAReadWhosePacksAreOld(t *testing.T) {
 		began := time.Now()
 		read, stop := watchProgress(context.Background(), bound, packs.arriving(bound))
 		defer stop()
-		<-read.Done()
+		testwait.Receive(t, "the watch to end the read", read.Done())
 		if quiet := time.Since(began); quiet != bound {
 			t.Errorf("the watch ended the read %s after it began, want its bound, %s", quiet, bound)
 		}
@@ -372,7 +377,7 @@ func TestTheWatchForgetsAPackOnOtherProgress(t *testing.T) {
 		watchOf(read).progressed()
 		progressed := time.Now()
 		packs.remove("tmp_pack_x")
-		<-read.Done()
+		testwait.Receive(t, "the watch to end the read", read.Done())
 		if quiet := time.Since(progressed); quiet != bound {
 			t.Errorf("the watch ended the read %s after its progress, want its bound, %s", quiet, bound)
 		}
@@ -406,7 +411,7 @@ func TestTheWatchCountsAPackThatFinishesJustBeforeTheBound(t *testing.T) {
 		}
 		watchOf(read).progressed()
 		answered := time.Now()
-		<-read.Done()
+		testwait.Receive(t, "the watch to end the read", read.Done())
 		if quiet := time.Since(answered); quiet != bound {
 			t.Errorf("the watch ended the read %s after the answer, want its bound, %s", quiet, bound)
 		}
