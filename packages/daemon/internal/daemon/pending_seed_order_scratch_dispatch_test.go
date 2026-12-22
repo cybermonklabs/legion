@@ -78,18 +78,27 @@ func (r *personHandoverRig) refuseSignOff(run pendingRun) {
 	t := r.t
 	t.Helper()
 	r.moveRecord(run.parent.Key, phase.Accepting)
-	// The sign-off names P's architect, P's generation and the run of the step P stands in, as the
-	// route reads them (api's signOff).
+	// Supply the current architect session and step entry, as the sign-off route does.
+	token := r.architectToken(run.parent.Key)
+	records := record.NewStore()
 	var entry record.StepEntry
+	var session string
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		entry, err = openStepNow(ctx, tx, record.NewStore(), run.parent.Key)
+		entry, err = openStepNow(ctx, tx, records, run.parent.Key)
+		if err != nil {
+			return err
+		}
+		session, _, err = records.ClaimSession(ctx, tx, token)
 		return err
 	}); err != nil {
-		t.Fatalf("read the run of the step %s stands in: %v", run.parent.Key, err)
+		t.Fatalf("read %s's acceptance entry and architect session: %v", run.parent.Key, err)
+	}
+	if session == "" {
+		t.Fatalf("the architect of %s has no live session for its sign-off fixture", run.parent.Key)
 	}
 	refused := r.applyAsTheDaemon("api", "sign-off-"+run.parent.Key, intake.SignOff{Issue: run.parent.Key,
-		By: r.architectToken(run.parent.Key), Generation: r.record(run.parent.Key).Generation, Entry: entry})
+		By: token, Session: session, Generation: r.record(run.parent.Key).Generation, Entry: entry})
 	if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
 		t.Fatalf("the sign-off of %s while %s waits on its request = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming %s", run.parent.Key, run.root.Key, refused.Refusal, run.root.Key)
 	}

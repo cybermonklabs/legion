@@ -300,17 +300,38 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 	for _, root := range r.issues {
 		grants[root.key] = r.workerOf(root.key, claim.RoleArchitect).grant()
 	}
-	barrier := holdLock(t, r.st.Pool().Config(), "fact application", `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`)
+	pool := r.st.Pool()
+	// Hold the reservation insert, not a barrier call that a background fact can make.
+	barrier := holdLock(t, pool.Config(), "the take-in reservation insert", `lock table take_ins in share mode`)
 	for parent, grant := range grants {
 		go func() {
 			status, body := r.d.request(http.MethodPost, takeInPath, takeInBody(grant, parent, child), false)
 			answers <- answer{parent, status, body}
 		}()
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "a fact to wait at the transaction barrier", func() bool {
-		// PostgreSQL reports the outer function call, not the advisory lock inside it.
-		_, waiting, err := waiterOn(t.Context(), r.st.Pool(), "%legion_take_exclusive%", barrier)
-		return err == nil && waiting
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "a take-in insert to wait on the reservation table lock", func() bool {
+		select {
+		case got := <-answers:
+			t.Fatalf("take-in under %s answered before the reservation insert waited: %d %s", got.parent, got.status, got.body)
+		default:
+		}
+		w, waiting, err := waiterOn(t.Context(), pool, `insert into take\_ins (operation, issue, tree,%`, barrier)
+		if err != nil {
+			t.Fatalf("read the waiter on the reservation table lock: %v", err)
+		}
+		if !waiting {
+			return false
+		}
+		// The insert runs after both locks of legion_take_exclusive were taken by this backend.
+		var locks int
+		if err := pool.QueryRow(t.Context(), `select count(*) from pg_locks
+			where pid = $1 and locktype = 'advisory' and granted and mode = 'ExclusiveLock'
+			and ((objsubid = 2 and classid = 1208004 and objid = hashtext($2)::oid)
+				or (objsubid = 1 and ((classid::bigint << 32) | objid::bigint) = hashtext('legion.apply_fact')::bigint))`,
+			w.pid, r.cfg.Project).Scan(&locks); err != nil || locks != 2 {
+			t.Fatalf("reservation insert backend %d holds %d exclusive fact locks, want the project barrier and legion.apply_fact: %v", w.pid, locks, err)
+		}
+		return true
 	})
 	barrier.commit(t)
 	winner := ""
@@ -340,6 +361,11 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 	case <-receiptHeld:
 	case <-time.After(stepRecordsWait):
 		t.Fatal("the winning reservation did not reach Dispatch")
+	}
+	var reservations, pendingWinner int
+	if err := pool.QueryRow(t.Context(), `select count(*), count(*) filter (where tree = $2 and state = 'pending')
+		from take_ins where issue = $1`, child, winner).Scan(&reservations, &pendingWinner); err != nil || reservations != 1 || pendingWinner != 1 {
+		t.Fatalf("%s has %d reservations and %d pending for %s, want one of each: %v", child, reservations, pendingWinner, winner, err)
 	}
 	awaitTakeInObservation(r, child, queueTakeInRoot(r, child))
 	awaitTakenIn(r, child, child)
