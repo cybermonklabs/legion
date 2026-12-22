@@ -643,8 +643,6 @@ func startLogged(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
 // Docker chooses numbers itself (libnetwork/portallocator/portallocator.go, RequestPortsInRange).
 // Its publisher sets SO_REUSEADDR before bind
 // (libnetwork/drivers/bridge/port_mapping_linux.go, bindTCPOrUDP).
-// The core live tests can start testpg containers beside this fixture.
-// testpg requests Docker's default wildcard publication (internal/testpg/testpg.go, containerURL).
 // A successful reservation alone is therefore no proof that the later server bind will succeed.
 //
 // The second rule holds only while net.ipv4.ip_autobind_reuse is 0, its default: at 1, a bind to

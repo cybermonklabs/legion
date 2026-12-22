@@ -21,13 +21,3 @@ exports_files(
     ["one-collection.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
-
-# The SeaweedFS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach,
-# for that check's package mode and its tests (//.github/scripts, families/images.bzl).
-# keep
-exports_files(
-    ["seaweedfs.go"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)

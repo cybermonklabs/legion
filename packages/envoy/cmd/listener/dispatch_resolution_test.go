@@ -329,13 +329,11 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 
 // migratedDispatchDatabase is a Dispatch store on an empty database of this test's own carrying
 // every migration (Dispatch's storetest.Open), with the person whose writes the tests make
-// recorded. It is storetest's rather than internal/testpg's, which starts a container when
-// DISPATCH_TEST_DATABASE_URL is unset: testpg links testcontainers-go, whose package init walks
-// every process on the machine before any test of this binary runs (internal/testpg/testdb), and
-// every leg that runs this package would pay it.
-// Without the variable the row skips, as every Postgres-backed Dispatch test does, and storetest's
-// skip says what to set; the postgres service that listener_test and its parts start (services,
-// BUILD.bazel) sets it.
+// recorded. It is storetest's, a clone of the migrated template the server holds, rather than
+// internal/testpg's empty database, which the test would migrate itself.
+// Without DISPATCH_TEST_DATABASE_URL the row skips, as every Postgres-backed Dispatch test does,
+// and storetest's skip says what to set; the postgres service that listener_test and its parts
+// start (services, BUILD.bazel) sets it.
 func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 	t.Helper()
 	ctx := context.Background()

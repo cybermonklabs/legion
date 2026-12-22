@@ -466,7 +466,6 @@ exports_files(
         "e2e/broker-boot-recovery.sh",
         "e2e/issue-pod-start-kind.sh",
         "e2e/role-profile-kind.sh",
-        "e2e/stage1-skeleton.sh",
         "e2e/tar-pin.sh",
     ],
     visibility = ["//.github/scripts:__pkg__"],

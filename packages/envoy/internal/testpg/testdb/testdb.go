@@ -1,10 +1,10 @@
-// Package testdb is the half of internal/testpg that needs no container runtime: DatabaseOn makes
-// a Postgres database of a test's own on a server the test already holds, empty or a copy of a
-// template, and DatabaseURL names a database on such a server. It imports no testcontainers
-// package, so a test helper every Postgres-backed test links (the broker's storetest among them)
-// does not pay testcontainers' package init, which walks every process on the machine before any
-// test runs. internal/testpg keeps the container path and calls this. Every database made here
-// runs with JIT off, as production's databases do (WithoutJIT).
+// Package testdb makes a Postgres database of a test's own on a server the test already holds:
+// DatabaseOn makes one, empty or a copy of a template, and DatabaseURL names a database on such a
+// server. It imports no testcontainers package, so a test helper every Postgres-backed test links
+// (the broker's storetest among them) does not pay testcontainers' package init, which walks every
+// process on the machine before any test runs. internal/testpg calls this on the server
+// DISPATCH_TEST_DATABASE_URL names. Every database made here runs with JIT off, as production's
+// databases do (WithoutJIT).
 package testdb
 
 import (

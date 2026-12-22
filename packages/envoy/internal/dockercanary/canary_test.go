@@ -24,6 +24,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/sjawhar/envoy/internal/testbridge"
@@ -60,45 +61,64 @@ func image(t *testing.T, variable string) string {
 	return reference
 }
 
-// start runs the declared image as a server on its port 80 on Docker's default bridge network,
-// publishing no port (testbridge.NoPublish), and returns its URL at the container's own address
-// there, which is where a requires-docker test dials a container. The server runs under a shell
-// that exits on SIGTERM: httpd as the container's process 1 would ignore it, and every stop would
-// wait out Docker's stop timeout (10 s in Testcontainers' Terminate) before it kills.
+// start runs the declared image as a server on its port 80 on Docker's default bridge network, and
+// returns it with its URL at the container's own address there (serve).
 func start(t *testing.T) (testcontainers.Container, string) {
 	t.Helper()
+	return serve(t, testbridge.DefaultBridge)
+}
+
+// serve runs the declared image as a server on its port 80 on the Docker network named on, after
+// options (network.WithNetwork, where on is a network of the test's own), and returns it with its
+// URL at the container's own address there, which is where a requires-docker test dials a
+// container. The request exposes 80/tcp, so testcontainers' own pre-create hook binds it to a host
+// port Docker chooses, and testbridge.NoPublish, after it, clears that binding; requireNoPublish
+// reads what Docker was asked. The server runs under a shell that exits on SIGTERM: httpd as the
+// container's process 1 would ignore it, and every stop would wait out Docker's stop timeout (10 s
+// in Testcontainers' Terminate) before it kills.
+func serve(t *testing.T, on string, options ...testcontainers.ContainerCustomizer) (testcontainers.Container, string) {
+	t.Helper()
 	ctx := t.Context()
-	started, err := testcontainers.Run(ctx, image(t, declaredEnv),
+	started, err := testcontainers.Run(ctx, image(t, declaredEnv), append(options,
 		testcontainers.WithCmd("sh", "-c", `trap 'exit 0' TERM; httpd -f -p 80 -h /etc & wait`),
+		testcontainers.WithExposedPorts("80/tcp"),
 		testbridge.NoPublish(),
 		// The server's fetch of itself, in the container, which reads no published port.
 		testcontainers.WithWaitStrategyAndDeadline(time.Minute, wait.ForExec([]string{"wget", "-q", "-O", "/dev/null", "http://127.0.0.1/hostname"})),
-	)
+	)...)
 	t.Cleanup(func() { _ = testcontainers.TerminateContainer(started) })
 	if err != nil {
 		t.Fatalf("start the declared image: %v", err)
 	}
-	address, err := testbridge.Address(ctx, started, testbridge.DefaultBridge)
+	address, err := testbridge.Address(ctx, started, on)
 	if err != nil {
-		t.Fatalf("read the container's address on Docker's default bridge network: %v", err)
+		t.Fatalf("read the container's address on the Docker network %s: %v", on, err)
 	}
 	return started, "http://" + net.JoinHostPort(address, "80")
 }
 
-// The declared image starts, Docker publishes none of its ports, and its server answers the test at
-// the container's own address on its network: the test reaches the test Docker's networks
-// (.github/actions/setup-bazel/test-docker.sh), where a requires-docker test dials its containers.
-func TestTheDeclaredImageStartsAndAnswersAtItsBridgeAddress(t *testing.T) {
-	started, endpoint := start(t)
+// requireNoPublish fails t where Docker was asked to publish a port of started, or published one:
+// its request exposed 80/tcp, which testcontainers binds to a host port Docker chooses, so a
+// binding here is one testbridge.NoPublish failed to clear.
+func requireNoPublish(t *testing.T, started testcontainers.Container) {
+	t.Helper()
 	info, err := started.Inspect(t.Context())
 	if err != nil {
 		t.Fatalf("inspect the declared image's container: %v", err)
+	}
+	if len(info.HostConfig.PortBindings) != 0 {
+		t.Errorf("the container asked Docker to publish %v: a container a test starts publishes no port (testbridge.NoPublish)", info.HostConfig.PortBindings)
 	}
 	for port, bindings := range info.NetworkSettings.Ports {
 		if len(bindings) != 0 {
 			t.Errorf("Docker published the container's %s on %v: a container a test starts publishes no port (testbridge.NoPublish)", port, bindings)
 		}
 	}
+}
+
+// requireAnswers fails t unless the server at endpoint answers GET /hostname with 200.
+func requireAnswers(t *testing.T, endpoint string) {
+	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint+"/hostname", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +136,30 @@ func TestTheDeclaredImageStartsAndAnswersAtItsBridgeAddress(t *testing.T) {
 	}
 }
 
+// The declared image starts, Docker publishes none of its ports, and its server answers the test at
+// the container's own address on its network: the test reaches the test Docker's networks
+// (.github/actions/setup-bazel/test-docker.sh), where a requires-docker test dials its containers.
+func TestTheDeclaredImageStartsAndAnswersAtItsBridgeAddress(t *testing.T) {
+	started, endpoint := start(t)
+	requireNoPublish(t, started)
+	requireAnswers(t, endpoint)
+}
+
+// The same server on a Docker network of the test's own, the form of the event store's servers
+// and the smoke tests' NATS and listener, publishes nothing either and answers at its address on
+// that network.
+func TestTheDeclaredImageAnswersAtItsAddressOnANetworkOfTheTestsOwn(t *testing.T) {
+	bridge, err := network.New(t.Context())
+	if err != nil {
+		t.Fatalf("make a Docker network of the test's own: %v", err)
+	}
+	// Registered before the container's removal, so it runs after it.
+	t.Cleanup(func() { _ = bridge.Remove(context.Background()) })
+	started, endpoint := serve(t, bridge.Name, network.WithNetwork([]string{"server"}, bridge))
+	requireNoPublish(t, started)
+	requireAnswers(t, endpoint)
+}
+
 // An image the target did not declare is in no test's key, so a test that could start one could
 // pass on bytes nothing pinned. The daemon of a requires-docker test cannot pull, so the start
 // fails; the reference is a real one, which that same daemon would serve had a target loaded it.
@@ -124,10 +168,7 @@ func TestAnImageNoTargetDeclaredCannotStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	reference := image(t, undeclaredEnv)
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		Started:          true,
-		ContainerRequest: testcontainers.ContainerRequest{Image: reference},
-	})
+	container, err := testcontainers.Run(ctx, reference, testbridge.NoPublish())
 	if err == nil {
 		_ = container.Terminate(context.WithoutCancel(ctx))
 		t.Fatalf("started %s, which no target declared: this Docker pulls, so an image outside the test's inputs decides its result", reference)

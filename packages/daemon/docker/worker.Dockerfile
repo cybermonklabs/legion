@@ -382,8 +382,8 @@ ARG AGENT_BROWSER_PACKAGE_SHA512=97376d6d1c13b612f2ff6172c58056a6223bae0e821a88e
 # fails the build and gets read by a person instead of being trusted.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 # pgvector is the one package of that suite held to a version: Dispatch's store tests need the
-# server to offer the pgvector CI's Postgres offers, 0.8.7 (testpg.Image in
-# packages/envoy/internal/testpg/testpg.go, and //bazel/postgres's tree in
+# server to offer the pgvector CI's Postgres offers, 0.8.7 (the pgvector-textsearch image that
+# packages/envoy/scripts/dev-postgres.sh pins, and //bazel/postgres's tree in
 # bazel/postgres/extensions.bzl), and trixie-pgdg's candidate follows pgvector's newest release. A
 # pin of a version in that index fails the build once the index drops the version, as above, so the
 # runtime-base stage fetches the package's file from apt-archive.postgresql.org's pool, which keeps

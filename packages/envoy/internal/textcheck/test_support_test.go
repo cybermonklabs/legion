@@ -101,7 +101,7 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/tests3",
-		reason: "The S3 container rig for tests.",
+		reason: "The S3-compatible server rig for tests: the seaweedfs service's server, or the Bazel-fetched weed it starts.",
 	},
 	{
 		kind:   entryTestSupport,

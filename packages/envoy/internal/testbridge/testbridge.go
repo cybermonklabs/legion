@@ -1,5 +1,5 @@
-// Package testbridge runs a test's container on a Docker bridge network with none of its ports
-// published, and reads the address the test dials it at there. A port Docker publishes on a host
+// Package testbridge runs a test's container with none of its ports published, and reads the
+// address the test dials it at on its Docker network. A port Docker publishes on a host
 // port of its own choosing is one its allocator picks, the port after its last choice, without
 // asking the kernel whether another program holds it; ten taken ports in a row fail the start,
 // "address already in use"
@@ -8,9 +8,10 @@
 // fixed ports there and nothing asks this machine for one.
 //
 // It is the one place the event store's helper (internal/eventstoreimage), the smoke tests, the
-// NATS image rig (internal/testnats) and the Docker canary take this from, so that each container
-// they start on a bridge publishes nothing the same way. It links testcontainers-go, so a package
-// whose test binary starts itself again does not import it (docs/testing/containers-a-test-starts.md).
+// start gate's live tests (startgate), the NATS image rig (internal/testnats and its natsimage
+// command) and the Docker canary take this from, so that each container they start publishes
+// nothing the same way. It links testcontainers-go, so a package whose test binary starts itself
+// again does not import it (docs/testing/containers-a-test-starts.md).
 package testbridge
 
 import (

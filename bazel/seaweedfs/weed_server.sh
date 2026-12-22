@@ -5,7 +5,7 @@
 # through its master and filer and reads its log (tests3.Start, with the variables
 # bazel/go/services.bzl's seaweedfs service gives the test).
 #
-# Its flags are those of the server tests3 starts for itself (startServer in
+# Its flags are those of the server tests3 starts for itself (startWeedServer in
 # packages/envoy/internal/tests3/seaweedfs.go), which were the SeaweedFS image's: that image's
 # entrypoint added -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 to every
 # `server` it ran, and -master.raftHashicorp -master.raftBootstrap make a one-node master its own

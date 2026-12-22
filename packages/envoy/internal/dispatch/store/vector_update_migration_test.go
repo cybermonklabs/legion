@@ -49,8 +49,9 @@ func readVectorState(t *testing.T, s *Store) vectorState {
 
 // requireVectorTarget fails the test where the server s runs on offers no vectorUpdateTarget. Every
 // server the store's tests run on offers it (Bazel's //bazel/postgres:server and CI's Postgres
-// image, testpg.Image), and on one that does not, the migration's update cannot be shown, so the
-// test fails there rather than pass having shown nothing.
+// image, .github/ci-images.yaml's pgvector-textsearch row), and on one that does not, the
+// migration's update cannot be shown, so the test fails there rather than pass having shown
+// nothing.
 func requireVectorTarget(t *testing.T, s *Store) {
 	t.Helper()
 	var offered bool

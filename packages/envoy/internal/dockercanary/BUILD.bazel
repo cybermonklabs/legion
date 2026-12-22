@@ -33,6 +33,7 @@ go_test(
         "//packages/envoy/internal/testbridge",
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//network",
         "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )

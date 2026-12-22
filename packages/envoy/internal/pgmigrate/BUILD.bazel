@@ -74,7 +74,7 @@ go_test(
         }],
     })},  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL), which
-    # testpg takes in place of a container.
+    # testpg makes their databases on.
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/clock",

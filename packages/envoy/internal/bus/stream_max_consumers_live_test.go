@@ -45,18 +45,10 @@ var liveServerArgs = []string{"-js", "--store_dir", "/data"}
 // refuses that raise.
 const olderServerDeployedCap = 1000
 
-// liveServerEnvironment is the environment the starts below read (WithEnvironment): the opt-in to
-// a NATS server that is not this machine's, and nothing else. A container's client URL is a
-// loopback address of its own on the Docker daemon's network (testnats.StartImageConfig), which
-// LocalNATSURL reads as this machine's; a start refuses every URL it cannot read so
-// (refuseRemoteNATS) unless the environment opts in. Handing the environment also keeps a
-// NATS_NKEY_SEED the run happens to hold out of a connect to a server that wants no credential.
-func liveServerEnvironment(key string) (string, bool) {
-	if key == AllowRemoteEnvVar {
-		return "1", true
-	}
-	return "", false
-}
+// liveServerEnvironment is the empty environment the connects in this package's live tests read
+// (WithEnvironment): it keeps a NATS_NKEY_SEED the run happens to hold, and every other setting of
+// the process, out of a connect to a server that wants no credential.
+func liveServerEnvironment(string) (string, bool) { return "", false }
 
 // liveServerJetStream starts image, connects to it and answers its JetStream context. The
 // connection is closed when the test ends.

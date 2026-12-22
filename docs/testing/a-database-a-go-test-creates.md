@@ -14,10 +14,10 @@ in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-56
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
 `TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
 
-In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
-`testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
-`testpg.URL`, which may start a container, keeps that cost for the tests that need it.
-The broker's `storetest` holds itself to it: `TestStoretestLinksNoContainerRuntime` fails when its dependencies reach testcontainers.
+In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, which reads no variable.
+A test that holds none takes `internal/testpg`'s `URL`, which makes it on the server `DISPATCH_TEST_DATABASE_URL` names: the target's own `//bazel/postgres:server` (`services = ["postgres"]`), or a job's Postgres service.
+Neither starts a server or links testcontainers.
+With the variable unset, `URL` fails the test under Bazel and on GitHub Actions and skips it elsewhere, naming `bazel test` of the target and, in a Legion pod, `legion-testpg`.
 
 A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:
 `packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends, and the package's `TestMain` is `testpg.Main("<prefix>", m.Run)`, which drops the template when the run ends and composes with the `TestMain` a package already has (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).
@@ -186,8 +186,7 @@ an Outage of `testDSN(t)` (`store/bound_outage_test.go`) or of `testdb.Database`
 `testpool.ParseConfig` and `testpool.NewPool` apply the rule to a DSN, and `testpool.Size` to a configuration another factory parsed:
 `owedwrite_test.go`'s pool, on an Outage of a literal unsized URL, takes the daemon store's `PoolConfig` for its dial hook, then `testpool.Size`.
 A test that needs another size names it in the DSN or sets MaxConns itself.
-`testpool` is a public package of the Envoy module, which the daemon imports through its replace, and imports only pgx and the standard library:
-Envoy's `internal/testpg` imports testcontainers.
+`testpool` is a public package of the Envoy module, which the daemon imports through its replace, and imports only pgx and the standard library.
 
 A test that needs an Envoy binary takes it from `packages/daemon/internal/testbuild`'s `EnvoyBinary`.
 Configured Bazel tests use declared binary runfiles.

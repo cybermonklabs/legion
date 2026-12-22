@@ -193,7 +193,8 @@ def service_test_tags(tags):
 
     Two exceptions. An owner tagged requires-docker (bazel/sh/defs.bzl) runs under the
     requires-network test_tags gave it for that tag, in the runner's network namespace, where Docker
-    answers and publishes its containers' ports (in a namespace of its own neither does), and stays
+    answers, where a container on the runner's network listens, and from which the test reaches its
+    containers on Docker's networks (in a namespace of its own none of these holds), and stays
     cacheable, as every requires-docker test: its images are inputs of its key, and CI's runner
     closes every route of its test but to that Docker's networks and to loopback's local port range
     (.github/actions/setup-bazel/test-docker.sh), where svcinit's ports for its servers are.

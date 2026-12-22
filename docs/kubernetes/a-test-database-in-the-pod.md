@@ -113,7 +113,7 @@ Then:
 - The server preloads `pg_textsearch`, and `template1` carries the `vector` and `pg_textsearch` extensions, so every database made from it has both.
   The Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).
   The server's `postgresql.conf.sample` also preloads `pg_textsearch` for harnesses that run their own `initdb`.
-  The server offers `vector` at 0.8.7 alone, as CI's Postgres does (`testpg.Image`, `packages/envoy/internal/testpg/testpg.go`, and `//bazel/postgres`'s tree), so a migration test that needs that version, such as Dispatch's vector migration tests (`packages/envoy/internal/dispatch/store/vector_update_migration_test.go`), finds it in the pod as in CI; of those, the ones that need a superuser login skip in the pod, whose login is none.
+  The server offers `vector` at 0.8.7 alone, as CI's Postgres does (the pgvector-textsearch row of `.github/ci-images.yaml`, and `//bazel/postgres`'s tree), so a migration test that needs that version, such as Dispatch's vector migration tests (`packages/envoy/internal/dispatch/store/vector_update_migration_test.go`), finds it in the pod as in CI; of those, the ones that need a superuser login skip in the pod, whose login is none.
   apt.postgresql.org's trixie suite installs pgvector's newest release and drops older versions from its index, so the image installs the package file of 0.8.7 from apt-archive.postgresql.org, which keeps every version, checked against the SHA-256 the Dockerfile pins (`ARG PGVECTOR_SHA256`).
 
 - The image's build runs `legion-testpg check`, then starts a fresh cluster as the runtime user.

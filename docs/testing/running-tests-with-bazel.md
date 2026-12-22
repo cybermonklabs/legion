@@ -115,7 +115,7 @@ Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child 
 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
-Without either opt-in, `tests3` keeps its container route.
+Without either, `tests3.Start` starts no container: it fails the test by name under Bazel and on GitHub Actions, and skips it by name elsewhere.
 
 ## What a test's deadline does when it passes
 
@@ -165,7 +165,7 @@ On a developer machine the test reaches the machine's own Docker (`DOCKER_HOST` 
 A test that starts NATS through `packages/envoy-client/test/nats-server.ts` (`//packages/envoy-client:bun_test`, and the reply-grant rows of `claude-envoy` and `pi-envoy`) or through the image starts of `packages/envoy/internal/testnats` runs the server on the Docker daemon's network (`--network host`), and a test that dials a container at its bridge address reaches that Docker's networks from its own, so each needs a Docker that shares the test's network namespace: CI's test Docker, the job's own Docker, or a rootful Docker on the same Linux machine, as the dev boxes have.
 With a rootless Docker, Docker Desktop, or a developer container on the host's Docker socket, such a NATS start fails and its error names that namespace.
 rules_oci fetches the images with the credentials in `~/.docker/config.json`: a stale ghcr.io credential there fails the fetch with HTTP 403, and `DOCKER_CONFIG=$(mktemp -d) bazel test ...` fetches them anonymously, as the copies are public.
-`//packages/envoy/internal/dockercanary:dockercanary_test` is the canary of the contract: the declared image starts, publishes no host port and answers at its address on the default bridge, an undeclared one cannot start, neither the test nor a container of it, bridged or on the runner's network, reaches the internet, a resolver, the job's loopback servers or the runner, and a container that mounts the job Docker's socket finds none; each refused reach stands beside one by the same means that must succeed.
+`//packages/envoy/internal/dockercanary:dockercanary_test` is the canary of the contract: the declared image starts, publishes no host port and answers at its address on the default bridge and on a network of the test's own, an undeclared one cannot start, neither the test nor a container of it, bridged or on the runner's network, reaches the internet, a resolver, the job's loopback servers or the runner, and a container that mounts the job Docker's socket finds none; each refused reach stands beside one by the same means that must succeed.
 Its subject is the runner, not the tree, so CI runs it as the step right after the test Docker starts, in each leg whose selection holds a requires-docker test (`.github/workflows/ci.yaml`, "Check the test Docker's contract"): it is tagged `external`, so no cache serves it, `ci-step`, so no leg's selection holds it, and `manual`, so no wildcard runs it on a machine without CI's test Docker.
 
 ## Declared tools and service inputs

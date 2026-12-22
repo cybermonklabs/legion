@@ -23,7 +23,8 @@ import (
 // DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots). This package makes its databases with
 // testdb and testpg, not with storetest's Run, which takes the slots for the Dispatch packages
 // that run it. Where MainSlots refuses the run it exits 1 and runs no test; with the variable
-// unset it takes nothing, and testpg.URL starts a server of the test's own.
+// unset it takes nothing, and testpg.URL skips each test that needs a database, or fails it under
+// Bazel and on GitHub Actions.
 //
 // It runs the tests through cmdtest.Run, which makes the directory the trap test's build goes into
 // and removes it once the tests end.

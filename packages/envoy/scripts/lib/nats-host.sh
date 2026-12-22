@@ -34,8 +34,9 @@
 # one of 127.1.0.1 through 127.254.255.254; elsewhere only 127.0.0.1 is up, and it is 127.0.0.1.
 #
 # release_nats_host removes this script's claim, for the script's cleanup; it does nothing when
-# there is none. The script passes the address to every start of its server (`-a "$nats_host"`,
-# `docker run -p "$nats_host::4222"`), and builds every URL from it, never from 127.0.0.1.
+# there is none. The script passes the address to every start of its server (`-a "$nats_host"`), a
+# container's too, which runs on the host's network (`--network host`) and publishes no port, and
+# builds every URL from it, never from 127.0.0.1.
 #
 # Needs go on PATH unless given LOOPBACKHOST. The module is the checkout this file is in.
 

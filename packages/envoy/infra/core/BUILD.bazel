@@ -105,8 +105,11 @@ go_test(
 # The tests of core_test's //go:build natslive files, in its build with that tag. They build
 # Dispatch and the listener with the host go from their sources (dispatch_listener_go_srcs), and
 # make their Dispatch databases on the server their postgres service starts (testpg.URL).
-# resources:memory: its processes held 1,886 MB at once (run 50601219288's test-arm64 (2), its
-# leg's `ci-leg: machine` line at 08:34:43Z), with a tenth more (INFRA-6469).
+# resources:memory: on a 4-CPU arm64 runner, its process tree, the postgres service's server and
+# backends among it, held at most 3,120 MB by summed RSS, read with a 1 s pause between readings
+# over three `bazel test` runs one after another in one job (workflow run 51078957618), a host go
+# link holding 2.1 GB of it unshared. So it reserves 3,500 MB, that peak with a tenth more rounded
+# up, and two CPUs for its host go builds (INFRA-8094).
 # keep
 go_tagged_test(
     name = "core_natslive_test",
@@ -121,8 +124,9 @@ go_tagged_test(
     services = ["postgres"],
     tag = "natslive",
     tags = [
+        "cpu:2",
         "no-sandbox",
         "requires-network",
-        "resources:memory:2100",
+        "resources:memory:3500",
     ],
 )
