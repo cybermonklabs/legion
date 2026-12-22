@@ -619,11 +619,14 @@
 // To record a pass, where Attests and T is at a step place that does not wait for attestation and
 // is T's last implementing place or its last step: the head is the row's Commit, or the approved
 // head where the step reviews and its row approved, or else, where that leaves none, the head of
-// T's own pull request; it becomes T's JoinedHead, and its PassedHead where that place implements
-// or T implements nothing. Where T's line merges and the place is its last step, the merge's gate
-// is read: where it is shut T waits for attestation and the move stops there. The wait withdraws the
-// starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
-// entry. A task that moves on leaves its step's Wait behind.
+// T's own pull request. At the owner's acceptance the row read is the accepted step's (the step
+// before it; none where the acceptance is T's first step, so the pull request's head alone), since
+// the sign-off's own row names no head; and where T implements nothing and no head is named, the
+// head is T's JoinedHead, last. The head becomes T's JoinedHead, and its PassedHead where that
+// place implements or T implements nothing. Where T's line merges and the place is its last step,
+// the merge's gate is read: where it is shut T waits for attestation and the move stops there. The
+// wait withdraws the starts still owed at T's place and role (moot, entry superseded); the wait's
+// release owes a fresh entry. A task that moves on leaves its step's Wait behind.
 // The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
 // passed and its work on main, whoever put it there: such a task holds no task, and
 // its needs read it as done too), and T's work is on main (T stands as merged at its
