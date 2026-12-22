@@ -20,11 +20,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/weborigin",
         "@com_github_pmezard_go_difflib//difflib",
-        "@com_github_yuin_goldmark//ast",
-        "@com_github_yuin_goldmark//extension",
-        "@com_github_yuin_goldmark//parser",
-        "@com_github_yuin_goldmark//text",
-        "@com_github_yuin_goldmark//util",
     ],
 )
 

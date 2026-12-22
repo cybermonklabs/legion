@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -338,6 +340,58 @@ func TestACitationReachesNobody(t *testing.T) {
 		f.threadRowCount(t, mentionBob, written.ID, 0)
 		f.threadRowCount(t, mentionCarol, written.ID, 1)
 	})
+}
+
+func TestAReferenceImageOnlySuppressesMentionsWhenDrawnAsAnImage(t *testing.T) {
+	image := "![" + bobLink + "][logo]"
+	const definition = "[logo]: /logo.png"
+	for _, row := range []struct {
+		name, body string
+		deliver    bool
+	}{
+		{"image drawn", image + "\n\n" + definition, false},
+		{"definition in front matter", "---\n" + definition + "\n---\n" + image, true},
+		{"quote after unclosed front matter", "---\n> " + definition + "\n\n" + image, true},
+		{"leading zero cannot interrupt paragraph", "x\n01. " + definition + "\n\n" + image, true},
+		{"image after front matter", "---\nheading: T\n---\n" + image + "\n\n" + definition, false},
+		{"case-folded image after byte order mark and CRLF", "\uFEFFIntro\r\n\r\n" + image + "\r\n\r\n[LOGO]: /logo.png", false},
+		{"image without a definition", image, true},
+		{"definition only in a code block", image + "\n\n```\n" + definition + "\n```", true},
+		{"reference link rather than image", "[" + bobLink + "][logo]\n\n" + definition, true},
+		{"definition outside the fallback block", image + "\n\n" + definition + "\n\n| a |\n| - |\n| b | c |", true},
+		{"footnote definition", "![" + bobLink + "][^n]\n\n[^n]: note", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			shown := false
+			pmdoc.Walk(pmdoc.ReadForDisplay(row.body, pmdoc.DisplayBody), func(node *pmdoc.Node) bool {
+				for _, mark := range node.Marks {
+					if attrs, ok := mark.Attrs.Core.(pmdoc.LinkAttrs); ok && attrs.Href.Value() == "dispatch://person/"+mentionBob {
+						shown = true
+					}
+				}
+				return true
+			})
+			if shown != row.deliver {
+				t.Fatalf("display drew Bob's link: %v, want %v", shown, row.deliver)
+			}
+			want := []string(nil)
+			if row.deliver {
+				want = []string{mentionBob}
+			}
+			if got := bodyPersonMentions(row.body, testOrigins); !slices.Equal(got, want) {
+				t.Errorf("mention recipients = %q, want %q", got, want)
+			}
+			refs := pmdoc.ReadBodyReferences(row.body, testOrigins)
+			wantRef := text.Located{
+				Ref:           text.Ref{Kind: "person", ID: mentionBob},
+				Offset:        strings.Index(row.body, "dispatch://person/"+mentionBob),
+				PersonMention: row.deliver,
+			}
+			if len(refs) != 1 || refs[0] != wantRef {
+				t.Errorf("body references = %+v, want %+v", refs, wantRef)
+			}
+		})
+	}
 }
 
 func TestAMentionInCodeReachesNobody(t *testing.T) {

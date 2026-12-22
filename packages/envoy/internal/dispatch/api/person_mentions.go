@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -25,7 +26,7 @@ func bodyPersonMentions(body string, origins text.Origins) []string {
 		return nil
 	}
 	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(body, origins))
+	readBodyParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyReferences(body, origins))
 	return parties.people
 }
 

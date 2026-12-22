@@ -153,7 +153,8 @@ type Located struct {
 	// (api.commentPartiesOf), while the reference itself is read and indexed as every other
 	// one is.
 	InCode bool
-	// PersonMention marks a person's picker link outside code and image alt text, not a citation or bare address.
+	// PersonMention marks a person's picker link outside code and inline image alt text.
+	// ExtractAtWithReferenceImages also excludes links drawn inside reference images.
 	PersonMention bool
 }
 
@@ -180,6 +181,13 @@ func Refs(located []Located) []Ref {
 // block a mention sits in. Trailing punctuation the grammar trims never moves the start.
 func ExtractAt(body string, origins Origins) []Located {
 	return extractAt(body, origins, true)
+}
+
+// ExtractAtWithReferenceImages extracts references as ExtractAt does, with the positions of
+// drawn reference images supplied by the renderer when a picker link might be in image alt text.
+func ExtractAtWithReferenceImages(body string, origins Origins, drawnImages func(string) map[int]struct{}) []Located {
+	located, _ := extractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), true, drawnImages)
+	return located
 }
 
 // ParseRef reads value, the one reference a request names - an API route's `?to=` or `?from=`, or
@@ -212,6 +220,10 @@ func extractAt(body string, origins Origins, bounded bool) []Located {
 // marking each reference that sits in one, and hands them back for that same reader to mark what
 // it finds in the gaps: no consumer reads them a second time.
 func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]Located, []CodeRange) {
+	return extractSpans(body, origins, spans, bounded, nil)
+}
+
+func extractSpans(body string, origins Origins, spans [][]int, bounded bool, drawnImages func(string) map[int]struct{}) ([]Located, []CodeRange) {
 	refs := []Located{}
 	firstPicker := -1
 	var pickerOnly []int
@@ -258,7 +270,7 @@ func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 			if body[closer+1] != '(' {
 				// A label with an inline link needs an explicit reference label; its
 				// nested brackets cannot themselves be the reference definition's label.
-				if body[closer+1] == '[' && len(pending) > 0 &&
+				if drawnImages != nil && body[closer+1] == '[' && len(pending) > 0 &&
 					refs[pending[len(pending)-1]].Offset > opener && personPickerImage(body, opener) {
 					referenceImages = append(referenceImages, pickerReferenceImage{opener: opener - 1, closer: closer})
 				}
@@ -291,7 +303,9 @@ func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 			}
 			return closer + 1
 		})
-		suppressReferenceImageMentions(body, refs, referenceImages)
+		if len(referenceImages) > 0 && strings.Contains(body, "]:") {
+			suppressReferenceImageMentions(refs, referenceImages, drawnImages(body))
+		}
 	}
 	for i := range refs {
 		ref := &refs[i]

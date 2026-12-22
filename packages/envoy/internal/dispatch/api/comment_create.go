@@ -908,14 +908,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	// A mention is a reference, so who this comment names is in its body (R4): the parties are
-	// read beside any the request's own array carries. The grammar alone answers them
-	// (text.ExtractAt, the reading mentions.Mentions itself begins with), so this costs no query:
+	// read beside any the request's own array carries. The grammar and the body's display
+	// reader answer them without a query:
 	// a resolver can only add the issue a bare key names and the ask a `#id` names, and rewrite
 	// an ask, comment, message or block id written short, and none of those is a party. A bare
 	// key and a short id do change what a resolving read answers - a `#id` would not, the
 	// comment having no id yet, so the document its `#id`s resolve against is nothing - but
 	// none of them changes who the body names, which is all this read is for.
-	bodyParties := text.ExtractAt(input.Body, s.deps.Origins)
+	bodyParties := pmdoc.ReadBodyReferences(input.Body, s.deps.Origins)
 	delivery, parties, err := validateCommentMentions(input, bodyParties)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

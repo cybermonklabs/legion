@@ -202,7 +202,7 @@ var displayReader = markdownReader{display: true, md: goldmark.New(
 	goldmark.WithParser(parser.NewParser(
 		parser.WithBlockParsers(blockParsers()...),
 		parser.WithInlineParsers(inlineParsers(editorRules)...),
-		parser.WithParagraphTransformers(text.BoundedReferenceDefinitions()),
+		parser.WithParagraphTransformers(util.Prioritized(linkReferenceDefinitions{parser.LinkReferenceParagraphTransformer}, 100)),
 	)),
 	goldmark.WithExtensions(linkify{}, lazyAwareTable{}, taskList{}, footnotes{}),
 	goldmark.WithParserOptions(

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // askTransition is one way of closing or changing an ask's answer. Its writes are the
@@ -284,7 +283,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	approveOnly := approveOnlyRequest(r)
 	var named commentParties
 	if input.Text != nil && !approveOnly {
-		readBodyParties(&named, map[string]struct{}{}, text.ExtractAt(*input.Text, s.deps.Origins))
+		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
