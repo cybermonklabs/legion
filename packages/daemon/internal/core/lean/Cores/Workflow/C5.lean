@@ -124,12 +124,32 @@ def NamesStart (s : State) (effs : List Effect) (episode : Core.EffectID) (subje
   w.episode ≠ 0 ∧ (w ∈ s.agentWaiters ∨ HeldIn effs w) ∧ episode = w.episode ∧
     subject = startSubject s.issue w.task w.place w.role
 
+/-- An accepted extra-attestation callback names its own auxiliary owed run. The stale arm stops
+that run without moving the task, and the current arm closes it as delivered (`completeAuxiliary`). -/
+def AuxiliaryStepCause (s : State) (e : Event) (o : Owed) (current : Bool) : Prop :=
+  e.kind = EventReport ∧ Serves s e.report ∧ e.report.role ≠ Architect ∧
+    ∃ run read, AuxiliaryReport s e.report run read ∧ run.task = e.report.task ∧
+      auxiliaryRunOpen s run = true ∧ (taskOf s.tasks run.task).2 = true ∧ s.lingers = false ∧
+      s.outOfWorkflow = false ∧
+      e.report.commit = read.head ∧ e.report.read.head = read.head ∧ e.report.read.task = run.task ∧
+      e.report.read.position = run.place ∧ e.report.read.entry = run.entry ∧
+      e.report.read.inputs = read.inputs.getD [] ∧
+      (e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
+      o.auxiliary = true ∧ o.task = run.task ∧ o.place = run.place ∧ o.role = run.role ∧
+      o.claim = run.claim ∧ o.entry = run.entry ∧
+      auxiliaryInputsCurrent s (taskOf s.tasks run.task).1 run.place read = current ∧
+      (current = true →
+        let (failed, code, _) := attestationReport (taskOf s.tasks run.task).1.id ((read.inputs.getD []).map (·.key))
+          e.report.failedTasks (e.report.verdict == VerdictFail)
+        code = "" ∧ onMainFailure s failed = false)
+
 def StepCloseOK (s : State) (e : Event) (f : Effect) : Prop :=
   ∃ o ∈ s.owed,
     f.close = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
                 episode := o.effect, outcome := f.close.outcome } ∧
     (f.close.outcome = Core.Delivered ∧ e.kind = EventDelivered ∧ o.effect = e.effect ∨
-     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧ Taken s e.report ∧ runMatch s e.report o = true)
+     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧ Taken s e.report ∧ runMatch s e.report o = true ∨
+     f.close.outcome = Core.Delivered ∧ AuxiliaryStepCause s e o true)
 
 /-- The events at which a held start can end in `started`: an agent-available fact of the state's
 generation, or the start's own work point. -/
@@ -210,7 +230,10 @@ def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop 
          g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
         MergeTakeCause s effs o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
-        AttestWaitCause s e o) ∨
+        AttestWaitCause s e o ∨
+        AuxiliaryStepCause s e o false ∧ ∃ g ∈ effs,
+          g.kind = EffectEndStep ∧ g.step.auxiliary = true ∧ g.step.result = ResultStopped ∧
+          g.step.task = o.task ∧ g.step.place = o.place ∧ g.step.role = o.role ∧ g.step.entry = o.entry) ∨
      f.moot.by_ = Core.RunEnd ∧ RunEnded e effs o ∨
      f.moot.by_ = Core.NoLongerWanted ∧ LeaveCause s e o)
 
@@ -3118,12 +3141,16 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
 /-! ## The reports and their outputs -/
 
 theorem report_cases (s : State) (r : Report) :
-    InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
-      (Serves s r ∧
-        (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
+    AuxiliaryRoute s r ∨ (InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
+      (Serves s r ∧ (r.role = Architect ∨ NoAuxiliaryReport s r ∧
+        ((taskIndex s.tasks (scopeTask s r)).2 = false ∨ ¬ PendingAuxiliaryMerger s r ∧
+          (Case.task s r).state = TaskPassed))) ∨
       AnotherAuthor s r ∨ RunSuperseded s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ StalePlace s r ∨
       (Judged s r ∧ RefusedLater s r) ∨
-      Taken s r := by
+      Taken s r) := by
+  by_cases hAux : AuxiliaryRoute s r
+  · exact Or.inl hAux
+  right
   by_cases h0 : r.returnTo < 0
   · exact Or.inl h0
   have hF : Fresh s r := Int64.not_lt.mp h0
@@ -3139,10 +3166,23 @@ theorem report_cases (s : State) (r : Report) :
   rcases hS with hS | hS | hS
   · exact Or.inr (Or.inl hS)
   · exact Or.inr (Or.inr (Or.inl hS))
-  by_cases hx : r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed
-  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩)))
-  simp only [not_or, Bool.not_eq_false] at hx
-  have hO : OfTask s r := ⟨hS, hx.1, hx.2.1, hx.2.2⟩
+  by_cases ha : r.role = Architect
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inl ha⟩)))
+  have hno : NoAuxiliaryReport s r := by
+    cases hx : exactReportRun s.runs r with
+    | none => simp [NoAuxiliaryReport, hx]
+    | some run =>
+      cases hr : run.auxiliaryRead with
+      | none => simp [NoAuxiliaryReport, hx, hr]
+      | some read => exact (hAux ⟨hS, ha, Or.inl ⟨run, read, hx, hr⟩⟩).elim
+  by_cases hf : (taskIndex s.tasks (scopeTask s r)).2 = false
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr ⟨hno, Or.inl hf⟩⟩)))
+  have hfound : (taskIndex s.tasks (scopeTask s r)).2 = true := by simpa using hf
+  have hnoPending : ¬ PendingAuxiliaryMerger s r :=
+    fun hp => hAux ⟨hS, ha, Or.inr ⟨hno, hfound, hp⟩⟩
+  by_cases hp : (Case.task s r).state = TaskPassed
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr ⟨hno, Or.inr ⟨hnoPending, hp⟩⟩⟩)))
+  have hO : OfTask s r := ⟨hS, ha, hfound, hp, hno, hnoPending⟩
   by_cases hw : (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩))))
   have hwd : (Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r := by
@@ -5100,9 +5140,9 @@ theorem runsAt_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx :
   · rintro ⟨u, hu, h1, h2, hw, hall⟩
     exact ⟨u, hu, h1, h2, hw, fun o ho => hall o (List.mem_append_left _ ho)⟩
   · rintro ⟨u, hu, h1, h2, hw, hall⟩
-    refine ⟨u, hu, h1, h2, hw, fun o ho ht hp hr => ?_⟩
+    refine ⟨u, hu, h1, h2, hw, fun o ho hn ht hp hr => ?_⟩
     rcases List.mem_append.1 ho with ho | ho
-    · exact hall o ho ht hp hr
+    · exact hall o ho hn ht hp hr
     · rw [List.mem_singleton.1 ho] at ht hp hr ⊢
       rcases caseEntry_mem s r with h0 | hm
       · exfalso

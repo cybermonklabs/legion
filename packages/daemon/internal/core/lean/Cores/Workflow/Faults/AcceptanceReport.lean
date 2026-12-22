@@ -194,9 +194,9 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
-  else if stands == Implementing then
+  else if implementationCompletion t stands r.verdict then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
+      st := tellImplementationAtAnotherHead st t stands row pr
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -245,6 +245,7 @@ def PlantB.step : State → Event → State × List Effect :=
 def PlantC.step : State → Event → State × List Effect :=
   stepWith fun _ _ _ _ reported => reported == Accepting
 
+set_option maxHeartbeats 800000 in
 /-- **The scaffold with the copy's guard is the copy**: `reportWith realGuard` is the copy's `report` and `stepWith
 realGuard` its `step`, so each plant differs from the copy at the rule-10a guard alone. -/
 theorem copy_is_real_guard : reportWith realGuard = report ∧ stepWith realGuard = step := by
