@@ -55,8 +55,10 @@ It also runs PostgreSQL, and the Sandbox runtime launching every role of the iss
 
 1. The issue is created in scratch Dispatch with the `legion` label and seeded in the daemon's store in `implementing`, holding an admission slot of its own, with the task `p` and its implementer, tester and reviewer steps.
    The task's pull request, #86, is recorded.
+   The issue is a single root issue, and the driver fails where Dispatch answers a parent for it.
+   A tree with an unstarted ancestor above the issue needs Dispatch's fix #9762 in the base: before it, Dispatch's boot repair moves an unstarted ancestor out of backlog into `in_progress`, so such a run tests that repair and not the freeze.
 
-2. The implementer is seeded mid-launch with a task naming the run's marker and `-IN-TURN`.
+2. The implementer is seeded mid-launch with a task naming the run's marker and `-IN-TURN`, through the rig's own unfinished launch (`rig.admitLaunching`), so its claim names whatever a launch must name in the tree under test, such as the automatic origin the launch gate holds every launch to.
    The tester is started by a kept role message naming the marker and `-BACKGROUND`.
    Both are real Oh My Pi with the image's plugins, in the one issue pod.
 
