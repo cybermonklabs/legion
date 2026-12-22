@@ -4,10 +4,11 @@ The repository fetches each package of bazel/tools/alpine-tools.lock.json for on
 or aarch64) from Alpine's CDN, with a GHCR blob as a fallback if the mirror holds it. Both
 sources must match the pinned SHA-256. Bazel unpacks the APK (a tar.gz stream) into pkg/<package>.
 LEGION_ALPINE_CDN and LEGION_ALPINE_COPY_BASE replace the two hosts for tests.
-A wrapper starts each program with the pinned loader and libraries. Git's system configuration
-and attributes are off. Its templates and network trust roots come from the pinned packages
-unless the caller supplies its own. Git's helper path holds its shell commands and wraps each
-executable with the same loader.
+A wrapper starts each program with the pinned loader and libraries. Git's attributes are off, and
+its system configuration is too unless the caller names a file (GIT_CONFIG_SYSTEM). Its templates
+come from the pinned packages, and so do its network trust roots wherever neither the caller's
+environment nor git's configuration names a bundle. Git's helper path holds its shell commands
+and wraps each executable with the same loader.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -25,13 +26,19 @@ _PROGRAMS = {
 
 _WRAPPER = """#!/bin/sh
 # {program} of Alpine {release}, run by the repository's musl loader with its own libraries.
-self=$(readlink -f -- "$0") || exit 2
+# It finds itself through its links with the PATH's readlink, or the system's where a caller's PATH
+# holds none (a fixture that names only git), as it takes the system's /bin/sh.
+readlink=$(command -v readlink) || readlink=/usr/bin/readlink
+self=$("$readlink" -f -- "$0") || exit 2
 here=${{self%/*/*}}
 p=$here/pkg
+run() {{ "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$@"; }}
 : "${{GIT_EXEC_PATH:=$here/exec}}"
-: "${{GIT_CONFIG_NOSYSTEM:=1}}"
+# The host's /etc/gitconfig is no input: a git reads a system file only where its caller names one.
+[ -n "${{GIT_CONFIG_SYSTEM:-}}" ] || : "${{GIT_CONFIG_NOSYSTEM:=1}}"
 : "${{GIT_ATTR_NOSYSTEM:=1}}"
-export GIT_EXEC_PATH GIT_CONFIG_NOSYSTEM GIT_ATTR_NOSYSTEM
+export GIT_EXEC_PATH GIT_ATTR_NOSYSTEM
+[ -z "${{GIT_CONFIG_NOSYSTEM:-}}" ] || export GIT_CONFIG_NOSYSTEM
 case "${{0##*/}}" in
     git)
         : "${{GIT_TEMPLATE_DIR:=$p/git-init-template/usr/share/git-core/templates}}"
@@ -40,8 +47,14 @@ case "${{0##*/}}" in
     git-remote-http|git-remote-https)
         export OPENSSL_MODULES="$p/libcrypto3/usr/lib/ossl-modules" OPENSSL_ENGINES="$p/libcrypto3/usr/lib/engines-3"
         : "${{OPENSSL_CONF:=$p/libcrypto3/etc/ssl/openssl.cnf}}"
-        : "${{GIT_SSL_CAINFO:=$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt}}"
-        export OPENSSL_CONF GIT_SSL_CAINFO
+        export OPENSSL_CONF
+        # The pinned roots are the default: a GIT_SSL_CAINFO would outrank every http.sslCAInfo, so it
+        # is set only where neither the caller's environment nor git's configuration for the URL
+        # (http.<url>.sslCAInfo included) names a bundle.
+        if [ -z "${{GIT_SSL_CAINFO:-}}" ] && ! run "$p/git/usr/bin/git" config --get-urlmatch http.sslcainfo "${{2:-$1}}" > /dev/null 2>&1; then
+            GIT_SSL_CAINFO=$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt
+            export GIT_SSL_CAINFO
+        fi
         ;;
 esac
 exec "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/{program}" "$@"
