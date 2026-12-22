@@ -847,7 +847,7 @@
       "evidence_variable": "FIRST_MESSAGE_SCOPE_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -871,7 +871,7 @@
       "evidence_variable": "FIRST_MESSAGE_STOPPED_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -895,7 +895,7 @@
       "evidence_variable": "FIRST_MESSAGE_SUSPENSION_EVIDENCE_DIR",
       "timeout_minutes": 35,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -919,7 +919,7 @@
       "evidence_variable": "FIRST_MESSAGE_UNKEPT_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
@@ -931,7 +931,7 @@
       "evidence_variable": "FIRST_MESSAGE_FAILED_KEEP_EVIDENCE_DIR",
       "timeout_minutes": 35,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
+      "jj": true,
       "dispatch_only": true
     },
     {
