@@ -457,15 +457,15 @@ func (r *subArchitectLive) failureStep() {
 	task = planner.awaitPrompt(1)
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
 	// A pass straddling the synthetic hour would count it as work and defer the next owed
-	// admission pass for two hours. The daemon's fact turn includes its pass-report hook.
+	// admission pass for two hours. The daemon's fact gate, held exclusive, covers its pass-report hook.
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	r.built.mu.Lock()
 	pool := r.built.store.Pool()
 	r.built.mu.Unlock()
-	release, err := pool.FactTurn(ctx)
+	release, err := pool.FactGate(ctx, true)
 	if err != nil {
-		t.Fatalf("take the daemon's fact turn before advancing its clock: %v", err)
+		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
 	}
 	r.clock.pass(subArchitectClockLag)
 	release()
