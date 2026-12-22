@@ -110,7 +110,7 @@ func TestATestReportIsTakenOnlyFromItsVerifiedRun(t *testing.T) {
 		{"run uses another workflow", func(run *testReportRunFixture, _ *testReportInput) { run.workflow = ".github/workflows/lint.yaml" }, 409, "CHECK_NOT_THIS_JOBS"},
 		{"ordinary agent credential", nil, 403, "RESULTS_SCOPE_REQUIRED"},
 		{"missing credential", nil, 401, ""},
-		{"expired results credential", func(run *testReportRunFixture, _ *testReportInput) { run.expired = true }, 401, ""},
+		{"expired results credential", func(run *testReportRunFixture, _ *testReportInput) { run.expired = true }, 401, "BROKER_TOKEN_NOT_ACTIVE"},
 		{"push is not a group", func(run *testReportRunFixture, input *testReportInput) {
 			run.RunKind, run.Branch, input.RunKind = "group", "some-push", "group"
 		}, 403, "CHECK_RUN_NOT_THE_RUNS"},
@@ -263,6 +263,10 @@ func (rig *testReportRig) postInput(t *testing.T, run testReportRunFixture, inpu
 }
 
 func (run testReportRunFixture) token(jkt, project string) ciphertoken.Introspection {
+	if run.expired {
+		// The broker answers an expired access token as inactive, with no expiry or other claims.
+		return ciphertoken.Introspection{}
+	}
 	const workflow = ".github/workflows/ci.yaml"
 	refWorkflow := run.tokenWorkflow
 	if refWorkflow == "" {
@@ -276,9 +280,6 @@ func (run testReportRunFixture) token(jkt, project string) ciphertoken.Introspec
 	answer.CI.JobWorkflowSHA = testReportHead
 	answer.CI.RunID = strconv.FormatInt(run.RunID, 10)
 	answer.CI.RunAttempt = strconv.Itoa(run.RunAttempt)
-	if run.expired {
-		answer.ExpiresAt = 1
-	}
 	return answer
 }
 
@@ -350,7 +351,7 @@ func (g *testReportGitHub) mux(t *testing.T) *http.ServeMux {
 			len(zipped), sha256.Sum256(zipped), run.RunID)
 	})
 	mux.HandleFunc("GET "+repo+"/actions/artifacts/91/zip", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/storage/91", http.StatusFound)
+		http.Redirect(w, r, githubtest.URL(r, "/storage/91"), http.StatusFound)
 	})
 	mux.HandleFunc("GET /storage/91", func(w http.ResponseWriter, r *http.Request) {
 		w.Write(testReportEventArtifact(t, g.run.Load()))

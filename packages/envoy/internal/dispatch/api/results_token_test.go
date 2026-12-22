@@ -9,12 +9,15 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -72,12 +75,13 @@ type limitedToken struct {
 	seed func(t *testing.T, rig *brokerTokenRig)
 }
 
-// presentingProbe is the request caller sends route when a walk below presents token: the probe
-// a read-only walk sends (readOnlyWalkToken.probe), its path, body and Idempotency-Key, under the
-// DPoP scheme with a fresh proof of caller's key.
-func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token string) *http.Request {
+// presentingProbe uses a separate Idempotency-Key for each route: admitted writes are different
+// requests even when the token and body are the same.
+func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token string, index int) *http.Request {
 	t.Helper()
-	return readOnlyWalkToken{token: token}.probe(t, c, route)
+	request := readOnlyWalkToken{token: token}.probe(t, c, route)
+	request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("results-probe-%d", index))
+	return request
 }
 
 // resultsLimitedToken is the results token as the walks take it: one of project TEST, the
@@ -126,12 +130,9 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 	const presented = "a-limited-token-walking-every-chain"
 	rig.broker.Says(presented, token.answer(caller.jkt))
 
-	walked, listed, refusedV2, markedV2 := 0, 0, 0, 0
-	for _, route := range readOnlyTable() {
+	walked, listed, refusedV2 := 0, 0, 0
+	for index, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
-		if route.Version == apiV2 && route.CallerIntrospection {
-			markedV2++
-		}
 		ran := 0
 		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -142,7 +143,7 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 		mux := http.NewServeMux()
 		mux.Handle(name, rig.served.routeHandler(route))
 		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, caller.presentingProbe(t, route, presented))
+		mux.ServeHTTP(response, caller.presentingProbe(t, route, presented, index))
 		if token.listed(route) {
 			listed++
 			if _, known := token.listAnswers[name]; !known {
@@ -180,8 +181,14 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts in both versions", walked, mounted)
 	}
-	if v2 := len(rig.served.routeIndexV2); refusedV2 != v2-markedV2 {
-		t.Fatalf("%d /api/v2 rows refused %s, want %d mounted rows less %d caller-introspection rows", refusedV2, token.kind, v2, markedV2)
+	listedV2 := 0
+	for name := range token.listAnswers {
+		if strings.Contains(name, " /api/v2/") {
+			listedV2++
+		}
+	}
+	if v2 := len(rig.served.routeIndexV2); refusedV2 != v2-listedV2 {
+		t.Fatalf("%d /api/v2 rows refused %s, want %d mounted rows less %d listed routes", refusedV2, token.kind, v2, listedV2)
 	}
 	if listed != len(token.listAnswers) {
 		t.Fatalf("%d rows state the mark of %s, want the %d the walk names an answer for (%v)", listed, token.kind, len(token.listAnswers), token.listAnswers)
@@ -207,9 +214,9 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 	rig.broker.Says(presented, token.answer(caller.jkt))
 
 	walked := 0
-	for _, route := range readOnlyTable() {
+	for index, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
-		response := rig.serve(caller.presentingProbe(t, route, presented))
+		response := rig.serve(caller.presentingProbe(t, route, presented, index))
 		if !token.listed(route) {
 			if why := notTheGatesRefusal(response, token.refusal, ""); why != "" {
 				t.Errorf("%s %s for %s, want 403 %s", name, why, token.kind, token.refusal)
