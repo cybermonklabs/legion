@@ -431,7 +431,7 @@ def bun_script_test(
         deadline = None,
         overlay = None,
         tools = [],
-        git_index = False,
+        git_index = None,
         archive_install = False,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
