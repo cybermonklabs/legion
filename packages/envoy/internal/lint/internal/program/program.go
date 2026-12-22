@@ -276,6 +276,11 @@ type Package struct {
 	// CalledExported is each exported function and method of the module the package's files
 	// call, by TextName (recordCalledExported).
 	CalledExported []string
+	// Through is each declared function of the package, kept or not, whose body or a function of
+	// the module it hands a parameter to can change what that parameter reaches, hands it to a
+	// call outside the module, or returns it (ThroughFunc), sorted by name; any other declared
+	// function does none of these with any parameter (recordThrough).
+	Through []ThroughFunc
 }
 
 // Sentinel is a package-level error variable, Strings[Var] "<path>.<name>", and where its
@@ -688,6 +693,32 @@ type ParameterUse struct {
 // it the parameter.
 type Hand struct {
 	Call, Arg int
+}
+
+// ThroughFunc is a declared function of the package, by Function.Name, and each of its
+// parameters what its body does with what it reaches (Package.Through).
+type ThroughFunc struct {
+	Name   string
+	Params []ThroughParam
+}
+
+// ThroughParam is a parameter of a ThroughFunc, by its index, -1 for the receiver, of a type a
+// copy of which shares memory with the caller's value (SharesMemory), and what the body, its
+// function literals' included, and each function of the module it hands the parameter to do with
+// what the parameter reaches (ReadThrough). Writes is set where one of them writes it through a
+// pointer, a slice, a map or a channel, stores it where no variable of the body holds it (a
+// package-level variable, a channel, a method value, a literal's result), or hands it to a call
+// of a func value, of a function the module declares with no body or of a type parameter's
+// method; At is the first such place in the package. Opens is each function outside the module,
+// by TextName, and each interface, by "<path>.<name>", Strings[o] for each o, whose call is
+// handed it: what the summary cannot read. Returns is set where a result of the function can hold
+// what the parameter reaches.
+type ThroughParam struct {
+	Param   int
+	Writes  bool
+	At      Pos
+	Opens   []int
+	Returns bool
 }
 
 // ValueUse is how a body uses a func value it makes, itself or through a local it gives the value

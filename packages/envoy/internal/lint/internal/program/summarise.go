@@ -280,6 +280,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	b.keep()
 	b.record()
 	b.recordBodies()
+	b.recordThrough(closure)
 	return b.pkg
 }
 
