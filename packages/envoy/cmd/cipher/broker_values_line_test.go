@@ -145,13 +145,14 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 	t.Run("status", func(t *testing.T) {
 		forgedBroker(t, map[string]any{"GET /v1/requests/": map[string]any{
 			"state": "granted", "grant_id": forged, "decision": map[string]any{"by": forged, "at": time.Now()}, "detail": forged,
+			"session_id": forged, "reason": forged, "secrets": []any{map[string]any{"name": forged, "decision": "approval"}},
 		}})
 		var stdout, stderr bytes.Buffer
 		if code := run([]string{"status", "req-1"}, &stdout, &stderr); code != 0 {
 			t.Fatalf("status = %d (stderr %q), want 0", code, stderr.String())
 		}
-		// grant_id, decided_by and detail.
-		everyLineIsOne(t, "status's stdout", stdout.String(), 3)
+		// session, reason, secrets, grant_id, decided_by and detail.
+		everyLineIsOne(t, "status's stdout", stdout.String(), 6)
 	})
 	t.Run("status, pending", func(t *testing.T) {
 		forgedBroker(t, map[string]any{"GET /v1/requests/": map[string]any{"state": forged}})

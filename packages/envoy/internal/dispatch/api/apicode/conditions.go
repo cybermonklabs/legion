@@ -827,6 +827,9 @@ var (
 	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
 	// UTC date, YYYY-MM-DD.
 	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
+	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
+	// date, YYYY-MM-DD.
+	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.

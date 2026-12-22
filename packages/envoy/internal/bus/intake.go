@@ -3,16 +3,18 @@ package bus
 import (
 	"crypto/sha256"
 	"encoding/hex"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Intake's stores and route durables are provisioned before the receiver starts.
 const (
-	IntakeDeliveriesStream     = "ENVOY_INTAKE_DELIVERIES"
-	IntakeDeliverySubjects     = "envoy.intake.deliveries"
-	IntakeDeliveryFenceSubject = IntakeDeliverySubjects + ".fence"
-	IntakeGitHubDurable        = "envoy-intake-github"
-	IntakeSlackDurable         = "envoy-intake-slack"
-	IntakeBodiesBucket         = "envoy_intake_bodies"
+	IntakeDeliveriesStream     = topology.IntakeDeliveriesStream
+	IntakeDeliverySubjects     = topology.IntakeDeliverySubjects
+	IntakeDeliveryFenceSubject = topology.IntakeDeliveryFenceSubject
+	IntakeGitHubDurable        = topology.IntakeGitHubDurable
+	IntakeSlackDurable         = topology.IntakeSlackDurable
+	IntakeBodiesBucket         = topology.IntakeBodiesBucket
 	// IntakeReceiverInbox lies outside other serving grants' reply families.
 	IntakeReceiverInbox = "_INBOX_envoy._intake_receiver"
 )

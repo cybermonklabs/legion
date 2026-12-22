@@ -44,7 +44,7 @@
 -- call to Dispatch of its own: that boot deletes the project's rows and writes one row for each
 -- issue of the listing every boot reads. Every daemon that shares the database moves together, on
 -- the way up and on the way back, since the copy and its marks hold every project's rows.
--- docs/kubernetes.md, "Rolling back the release that fences each value of the copy of Dispatch's
+-- docs/rollbacks/20261120055717_dispatch_issue_value_sequences.md, "Rolling back the release that fences each value of the copy of Dispatch's
 -- issues", says when an operator runs it, and internal/store's
 -- TestTheCopysRefillMarksComeFromTheMigrationAndTheWayBack runs it.
 --

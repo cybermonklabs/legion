@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's OpenAPI description of `POST /api/v1/issues/{key}/results` and the `dispatch_result`
+  tool's description no longer say the result's pull-request line leaves out a host below or
+  ending in `.internal`, or a private host: the line now keeps one.
+time: 2026-12-19T12:15:17Z
+custom:
+    Issue: INFRA-4858

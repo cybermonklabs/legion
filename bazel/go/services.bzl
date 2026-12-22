@@ -13,8 +13,8 @@ load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
 
 # The itest_services of //bazel/nats's nats_jetstream_pool group, one server each, which
-# bazel/nats/BUILD.bazel defines from this list: as many as the daemon's test binaries run pool
-# tests at once (-test.parallel=8, packages/daemon/internal/daemon's daemon_test).
+# bazel/nats/BUILD.bazel defines from this list: at least as many as the daemon's test binaries run
+# pool tests at once (four, the -test.parallel internal/daemon's and internal/intake's TestMain set).
 NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
 
 def _nats_urls(servers):
@@ -27,7 +27,7 @@ def _nats_urls(servers):
     }
 
 # The services a test may name: each one's itest_service, the variables it gives the test, the
-# names the repository's tests already read for that server (docs/testing.md, "The server
+# names the repository's tests already read for that server (docs/testing/the-server-legion_test_pg_dsn-names.md, "The server
 # `LEGION_TEST_PG_DSN` names"), and the files it adds to the test's data for them. On Linux, svcinit
 # holds each port it assigns a service that is not so_reuseport_aware until svcinit exits
 # (bazel/patches' rules_itest-hold-service-ports.patch), so the service's listener must set
@@ -82,8 +82,8 @@ SERVICES = {
         data = [],
     ),
     # The same pool of eight such servers (NATS_JETSTREAM_POOL), for a target whose tests hold
-    # servers at once: each test still holds one server alone, and eight run together, as
-    # daemon_test and its group parts run them (-test.parallel=8).
+    # servers at once: each test still holds one server alone, and as many run together as the
+    # target's TestMain runs tests at once (four in internal/daemon and internal/intake).
     "nats_jetstream_pool": struct(
         label = "//bazel/nats:server_jetstream_pool",
         env = _nats_urls(NATS_JETSTREAM_POOL),
