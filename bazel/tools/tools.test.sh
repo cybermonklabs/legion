@@ -97,11 +97,25 @@ release=$version
 case $tool in
   actionlint) declared actionlint >/dev/null && prints "$release" actionlint -version ;;
   bazel) declared bazel >/dev/null && prints "$release" bazel --version ;;
+  cc)
+    case ${CC:-} in "$runfiles"/*) ;; *) fail "CC does not name a runfile: ${CC:-unset}" ;; esac
+    printf 'int main(void) { return 0; }\n' >"$TEST_TMPDIR/main.c"
+    "$CC" "$TEST_TMPDIR/main.c" -o "$TEST_TMPDIR/main"
+    "$TEST_TMPDIR/main"
+    ;;
   changie) declared changie >/dev/null && prints "$release" changie --version ;;
   crane) declared crane >/dev/null && prints "$release" crane version ;;
   docker_compose_2_12_2)
     case ${DOCKER_COMPOSE_2_12_2:-} in "$runfiles"/*) ;; *) fail "DOCKER_COMPOSE_2_12_2 is '${DOCKER_COMPOSE_2_12_2:-}', which is no runfile" ;; esac
     prints "$release" "$DOCKER_COMPOSE_2_12_2" version --short
+    ;;
+  git)
+    names LEGION_TEST_GIT git
+    git init -q --bare "$TEST_TMPDIR/remote"
+    # Disabling local clone optimization makes Git invoke its upload-pack helper.
+    git -c protocol.file.allow=always clone -q --no-local "$TEST_TMPDIR/remote" "$TEST_TMPDIR/clone"
+    [ "$(git -C "$TEST_TMPDIR/clone" rev-parse --is-inside-work-tree)" = true ] ||
+      fail "the declared Git did not create a working tree"
     ;;
   lean)
     declared lean >/dev/null && declared lake >/dev/null
@@ -161,6 +175,15 @@ case $tool in
     case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator, QUINT_HOME holding rust-evaluator-v$evaluator, the one its row pins: $out" ;; esac
     echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
     ;;
+  prepush_strace)
+    case ${LEGION_PREPUSH_STRACE:-} in
+      "$runfiles"/*) ;;
+      *) fail "LEGION_PREPUSH_STRACE does not name a runfile: ${LEGION_PREPUSH_STRACE:-unset}" ;;
+    esac
+    "$LEGION_PREPUSH_STRACE" -f -s 65535 -v -qq -e trace=execve -o "$TEST_TMPDIR/trace" /bin/true
+    grep -F 'execve("/bin/true"' "$TEST_TMPDIR/trace" ||
+      fail "the declared recorder did not capture /bin/true"
+    ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   tmux)
@@ -172,8 +195,8 @@ case $tool in
     # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
     trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
-    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
-    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control sleep 30 || fail "tmux could not start a detached session"
+    # tmux forks before the pane process has exec'd sleep.
     for _ in $(seq 50); do
       panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
       [ "$panes" = "control sleep" ] && break

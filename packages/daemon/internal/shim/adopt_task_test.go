@@ -307,6 +307,7 @@ func newTaskPod(t *testing.T) *taskPod {
 		key, value, _ := strings.Cut(entry, "=")
 		t.Setenv(key, value)
 	}
+
 	// That runner reaches a remote over https alone, and the fixture's remote is a local path, which
 	// git reaches over its file transport: the git and jj the shim finds on PATH add that transport,
 	// as the tools of the workspace package's own tests do (its testTools).
@@ -315,10 +316,7 @@ func newTaskPod(t *testing.T) *taskPod {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"git", "jj"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Skipf("%s is required: %v", tool, err)
-		}
+		path := requireRepositoryTool(t, tool)
 		script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec '" + path + "' \"$@\"\n"
 		if err := testexec.WriteFile(filepath.Join(bin, tool), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
