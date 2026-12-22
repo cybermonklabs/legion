@@ -17,13 +17,15 @@ const versionsQuery = "SELECT stage, visit, start_record, workflow_version, base
 	"FROM events.stage_visit_versions WHERE project = 'TL' AND issue_key = '%s' ORDER BY started_at, vid"
 
 // Each stage visit's workflow version, against a hand count: TL-71, a farm-run spec-change, has
-// four `Stage started` comments, the first with a Role files and a Base line, the second with an
-// empty Base, the third with neither line and the fourth (still open) with an empty Role files
-// line; TL-72, a proof with a Legion step record, has a visit no record of which names the role
-// files. Each visit a comment with a Role files commit starts takes that commit and the comment's
-// Base; each other reads missing with its reason. The controls: the view made again reading the
-// Base line as the version gives another answer, and legion_reader reads no row of TL until a
-// stream event marks TL public, then each of them.
+// five `Stage started` comments: the first with a Role files and a Base line, the second with an
+// empty Base line, the third with neither line, the fourth (still open) with an empty Role files
+// line and the fifth with a Role files line and no Base line; TL-72, a proof with a Legion step
+// record, has a visit no record of which names the role files. A visit whose comment gives both
+// commits reads role_files; each other reads missing, with a reason naming each line absent or
+// empty, and keeps whichever commit its comment names. The controls: the view made again reading
+// the Base line as the version, and the view made again that takes a visit with no Base commit as
+// complete, each give another answer; and legion_reader reads no row of TL until a stream event
+// marks TL public, then each of them.
 func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
@@ -39,6 +41,8 @@ func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 	f.comment("TL-71", d("09:50"), farm, "Stage started: reviewer tl-71-reviewer\nSession: ses_r71\nModel: model-a")
 	f.comment("TL-71", d("10:20"), farm, "Stage ended: tl-71-reviewer, exit 0")
 	f.comment("TL-71", d("10:30"), farm, "Stage started: architect tl-71-architect\nSession: ses_a71\nModel: model-a\nRole files: \nBase: bbbb2222bbbb")
+	f.comment("TL-71", d("10:40"), farm, "Stage started: merger tl-71-merger\nSession: ses_m71\nModel: model-a\nRole files: dddd4444dddd")
+	f.comment("TL-71", d("10:50"), farm, "Stage ended: tl-71-merger, exit 0")
 	f.issue("TL-72", "issue.created", d("11:00"), d("11:00"), "todo", proof, []string{}, "")
 	f.record("TL-72", d("11:40"), map[string]any{"id": "step-71", "kind": "step", "role": "implementer", "started_at": d("11:05"),
 		"ended_at": d("11:40"), "result": "passed", "session": "ses_i72", "attempt": 1})
@@ -47,9 +51,10 @@ func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 
 	wantFarm := strings.Join([]string{
 		"implementer\t1\tstage_started\taaaa1111aaaa\tbbbb2222bbbb\trole_files\t",
-		"tester\t1\tstage_started\tcccc3333cccc\t\trole_files\t",
-		"reviewer\t1\tstage_started\t\t\tmissing\tits Stage started comment has no Role files line",
-		"architect\t1\tstage_started\t\tbbbb2222bbbb\tmissing\tits Stage started comment gives an empty Role files line",
+		"tester\t1\tstage_started\tcccc3333cccc\t\tmissing\tits Stage started comment has an empty Base line",
+		"reviewer\t1\tstage_started\t\t\tmissing\tits Stage started comment has no Role files line and no Base line",
+		"architect\t1\tstage_started\t\tbbbb2222bbbb\tmissing\tits Stage started comment has an empty Role files line",
+		"merger\t1\tstage_started\tdddd4444dddd\t\tmissing\tits Stage started comment has no Base line",
 	}, "\n")
 	if got := timelineRows(t, store, on(versionsQuery, "TL-71")); got != wantFarm {
 		t.Errorf("events.stage_visit_versions of TL-71:\n got %s\nwant %s", got, wantFarm)
@@ -64,6 +69,11 @@ func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 		t.Errorf("control: events.stage_visit_versions that reads the Base line as the version still gives TL-71's versions")
 	}
 	restore()
+	restore = changedVersionsView(t, store, "s.vid != '' AND role_gap = '' AND base_gap = ''", "s.vid != '' AND role_gap = ''")
+	if got := timelineRows(t, store, on(versionsQuery, "TL-71")); got == wantFarm {
+		t.Errorf("control: events.stage_visit_versions that takes a visit with no Base commit as complete still gives TL-71's versions")
+	}
+	restore()
 
 	const public = "SELECT count() FROM events.stage_visit_versions_public WHERE project = 'TL'"
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
@@ -76,8 +86,8 @@ func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 	f.event = 90000
 	f.dispatch("", "project.access_changed", d("12:00"), person, map[string]any{"visibility": "public"})
 	f.send(store)
-	if got := store.Query(t, telemetrytest.Reader, public); got != "5" {
-		t.Errorf("control: legion_reader reads %s visits of TL once a stream event marks TL public, want its 5", got)
+	if got := store.Query(t, telemetrytest.Reader, public); got != "6" {
+		t.Errorf("control: legion_reader reads %s visits of TL once a stream event marks TL public, want its 6", got)
 	}
 }
 
