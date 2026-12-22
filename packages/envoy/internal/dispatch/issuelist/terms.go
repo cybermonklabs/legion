@@ -2,8 +2,8 @@ package issuelist
 
 // The one board order over the issue aliased i: rank in byte order (the column's collation is C),
 // then created_at, then key in byte order. The key term names the C collation, as the indexes
-// issues_rank_order and issues_project_rank_order do, so a page reads one of them in order, and two
-// issues tied on rank and creation time keep one order wherever keys compare as bytes; the
+// issues_rank_list_order and issues_project_rank_order do, so a page reads one of them in order,
+// and two issues tied on rank and creation time keep one order wherever keys compare as bytes; the
 // database's own collation weighs punctuation last and would put AB1-1 before AB-2.
 const (
 	rankOrder     = `i.rank asc, i.created_at asc, i.key collate "C" asc`

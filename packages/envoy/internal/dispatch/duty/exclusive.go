@@ -125,7 +125,7 @@ func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 //
 // The period is stored and compared beside the boundary because a boundary means nothing on
 // another period's scale, and each period a lease runs at keeps a row of its own, keyed
-// <name>/<period_ns> (passKey). Many processes of two builds serve one database during a release,
+// <name>/<period_ns> (PassKey). Many processes of two builds serve one database during a release,
 // and a loop's period can differ between the two builds. With one row per lease, each build's pass
 // overwrote the other's, so every tick after a pass at the other period ran. With one row per
 // period, the processes at one period make one pass per period between them, whatever the
@@ -180,9 +180,9 @@ const (
 			where duty_passes.period_ns = excluded.period_ns`
 )
 
-// passKey is the duty_passes row that records name's passes at period: <name>/<period_ns>. No
+// PassKey is the duty_passes row that records name's passes at period: <name>/<period_ns>. No
 // lease name holds a slash, so a period's key is never another lease's name.
-func passKey(name string, period time.Duration) string {
+func PassKey(name string, period time.Duration) string {
 	return name + "/" + strconv.FormatInt(period.Nanoseconds(), 10)
 }
 
@@ -481,7 +481,7 @@ func periodServed(ctx context.Context, conn *pgxpool.Conn, name string, due time
 		return time.Time{}, false, nil
 	}
 	boundary = periodBoundary(due, period)
-	err = conn.QueryRow(ctx, readPeriod, passKey(name, period), period.Nanoseconds(), boundary, name).Scan(&served)
+	err = conn.QueryRow(ctx, readPeriod, PassKey(name, period), period.Nanoseconds(), boundary, name).Scan(&served)
 	return boundary, served, err
 }
 
@@ -499,7 +499,7 @@ func PeriodServed(ctx context.Context, db LeaseReader, name string, due time.Tim
 	ctx, cancel := context.WithTimeout(ctx, leaseCallTimeout)
 	defer cancel()
 	var served bool
-	err := db.QueryRow(ctx, readPeriod, passKey(name, period), period.Nanoseconds(), periodBoundary(due, period), name).Scan(&served)
+	err := db.QueryRow(ctx, readPeriod, PassKey(name, period), period.Nanoseconds(), periodBoundary(due, period), name).Scan(&served)
 	return served, err
 }
 
@@ -522,7 +522,7 @@ func recordPassOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name s
 	}
 	ctx, cancel := LeaseCallOn(c)
 	defer cancel()
-	if _, err := conn.Exec(ctx, recordPass, passKey(name, period), boundary, period.Nanoseconds(), name); err != nil {
+	if _, err := conn.Exec(ctx, recordPass, PassKey(name, period), boundary, period.Nanoseconds(), name); err != nil {
 		logTo(logger).Error("dispatch duty: record the pass", "lease", name, "error", err)
 	}
 }

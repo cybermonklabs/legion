@@ -302,6 +302,12 @@ const tablesIfPresent = [
   // the schema lacks it, as the four above are, for a harness run against a server of a commit before
   // the table.
   "issue_task_progress_rules",
+  // The kept lists of /api/v2's continued issue lists (migration 20261204160000), with no foreign
+  // key to an issue, so the closure below does not find it; the closure takes
+  // issue_continuation_keys from it, through its key rows' foreign key. A list a scenario kept would
+  // stand until it expires, naming that scenario's issues by keys the next scenario takes again. It
+  // is skipped where the schema lacks it, for a harness run against a server of a commit before it.
+  "issue_continuations",
   // The result forms queue (migration 20261211023000) carries no foreign key, and the delete of
   // refs_forms_owed relays into it (migration 20261211023100) as it does into the store forms queue.
   // Its migration keeps it for one release, so a schema on either side of that release lacks it:

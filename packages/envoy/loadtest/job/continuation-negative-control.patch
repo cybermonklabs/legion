@@ -1,0 +1,26 @@
+continuation-negative-control.patch: the negative control of c-continuation-cost (dispatch://INFRA-7641,
+Verification document v7). continuation-run.sh's mode negative-control applies it with `git apply` onto
+the head it cloned before it builds anything, so loadgen and envoy-dispatch both carry it, and stops
+with exit 4 where `git apply --check` refuses it. It changes continuation.KeyRowsStatement alone: a
+later page reads the key rows of its continuation from chunk 0 to the chunk of its own last place
+(chunk $3), a prefix read, and answers those from its own first chunk ($2) on, so every page still
+answers its own keys and a walk reaches the last page. The offset 0 keeps Postgres from moving
+`chunk >= $2` into the scan. On the seed of 178,440 issues at limit 250 the last page (place 178,250,
+chunk 713) reads 714 key rows where the second page (place 250, chunk 1) reads 2, and the judge's
+growth verdict names it.
+
+--- a/packages/envoy/internal/dispatch/api/continuation/statements.go
++++ b/packages/envoy/internal/dispatch/api/continuation/statements.go
+@@ -15,6 +15,10 @@
+ // chunk. It reads them by a range of the primary key (continuation_id, chunk), so a page of at
+ // most ChunkSize keys, which spans at most two chunks, reads at most two rows, whatever its place.
+ const KeyRowsStatement = `select chunk, keys
+-  from issue_continuation_keys
+- where continuation_id = $1 and chunk between $2 and $3
++  from (select chunk, keys
++          from issue_continuation_keys
++         where continuation_id = $1 and chunk between 0 and $3
++         order by chunk
++        offset 0) as prefix
++ where chunk >= $2
+  order by chunk`

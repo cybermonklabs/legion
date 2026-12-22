@@ -13,11 +13,12 @@ import (
 )
 
 // MaintenanceSweepInterval is how often one process deletes the Idempotency-Keys and spent DPoP
-// proofs past their windows and sends the deliveries a process that died left owed. Nothing here
-// is in a request's latency budget: a key is read by a repeat long before it is swept, a proof
-// record only refuses a replay until its window ends, and an owed delivery is one whose sender
-// already died, so a minute of delay costs nothing a caller can see, and a minutes-scale interval
-// keeps these statements off any tight loop in production.
+// proofs past their windows and the issue continuations past their expiry, and sends the
+// deliveries a process that died left owed. Nothing here is in a request's latency budget: a key
+// is read by a repeat long before it is swept, a proof record only refuses a replay until its
+// window ends, a later page judges a continuation's expiry itself, and an owed delivery is one
+// whose sender already died, so a minute of delay costs nothing a caller can see, and a
+// minutes-scale interval keeps these statements off any tight loop in production.
 const MaintenanceSweepInterval = time.Minute
 
 // maintenanceLease names the lease one pass of this sweep runs under. The name is the one the
@@ -28,9 +29,11 @@ const MaintenanceSweepInterval = time.Minute
 const maintenanceLease = "suggestion-outcomes"
 
 // RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
-// and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
-// expired answer runs with no terminal event, states runs past their TTL gone, and removes
-// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
+// and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It removes up
+// to issueContinuationSweepLimit of the oldest issue continuations past their expiry with their
+// key rows (sweepIssueContinuations). It finishes expired answer runs with no terminal event,
+// states runs past their TTL gone, and removes their rows (sweepGoingRequests). It repairs up to
+// 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), and calls resumeDeliveries for deliveries a
 // dead process left owed. A nil callback skips that step.
@@ -67,17 +70,21 @@ func runMaintenanceSweepOn(
 }
 
 // maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
-// each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
-// record sweep, in that order, then the owed deliveries' resume where resumeDeliveries is not nil.
-// Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
-// rather than running the loop on an interval shortened to bring a tick sooner.
-// The meaning-vector owner repair also runs between the answer run and search record sweeps.
+// each tick: the Idempotency-Key sweep, the DPoP proof sweep, the issue continuation sweep, the
+// answer run sweep and the search record sweep, in that order, then the owed deliveries' resume
+// where resumeDeliveries is not nil. Each sweep's failure is logged and the next still runs. A test
+// triggers one pass by calling it, rather than running the loop on an interval shortened to bring
+// a tick sooner. The meaning-vector owner repair also runs between the answer run and search
+// record sweeps.
 func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
 	if _, err := dpopreplay.NewDPoPProofs(pool).Sweep(ctx); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
+	}
+	if err := sweepIssueContinuations(ctx, pool); err != nil {
+		slog.Warn("dispatch: issue continuation sweep failed", "error", err)
 	}
 	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)

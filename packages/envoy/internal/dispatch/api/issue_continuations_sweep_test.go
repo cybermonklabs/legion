@@ -1,0 +1,155 @@
+package api
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// The sweep of the continued issue lists (sweepIssueContinuations): each pass of the maintenance
+// sweep deletes the continuations whose expires_at is at or before the database's now(), at most
+// 1,000 a pass, the oldest expires_at first, and the cascade deletes their key rows
+// (dispatch://INFRA-7641/spec, "Expiry").
+
+// seedIssueContinuations writes count continuations of GET /api/v2/issues into database, as a
+// first page with continuation=true keeps one: each of 251 keys in two key rows, of 250 keys and of
+// one, created 15 minutes before it expires, and the nth (from 0) expiring n seconds before now()
+// plus expiresIn on the database's clock, an interval Postgres reads ("-1 second", "15 minutes").
+// It answers their ids, the oldest expires_at first.
+func seedIssueContinuations(t *testing.T, database *store.Store, count int, expiresIn string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		with made as (
+			insert into issue_continuations (id, owner, route, path, filters, projects, total, created_at, expires_at)
+			select gen_random_uuid(), 'alice', 'GET /api/v2/issues', '', repeat('0', 64), array['SWEEP'], 251,
+			       now() + $2::interval - make_interval(secs => n) - interval '15 minutes',
+			       now() + $2::interval - make_interval(secs => n)
+			from generate_series(0, $1::integer - 1) as n
+			returning id, expires_at
+		), chunks as (
+			insert into issue_continuation_keys (continuation_id, chunk, keys)
+			select m.id, 0, array(select 'SWEEP-' || k from generate_series(1, 250) as k) from made m
+			union all
+			select m.id, 1, array['SWEEP-251'] from made m
+		)
+		select id::text from made order by expires_at`, count, expiresIn)
+	if err != nil {
+		t.Fatalf("seed %d continuations expiring at now() + %s: %v", count, expiresIn, err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("read a seeded continuation's id: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil || len(ids) != count {
+		t.Fatalf("seeded %d continuations of %d: %v", len(ids), count, err)
+	}
+	return ids
+}
+
+// requireIssueContinuationsLeft fails unless database holds the continuations of kept alone, in
+// that order, the oldest expires_at first, each with its two key rows, and no key row of a
+// continuation of gone.
+func requireIssueContinuationsLeft(t *testing.T, database *store.Store, label string, kept, gone []string) {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select c.id::text, (select count(*) from issue_continuation_keys k where k.continuation_id = c.id)
+		from issue_continuations c order by c.expires_at, c.id`)
+	if err != nil {
+		t.Fatalf("%s: read the continuations left: %v", label, err)
+	}
+	defer rows.Close()
+	var left []string
+	for rows.Next() {
+		var id string
+		var keyRows int
+		if err := rows.Scan(&id, &keyRows); err != nil {
+			t.Fatalf("%s: read a continuation left: %v", label, err)
+		}
+		if keyRows != 2 {
+			t.Errorf("%s: the continuation %s holds %d key rows, want its two", label, id, keyRows)
+		}
+		left = append(left, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s: read the continuations left: %v", label, err)
+	}
+	if !slices.Equal(left, kept) {
+		t.Fatalf("%s: %d continuations are left (%v), want %d (%v)", label, len(left), cutList(left), len(kept), cutList(kept))
+	}
+	var orphaned int
+	if err := database.Pool.QueryRow(t.Context(),
+		`select count(*) from issue_continuation_keys where continuation_id::text = any($1::text[])`, gone).Scan(&orphaned); err != nil {
+		t.Fatalf("%s: count the key rows of the deleted continuations: %v", label, err)
+	}
+	if orphaned != 0 {
+		t.Errorf("%s: %d key rows of the %d deleted continuations are left, want none", label, orphaned, len(gone))
+	}
+}
+
+// TestTheMaintenancePassDeletesTheExpiredContinuationAndKeepsTheLiveOne: of two continuations, each
+// with its key rows, one whose expires_at passed a second ago by the database's clock and one that
+// expires in 15 minutes, one maintenance pass (maintenancePass, the work RunMaintenanceSweep runs
+// at each tick) deletes the first and its key rows and keeps the second with its own. The test
+// triggers the pass rather than running the loop on a shortened interval.
+//
+// Base verdict: fails at the base commit (no migration creates issue_continuations, and no pass
+// deletes a continuation).
+func TestTheMaintenancePassDeletesTheExpiredContinuationAndKeepsTheLiveOne(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	expired := seedIssueContinuations(t, database, 1, "-1 second")
+	live := seedIssueContinuations(t, database, 1, "15 minutes")
+	requireIssueContinuationsLeft(t, database, "before the pass", slices.Concat(expired, live), nil)
+	maintenancePass(t.Context(), database.Pool, nil)
+	requireIssueContinuationsLeft(t, database, "after one pass", live, expired)
+}
+
+// TestOnePassOfTheContinuationSweepDeletesAtMostOneThousandOldestFirst: of 1,001 continuations past
+// their expiry, the nth n seconds older than the one before, and one live continuation, the first
+// maintenance pass deletes the 1,000 that expired first with their key rows and leaves the last of
+// them to expire, and the second pass deletes it. The live one stays through both, so no statement
+// on the tables runs long however many lists expired at once.
+//
+// Base verdict: fails at the base commit (no migration creates issue_continuations, and no pass
+// deletes a continuation).
+func TestOnePassOfTheContinuationSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	expired := seedIssueContinuations(t, database, issueContinuationSweepLimit+1, "-1 second")
+	live := seedIssueContinuations(t, database, 1, "15 minutes")
+	last := expired[issueContinuationSweepLimit:]
+	maintenancePass(t.Context(), database.Pool, nil)
+	requireIssueContinuationsLeft(t, database, "after the first pass", slices.Concat(last, live), expired[:issueContinuationSweepLimit])
+	maintenancePass(t.Context(), database.Pool, nil)
+	requireIssueContinuationsLeft(t, database, "after the second pass", live, expired)
+}
+
+// TestAFailedContinuationSweepStillLetsTheNextSweepRun: where the continuation sweep fails, here
+// because the test's own database has renamed issue_continuations away, so the sweep's statement
+// names no table, the maintenance pass logs the failure and still runs the sweeps after it: the same
+// pass deletes a search record past its 90 days (sweepSearchRecords, the pass's last sweep) and
+// keeps one inside them.
+//
+// Base verdict: fails at the base commit (no migration creates issue_continuations, so there is no
+// table to rename).
+func TestAFailedContinuationSweepStillLetsTheNextSweepRun(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"}, seededSearchRecord{callerID: "alice"})
+	ageSearchRecord(t, database, records[0], "90 days 1 second")
+	seedExec(t, database, "issue_continuations renamed away", `alter table issue_continuations rename to issue_continuations_away`)
+	if err := sweepIssueContinuations(t.Context(), database.Pool); err == nil {
+		t.Fatal("the continuation sweep answered no error with issue_continuations renamed away, so no pass here runs past its failure")
+	}
+	maintenancePass(t.Context(), database.Pool, nil)
+	if left := searchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
+		t.Fatalf("after a pass whose continuation sweep failed the records %v are left, want the one inside its 90 days alone, %s", left, records[1])
+	}
+}

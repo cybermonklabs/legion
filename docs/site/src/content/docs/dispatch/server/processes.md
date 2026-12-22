@@ -497,6 +497,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
+  A previous build answers `continuation` and `page_token` on `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` with `400 QUERY_KEY_UNKNOWN` and writes no row, so during a rolling release a reader whose next page reaches a process of the previous build starts again from its first page.
 
 - **History capability probes across builds.**
   Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (`apicode.QueryKeyUnknown`, [API errors](/legion/dispatch/server/api-errors/)).

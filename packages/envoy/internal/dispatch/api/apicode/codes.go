@@ -1034,6 +1034,28 @@ var (
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+
+	// The refusals of the lists of issues' continuations (GET /api/v2/issues and GET
+	// /api/v2/projects/{key}/issues; dispatch://INFRA-7641/spec R1): a later page read by its
+	// page_token, and an offset beside it or beside a first page's continuation=true.
+	//
+	// PageTokenInvalid is a page_token that does not decode, names no continuation, names another
+	// route or project path, or names a place outside its list.
+	PageTokenInvalid = v2Only("PAGE_TOKEN_INVALID", http.StatusBadRequest)
+	// PageTokenFilters is a page_token another filter set made: the request's filters or its
+	// option moved are not those its first page read the list with.
+	PageTokenFilters = v2Only("PAGE_TOKEN_FILTERS", http.StatusBadRequest)
+	// PageTokenCaller is a page_token another caller made: another key owner's continuation.
+	PageTokenCaller = v2Only("PAGE_TOKEN_CALLER", http.StatusBadRequest)
+	// PageTokenOffset is a query that holds the key offset, whatever its value, beside page_token
+	// or beside continuation=true: the token's place is the page's offset.
+	PageTokenOffset = v2Only("PAGE_TOKEN_OFFSET", http.StatusBadRequest)
+	// PageTokenExpired is a page_token whose list is past its expiry, 15 minutes after its first
+	// page, whether or not the server still holds it, or whose list holds an issue the caller may
+	// no longer read: the list is gone for the caller, as a 410 says, and the reader starts again
+	// from the first page.
+	PageTokenExpired = v2Only("PAGE_TOKEN_EXPIRED", http.StatusGone)
+
 	// OutageNotReady is an outage write (POST /api/v2/projects/{key}/legion-outages) the
 	// project's state does not take yet: a join of an item while another item's outage is open,
 	// and an end of an item whose join has not opened its issue. The same write lands once the

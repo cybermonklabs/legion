@@ -1,0 +1,38 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` now support issue-list continuations:
+  a first page sent with `continuation=true` where rows stay after the page keeps the keys of its
+  whole filtered list in order for 15 minutes in `issue_continuations` and `issue_continuation_keys`
+  (migration `20261204160000_issue_continuations`) in one repeatable-read transaction with the page,
+  which writes nothing else, plans each statement for the request's values
+  (`plan_cache_mode` `force_custom_plan`) and commits with `synchronous_commit` off, and answers
+  `Link: <...>; rel="next"` carrying an opaque `page_token`. Each later page read by
+  that `page_token` reads the next part of the kept list from at most two chunk rows of 250 keys,
+  answers each issue as it stands now under the caller's present access rule, accepts another
+  `limit`, and carries `Link: <...>; rel="next"` while rows stay after it. A first page without
+  `continuation=true` or whose list fits the page keeps nothing and sends no `rel="next"`. Added
+  refusal codes `400 PAGE_TOKEN_OFFSET`, `400 PAGE_TOKEN_INVALID`, `400 PAGE_TOKEN_CALLER`, `400
+  PAGE_TOKEN_FILTERS` and `410 PAGE_TOKEN_EXPIRED`. A `changed_after` page whose `changed_complete`
+  is `false` now adds `Link: <...>; rel="next"` setting `changed_after` to `changed_through`, and
+  `continuation=true` or `page_token` beside `changed_after` is `400 INVALID_QUERY`. A continued
+  list keeps the order its first page's `sort` names (`status`, `-status`, `rank` or `-rank`), and a
+  later page that sends another `sort` is `400 PAGE_TOKEN_FILTERS`. Both routes
+  stay reads (`readWritesNothing`, with `issueContinuationWriteNote`) so read-only tokens can walk a
+  continued list. The maintenance sweep (`RunMaintenanceSweep`) deletes up to 1,000 expired
+  continuations oldest `expires_at` first per pass (`sweepIssueContinuations`), and the access-log
+  line logs `continuation=first` or `continuation=later` without any token value. Migrations
+  `20261218234549_issues_rank_list_order` and `20261218234550_drop_issues_rank_order` replace
+  `issues_rank_order` with `issues_rank_list_order`, the same keys with `include (project_key,
+  status)`, so a first page in `sort=rank` or `sort=-rank` reads its list by an index-only scan.
+  The key statement of a first page with `continuation=true` reads `advances=none&advances=any`
+  (without `own=true`) and `priority=` of every level with `none` as no filter, since each keeps
+  every issue its reader may read; a list read without `continuation=true` tests each issue against
+  the union as before. Migration `20261220171500_issue_list_times` adds `issue_list_times`, each
+  issue's `updated_at` and `closed_at` beside its key, kept by two row triggers on `issues` and
+  filled by the migration, and a first page with `updated_from=`, `updated_to=`, `closed_from=` or
+  `closed_to=` over the plain list tests each key against it, rather than reading every issue's row
+  for the time. `envoy-dispatch refill-issue-list-times` writes the table again from `issues`, in
+  one transaction that locks out writes of `issues`, after writes that fired no trigger.
+time: 2026-12-04T03:43:05Z
+custom:
+    Issue: INFRA-7641

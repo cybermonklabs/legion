@@ -1869,6 +1869,70 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
 }
 
+// TestTheIssueListSeedWritesTheProfileItIsAsked holds `loadgen seed-issue-lists --issues <n>`
+// (issueListProfile, then seedIssueLists): with no --issues it seeds the profile -profile names,
+// Production by default, with a positive count issuelistseed.ProductionAt of that count, and a
+// negative count, or a count beside -profile tenfold, is refused. Seeded at --issues 8751, half of
+// production's 17,502, the counts it reads back by SQL hold production's 25 projects, each at its
+// size scaled to 8,751, within one, summing to 8,751, the largest P01, as the corpus it answers and
+// the corpus file it writes both say.
+//
+// Base verdict: fails at the base commit, whose seed-issue-lists takes no --issues and seeds
+// Production or Tenfold alone.
+func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
+	production, tenfold := issuelistseed.Production.String(), issuelistseed.Tenfold.String()
+	if profile, err := issueListProfile(production, 0); err != nil || profile != issuelistseed.Production {
+		t.Errorf("seed-issue-lists with no --issues takes %s (%v), want Production", profile, err)
+	}
+	if profile, err := issueListProfile(tenfold, 0); err != nil || profile != issuelistseed.Tenfold {
+		t.Errorf("seed-issue-lists -profile tenfold takes %s (%v), want Tenfold", profile, err)
+	}
+	if profile, err := issueListProfile(production, -1); err == nil {
+		t.Errorf("seed-issue-lists --issues -1 took %s, want a refusal", profile)
+	}
+	if profile, err := issueListProfile(tenfold, 100); err == nil {
+		t.Errorf("seed-issue-lists -profile tenfold --issues 100 took %s, want a refusal", profile)
+	}
+	const issues = 8751
+	profile, err := issueListProfile(production, issues)
+	if err != nil || profile != issuelistseed.ProductionAt(issues) {
+		t.Fatalf("seed-issue-lists --issues %d takes %s (%v), want ProductionAt(%d)", issues, profile, err, issues)
+	}
+	ctx := context.Background()
+	db := storetest.Open(t)
+	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
+	corpus, counts, err := seedIssueLists(ctx, db.Pool, profile, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range counts.lines(corpus) {
+		t.Logf("seed-issue-lists: %s", line)
+	}
+	sizes := []int{7558, 2816, 2397, 2243, 1094, 1050, 108, 49, 39, 25, 22, 22, 17, 12, 12, 9, 8, 6, 5, 4, 2, 2, 1, 1, 0}
+	if len(counts.Projects) != len(sizes) || len(corpus.Projects) != len(sizes) {
+		t.Fatalf("the corpus names %d projects and %d read back, want production's %d", len(corpus.Projects), len(counts.Projects), len(sizes))
+	}
+	for i, size := range sizes {
+		got, scaled := counts.Projects[i], size*issues/17502
+		if got.Issues < scaled || got.Issues > scaled+1 || got != corpus.Projects[i] {
+			t.Errorf("project %s holds %d issues (%d open), want production's %d scaled to %d, within one, as the corpus says (%+v)", got.Key, got.Issues, got.Open, size, scaled, corpus.Projects[i])
+		}
+	}
+	if counts.Issues != issues || corpus.Issues != issues || counts.Events != corpus.Events || counts.Open != corpus.Open {
+		t.Errorf("%d issues (%d open) and %d events read back, want %d and the corpus's %d open and %d events", counts.Issues, counts.Open, counts.Events, issues, corpus.Open, corpus.Events)
+	}
+	if corpus.LargestProject != "P01" || counts.Projects[0].Key != "P01" {
+		t.Errorf("the corpus names %s its largest project and %s holds the most issues, want P01", corpus.LargestProject, counts.Projects[0].Key)
+	}
+	read, err := readIssueListCorpus(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Profile != "production-at(8751)" || read.Issues != issues || !slices.Equal(read.Projects, corpus.Projects) {
+		t.Errorf("the corpus file names the profile %q of %d issues in %+v, want production-at(8751) of %d in the corpus's %+v", read.Profile, read.Issues, read.Projects, issues, corpus.Projects)
+	}
+}
+
 // TestTheRestrictedReaderSeesItsOneProjectAlone writes the restricted reader (writeRestrictedReader)
 // in a database of its own over three public projects, P01 of 100 issues, P02 of 5 and P03 of
 // none, which a full member, person-0, sees all of, and resolves each person as Dispatch resolves
@@ -2344,15 +2408,41 @@ func TestTheV2FormsEnumerateConcreteValuesWithoutSchedulingThem(t *testing.T) {
 	}
 }
 
-func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
-	source, err := os.ReadFile(heapOnlyScript)
+// writeIssueListHarness writes script, which holds issue-list-run.sh's definitions, as run.sh in
+// work, beside a copy of run-common.sh, which those definitions source from their own directory.
+func writeIssueListHarness(t *testing.T, work, script string) string {
+	t.Helper()
+	common, err := os.ReadFile("job/run-common.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "run-common.sh"), common, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(work, "run.sh")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// scriptDefinitions is the job script at path up to its main part (the line `# ---- main `): its
+// definitions, which a test runs by name after setting what they read.
+func scriptDefinitions(t *testing.T, path string) string {
+	t.Helper()
+	source, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	definitions, _, found := strings.Cut(string(source), "# ---- main ")
 	if !found {
-		t.Fatal("cannot load the harness functions")
+		t.Fatalf("%s holds no line # ---- main to end its definitions", path)
 	}
+	return definitions
+}
+
+func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
+	definitions := scriptDefinitions(t, heapOnlyScript)
 	for _, tc := range []struct {
 		name, output string
 		status       int
@@ -2394,11 +2484,7 @@ chmod +x "$lt/run-step.sh"
 export LOADTEST_ROOT
 load_step
 `
-			scriptPath := filepath.Join(work, "run.sh")
-			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", scriptPath)
+			cmd := exec.Command("bash", writeIssueListHarness(t, work, script))
 			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_OUTPUT="+tc.output, "TEST_STATUS="+strconv.Itoa(tc.status))
 			output, runErr := cmd.CombinedOutput()
 			var exit *exec.ExitError
@@ -2427,14 +2513,7 @@ load_step
 // reads are not all in the log. A read whose median is over 235 ms is named apart, and one at 235 ms
 // is not.
 func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
-	source, err := os.ReadFile(heapOnlyScript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	definitions, _, found := strings.Cut(string(source), "# ---- main ")
-	if !found {
-		t.Fatal("cannot load the harness functions")
-	}
+	definitions := scriptDefinitions(t, heapOnlyScript)
 	for _, tc := range []struct {
 		name, elapsed, status, lost, verdict, referred string
 	}{
@@ -2490,11 +2569,7 @@ v2_explain_report
 jq -r '[.priority_gate.reads[] | select(.fills == "done" and .referred)] | length' "$out/explain-v2.json"
 jq -r .priority_gate.verdict "$out/explain-v2.json"
 `
-			scriptPath := filepath.Join(work, "run.sh")
-			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", scriptPath)
+			cmd := exec.Command("bash", writeIssueListHarness(t, work, script))
 			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost)
 			output, err := cmd.CombinedOutput()
 			if err != nil {

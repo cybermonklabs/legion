@@ -574,24 +574,36 @@ const issueListFilterTermsAfterLabel = `
 		  and ` + issueListAdvancesFilter
 
 // issueListPriorityFilter is the priority arm ($7 the levels, $8 none) over the issue's own
-// priority and the terms that resolve the ones it inherits, and issueListAdvancesFilter the
-// advances arm ($11 to $13, $15 own) over the terms of the issues that advance a priority. None is
-// a test of membership in `priority_none`, which one anti-join collects, rather than a `not in`
-// over `priority_inherited`: Postgres hashes either subplan only while its term's estimated rows
-// fit in hash_mem, and it estimates a walk as ten steps, whatever depth its chains reach, so a
-// walk's estimate outgrows the issues it can hold, where `priority_none`'s is at most the issues
-// it scans. On Production's corpus a reader of its largest project alone estimated the descent's
-// `priority_inherited` at 31,734 rows of the 4,295 it held, past hash_mem at ten times the data,
-// where the `not in` scanned it again for each issue with no priority of its own.
-const (
-	issueListPriorityFilter = `((cardinality($7::smallint[]) = 0 and not $8::boolean)
+// priority and the terms that resolve the ones it inherits (`priority_inherited`,
+// issuePriorityFilterTermsOver). None is a test of membership in `priority_none`, which one
+// anti-join collects, rather than a `not in` over `priority_inherited`: Postgres hashes either
+// subplan only while its term's estimated rows fit in hash_mem, and it estimates a walk as ten
+// steps, whatever depth its chains reach, so a walk's estimate outgrows the issues it can hold,
+// where `priority_none`'s is at most the issues it scans. On Production's corpus a reader of its
+// largest project alone estimated the descent's `priority_inherited` at 31,734 rows of the 4,295 it
+// held, past hash_mem at ten times the data, where the `not in` scanned it again for each issue
+// with no priority of its own. issueListFilterTerms reads it, and so does a first page's key
+// statement that holds the priority terms (issueContinuedListingV2Query).
+const issueListPriorityFilter = `((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
 		       or i.key in (select key from priority_inherited where priority = any($7::smallint[]))
 		       or i.key in (select key from priority_none))`
-	issueListAdvancesFilter = `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
-		       or (not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
-		           or ($12::boolean and i.key not in (select key from advancing))))
-		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
+
+// issueListAdvancesFilter is the advances arm ($11 to $13, $15 own) over the terms of the issues
+// that advance a priority, its three disjuncts in this order: issueListAdvancesUnfiltered, every
+// issue where the request names no `advances` key; issueListAdvancingFilter, the arm without
+// `?own=true`, over `advancing` (issueAdvancingTerms); and issueListAdvancesOriginatingFilter, the
+// arm under `?own=true`, over `advances_originating` (issueAdvancesOriginatingTerms). Each of the
+// last two is false where the other's own=true value is sent, so a first page's key statement
+// holds the one the request's own value needs (issueContinuedListingV2Query).
+const (
+	issueListAdvancesFilter = `(` + issueListAdvancesUnfiltered + `
+		       or ` + issueListAdvancingFilter + `
+		       or ` + issueListAdvancesOriginatingFilter + `)`
+	issueListAdvancesUnfiltered = `(cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)`
+	issueListAdvancingFilter    = `(not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
+		           or ($12::boolean and i.key not in (select key from advancing))))`
+	issueListAdvancesOriginatingFilter = `($15::boolean and i.key in (select key from advances_originating where named or $13::boolean))`
 )
 
 // issueListFiltersV2Parameters is the last parameter the filters of GET /api/v2/issues bind
@@ -901,6 +913,12 @@ const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 //
 // `advances_originating` is advancesOriginTerms over the issues that state a matched priority,
 // read only under `?own=true`: a request without the key climbs from no issue.
+//
+// The terms come in three parts, which a first page's key statement takes apart, each where the
+// request needs it (issueContinuedListingV2Query): issueAdvancesStatedTerms, the relations and
+// their issues, which both arms read; issueAdvancingTerms, the descent that the arm without
+// `?own=true` reads (issueListAdvancingFilter); and issueAdvancesOriginatingTerms, the climb that
+// the arm under it reads (issueListAdvancesOriginatingFilter).
 var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(advancesLiveNow, nil)
 
 // advancesLiveNow joins the priority that a relation names (newest.to_id) to the priority live
@@ -929,22 +947,26 @@ func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string
 }
 
 // issueAdvancesFilterTermsWalking is the text of issueAdvancesFilterTermsJoining and
-// issueAdvancesFilterTermsAtCut. atCut writes the walk for a read at a cut, where `issues` is the
-// issues shadow, which Postgres inlines wherever the statement names it (asof.Shadows): a scan of
-// every issue, each read from its events. There the walk joins the shadow to the issues it holds,
-// which Postgres reads once for each level of the walk. The fenced lookup of the present
-// (refs.IssueChildrenLateral), which reads one walked issue's children through issues_parent_key,
-// would read the whole shadow again for each issue the walk holds.
+// issueAdvancesFilterTermsAtCut, in its three parts: issueAdvancesStatedTerms,
+// issueAdvancingTerms and issueAdvancesOriginatingTerms. atCut writes the walk for a read at a
+// cut, where `issues` is the issues shadow, which Postgres inlines wherever the statement names it
+// (asof.Shadows): a scan of every issue, each read from its events. There the walk joins the
+// shadow to the issues it holds, which Postgres reads once for each level of the walk. The fenced
+// lookup of the present (refs.IssueChildrenLateral), which reads one walked issue's children
+// through issues_parent_key, would read the whole shadow again for each issue the walk holds.
 func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string) string {
-	seedJoin, seedSeen, childSeen := "", "", ""
+	return issueAdvancesStatedTerms(live, seen) + `, ` + issueAdvancingTerms(atCut, seen) + `, ` + issueAdvancesOriginatingTerms(seen)
+}
+
+// issueAdvancesStatedTerms are `advances_relations`, the live relations the issues' own rows
+// state now with live the join to a live priority, and `advances_stated`, those relations by
+// issue: the first part of issueAdvancesFilterTerms, which both of its arms read. With seen they
+// read only the relations to the priorities named where the request asks for neither none nor any
+// (issueAdvancesFilterTermsJoining).
+func issueAdvancesStatedTerms(live string, seen func(alias string) string) string {
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if seen != nil {
-		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
 		narrow = `and (t.to_id = any($11::text[]) or $12::boolean or $13::boolean)`
-	}
-	children := refs.IssueChildrenLateral("c", "a.key")
-	if atCut {
-		children = `join issues c on c.parent_key = a.key`
 	}
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority
@@ -957,7 +979,24 @@ func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias st
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_relations
 		group by key
-	), advances_spread as (
+	)`
+}
+
+// issueAdvancingTerms are `advances_spread`, the descent from each stating issue, and
+// `advancing`, the issues it reaches: the part of issueAdvancesFilterTerms that the arm
+// without `?own=true` reads (issueListAdvancingFilter), over issueAdvancesStatedTerms. With seen
+// the descent starts only at an issue the reader may read and steps only into a child it may read.
+// atCut steps into children through the issues shadow (issueAdvancesFilterTermsWalking).
+func issueAdvancingTerms(atCut bool, seen func(alias string) string) string {
+	seedJoin, seedSeen, childSeen := "", "", ""
+	if seen != nil {
+		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
+	}
+	children := refs.IssueChildrenLateral("c", "a.key")
+	if atCut {
+		children = `join issues c on c.parent_key = a.key`
+	}
+	return `advances_spread as (
 		select s.key, s.named, 0 as depth from advances_stated s` + seedJoin + ` where not $15::boolean and (s.named or $12::boolean or $13::boolean)` + seedSeen + `
 		union all
 		select c.key, a.named, a.depth + 1
@@ -965,7 +1004,16 @@ func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias st
 		where a.depth < ` + parentDepthCapSQL + childSeen + `
 	), advancing as (
 		select key, bool_or(named) as named from advances_spread group by key
-	), advances_origin_keys as (
+	)`
+}
+
+// issueAdvancesOriginatingTerms are `advances_origin_keys`, advancesOriginTerms over them, and
+// `advances_originating`, the issues that originate a matched priority: the part of
+// issueAdvancesFilterTerms that the arm under `?own=true` reads
+// (issueListAdvancesOriginatingFilter), over issueAdvancesStatedTerms. With seen the climb stops
+// at the first issue the reader may not read.
+func issueAdvancesOriginatingTerms(seen func(alias string) string) string {
+	return `advances_origin_keys as (
 		select key from advances_stated where $15::boolean and (named or $13::boolean)
 	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys", seen) + `, advances_originating as (
 		select key, bool_or(priority = any($11::text[])) as named
@@ -1242,6 +1290,17 @@ func parsePriorityFilter(values []string) (priorities []int16, unset bool, err e
 		}
 	}
 	return priorities, unset, nil
+}
+
+// namesEveryPriorityLevel is whether priorities, as parsePriorityFilter reads them, names each
+// level an issue's priority may hold, 0 to 3.
+func namesEveryPriorityLevel(priorities []int16) bool {
+	for level := int16(0); level <= 3; level++ {
+		if !slices.Contains(priorities, level) {
+			return false
+		}
+	}
+	return true
 }
 
 // parseAdvancesFilter reads the repeated `advances` query parameter: each value is a priority

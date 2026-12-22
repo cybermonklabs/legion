@@ -354,7 +354,7 @@ type credentialFile struct {
 // Every command of this package that takes a credential reads it here, and no second reader of a
 // credential file exists: the refusals are one behaviour, and a command that spelled them again
 // would drift from it (stubembed.go, loopseed_check.go, loopseed_export.go, pgstats.go,
-// seedfinish.go).
+// seedfinish.go, continuation.go).
 func readCredentials(creds ...credentialFile) error {
 	for _, c := range creds {
 		if c.path == "" {

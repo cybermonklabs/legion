@@ -105,8 +105,9 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 // (document_search, question_document_revisions, question_version_revisions, refs_grammar_owed
 // and artifact_version_counts, whose row the statement trigger
 // artifact_versions_version_count_insert stores or adds to); the decisions document's version
-// event takes the issue's row, which its append locks and moves the last_seq of. Those are the
-// rows the spec's fence finds taken since the decisions document's fence.
+// event takes the issue's row, which its append locks and moves the last_seq of, and with it the
+// issue's row of issue_list_times, which the update trigger of issues writes when updated_at moves.
+// Those are the rows the spec's fence finds taken since the decisions document's fence.
 //
 // The revisions are the insert's trigger artifact_versions_question_revisions_written, which
 // Postgres fires after the triggers that take the fence row and the search row and before the one
@@ -189,7 +190,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			{
 				name: "the decisions document's version event", order: docsEventStep,
 				hold: holdDocsTableWrites("events"), at: docsEventStatement,
-				takes: []docsTableLock{{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode}},
+				takes: []docsTableLock{{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode}, {"issue_list_times", docsRowExclusiveMode}},
 			},
 			fenced(caused(docsStep{
 				name: "the decisions document's block tuples", order: docsTupleStep,

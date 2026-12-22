@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "continuation",
+    srcs = [
+        "link.go",
+        "statements.go",
+        "token.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/continuation",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "continuation_test",
+    srcs = ["token_test.go"],
+    embed = [":continuation"],
+    deps = ["@com_github_google_uuid//:uuid"],
+)

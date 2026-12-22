@@ -163,6 +163,7 @@ The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, 
 The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql), [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql), [`20261217112820`](migrations/20261217112820_issues_rank_order.up.sql) and [`20261217112821`](migrations/20261217112821_issues_project_rank_order.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
+[`20261218234549`](migrations/20261218234549_issues_rank_list_order.up.sql) builds `issues_rank_list_order`, the keys of `issues_rank_order` with `include (project_key, status)`, and [`20261218234550`](migrations/20261218234550_drop_issues_rank_order.up.sql) then drops `issues_rank_order` with that `DROP INDEX CONCURRENTLY`; their headers say why.
 
 [`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) and [`user_threads_dismissed_covering`](migrations/20261221120305_user_threads_dismissed_covering.up.sql) include the project, issue, and document columns so unread counts and dismissed pages can filter by access and owner without fetching table rows.
 Keep `user_threads_unread` and `user_threads_dismissed` during this release's roll for the previous build.
@@ -286,6 +287,17 @@ The list-order indexes serve a page by an index-only scan, which reads an entry'
 The append's heap-only updates clear each page's all-visible bit, which a vacuum sets again, while page pruning keeps the dead rows far below autovacuum's default trigger, 50 plus a fifth of the rows, so with the defaults autovacuum never runs on `issues`.
 Once 25% to 30% of the pages are not all-visible, the planner leaves both indexes for a sequential scan and a sort: the page of every project took 723 ms at 175,020 issues with 49.8% of the pages not all-visible, against 160 ms at 0%.
 The `alter table … set` takes `SHARE UPDATE EXCLUSIVE` on `issues`, which no read or write of an issue waits on, and writes the table's `pg_class` row alone.
+
+**`issue_list_times` holds each issue's `updated_at` and `closed_at` beside its key.**
+Migration `20261220171500_issue_list_times` creates the table, one row for each issue, with `key` its primary key, which references `issues (key)` `on delete cascade on update cascade`, `updated_at` and `closed_at`, and no index on either time.
+A first page of a continued `/api/v2` issue list with a window of either time tests each key against this table, so it reads no heap row of `issues` for the time, and the planner chooses whether it walks `issues_list_order` or `issues_project_list_order` in order or scans and sorts the matches.
+Two row triggers on `issues` keep the table, rather than the code that writes issues, since the release before also writes issues during a rolling release: `after insert`, and `after update` where `updated_at`, `closed_at` or `key` changes, each an upsert by the new key that writes nothing where the row already holds those times.
+A close writes the row twice: its status update moves `updated_at` and sets `closed_at`, and the close then stamps `closed_at` again at the moment that statement runs, which fires the trigger once more.
+A change of `key` deletes the old key's row first, so the issue keeps one row whichever runs first of the trigger and the foreign key's cascade; no write of Dispatch changes an issue's key, and `issue_resolved`'s foreign key refuses one.
+The indexes of `issues` do not change, so the append's update of `issues` stays heap-only, and the table's own update of a time, which no index of it covers, can be heap-only too: the table is `fillfactor = 90`.
+`create trigger` takes `SHARE ROW EXCLUSIVE` on `issues` until the migration's transaction commits, so no write of an issue lands between the triggers and the migration's fill of the table from `issues`.
+A write of `issues` that fires no trigger, under `session_replication_role = replica` or with the triggers of `issues` disabled, leaves the table behind, and a continued window answers by the old times until an operator runs `envoy-dispatch refill-issue-list-times`, which calls `Store.RefillIssueListTimes` (`issue_list_times.go`).
+It writes the table again in one transaction that takes the same lock on `issues`: it deletes each row whose key no issue holds, inserts each missing row and updates each row whose times differ, and keeps the table throughout, which the migration's down does not.
 
 **`priority_members_recompute` reads the `advances` facts of the issues its climb reaches, and of no other.**
 Migration `20261214010117_priority_members_recompute_ancestors` replaces the function's body so that `seeds` reads the facts of each ancestor by its key, in a lateral subquery over `priority_tuples_current` with `from_id` in the index condition, and what a call reads does not grow with the facts the deployment holds.

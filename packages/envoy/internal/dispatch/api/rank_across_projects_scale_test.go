@@ -33,9 +33,9 @@ const (
 )
 
 // (f) On 221,230 issues in 24 projects, the plan of a page of 250 in the order rank, read at the
-// present, sorts no more than 250 rows: with no project it reads issues_rank_order, and with one
-// project issues_project_rank_order, in that order. Both the plan made for the request's values
-// and the generic plan a prepared statement settles on are read.
+// present, sorts no more than 250 rows: with no project it reads issues_rank_list_order, and with
+// one project issues_project_rank_order, in that order. Both the plan made for the request's
+// values and the generic plan a prepared statement settles on are read.
 func testCrossRankScalePlan(t *testing.T) {
 	trace := newCrossRankTrace(nil)
 	r := newCrossRankRig(t, trace)
@@ -79,14 +79,14 @@ func testCrossRankScalePlan(t *testing.T) {
 	for _, row := range []struct {
 		target, index string
 	}{
-		{"/api/v1/issues?order=rank&limit=250", "issues_rank_order"},
+		{"/api/v1/issues?order=rank&limit=250", "issues_rank_list_order"},
 		{"/api/v1/issues?order=rank&project=" + projects[3] + "&limit=250", "issues_project_rank_order"},
-		{"/api/v2/issues?sort=rank&limit=250", "issues_rank_order"},
+		{"/api/v2/issues?sort=rank&limit=250", "issues_rank_list_order"},
 		{"/api/v2/issues?sort=rank&project=" + projects[3] + "&limit=250", "issues_project_rank_order"},
 		// A tenth of the issues are routed, and the test server has no listener, so each of them
 		// reads unknown: a route_status page is cut in SQL and reads the index to its limit.
-		{"/api/v1/issues?order=rank&route_status=unknown&limit=250", "issues_rank_order"},
-		{"/api/v2/issues?sort=rank&route_status=unknown&limit=250", "issues_rank_order"},
+		{"/api/v1/issues?order=rank&route_status=unknown&limit=250", "issues_rank_list_order"},
+		{"/api/v2/issues?sort=rank&route_status=unknown&limit=250", "issues_rank_list_order"},
 	} {
 		t.Run(strings.TrimPrefix(row.target, "/api/"), func(t *testing.T) {
 			requestCtx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -272,7 +272,7 @@ func testCrossRankKeyCollation(t *testing.T) {
 	if got := ofTied(crossRankRowKeys(crossRankPages(t, r.h, "/api/v1/issues?order=rank")), withMoved); !slices.Equal(got, withMoved) {
 		t.Errorf("after the move the order rank lists %v, want %v", got, withMoved)
 	}
-	for _, index := range []string{"issues_rank_order", "issues_project_rank_order"} {
+	for _, index := range []string{"issues_rank_list_order", "issues_project_rank_order"} {
 		var definition string
 		if err := r.db.Pool.QueryRow(ctx, `select indexdef from pg_indexes where indexname = $1`, index).Scan(&definition); err != nil {
 			t.Fatalf("read %s: %v", index, err)

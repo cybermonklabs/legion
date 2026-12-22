@@ -13,6 +13,17 @@ go_library(
         "cgrouptables.go",
         "cloudsqlcpu.go",
         "codepaths.go",
+        "continuation.go",
+        "continuation_checkpoints.go",
+        "continuation_client.go",
+        "continuation_cost.go",
+        "continuation_counters.go",
+        "continuation_db.go",
+        "continuation_filtered.go",
+        "continuation_judge.go",
+        "continuation_quiet.go",
+        "continuation_summary.go",
+        "continuation_writes.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -21,7 +32,9 @@ go_library(
         "editors.go",
         "events.go",
         "guard.go",
+        "heaponly_kinds.go",
         "issuelist.go",
+        "kinds.go",
         "live.go",
         "lockprobe.go",
         "locksampler.go",
@@ -118,7 +131,9 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
@@ -160,9 +175,14 @@ go_test(
         "accesslog_issuelist_test.go",
         "accesslog_test.go",
         "cloudsqlcpu_test.go",
+        "continuation_run_test.go",
+        "continuation_test.go",
+        "continuation_writes_test.go",
         "guard_test.go",
+        "heaponly_kinds_test.go",
         "heaponly_test.go",
         "issuelist_test.go",
+        "kinds_test.go",
         "lists_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
@@ -181,8 +201,12 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
-        # heaponly_test.go runs this script's heap-only-judge mode, and accesslog_issuelist_test.go its render.
+        # heaponly_test.go and heaponly_kinds_test.go run this script's heap-only-judge mode and its
+        # kinds_summary, which source run-common.sh, and accesslog_issuelist_test.go its render.
         "job/issue-list-run.sh",  # keep
+        "job/run-common.sh",  # keep
+        # continuation_run_test.go runs this script's bed mode and its copy mode's run_copy.
+        "job/continuation-run.sh",  # keep
     ],
     embed = [":loadtest_lib"],
     # oidcmint_test.go runs the listener Bazel built, and issuelist_test.go the Dispatch, not a
@@ -211,10 +235,12 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
@@ -224,6 +250,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

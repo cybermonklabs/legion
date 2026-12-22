@@ -99,6 +99,9 @@ var subcommands = []subcommand{
 	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
+	{"refill-issue-list-times", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return refillIssueListTimes(ctx, args, env.get("DATABASE_URL"), stdout)
+	}},
 	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
@@ -333,11 +336,10 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 }
 
 // openMigratedWithoutBlockSchema opens the database a DB subcommand works on and brings it to the
-// current schema, and installs no block schema. backfill-files and keyword-versions-restore open
-// their database here: the one moves file bytes and the other writes keyword versions' vectors,
-// and neither parses a document, so the store's types are nothing they read, and a store whose
-// types this build cannot install is no reason for them to refuse. It reports each failure on out
-// under the subcommand's label. The caller closes the returned store's pool.
+// current schema, and installs no block schema. A subcommand that parses no document opens its
+// database here: the store's types are nothing it reads, and a store whose types this build cannot
+// install is no reason for it to refuse. It reports each failure on out under the subcommand's
+// label. The caller closes the returned store's pool.
 func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, label+": DATABASE_URL is required")

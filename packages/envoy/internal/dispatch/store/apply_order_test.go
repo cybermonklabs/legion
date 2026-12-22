@@ -659,7 +659,23 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
 	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
+	"issue_continuation_keys": {
+		meets: "issue_continuation_keys_keys_check, 1 to 250 keys; each row takes its continuation from issue_continuations' row of its own ordinal",
+		rows: []map[string]string{
+			{"keys": "'{SEED-1}'"},
+			{"keys": "'{SEED-2}'"},
+		},
+	},
+	"issue_continuations": {
+		meets: "issue_continuations' checks of its route, its path beside that route, its 64-hex filter digest, its projects, a total above 0 and an expiry after its creation",
+		rows: []map[string]string{
+			{"route": "'GET /api/v2/issues'", "path": "''", "filters": "repeat('a', 64)", "projects": "'{SEED}'", "total": "1",
+				"created_at": "'2026-01-01 00:00:00+00'", "expires_at": "'2026-01-01 00:15:00+00'"},
+			{"route": "'GET /api/v2/projects/{key}/issues'", "path": "'SEED'", "filters": "repeat('b', 64)", "projects": "'{SEED}'", "total": "2",
+				"created_at": "'2026-01-01 00:00:00+00'", "expires_at": "'2026-01-01 00:15:00+00'"},
+		},
+	},
+	"issue_filings.class": {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{

@@ -52,12 +52,14 @@
 // apart from other searches and gives a reader no way back to the text. A read of a route that
 // reads in more than one form carries the form it was read in (NoteReadShape), which the route
 // builds from what it parsed its query into, never from the query's text. An issue list's line
-// names the form of its advances filter and never the priority it names (NoteAdvancesForm). A
-// streamed answer's line names what the stream reported of itself (StartStream): when it took its
-// pooled connection and how long it held it, how many blocks it fetched, how long its first byte
-// took where it wrote an issue before it read the list's last row, and the cause of an early end.
-// A dashboard page's line carries the build the page names (web_build): its request header, or the
-// one query parameter its live socket names it in, since a browser sets no header on a websocket.
+// names the form of its advances filter and never the priority it names (NoteAdvancesForm), and
+// the page of a continued list, continuation=first or continuation=later, and never its page_token
+// (continuationPage). A streamed answer's line names what the stream reported of itself
+// (StartStream): when it took its pooled connection and how long it held it, how many blocks it
+// fetched, how long its first byte took where it wrote an issue before it read the list's last
+// row, and the cause of an early end. A dashboard page's line carries the build the page names
+// (web_build): its request header, or the one query parameter its live socket names it in, since a
+// browser sets no header on a websocket.
 // A replies read's inbox_state and inbox_page are words the route chose from its parsed query,
 // never the query's text. The text in the line a caller wrote - the method, the path, the query's
 // keys, the Host, the session id a bearer names, the address a proxy forwarded, the user agent and
@@ -76,6 +78,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -165,6 +168,25 @@ const (
 	advancesFormKeyword = "keyword"
 	// advancesFormSeveral is any other set: two ids or more, or an id beside a keyword.
 	advancesFormSeveral = "several"
+)
+
+// The pages of a continued issue list that its line names as continuation (continuationPage), so
+// a reader of the log tells a continued list's first pages and later pages apart, which query_keys
+// cannot: it names continuation=false as it names continuation=true.
+const (
+	// ContinuationFirst is a request to one of the two issue lists of /api/v2 whose query holds no
+	// page_token and continuation=true: a first page that asks to keep its list.
+	ContinuationFirst = "first"
+	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds
+	// page_token: a later page of a kept list.
+	ContinuationLater = "later"
+)
+
+// The routes of the two issue lists of /api/v2, the routes whose line names the page of a
+// continued list (continuationPage). Package api mounts them under these patterns.
+const (
+	issueListRoute        = "/api/v2/issues"
+	projectIssueListRoute = "/api/v2/projects/{key}/issues"
 )
 
 // callerKey carries the request's recorder, which the authentication layer names the caller on.
@@ -1587,6 +1609,8 @@ const (
 	// net/http.
 	fieldAborted = "aborted"
 
+	fieldContinuation = "continuation"
+
 	// fieldRequestStartedAt is the real wall-clock start, only on requests stamped at the root.
 	fieldRequestStartedAt = "request_started_at"
 
@@ -1686,7 +1710,12 @@ func (rec *recorder) write(r *http.Request, address string, end time.Time, abort
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, fieldWebBuild, Clip(build))
 	}
-	if keys := queryKeys(r); keys != "" {
+	// The query is parsed once, for its keys and for the page of a continued list.
+	var query url.Values
+	if r.URL.RawQuery != "" {
+		query = r.URL.Query()
+	}
+	if keys := queryKeys(query); keys != "" {
 		attrs = append(attrs, fieldQueryKeys, keys)
 	}
 	if advancesForm != "" {
@@ -1733,6 +1762,9 @@ func (rec *recorder) write(r *http.Request, address string, end time.Time, abort
 	if aborted && !rec.closedByClient {
 		attrs = append(attrs, fieldAborted, true)
 	}
+	if page := continuationPage(rec.route, query); page != "" {
+		attrs = append(attrs, fieldContinuation, page)
+	}
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
 		// Format explicitly: slog's text handler truncates time-valued attributes to milliseconds.
 		attrs = append(attrs, fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano))
@@ -1773,14 +1805,35 @@ func (rec *recorder) streamAttrs(attrs []any, end time.Time, aborted bool) []any
 	return attrs
 }
 
-// queryKeys is r's query_keys: the distinct names of its query's keys as the server reads them
-// (url.URL.Query: unescaped, a key sent with no value among them), sorted and comma-joined, never a
-// value, and clipped as every caller-written field is; "" for a request with no query.
-func queryKeys(r *http.Request) string {
-	if r.URL.RawQuery == "" {
+// queryKeys is the query_keys of a request whose query is query, as the server reads it
+// (url.URL.Query: unescaped, a key sent with no value among them): the distinct names of its keys,
+// sorted and comma-joined, never a value, and clipped as every caller-written field is; "" for a
+// request with no query.
+func queryKeys(query url.Values) string {
+	if len(query) == 0 {
 		return ""
 	}
-	return Clip(strings.Join(slices.Sorted(maps.Keys(r.URL.Query())), ","))
+	return Clip(strings.Join(slices.Sorted(maps.Keys(query)), ","))
+}
+
+// continuationPage is the continuation field of a request to route whose query is query, as the
+// server reads it (url.URL.Query, which queryKeys reads too): ContinuationLater on a request to one
+// of the two issue lists of /api/v2 whose query holds page_token, whatever its value and whatever
+// else the query holds, ContinuationFirst on one whose query holds no page_token and
+// continuation=true, and "" on every other request. It reads the query itself rather than what a
+// handler noted, so a request the decoder refused before any handler ran names its page too, and
+// it names a key's presence and continuation's value alone, never the value of page_token.
+func continuationPage(route string, query url.Values) string {
+	if route != issueListRoute && route != projectIssueListRoute {
+		return ""
+	}
+	switch {
+	case query.Has("page_token"):
+		return ContinuationLater
+	case slices.Contains(query["continuation"], "true"):
+		return ContinuationFirst
+	}
+	return ""
 }
 
 // wantsBrowserTiming accepts only the fixed opt-in on the routes the dashboard can time.

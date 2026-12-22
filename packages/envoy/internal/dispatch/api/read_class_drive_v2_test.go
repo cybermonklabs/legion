@@ -21,7 +21,7 @@ func init() {
 		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
-		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
+		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/me/github-account",
@@ -74,14 +74,6 @@ func init() {
 	copyRead("/nodes", "/people/{login}/nodes", "/nodes?person=$person")
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
-	copyRead("/projects/{key}/issues", "/issues", "/projects/$project/issues")
-	// A page of the /api/v2 issue list reads its items through its own texts, not the /api/v1
-	// listing's: its summaries come from the candidates of the page's keys (issueFilteredStartTerms).
-	for _, route := range []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"} {
-		drive := readRowDrives[route]
-		drive.statement = statementOf(`\bwith\s+recursive\s+candidates\s+as\s+materialized\b`)
-		readRowDrives[route] = drive
-	}
 	copyRead("/projects/{key}/near-copy-checks", "/near-copy-checks", "/projects/$project/near-copy-checks")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
@@ -120,6 +112,26 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
+	// Both issue lists read a first page with continuation=true at limit=1 of the drive project,
+	// which holds more than one issue, so rows stay after the page and the read keeps its list: one
+	// statement inserts the continuation's row and its key rows (issueContinuationWrite), the write a
+	// read makes on these two rows alone (readMayWrite). Each row's plain read is the same page
+	// without continuation=true: rows stay after it too, so a plain read that kept its list would
+	// make that insert, in a window the drive judges as no row's (rowDrive.plain). Its keys are the
+	// offset page of the plain index text (issuePlainIndexListingV2Query), which no first page with
+	// continuation=true runs.
+	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
+	read("/issues", "/issues?project=$project&continuation=true&limit=1", continued)
+	read("/projects/{key}/issues", "/projects/$project/issues?continuation=true&limit=1", continued)
+	plainPage := statementOf(`^\s*select\s+i\.key\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
+	for pattern, target := range map[string]string{
+		"/issues":                "/issues?project=$project&limit=1",
+		"/projects/{key}/issues": "/projects/$project/issues?limit=1",
+	} {
+		drive := readRowDrives["GET /api/v2"+pattern]
+		drive.plain = &rowDrive{target: "/api/v2" + target, statement: plainPage}
+		readRowDrives["GET /api/v2"+pattern] = drive
+	}
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	readRowDrives["GET /api/v2/repositories/{owner}/{repo}/forward-merge"] = rowDrive{
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
