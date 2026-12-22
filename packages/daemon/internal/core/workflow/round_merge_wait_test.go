@@ -159,6 +159,50 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 	}
 }
 
+// A passed task that does not merge keeps its last review place while a dependent attests it, so
+// its round still stands there (roundStands reads a passed task's place as a running one's), but it
+// runs no review: GitHub's answer about its own pull request ends nothing, and neither a push nor a
+// CI settlement of the recorded head asks a read of it (ReadPullRequestMergeState's TaskRunning
+// guard; 2da69f2c guarded the reviewer's report the same way, readAfterReviewReport). The control
+// is the same task running at its review, whose standing approval of a behind head owes the read.
+func TestAPassedTaskAtItsReviewPlaceAsksNoRoundRead(t *testing.T) {
+	t.Parallel()
+	behind := pull(func(pr *PullRequest) {
+		pr.MergeState, pr.Mergeability = "behind", MergeabilityMergeable
+		pr.ReviewRequestsRead, pr.HeadChecks, pr.Checks = true, HeadChecksConcluded, "unit success"
+		pr.StateReadAt, pr.EvidenceReadAt = 100, 100
+	})
+	for _, tc := range []struct {
+		name   string
+		passed bool
+	}{
+		{name: "control: the task runs at its review"},
+		{name: "the task passed and still stands at its review place", passed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := with(reviewing(approved("h2"), behind), func(s *State) {
+				if tc.passed {
+					s.Tasks[0].State = TaskPassed
+				}
+			})
+			if !roundStands(s.Tasks[0]) {
+				t.Fatalf("UNKNOWN: task a's round does not stand at its review place: the case's premise")
+			}
+			for _, cause := range []string{CausePush, CauseChecks} {
+				p := PullRequestEvent{Task: "a", Cause: cause, PullRequest: PullRequest{Repo: "o/r", Number: 7}}
+				if cause == CauseChecks {
+					p.PullRequest.Head = s.PullRequest.Head
+					s.PullRequestBefore = PullRequestSnapshot{Head: s.PullRequest.Head, State: s.PullRequest.State}
+				}
+				if got, want := ReadPullRequestMergeState(s, p), !tc.passed; got != want {
+					t.Errorf("ReadPullRequestMergeState of a %s of task a's own pull request = %v, want %v", cause, got, want)
+				}
+			}
+		})
+	}
+}
+
 // mergeOutcomeOf tells the round that waits quietly from the one whose architect and reviewer are
 // told, and names what holds a told head: a head with no answer the round can decide on, or a
 // check of it still running, waits quietly, for the read or the settlement that is on its way; a
