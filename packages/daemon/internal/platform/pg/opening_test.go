@@ -135,7 +135,7 @@ func TestADeclaredFirstStatementIsSentInTheOpeningBatch(t *testing.T) {
 		t.Fatalf("the declared insert committed %d rows, want 1", n)
 	}
 	got := trips.take()
-	if len(got) == 0 || !strings.Contains(got[0], "insert into statement_probe values (7)") || !strings.Contains(got[0], takeApplyFact) {
+	if len(got) == 0 || !strings.Contains(got[0], "insert into statement_probe values (7)") || !strings.Contains(got[0], takeMigrate) {
 		t.Fatalf("round trips = %q, want the declared statements in the opening batch", got)
 	}
 

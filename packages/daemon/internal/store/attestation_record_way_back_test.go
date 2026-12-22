@@ -137,7 +137,8 @@ func TestTheAttestationWayBackLetsTheReleaseBeforeDecodeItsProjectsRows(t *testi
 		if err != nil {
 			return err
 		}
-		defer func() { closeHijacked(ctx, conn); release() }()
+		defer release()
+		defer func() { _ = conn.Hijack().Close(ctx) }()
 		for statement := range strings.SplitAfterSeq(sql, ";\n") {
 			if strings.TrimSpace(statement) == "" {
 				continue

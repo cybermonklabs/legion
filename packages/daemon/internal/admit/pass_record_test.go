@@ -192,7 +192,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 						if _, err := records.OpenTreeLifecycle(ctx, tx, token, opened.key, opened.authority); err != nil {
 							t.Fatalf("open the %s tree of %s: %v", opened.authority, opened.key, err)
 						}
-						if _, err := records.ReserveCleanup(ctx, tx, token, opened.key, opened.authority); err != nil {
+						if _, err := treelifecycle.ReserveCleanup(ctx, tx, token, opened.key, opened.authority); err != nil {
 							t.Fatalf("reserve the cleanup of %s's tree: %v", opened.key, err)
 						}
 					}
