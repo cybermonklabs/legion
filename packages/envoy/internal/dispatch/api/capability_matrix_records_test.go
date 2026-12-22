@@ -29,6 +29,7 @@ const (
 	matrixHandoffs
 	matrixClosedHandoffs
 	matrixLenses
+	matrixPrivateCheckResults
 )
 
 // matrixRecord is the key of the issue numbered number in matrixRecords.
@@ -51,6 +52,13 @@ const (
 // read that project is answered as for a missing result, before the retraction asks who may
 // retract it.
 const matrixPrivateResult = `select id::text from check_results where issue_key = 'MXRECP-1'`
+
+// matrixPrivateCheckResult is the pass the records family's fill records as matrixResultRecorder on
+// matrixPrivateCheckResults, an issue of public matrixRecords whose own documents hold no check k1,
+// against k1 of its private parent. A result is read through its check's issue's project
+// (requireReadResultV2), so a class that cannot read the parent is answered as for a missing result
+// though it reads the result's own issue.
+const matrixPrivateCheckResult = `select id::text from check_results where issue_key = 'MXREC-6'`
 
 // The lenses the records family's fill writes on matrixLenses' spec as brokerTestPerson: one
 // reserved for its author, and one the person then took gone. matrixMissingLens is a lens no node
@@ -130,10 +138,11 @@ func matrixRecordsServers(t *testing.T, calls *atomic.Int64) testServerOptions {
 
 // fillCapabilityMatrixRecords files the records family's states: the three projects, the issues
 // of matrixRecords in the order of their constants, the Verification documents that make k1 a
-// check of both matrixSharedCheck and its private parent, the two results of matrixResults and the
-// one of the private parent, the default repository of matrixRecords, so a record's call asks
-// GitHub of its commit, the delivery-rank setting no project holds, the source, the signed-in
-// assignee, the lenses and the deleted document, and then matrixRecordsPrivate made private.
+// check of both matrixSharedCheck and its private parent, the two results of matrixResults, the
+// one of the private parent and the one on matrixPrivateCheckResults against the parent's check,
+// the default repository of matrixRecords, so a record's call asks GitHub of its commit, the
+// delivery-rank setting no project holds, the source, the signed-in assignee, the lenses and the
+// deleted document, and then matrixRecordsPrivate made private.
 func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixRecords, matrixRecordsPrivate, matrixRecordsSourced} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -142,11 +151,12 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		"project": matrixRecordsPrivate, "title": "A private parent whose check k1 a child shares", "force": true,
 	}))
 	for number, issue := range []map[string]any{
-		matrixResults:        {"title": "An issue whose results the matrix retracts"},
-		matrixSharedCheck:    {"title": "A child whose check k1 its private parent shares", "parent": parent.Key},
-		matrixHandoffs:       {"title": "An issue the matrix writes handoffs on"},
-		matrixClosedHandoffs: {"title": "A closed issue the matrix writes a handoff on"},
-		matrixLenses:         {"title": "An issue the matrix invokes lenses on", "spec": "An opening paragraph.\n"},
+		matrixResults:             {"title": "An issue whose results the matrix retracts"},
+		matrixSharedCheck:         {"title": "A child whose check k1 its private parent shares", "parent": parent.Key},
+		matrixHandoffs:            {"title": "An issue the matrix writes handoffs on"},
+		matrixClosedHandoffs:      {"title": "A closed issue the matrix writes a handoff on"},
+		matrixLenses:              {"title": "An issue the matrix invokes lenses on", "spec": "An opening paragraph.\n"},
+		matrixPrivateCheckResults: {"title": "A child of the private parent that holds no check of its own", "parent": parent.Key},
 	} {
 		if number == 0 {
 			continue
@@ -165,6 +175,7 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		"state": "retracted", "reason": matrixRetractedReason,
 	}), http.StatusOK)
 	recordResultAsSession(t, fill.handler, parent.Key, matrixResultRecorder, resultBody("k1", "pass", headCommit, nil))
+	recordResultAsSession(t, fill.handler, matrixRecord(matrixPrivateCheckResults), matrixResultRecorder, resultBody("k1", "pass", headCommit, nil))
 	requireTaken(t, "close "+matrixRecord(matrixClosedHandoffs), fill.asPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixRecord(matrixClosedHandoffs), map[string]any{"status": "done"}), http.StatusOK)
 	notes := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixLenses), "notes.md", "# Notes\n\nA document an earlier build deleted.\n")
 	for _, statement := range []struct {
@@ -314,6 +325,9 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		want: matrixRecordsWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
 	{tool: "dispatch_result", state: "retract-a-private-result",
 		lookup: map[string]string{"retract": matrixPrivateResult}, policy: map[string]any{"reason": "The run was stale."},
+		want: matrixRecordsWant(wantTargetHidden(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
+	{tool: "dispatch_result", state: "retract-a-result-of-a-private-check",
+		lookup: map[string]string{"retract": matrixPrivateCheckResult}, policy: map[string]any{"reason": "The run was stale."},
 		want: matrixRecordsWant(wantTargetHidden(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
 	{tool: "dispatch_result", state: "unknown-check",
 		targets: map[string]string{"issue": matrixRecord(matrixResults)}, policy: map[string]any{"check": "k9", "verdict": "fail", "commit": headCommit},
