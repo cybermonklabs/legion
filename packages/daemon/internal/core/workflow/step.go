@@ -323,10 +323,11 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // engine's.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
-// task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
-// another place than the task's leaves its place: each start still owed to it there is mooted, no
-// longer wanted; a return to its own place, the step run again, leaves nothing, and its entry
-// withdraws the start owed there as any entry does.
+// task stands at; returnWork keeps target != 0 as a precondition it does not reach. A move to
+// another place than the task's, a return or a go-on, leaves its place: each start still owed to
+// it there is mooted, no longer wanted; a return to its own place, the step run again, leaves
+// nothing, and its entry withdraws the start owed there as any entry does. Only a return counts a
+// pass and names the place it returned to; both enter the place they move to and end the run.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried) {
@@ -337,41 +338,40 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		return
 	}
 	t := st.s.Tasks[ti]
-	if goesOn(st.s, t, returnTo) {
-		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
-		t.Wait = ""
-		t.At++
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.enter(t, false, carried, reason, ended)
-		worked.Result = ResultFailed
-		st.emit(Effect{Kind: EffectEndStep, Step: worked})
-		return
-	}
 	target := returnPlace(t, returnTo)
 	if target == 0 {
 		return
 	}
+	back := !goesOn(st.s, t, returnTo, target)
+	if !back {
+		target = t.At + 1
+	}
 	if target != t.At {
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
 	}
-	// A return leaves its step's wait behind, as passAttested does for a move on; otherwise the
-	// settle pass would see WaitAttestation still set and move the returned task on a second time,
-	// owing it at the place it just left.
+	// A move leaves its step's wait behind, as passAttested does for a move on; otherwise the
+	// settle pass would see WaitAttestation still set and move the task on a second time, owing it
+	// at the place it just left.
 	t.Wait = ""
-	worked.Result, worked.ReturnedTo = ResultFailed, target
-	t.At, t.Pass = target, t.Pass+1
+	worked.Result = ResultFailed
+	if back {
+		worked.ReturnedTo, t.Pass = target, t.Pass+1
+	}
+	t.At = target
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, true, carried, reason, ended)
+	st.enter(t, back, carried, reason, ended)
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
 // goesOn says whether a fail of t's step at its place that names no step goes on rather than
 // running again (R7, R24): the plan attests (State.Attests), t implements, its step attests
 // (LineStep.Attests: a testing or review step that is not the owner's acceptance), and no step of
-// the type implementation stands before it (returnTarget 0), so the implementation is after it and
-// the step's next place is a step place.
-func goesOn(s State, t Task, returnTo int64) bool {
-	return s.Attests && returnTo == 0 && implements(t) && isStepPlace(t, t.At) && t.Line[t.At-1].Attests && returnTarget(t) == 0
+// the type implementation stands before it, so the fail's returnPlace, target, is the step's own
+// place; the implementation is then after it and the step's next place is a step place.
+// returnTarget's scan of the line before the step answers nothing but a place before it, so target
+// is t.At, where the report names no step, exactly where that scan found none.
+func goesOn(s State, t Task, returnTo, target int64) bool {
+	return s.Attests && returnTo == 0 && target == t.At && implements(t) && isStepPlace(t, t.At) && t.Line[t.At-1].Attests
 }
 
 // returnPlace is the place a fail of t's step at its place returns the work to: returnTo, where the
