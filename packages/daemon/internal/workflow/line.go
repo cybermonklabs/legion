@@ -442,6 +442,30 @@ func tasksPhaseBesides(tasks []Walk, besides int) (phase.Phase, *record.Hold, bo
 	return phase.Done, nil, false
 }
 
+// heldForVerifying says whether w's task runs and its step waits for the verifying of its issue's
+// merge (record.StepWaitVerifying): the settle's guard held its rejoin or its return while a task
+// verified (core's waitVerifying), and the settle that finds none verifying gives it its
+// attestation wait back (releaseVerifying).
+func heldForVerifying(w Walk) bool {
+	return w.State == record.TaskRunning && w.Wait == record.StepWaitVerifying
+}
+
+// heldForVerifyingAsPassed is tasks with each task heldForVerifying read as passed, for the
+// derivation of an issue whose own state is verifying (derivedStanding): such a task runs no step
+// and waits on no prerequisite, as a passed one does. It answers tasks itself where none is held.
+func heldForVerifyingAsPassed(tasks []Walk) []Walk {
+	if !slices.ContainsFunc(tasks, heldForVerifying) {
+		return tasks
+	}
+	read := slices.Clone(tasks)
+	for i := range read {
+		if heldForVerifying(read[i]) {
+			read[i].State = record.TaskPassed
+		}
+	}
+	return read
+}
+
 // orderRank is where p stands in today's order (phase.Order), from 1, for issuePhaseOfTasks's rule:
 // a step of a role the deployment defines at the place of implementing, and 0 for a phase before
 // that order, the admitted of a task at no act, and for the no phase of a hold whose origin is
@@ -511,7 +535,8 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // tasks derive (derivedStanding).
 //
 // Starts from waiting or stopped join their inputs before an agent starts.
-// Every other move clears the old wait. The issue's own state is derived from all its tasks.
+// Every other move clears the old wait. A move of another task does not end an existing merge
+// verification. Closing or leaving the run ends it through the merging task or endTasks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	own := ownStateOf(to)
@@ -545,7 +570,9 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
 		}
 	}
-	if own != record.IssueStateNone {
+	if issue.OwnState == record.IssueVerifying && !w.Merges {
+		own = record.IssueVerifying
+	} else if own != record.IssueStateNone {
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return err
@@ -662,8 +689,10 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // other code of either package writes an issue. It gives no phase: it writes the issue where the
 // one function puts it (derivedStanding, over the plan read in the caller's transaction, after any
 // move of a task, and over the issue's own states the caller set: OwnState, Awaiting,
-// ChildrenWait), through the one writer (putStanding), whatever the caller's copy of the phase
-// names.
+// ChildrenWait). The caller's copy of the phase names where it stands in one thing alone: whether
+// its change has merged (record.ChangeMerged, the copy in verifying or at done), which decides the
+// hold of a plan whose two or more tasks record no needs (record.SinksHold); a caller that
+// moves the issue past its merge writes that copy, or its own state, and the write reads it.
 func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	_, err := e.writeIssue(ctx, tx, issue)
 	return err

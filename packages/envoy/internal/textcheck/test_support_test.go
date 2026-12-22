@@ -91,7 +91,12 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/dispatch/text/fencecases",
-		reason: "The fence table's row schema and decoder that the tests of every fence reader share; no production code imports it.",
+		reason: "The fence table's row schema and decoder that the tests of text, pmdoc and refs share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/model/answercases",
+		reason: "The answer table's row schema and decoder that the tests of model and of every reader of an answer's line share; no production code imports it.",
 	},
 	{
 		kind:   entryTestSupport,
@@ -249,6 +254,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
 	"internal/dispatch/text/fencecases",
+	"internal/dispatch/model/answercases",
 }
 
 // testSupportConfig configures analyzeTestSupport for either the real Envoy module or a fixture.

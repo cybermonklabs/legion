@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // helperChildVariables are the markers this package's helper children are re-executed with: the
@@ -64,7 +65,7 @@ var guardKeep []string
 // issue pod that variable names the pod's live workspace, so without this a test whose start named
 // no workspace of its own would have the sweep remove git locks from the clone the pod's own roles
 // work in, under the first pass's rule, which removes every lock no process it can see holds,
-// whatever its age (docs/testing.md, "A test that starts jj or git inherits no pod's
+// whatever its age (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's
 // environment"). It keeps guardKeep, the gated live tests' own inputs.
 //
 // It takes out the two variables that name a session store as well, which Guard leaves: Guard
@@ -100,7 +101,7 @@ func TestMain(m *testing.M) {
 	}
 	for _, name := range helperChildVariables {
 		if os.Getenv(name) != "" {
-			os.Exit(m.Run())
+			os.Exit(testwait.Run(m))
 		}
 	}
 	fixtureenv.MustGuard(guardKeep...)
@@ -110,7 +111,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // childRaceOptions is the GORACE every child this test binary starts runs under: options, the
@@ -216,24 +217,25 @@ func TestACopyStartedAsAMainHelperRunsAsTheHelper(t *testing.T) {
 
 // reentry is the arguments that run this test binary's helper test alone, in a process of its own
 // the test starts: the -test.run of that one test, and a -test.timeout that ends reentryMargin
-// before this process's own deadline. The child's own waits end 30 s before that (beforeDeadline)
-// and its cleanups 10 s before (cleanupBeforeDeadline), so a child whose fact never comes fails
-// with its own text, and its parent prints that text, before the parent's own timeout. Under
-// -timeout 0 this process has no deadline, and the child is given none either.
+// before this process's own deadline. The child's own waits end no later than 30 s before that
+// (waitBound), and its cleanups no later than 10 s before it (cleanupBound), so a child whose fact
+// never comes fails with its own text, and its parent prints that text, before the parent's own
+// timeout. Under -timeout 0 this process has no deadline, and the child is given none either.
 //
 // So a test waits for a child it re-entered to end with no bound of its own (cmd.Wait,
 // CombinedOutput), or with one that ends after the child's own deadline (runAsPIDOne's ends 30 s
 // after its helper's): the child's -test.timeout ends it, its alarm's goroutine dump in its output,
 // and each child of its own that is re-entered ends before it, so its failure, its cleanups and its
-// alarm all reach the test while the test still waits. A bound of the test's own there,
-// beforeDeadline say, would give up on the child 25 s before the child's own end and kill it
-// without its report. A wait for something the child does short of its end is an ordinary hang
-// guard: the child's own waits end before it, and the case's cleanup ends the child. What the child
-// starts that is not re-entered ends with it only where the child sees to that: a PID namespace the
-// child is PID 1 of, or a parent-death signal, as the role stage's sleep outside the role has.
+// alarm all reach the test while the test still waits. A bound of the test's own there, waitBound
+// say, would give up on the child at least 25 s before the child's own end and kill it without its
+// report. A wait for something the child does short of its end is an ordinary hang guard: the
+// child's own waits end before it where the test binary's deadline, not testwait.DefaultSpan, sets
+// its end, and the case's cleanup ends the child. What the child starts that is not re-entered ends
+// with it only where the child sees to that: a PID namespace the child is PID 1 of, or a
+// parent-death signal, as the role stage's sleep outside the role has.
 //
 // A child started with too little time is still started, with what is left (reentryUntil), and
-// fails at its first wait bounded by beforeDeadline, on a line that names its deadline; a child
+// fails at its first wait bounded by waitBound, on a line that names its deadline; a child
 // with no such wait that runs out of time ends at its own alarm, whose panic names its timeout. So
 // no starter checks the time up front: what a child with little time does depends on whether it
 // waits at all.
@@ -243,7 +245,7 @@ func reentry(t *testing.T, helper string) []string {
 
 // reentryMargin is how much of its deadline a test keeps back from a child it re-enters: the time
 // it needs to read the child's exit and print what the child said. It is a few seconds rather than
-// beforeDeadline's 30 s, because the child's own waits and cleanups already end before its deadline,
+// waitBound's 30 s, because the child's own waits and cleanups already end before its deadline,
 // so each level of nesting costs 5 s, and a case of a few seconds whose children re-enter twice
 // still runs under a -timeout of a minute or so.
 const reentryMargin = 5 * time.Second

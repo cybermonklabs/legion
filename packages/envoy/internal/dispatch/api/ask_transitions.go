@@ -735,8 +735,12 @@ const askOwnerForTransitionQuery = `
 		` + askOwnerByID
 
 // loadAskOwnerForTransition refuses a missing identity before the owner's closed-state check.
-// readTransitionAsk resolves the canonical event id after the caller locks the owner.
+// readTransitionAsk resolves the canonical event id after the caller locks the owner. An ask its
+// request's caller does not read (hidesID) answers pgx.ErrNoRows, as an id no ask has.
 func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID string) (owner, error) {
+	if hidesID(ctx, askID) {
+		return owner{}, pgx.ErrNoRows
+	}
 	var issueKey, artifactID, missingIdentityOf *string
 	if err := tx.QueryRow(ctx, askOwnerForTransitionQuery, askID).Scan(&issueKey, &artifactID, &missingIdentityOf); err != nil {
 		return owner{}, err
@@ -812,12 +816,11 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // an answer or a resolution of a block ask writes its block, and settles the copies of it its
 // document's owner holds.
 //
-// The batch goes out after requireOpenOwner's has returned, never in it: beside an earlier build
-// in the fleet, store.LockOwnerAndRead drops the answer of the read it guards and runs that read
-// again behind the owner's row, so a read in that batch could run before the row is locked. Its
-// results are read in order up to the first statement that fails, whose error is the one answered
-// rather than the aborted transaction's that every statement after it reports; an ask whose row
-// is gone answers pgx.ErrNoRows, as readAskForTransition does.
+// The batch goes out after requireOpenOwner's has returned, so every read runs under the
+// owner's lock. Its results are read in order up to the first statement that
+// fails, whose error is the one answered rather than the aborted transaction's that every
+// statement after it reports; an ask whose row is gone answers pgx.ErrNoRows, as
+// readAskForTransition does.
 //
 // The opened event and the ledger's reads take the id as the ask's row and its events spell it,
 // which readAskForTransition reads from the row: here they go out beside the row, so they take id

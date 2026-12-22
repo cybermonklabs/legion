@@ -47,7 +47,7 @@ type fakeAnswerer struct {
 	asked     []string
 	hits      []going.Hit
 	againHits []going.Hit
-	bodies    map[string]string
+	bodies    map[string]going.Body
 	// searchBegan and searched are the wall clock as the run's search began and as it returned.
 	searchBegan, searched time.Time
 }
@@ -92,7 +92,7 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 }
 
 // read answers what the run was asked, the hits it was given and their bodies.
-func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]string) {
+func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]going.Body) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.asked, f.hits, f.bodies
@@ -286,9 +286,9 @@ func TestTheFrozenSearchIsTheCardsSeed(t *testing.T) {
 	frames := rig.awaitTerminal(t, decodeBody[askedRun](t, response).ID)
 	_, hits, _ := answerer.read()
 	want := []going.Hit{
-		{Kind: "issue", ID: "GFZ-7", Title: "The heron count", Href: "/issues/GFZ-7?q=herons"},
-		{Kind: "document", ID: "5d2a8f0e-6f8b-4a4e-9a51-0c6b2b3c9d10", Title: "spec.md", Href: "/issues/GFZ-2/spec?q=herons#b-4f1c2d"},
-		{Kind: "comment", ID: "8b0c1e7a-3d9f-4c2b-b6a5-1e2f3a4b5c6d", Title: "Counting days", Href: "/issues/GFZ-3#comment-8b0c1e7a-3d9f-4c2b-b6a5-1e2f3a4b5c6d"},
+		{Kind: "issue", ID: "GFZ-7", Title: "The heron count", Href: "/issues/GFZ-7?q=herons", Snippet: "the herons"},
+		{Kind: "document", ID: "5d2a8f0e-6f8b-4a4e-9a51-0c6b2b3c9d10", Title: "spec.md", Href: "/issues/GFZ-2/spec?q=herons#b-4f1c2d", Snippet: "the herons return in March", Block: "b-4f1c2d"},
+		{Kind: "comment", ID: "8b0c1e7a-3d9f-4c2b-b6a5-1e2f3a4b5c6d", Title: "Counting days", Href: "/issues/GFZ-3#comment-8b0c1e7a-3d9f-4c2b-b6a5-1e2f3a4b5c6d", Snippet: "count them at dawn"},
 	}
 	if !reflect.DeepEqual(hits, want) {
 		t.Fatalf("the run ended %v with the seed %+v, want the frozen answer's hits %+v", frames, hits, want)
@@ -455,8 +455,10 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if found.Title != issueTitle || found.Href == "" {
 		t.Errorf("the issue hit is %+v, want the issue's own title %q and its href", *found, issueTitle)
 	}
-	if body := bodies[found.Key()]; !strings.Contains(body, "pelicans arrive in spring") {
-		t.Errorf("the hit's body is %q, want the issue's own text", body)
+	// An issue hit's body is search's snippet of it as its passage and its fields apart
+	// (goingItemText).
+	if body := bodies[found.Key()]; !strings.Contains(body.Passage, "pelican") || !strings.HasPrefix(body.Fields, "status: ") {
+		t.Errorf("the hit's body is %+v, want its snippet as its passage and its fields apart", body)
 	}
 }
 
@@ -872,24 +874,30 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	}
 }
 
-// The capability route says whether a model is configured and nothing else, to any caller
-// Dispatch admits - a pod holding nothing but an agent token included - so no endpoint,
-// deployment name or credential can be read from it.
-func TestGoingCapabilitySaysWhetherAModelIsConfigured(t *testing.T) {
+// TestTheCapabilityRouteNamesTheGroupsModel: the v1 capability route says whether the card has a
+// model and names the model the command bar's group asks, so an operator compares deployments;
+// the v2 text-model route says whether a model is configured and nothing else. Neither names an
+// endpoint or a credential, and any caller Dispatch admits reads them, a pod holding nothing but an
+// agent token included.
+func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	t.Parallel()
 	none, _, _, _ := newRegisteredTestServer(t, testServerOptions{})
-	response := sessionRequest(t, none, http.MethodGet, "/api/v1/going/capability", nil)
-	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"model_configured":false}` {
-		t.Fatalf("with no model: status=%d body=%s, want {\"model_configured\":false}", response.Code, response.Body.String())
+	for path, want := range map[string]string{
+		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""}}`,
+		"/api/v2/settings/text-model": `{"model_configured":false}`,
+	} {
+		if response := sessionRequest(t, none, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Fatalf("%s with no model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
+		}
 	}
-
-	configured, _, _, _ := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}})
-	answered := sessionRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil)
-	if answered.Code != http.StatusOK || strings.TrimSpace(answered.Body.String()) != `{"model_configured":true}` {
-		t.Fatalf("with a model: status=%d body=%s, want {\"model_configured\":true}", answered.Code, answered.Body.String())
-	}
-	if body := answered.Body.String(); strings.Contains(body, "fake:model") || strings.Contains(body, "identity") {
-		t.Fatalf("the capability names a configured value: %s", body)
+	configured, _, _, _ := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}, answerModel: "claude-opus-5-5"})
+	for path, want := range map[string]string{
+		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"}}`,
+		"/api/v2/settings/text-model": `{"model_configured":true}`,
+	} {
+		if response := sessionRequest(t, configured, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Fatalf("%s with a model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
+		}
 	}
 	if unauthenticated := dispatchRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil, ""); unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("with no credential: status=%d body=%s, want 401", unauthenticated.Code, unauthenticated.Body.String())

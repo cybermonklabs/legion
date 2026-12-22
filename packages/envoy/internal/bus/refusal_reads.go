@@ -60,7 +60,7 @@ func readsRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCont
 // readsOwnRefusals is readsRefusals with c named as the client whose record is read, for c's own
 // JetStream context on conn and its stream ensure: the constructor ensures the stream on the
 // connection it is installing before c owns it (install), when clientOwning cannot find c yet.
-func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
+func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) refusalReads {
 	if wrapped, ok := js.(refusalReads); ok {
 		js = wrapped.JetStreamContext
 	}
@@ -274,6 +274,67 @@ func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt
 	return err
 }
 
+// createConsumer sends cfg, a named consumer, as one create with action create, on the consumer's
+// create subject (consumerCreateSubject), so a grant's refusal of that subject ends it at once. The
+// server answers a consumer it already holds, or is creating, with the same configuration with that
+// consumer, and one of another configuration with JSConsumerAlreadyExists (10148), changing
+// nothing. AddConsumer instead reads the consumer and then sends a create with no action, which
+// two concurrent callers turn into a create and an update of a consumer still being created.
+func (r refusalReads) createConsumer(ctx context.Context, stream string, cfg nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
+	name := cmp.Or(cfg.Name, cfg.Durable)
+	if name == "" {
+		return nil, nats.ErrConsumerNameRequired
+	}
+	data, err := consumerActionBody(stream, &cfg, "create")
+	if err != nil {
+		return nil, err
+	}
+	return refusalCall(r, ctx, func(r refusalReads) (*nats.ConsumerInfo, error) {
+		subject := consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, &cfg)
+		return refusedVia(r, []string{subject}, func() (*nats.ConsumerInfo, error) {
+			reply, err := r.conn.RequestWithContext(ctx, subject, data)
+			if err != nil {
+				return nil, fmt.Errorf("create consumer %s of %s: %w", name, stream, err)
+			}
+			info, err := consumerActionAnswer(reply.Data)
+			if err != nil {
+				return nil, fmt.Errorf("create consumer %s of %s: %w", name, stream, err)
+			}
+			return info, nil
+		})
+	})
+}
+
+// consumerActionBody is the request of a consumer create or update that names its action:
+// {"stream_name": stream, "config": cfg, "action": action}.
+func consumerActionBody(stream string, cfg *nats.ConsumerConfig, action string) ([]byte, error) {
+	return json.Marshal(struct {
+		Stream string               `json:"stream_name"`
+		Config *nats.ConsumerConfig `json:"config"`
+		Action string               `json:"action"`
+	}{Stream: stream, Config: cfg, Action: action})
+}
+
+// consumerActionAnswer reads the server's answer to a consumer request with an action: the
+// consumer; the *nats.APIError the server answered, unchanged; or
+// nats.ErrConsumerCreationResponseEmpty for an answer that holds neither.
+func consumerActionAnswer(data []byte) (*nats.ConsumerInfo, error) {
+	var response struct {
+		*nats.ConsumerInfo
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, fmt.Errorf("read the answer: %w", err)
+	}
+	if response.Error != nil {
+		return nil, response.Error
+	}
+	if response.ConsumerInfo == nil {
+		return nil, nats.ErrConsumerCreationResponseEmpty
+	}
+	return response.ConsumerInfo, nil
+}
+
 // KeyValue is the lookup of a bucket: one read of its stream (nats.go@v1.55.0 kv.go:397-418,
 // js.go:193-199).
 func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
@@ -319,11 +380,7 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 	if name == "" {
 		return nil, nats.ErrConsumerNameRequired
 	}
-	data, err := json.Marshal(struct {
-		Stream string               `json:"stream_name"`
-		Config *nats.ConsumerConfig `json:"config"`
-		Action string               `json:"action"`
-	}{Stream: stream, Config: &config, Action: "update"})
+	data, err := consumerActionBody(stream, &config, "update")
 	if err != nil {
 		return nil, err
 	}
@@ -340,18 +397,9 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
-	var response struct {
-		*nats.ConsumerInfo
-		Error *nats.APIError `json:"error"`
+	info, err := consumerActionAnswer(reply.Data)
+	if err != nil {
+		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return nil, fmt.Errorf("bus: read the answer to the update of consumer %s of %s: %w", name, stream, err)
-	}
-	if response.Error != nil {
-		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, response.Error)
-	}
-	if response.ConsumerInfo == nil {
-		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, nats.ErrConsumerCreationResponseEmpty)
-	}
-	return response.ConsumerInfo, nil
+	return info, nil
 }

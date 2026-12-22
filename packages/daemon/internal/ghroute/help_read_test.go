@@ -31,11 +31,12 @@ import (
 // pipes, and never answers, and the read's context ends once gh has recorded that helper:
 // ReadHelp gives up naming the stop of gh's group, and the helper is gone too. exec runs the one
 // stop procgroup gives the read whichever end of its context comes, the timeout's or this one. Each
-// wait has the test binary's deadline as its only bound (testwait.Remaining), and so has the read's
-// own timeout (TestMain), and each stand-in sleeps about a day, so a stop that never comes fails
-// the row by name and no sleep ends by itself before it.
+// wait's bound is testwait.Remaining, the read's own timeout has the test binary's deadline as its
+// only bound (TestMain), and each stand-in sleeps about a day, so a stop that never comes fails the
+// row by name and no sleep ends by itself before it.
+//
+//nolint:paralleltest // it sets the package variable helpTimeout.
 func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
-	// Not parallel: it sets the package variable helpTimeout.
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
 		t.Fatalf("/proc does not answer (%v): this row reads from it whether gh's helper is still running", err)
 	}

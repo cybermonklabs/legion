@@ -22,25 +22,22 @@ type Store struct {
 var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
-var _ mergebot.PersonOrderStore = (*Store)(nil)
 
 // New returns the Store on pool.
 func New(pool *store.Pool) *Store { return &Store{pool: pool} }
 
 // memberRow is one mergebot.Member as merge_bot_groups.members keeps it.
 type memberRow struct {
-	Number       int     `json:"number"`
-	Head         string  `json:"head"`
-	Rank         rankRow `json:"rank"`
-	Lower        int     `json:"lower,omitempty"`
-	OrderLink    string  `json:"order_link,omitempty"`
-	OrderHolders []int   `json:"order_holders,omitempty"`
+	Number int     `json:"number"`
+	Head   string  `json:"head"`
+	Rank   rankRow `json:"rank"`
+	Lower  int     `json:"lower,omitempty"`
 }
 
 func memberRowsOf(members []mergebot.Member) []memberRow {
 	rows := make([]memberRow, len(members))
 	for i, m := range members {
-		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
 	}
 	return rows
 }
@@ -48,7 +45,7 @@ func memberRowsOf(members []mergebot.Member) []memberRow {
 func membersOf(rows []memberRow) []mergebot.Member {
 	members := make([]mergebot.Member, len(rows))
 	for i, m := range rows {
-		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
 	}
 	return members
 }
@@ -80,17 +77,16 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 	}
 }
 
-// leftOutRow is one mergebot.LeftOut as merge_bot_groups.left_out keeps it: its number, rank and
-// reason code, and the check, the lower pull request and the fact, each absent where its reason
-// names none.
+// leftOutRow is one mergebot.LeftOut as merge_bot_groups.left_out keeps it.
 type leftOutRow struct {
-	Number int     `json:"number"`
-	Head   string  `json:"head,omitempty"`
-	Rank   rankRow `json:"rank"`
-	Reason string  `json:"reason"`
-	Check  string  `json:"check,omitempty"`
-	Behind int     `json:"behind,omitempty"`
-	Fact   string  `json:"fact,omitempty"`
+	Number       int     `json:"number"`
+	Head         string  `json:"head,omitempty"`
+	Rank         rankRow `json:"rank"`
+	Reason       string  `json:"reason"`
+	Check        string  `json:"check,omitempty"`
+	Behind       int     `json:"behind,omitempty"`
+	Fact         string  `json:"fact,omitempty"`
+	OwnReadiness string  `json:"own_readiness,omitempty"`
 }
 
 // queueGroupRow is one mergebot.QueueGroup as merge_bot_queue_reads.groups keeps it, the shape the
@@ -168,7 +164,8 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	members := memberRowsOf(g.Members)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
-		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits)
@@ -201,7 +198,8 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.Members = membersOf(members)
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
-		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
 	}
 	return g, nil
 }
