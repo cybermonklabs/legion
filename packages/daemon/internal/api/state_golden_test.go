@@ -430,17 +430,14 @@ func (s stubPauses) LastEndedPause(context.Context) (store.Pause, bool, error) {
 
 func (s stubPauses) Paused() (int64, bool) { return s.paused, s.paused != 0 }
 
-// pauseRouteAnswer is what the operator's route at target answers with svc behind it (nil for a
-// daemon with no pause service), held to want and decoded strictly into into, so a key the Go type
-// does not name fails here before it reaches a fixture. The server reads its records through pool,
-// nil for a route that reads none: the operator's spawn reads the claim of the agent on the role's
-// step before the pause refuses it, so the refusal names the claim the spawn would have reached,
-// while the pause and resume routes answer from svc alone and need no database.
-func pauseRouteAnswer(t *testing.T, svc PauseService, pool *store.Pool, target string, body any, want int, into any) {
+// operatorRouteAnswer checks the status and decodes the response strictly before it is written
+// to a fixture. Its caller supplies a pool only when the route reads a real record.
+func operatorRouteAnswer(t *testing.T, opts Options, target string, body any, want int, into any) {
 	t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := NewServer("127.0.0.1", 8437, Options{Project: testProject, OperatorToken: testOperatorToken, Pause: svc, Log: quiet,
-		Pool: pool, Record: record.NewStore()}).Handler
+	opts.Project, opts.OperatorToken, opts.Log = testProject, testOperatorToken, quiet
+	opts.Record = record.NewStore()
+	handler := NewServer("127.0.0.1", 8437, opts).Handler
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -464,42 +461,56 @@ func pauseRouteAnswer(t *testing.T, svc PauseService, pool *store.Pool, target s
 // held rows it let out; a blank reason; a daemon whose configuration cannot hold a pause, naming
 // the setting; a daemon with no workflow, which names no setting; a second pause, naming the pause
 // that stands; a resume of a running project, naming the last pause; and a turn refused while the
-// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands. The
-// spawn's case alone reads a record, so it alone is given a database of its own.
+// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands.
+// The spawn's case reads the claim record and takes its own database. The two refusals between
+// the pause and the project release have one fixture each: a pause while a release runs
+// (PROJECT_RELEASING), and a release while a pause holds the project (PROJECT_PAUSED), naming
+// the pause that stands and each pod it holds.
 func TestPauseRouteGoldens(t *testing.T) {
 	t.Parallel()
 	const pauseRoute, resumeRoute = "/legion/v1/operator/project/pause", "/legion/v1/operator/project/resume"
 	reason := OperatorPauseRequest{Reason: apifixture.Pause(false).Reason}
 
 	var paused ProjectPauseResponse
-	pauseRouteAnswer(t, stubPauses{pause: apifixture.Pause(false)}, nil, pauseRoute, reason, http.StatusOK, &paused)
+	operatorRouteAnswer(t, Options{Pause: stubPauses{pause: apifixture.Pause(false)}}, pauseRoute, reason, http.StatusOK, &paused)
 	golden(t, "project-pause.json", paused)
 
 	var resumed ProjectResumeResponse
-	pauseRouteAnswer(t, stubPauses{resumed: apifixture.Pause(true), released: 3}, nil, resumeRoute, nil, http.StatusOK, &resumed)
+	operatorRouteAnswer(t, Options{Pause: stubPauses{resumed: apifixture.Pause(true), released: 3}}, resumeRoute, nil, http.StatusOK, &resumed)
 	golden(t, "project-resume.json", resumed)
 
 	var blank Failure
-	pauseRouteAnswer(t, stubPauses{pauseErr: pause.ErrReasonRequired}, nil, pauseRoute, OperatorPauseRequest{}, http.StatusBadRequest, &blank)
+	operatorRouteAnswer(t, Options{Pause: stubPauses{pauseErr: pause.ErrReasonRequired}}, pauseRoute, OperatorPauseRequest{}, http.StatusBadRequest, &blank)
 	golden(t, "project-pause-reason-required.json", blank)
 
+	since := apifixture.Pause(false).Since
+	running := store.ProjectRelease{ID: 3, Project: "legion", StartedAt: since.Add(-10 * time.Minute),
+		BoundAt: since.Add(20 * time.Minute)}
+	held := &store.ProjectPausedError{Project: "legion", Pause: apifixture.Pause(false), Paused: true, Held: []store.HeldPausePod{
+		{Issue: "LEGION-208", Pause: 7, HeldAt: since.Add(4 * time.Second), Claims: []claim.Token{"legion-legion-legion-208-implementer"}},
+		{Issue: "LEGION-209", Pause: 7, HeldAt: since.Add(6 * time.Second)},
+	}}
 	for name, tc := range map[string]struct {
-		svc    PauseService
-		pool   *store.Pool
+		opts   Options
 		target string
 		body   any
 	}{
-		"project-pause-unavailable.json": {stubPauses{pauseErr: &pause.UnavailableError{Setting: pause.SettingTmux}}, nil, pauseRoute, reason},
-		"project-pause-no-workflow.json": {nil, nil, pauseRoute, reason},
-		"project-pause-refused.json": {stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
-			&store.AlreadyPausedError{Standing: apifixture.Pause(false)})}, nil, pauseRoute, reason},
-		"project-resume-refused.json": {stubPauses{resumeErr: &store.NotPausedError{Project: "LEGION"},
-			last: apifixture.Pause(true), lastFound: true}, nil, resumeRoute, nil},
-		"project-paused.json": {stubPauses{paused: 7, open: apifixture.Pause(false), openFound: true}, testStore(t).Pool(), "/legion/v1/operator/claims",
-			SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer}},
+		"project-pause-unavailable.json": {opts: Options{Pause: stubPauses{pauseErr: &pause.UnavailableError{Setting: pause.SettingTmux}}}, target: pauseRoute, body: reason},
+		"project-pause-no-workflow.json": {target: pauseRoute, body: reason},
+		"project-pause-refused.json": {opts: Options{Pause: stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
+			&store.AlreadyPausedError{Standing: apifixture.Pause(false)})}}, target: pauseRoute, body: reason},
+		"project-resume-refused.json": {opts: Options{Pause: stubPauses{resumeErr: &store.NotPausedError{Project: "LEGION"},
+			last: apifixture.Pause(true), lastFound: true}}, target: resumeRoute},
+		"project-paused.json": {opts: Options{Pause: stubPauses{paused: 7, open: apifixture.Pause(false), openFound: true},
+			Pool: testStore(t).Pool()}, target: "/legion/v1/operator/claims",
+			body: SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer}},
+		"project-pause-releasing.json": {opts: Options{Pause: stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
+			&store.ProjectReleasingError{Release: running})}}, target: pauseRoute, body: reason},
+		"project-release-paused.json": {opts: Options{ProjectRelease: &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", held)}},
+			target: ProjectReleaseRoute, body: ProjectReleaseRequest{}},
 	} {
 		var refused PauseFailure
-		pauseRouteAnswer(t, tc.svc, tc.pool, tc.target, tc.body, http.StatusConflict, &refused)
+		operatorRouteAnswer(t, tc.opts, tc.target, tc.body, http.StatusConflict, &refused)
 		golden(t, name, refused)
 	}
 }

@@ -73,8 +73,16 @@ func (d *disagreement) String() string {
 // are distinct, as the loader's are: plan intake refuses two tasks with one ID
 // (packages/daemon/internal/plan/plan_test.go:398-411, "two tasks, one id"), and plan_tasks is keyed
 // by (issue, generation, task) (packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql:75-95).
-// TestSettleDuplicateIDOutsideLeanAgreement shows that a start outside the claim can differ.
+// TestSettleDuplicateIDOutsideLeanAgreement shows that a start outside the claim can differ. The
+// whole comparison runs as one leanlink.Batch: a hand-off to the Lean thread per event made the
+// fixed-seed tests wait on the scheduler for most of their time under load.
 func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
+	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (d *disagreement, err error) {
+	leanlink.Batch(lean.Name+" comparison", func() { d, err = compareInPlace(lean, core, start, events, answered) })
+	return d, err
+}
+
+func compareInPlace(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
 	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (*disagreement, error) {
 	h, err := lean.Load(leancopy.EncodeState(start))
 	if err != nil {
@@ -104,6 +112,11 @@ func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, ev
 	}
 	return nil, nil
 }
+
+// seedsPerBatch is how many seeds the seed loop compares in one leanlink.Batch: enough that the
+// hand-off to the Lean thread costs little beside the comparisons, few enough that another test's
+// Lean call waits on one batch for a fraction of a second.
+const seedsPerBatch = 32
 
 func differ(goBytes, leanBytes []byte) (disagreement, error) {
 	goState, goEffects, err := leancopy.DecodeStep(goBytes)
@@ -4644,7 +4657,45 @@ func stepCases() []stepCase {
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
 	}
-	return append(cases, pullRequestOwnRowCases()...)
+	cases = append(cases, pullRequestOwnRowCases()...)
+	return append(cases, []stepCase{
+		{
+			// The copy's Witnesses/SiblingTesters.sD_finishes: w and v done, t passed with the read of its own head
+			// standing for the inputs the loader gives it, v's attestation head among them, its head holding no
+			// attestation key for v's pass of w: a tester's fence holds no sibling's head, so the settle makes t done.
+			name:   "sibling_testers_sheet_state",
+			start:  siblingTestersSheet(siblingTester),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[2]; x.State != workflow.TaskDone {
+					t.Fatalf("the settle left t %s; want it done: a tester holds no sibling's head", x.State)
+				}
+			},
+		},
+		{
+			// The control, Faults/SiblingHeadsWait.implCase: t implements, which keeps the fence, so it is not done.
+			name:   "sibling_testers_implementer_keeps_fence",
+			start:  siblingTestersSheet(siblingImplementer),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[2]; x.State == workflow.TaskDone {
+					t.Fatalf("the settle made t done; a task that implements keeps the fence")
+				}
+			},
+		},
+		{
+			// t implements and is then reviewed, and stands at its review step: the scope reads every step of its
+			// line, so the fence keeps it and it is not done.
+			name:   "sibling_testers_reviewed_implementer_keeps_fence",
+			start:  siblingTestersSheet(siblingReviewedImplementer),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[2]; x.State == workflow.TaskDone {
+					t.Fatalf("the settle made t done; a task that implements and is reviewed keeps the fence")
+				}
+			},
+		},
+	}...)
 }
 
 func settleFixpointImpl() workflow.LineStep {
@@ -4815,6 +4866,51 @@ func pullRequestOwnRowCases() []stepCase {
 					a.Wait, effects[0])
 			}
 		}})
+}
+
+// The third task of siblingTestersSheet: a tester, a task that implements, or one that implements and is then
+// reviewed.
+const (
+	siblingTester = iota
+	siblingImplementer
+	siblingReviewedImplementer
+)
+
+// siblingTestersSheet is the copy's Witnesses/SiblingTesters.sD, or Faults/SiblingHeadsWait.implCase for an
+// implementer: w implements and is done at hw; v tests w, does not read t, and is done; t passed at h, the read of
+// its own head standing for the inputs the loader gives it (record.StoredPlan.ReadInputs: its join's inputs and v's
+// attestation of w at r), its join holding no attestation:w:v:1. A reviewed implementer stands at its review step,
+// after its implementation.
+func siblingTestersSheet(kind int) workflow.State {
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "q", Attests: true}
+	tester := workflow.Task{ID: "t", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskPassed,
+		Needs: []string{"w"}, PassedHead: "h", JoinedHead: "h",
+		JoinedInputs:      []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "w", Head: "hw"}},
+		ReadCompared:      []workflow.Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "w", Head: "hw"}},
+		ReadComparedKnown: true}
+	switch kind {
+	case siblingImplementer:
+		tester.Line = []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i",
+			Implements: true}}
+	case siblingReviewedImplementer:
+		tester.Line = []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i",
+			Implements: true}, {Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "r"}}
+		tester.At = 2
+	}
+	return workflow.State{Attests: true, RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "w", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i",
+				Implements: true}}, At: 1, State: workflow.TaskDone, PassedHead: "hw", JoinedHead: "hw",
+				JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}}},
+			{ID: "v", Line: []workflow.LineStep{test}, At: 1, State: workflow.TaskDone, Needs: []string{"w"},
+				PassedHead: "hv", JoinedHead: "hv",
+				JoinedInputs: []workflow.Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}},
+			tester,
+		},
+		Evidence: []workflow.Attestation{
+			{Task: "w", Attester: "t", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "rt", Verdict: workflow.VerdictPass},
+			{Task: "w", Attester: "v", Position: 1, Entry: 2, SourceHead: "hw", ReadHead: "r", Verdict: workflow.VerdictPass}},
+	}
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only
@@ -5718,10 +5814,10 @@ func TestStepAgreesWithLean(t *testing.T) {
 			witness(before, e, after, effects)
 		}
 		began := time.Now()
-		for seed := plan.base; ; seed++ {
-			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count {
-				break
-			}
+		stop := func() bool {
+			return plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count
+		}
+		compareSeed := func(seed uint64) {
 			core := goWorkflow
 			if plan.plant && seeds == 0 {
 				core = plantedCore()
@@ -5740,7 +5836,16 @@ func TestStepAgreesWithLean(t *testing.T) {
 					t.Errorf("LEANCOPY_FAILURES: %v", err)
 				}
 			}
-			seeds++
+		}
+		for seed := plan.base; !stop(); {
+			// seedsPerBatch seeds share one hand-off to the Lean thread (leanlink.Batch).
+			leanlink.Batch("seed comparisons", func() {
+				for i := 0; i < seedsPerBatch && !stop(); i++ {
+					compareSeed(seed)
+					seed++
+					seeds++
+				}
+			})
 		}
 		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
 		// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
