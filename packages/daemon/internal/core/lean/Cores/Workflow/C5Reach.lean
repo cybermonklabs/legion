@@ -345,12 +345,17 @@ theorem passAttested_at (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
 
 /-! ## Who waits for attestation after a taken report's rule 17 -/
 
-/-- `T` runs and waits for its attestation only where a task of the input did, or as the report's own
-task at its place. -/
+/-- A report leaves a running attestation waiter at an input wait, at its own place, or one step
+later when `moveOn` reads a listed failure at the advanced row. -/
 def WaitOK (s : State) (r : Report) (T : Task) : Prop :=
   T.state = TaskRunning → T.wait = WaitAttestation →
     (∃ t0 ∈ s.tasks, t0.id = T.id ∧ t0.«at» = T.«at» ∧ t0.state = TaskRunning ∧ t0.wait = WaitAttestation) ∨
-      T.id = (Case.task s r).id ∧ T.«at» = (Case.task s r).«at»
+      T.id = (Case.task s r).id ∧ (T.«at» = (Case.task s r).«at» ∨
+        T.«at» = (Case.task s r).«at» + 1 ∧
+          ∃ pre : Stepping, ∃ i < pre.s.tasks.length,
+            let u := pre.s.tasks.getD i default
+            u.id = T.id ∧ u.«at» = T.«at» ∧
+              retriesListedInput pre.s u (stepAt u u.«at»).1.role = true)
 
 /-- Every task of `l` that runs and waits for its attestation is `WaitOK`. -/
 def Waits (s : State) (r : Report) (l : List Task) : Prop := ∀ T ∈ l, WaitOK s r T
@@ -370,7 +375,7 @@ theorem WaitOK.fields {t u : Task} (h : WaitOK s r t) (h1 : u.id = t.id) (h2 : u
   exact h hs hw
 
 theorem WaitOK.src {u : Task} (h1 : u.id = (Case.task s r).id) (h2 : u.«at» = (Case.task s r).«at») : WaitOK s r u :=
-  fun _ _ => Or.inr ⟨h1, h2⟩
+  fun _ _ => Or.inr ⟨h1, Or.inl h2⟩
 
 theorem waitOK_default : WaitOK s r (default : Task) := WaitOK.of_state (by decide)
 
@@ -607,9 +612,11 @@ theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
     (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) : Waits s r (moveOn st ti c n w).s.tasks := by
   have hp := waits_passAttested h hs
   have hc := passAttested_clears st ti
+  have hframe := (SettleFrame.passAttested_frame st ti).1
+  have hat := passAttested_at st ti
   unfold moveOn
   dsimp only [Id.run, pure, bind]
-  generalize passAttested st ti = p at hp hc ⊢
+  generalize passAttested st ti = p at hp hc hframe hat ⊢
   obtain ⟨held, P⟩ := p
   dsimp only at hp hc ⊢
   cases held
@@ -618,6 +625,37 @@ theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
     repeat' split
     all_goals (try simp only [emit_tasks, tellEnded_tasks, forget_tasks, mootOwed_tasks])
     all_goals first
+      | (rename_i hretry _
+         let T := P.s.tasks.getD ti default
+         let U := { T with «at» := T.«at» + 1 }
+         let B := { mootOwed P (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted with
+           s.tasks := P.s.tasks.set ti U }
+         change Waits s r (waitAttestation B ti).s.tasks
+         change retriesListedInput B.s U (stepAt U U.«at»).1.role = true at hretry
+         have hl : B.s.tasks.length = P.s.tasks.length := by simp [B]
+         by_cases hi : ti < P.s.tasks.length
+         · have hi₀ : ti < st.s.tasks.length := by rw [← hframe.1.length]; exact hi
+           have hU : B.s.tasks.getD ti default = U := SettleFrame.getD_set_self hi
+           obtain ⟨hsid, hsat⟩ := hs hi₀
+           have tid : T.id = (Case.task s r).id := (SettleFrame.getD_id hframe.1.2.2.1 ti).trans hsid
+           have tat : T.«at» = (Case.task s r).«at» := (hat hi₀).trans hsat
+           have hn : U.wait != WaitAttestation := by change T.wait != WaitAttestation; rw [hw]; decide
+           unfold waitAttestation
+           rw [hU, if_pos hn]
+           simp only [forget_tasks, mootOwed_tasks, putTask]
+           change Waits s r ((P.s.tasks.set ti U).set ti { U with wait := WaitAttestation })
+           rw [List.set_set]
+           exact hp.set (fun _ _ => Or.inr ⟨tid, Or.inr ⟨congrArg (· + 1) tat,
+             B, ti, hl.symm ▸ hi, by rw [hU], by rw [hU], by rw [hU]; exact hretry⟩⟩)
+         · unfold waitAttestation
+           split
+           · simp only [forget_tasks, mootOwed_tasks, putTask]
+             change Waits s r ((P.s.tasks.set ti U).set ti _)
+             rw [List.set_set, List.set_eq_of_length_le (Nat.le_of_not_lt hi)]
+             exact hp
+           · change Waits s r (P.s.tasks.set ti U)
+             rw [List.set_eq_of_length_le (Nat.le_of_not_lt hi)]
+             exact hp)
       | (refine waits_enter ?_ (WaitOK.of_wait (by dsimp only; rw [hw]; decide))
          dsimp only [putTask]
          exact hp.set (WaitOK.of_wait (by dsimp only; rw [hw]; decide)))

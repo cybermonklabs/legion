@@ -377,7 +377,9 @@ instance (s : State) : Decidable (NoMergeWaits s) := by unfold NoMergeWaits; inf
 
 /-- A stored explicit target is among the work the plan supplies. `plan/blocks.go:233–241` and
 `plan/validate.go:330–334` refuse an entry without its need; `plan/attests_test.go:18–55` tests both
-the refusal and the admitted control. `corerun/workflowcore/load.go:312–313` copies the stored lists. -/
+the refusal and the admitted control. `corerun/workflowcore/load.go:312–313` copies the stored lists.
+The pre-release backfill walks the needs in `store/migrations/20261221101726_plan_task_attests.up.sql:88–115`;
+`corerun/workflowcore/attests_upgrade_test.go` checks direct and transitive inputs after loading. -/
 def LoadedAttestationTargets (s : State) : Prop :=
   ∀ t ∈ s.tasks, ∀ id ∈ t.attestationTargets.getD [], id ∈ t.needs ++ implementationInputs s.tasks t
 

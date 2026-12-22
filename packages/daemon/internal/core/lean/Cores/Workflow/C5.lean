@@ -2168,11 +2168,15 @@ theorem Ok.waitVerifying {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A
   · exact ok_update h (C5Frames.lines_putTask h.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl))
 
-/-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
-(`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
+/-- A settle rejoin withdraws the starts it supersedes. With distinct source ids the caller supplies
+the actual branch, and the retry arm records the pass's snapshot and all of its guards. -/
 theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
     (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) (ha : s.attests = true)
-    (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti c) := by
+    (hl : s.lingers = false)
+    (hc : C5Frames.DistinctTasks s → ∀ t ∈ s.tasks,
+      t.id = (st.s.tasks.getD ti default).id → t.line = (st.s.tasks.getD ti default).line →
+      implements (st.s.tasks.getD ti default) = false ∨ C5Frames.ListedRetryJoin t) :
+    Ok s e A (rejoinAttester st ti c) := by
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
   split
@@ -2180,22 +2184,27 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
   · rename_i hg
     split
     · exact Ok.waitVerifying h
-    have hg' : implements (st.s.tasks.getD ti default) = false ∧
-        (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true := by
-      revert hg
-      cases implements (st.s.tasks.getD ti default) <;>
-        cases (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 <;> simp
+    have hg' : (stepAt (st.s.tasks.getD ti default)
+        (if implements (st.s.tasks.getD ti default) then (st.s.tasks.getD ti default).«at»
+         else firstAttesting (st.s.tasks.getD ti default))).2 = true := by
+      exact Bool.of_not_eq_true (fun he => hg (by simp only [he, Bool.not_false]))
     have hj : C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id := by
       refine ⟨hev, ha, hl, ?_⟩
       rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -⟩
       · exfalso
-        have h2 := hg'.2
+        have h2 := hg'
         generalize st.s.tasks.getD ti default = T at hnil h2
-        unfold stepAt firstAttesting at h2
+        unfold stepAt at h2
         simp [hnil] at h2
-      · refine ⟨original, ho, hid, ?_, ?_⟩
-        · unfold implements; rw [hline]; exact hg'.1
-        · unfold stepAt firstAttesting; rw [hline]; exact hg'.2
+      · refine ⟨original, ho, hid, fun hd => ?_⟩
+        rcases hc hd original ho hid hline with hi | hr
+        · have hs : implements original = false := by unfold implements; rw [hline]; exact hi
+          refine Or.inl ⟨hs, ?_⟩
+          simp only [hi, Bool.false_eq_true, ↓reduceIte] at hg'
+          unfold stepAt firstAttesting
+          rw [hline]
+          exact hg'
+        · exact Or.inr hr
     refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
       (tail := [?j]) h ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
         (by simpa only [emit_eq, mootOwed_eq] using h.pull) (WaitersFrom.of_eq (by simp only [emit_eq, mootOwed_eq]))
@@ -2639,9 +2648,33 @@ theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok 
        exact ⟨_, stands_put' (taskIndex_self hl) rfl⟩)
     | (exfalso; simp_all)
 
+private def joinKeys (tasks : List Task) : List (String × List LineStep) :=
+  tasks.map fun t => (t.id, t.line)
+
+private theorem joinKeys_set {tasks : List Task} {i : Nat} {u : Task}
+    (hi : u.id = (tasks.getD i default).id) (hl : u.line = (tasks.getD i default).line) :
+    joinKeys (tasks.set i u) = joinKeys tasks := by
+  unfold joinKeys
+  rw [List.map_set, hi, hl, ← List.map_set, C5Frames.set_getD_self]
+
+private theorem joinKeys_rejoin (st : Stepping) (i : Nat) (carried : Bool) :
+    joinKeys (rejoinAttester st i carried).s.tasks = joinKeys st.s.tasks := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  · split
+    · unfold waitVerifying
+      split
+      · rfl
+      · exact joinKeys_set rfl rfl
+    · rw [emit_eq, clearRejoinedRound_eq, mootOwed_eq]
+      exact joinKeys_set rfl rfl
+
 /-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`), and each task
 it rejoins (LEGION's decision of 2026-12-17 08:05Z) is rejoined as the attestation settle rejoins a task. -/
-theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
+theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle)
+    (hN : C5Frames.DistinctTasks s → (st.s.tasks.map (·.id)).Nodup) :
     Ok s e A (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -2653,22 +2686,51 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       revert hc; cases st.s.lingers <;> simp
     have hat : s.attests = true := h.settings.1.symm.trans hst
     have hal : s.lingers = false := h.settings.2.symm.trans hstl
-    refine forIn_inv (Ok s e A) h fun t _ p hp => ?_
-    show Ok s e A (lackingStep st.s t p)
+    let P := fun p : Stepping => Ok s e A p ∧ joinKeys p.s.tasks = joinKeys st.s.tasks
+    refine (forIn_invariant_mem _ _ _ P ⟨h, rfl⟩ ?_).1
+    intro t ht p ⟨hp, hkeys⟩
+    have hi : p.s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+      simpa only [joinKeys, List.map_map, Function.comp_def] using congrArg (List.map Prod.fst) hkeys
+    have hf : t.id ∈ p.s.tasks.map (·.id) := hi.symm ▸ List.mem_map_of_mem ht
+    obtain ⟨-, hk, hid⟩ := taskIndex_found hf
+    show P (lackingStep st.s t p)
     unfold lackingStep
     split
     · rename_i hcond
       split
-      · exact Ok.waitVerifying hp
+      · refine ⟨Ok.waitVerifying hp, ?_⟩
+        unfold waitVerifying
+        split
+        · exact hkeys
+        · exact (joinKeys_set rfl rfl).trans hkeys
       have h0 : lastImplementation (lackingTask p t) ≠ 0 := by
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hcond
         exact hcond.2
-      exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
+      refine ⟨Ok.returnMoved hp h0 (fun _ => ⟨Or.inr he, hat⟩), ?_⟩
+      obtain ⟨-, -, -, u, hset, hu, -, hline⟩ := returnMoved_shape p (lackingWhy st.s t (lackingTask p t)) hf
+      rw [hset]
+      exact (joinKeys_set (hu.trans hid.symm) hline).trans hkeys
     · split
-      · exact Ok.rejoinAttester hp (Or.inr he) hat hal
+      · rename_i hrejoin
+        refine ⟨Ok.rejoinAttester hp (Or.inr he) hat hal ?_, (joinKeys_rejoin p _ false).trans hkeys⟩
+        intro hd _ _ _ _
+        left
+        have hm : ((lackingTask p t).id, (lackingTask p t).line) ∈ joinKeys st.s.tasks := by
+          rw [← hkeys]
+          exact List.mem_map_of_mem (C5Frames.taskIndex_found (taskIndex_found hf).1).2.1
+        obtain ⟨v, hv, heq⟩ := List.mem_map.mp hm
+        have hvt : v = t := C5Frames.eq_of_ids_nodup (hN hd) hv ht ((congrArg Prod.fst heq).trans hid)
+        have hl : (lackingTask p t).line = t.line := by rw [← hvt]; exact (congrArg Prod.snd heq).symm
+        change implements (lackingTask p t) = false
+        unfold implements
+        rw [hl]
+        have hRe : rejoinsUnread st.s t = true := (Bool.and_eq_true.mp hrejoin).1
+        unfold rejoinsUnread at hRe
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hRe
+        first | exact hRe.1.1 | exact hRe.1.1.1 | exact hRe.1.1.1.1 | exact hRe.1.1.1.1.1
       · split
-        · exact Ok.readForward hp
-        · exact hp
+        · exact ⟨Ok.readForward hp, readForward_of hkeys (fun _ _ => hkeys) _ _⟩
+        · exact ⟨hp, hkeys⟩
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (hin : InputsReturn s e st)
@@ -2818,8 +2880,14 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl,
-        fun _ => SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hW.2 n)⟩
+    · rename_i hidle
+      have hin : implements ((Workflow.finishAttested st).s.tasks.getD n default) = false := by
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hidle
+        exact hidle.1.1.1.1
+      have hi : implements (x.s.tasks.getD n default) = false := by
+        rcases hxi'.2 n (Nat.le_refl n) with hE | ⟨-, hE⟩ <;> rw [hE] <;> exact hin
+      exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl (fun _ _ _ _ _ => Or.inl hi),
+        fun _ => SettleFrame.rejoin_step hxi' ((hW.2 n).rejoinSource (Or.inr hin)) (fun _ _ _ _ => hW.2 n)⟩
     split
     · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     rename_i hB
@@ -2837,21 +2905,41 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
       refine ⟨by rw [← hxn]; exact SettleFrame.taskIndex_nodup hxN hxl, ?_⟩
       rw [hT] at hr hw ⊢
       exact hwait hg'.1 hg'.2 _ (by simp [List.getD_eq_getElem?_getD, hstl]) hr hw
+    have hsrc := (hS n).rejoinSource (Or.inl hw)
+    have ordinary (c : Bool) (hi : implements ((Workflow.finishAttested st).s.tasks.getD n default) = false) :
+        Ok s e A (rejoinAttester x n c) :=
+      Ok.rejoinAttester hx hev hsa hsl (fun _ _ _ _ _ => Or.inl (hxn.symm ▸ hi))
+    split
+    · rename_i hretry
+      split
+      · rename_i hready
+        have ⟨-, -, hj, hok⟩ := SettleAttest.guard_parts (Bool.of_not_eq_true hB)
+        have hImpl : implements ((Workflow.finishAttested st).s.tasks.getD n default) = true := by
+          unfold retriesListedInput at hretry
+          simp only [Bool.and_eq_true] at hretry
+          exact hretry.1.1.2
+        have hC : Ok s e A (rejoinAttester x n false) := by
+          apply Ok.rejoinAttester hx hev hsa hsl
+          intro _ original _ hid hline
+          exact Or.inr ⟨st, n, hn, (hxn ▸ hid).symm, (hxn ▸ hline).symm, hImpl, hr, hw, hj, hok, hretry, hready⟩
+        exact ⟨_, rfl, hC, fun _ => SettleFrame.rejoin_step hxi' hsrc (fun _ _ _ _ => hS n)⟩
+      · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     repeat' split
     all_goals refine ⟨_, rfl, ?_, fun _ => ?_⟩
     all_goals first
       | exact hx
-      | exact Ok.rejoinAttester hx hev hsa hsl
+      | (apply ordinary; rename_i hguard; simp only [Bool.and_eq_true, Bool.not_eq_true'] at hguard;
+         first | exact hguard.1 | exact hguard.1.1)
       | exact Ok.moveOn hx hmv
       | exact hxi'.skip
-      | exact SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hS n)
+      | exact SettleFrame.rejoin_step hxi' hsrc (fun _ _ _ _ => hS n)
       | exact SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)
   · try dsimp only
     repeat' split
     all_goals refine ⟨_, rfl, ?_, fun hd' => absurd hd' hd⟩
     all_goals first
       | exact hx
-      | exact Ok.rejoinAttester hx hev hsa hsl
+      | exact Ok.rejoinAttester hx hev hsa hsl (fun hn _ _ _ _ => absurd hn hd)
       | exact Ok.moveOn hx (fun hd' => absurd hd' hd)
 
 /-- A pass of the settle keeps `SettleOK`: each task it leaves running and waiting for its attestation is one its
@@ -3711,15 +3799,16 @@ theorem awaitAgent_main_opens (s : State) (at_ : Core.Time) (t : Task) (step : L
 
 /-- A `Settle`'s release of the tasks held for their children: each is held again by a hold that still holds it, or
 runs again and is entered where it stands, an entry of the event (`C5Frames.ReleaseEntry`). -/
-theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle)
+private theorem Ok.releaseHeldRetro_frame {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle)
     (hids : C5Frames.DistinctTasks s → st.s.tasks.map (·.id) = s.tasks.map (·.id)) :
-    Ok s e A (releaseHeldRetro st) := by
+    Ok s e A (releaseHeldRetro st) ∧
+      (C5Frames.DistinctTasks s → (releaseHeldRetro st).s.tasks.map (·.id) = s.tasks.map (·.id)) := by
   let P : Stepping → Prop := fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id))
   unfold Workflow.releaseHeldRetro
   dsimp only [Id.run, pure, bind]
   split
-  · exact h
-  refine (forIn_range_inv P ⟨h, hids⟩ fun ti b hb => ?_).1
+  · exact ⟨h, hids⟩
+  refine forIn_range_inv P ⟨h, hids⟩ fun ti b hb => ?_
   obtain ⟨hb, hbi⟩ := hb
   dsimp only [Id.run, pure, bind]
   split
@@ -3805,6 +3894,22 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
+private theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  unfold Workflow.joinCarried
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  refine forIn_range_inv (fun b : Stepping => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)) rfl fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact hb
+  · exact (SettleFrame.map_id_set rfl).trans hb
+
+theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle)
+    (hids : C5Frames.DistinctTasks s → st.s.tasks.map (·.id) = s.tasks.map (·.id)) :
+    Ok s e A (releaseHeldRetro st) :=
+  (h.releaseHeldRetro_frame he hids).1
+
 /-- The end of the waits for a verifying, where no task verifies: each writes one task's wait, and no obligation opens,
 closes or is withdrawn. -/
 theorem Ok.releaseVerifying {st : Stepping} (h : Ok s e A st) : Ok s e A (releaseVerifying st) := by
@@ -3858,11 +3963,11 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations (Ok.releaseVerifying h0) (settleOK_released he) (Or.inr he)
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
-  have h3 := Ok.releaseHeldRetro h2 he fun hd => by
+  have h3 := Ok.releaseHeldRetro_frame h2 he fun hd => by
     rw [endOverRuns_tasks]
     exact (SettleFrame.settled_settle _ (by rw [releaseVerifying_ids]; exact hd)).2.2.1.trans
       (releaseVerifying_ids _)
-  exact (Ok.returnLacking (Ok.joinCarried h3) he).good
+  exact (Ok.returnLacking (Ok.joinCarried h3.1) he (fun hd => by rw [joinCarried_ids, h3.2 hd]; exact hd)).good
 
 /-! ### A run's end, on the pass -/
 
