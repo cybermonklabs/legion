@@ -243,6 +243,12 @@ func readObjectPart(files fs.FS, path, field string, optional bool, problem *Loa
 					problem.add(path, "event "+key+" must be inside hooks")
 				}
 			}
+		} else if field == "mcpServers" {
+			for _, key := range slices.Sorted(maps.Keys(object)) {
+				if key != field {
+					problem.add(path, fmt.Sprintf("unexpected top-level key %q; server names belong inside mcpServers", key))
+				}
+			}
 		}
 		return raw
 	}

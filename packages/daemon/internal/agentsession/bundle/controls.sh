@@ -29,6 +29,7 @@ for control in "$@"; do
         zero-resume-delay) test='^TestResumeAfterRequiresPositiveDuration$'; message='was not refused by name';;
         stale-prepared-config) test='^TestPreparedConfigRefusesEditedSources$'; message='prepared edit was silently ignored';;
         empty-key-fallback) test='^TestAbsentFieldDoesNotUseEmptyKey$'; message='absent auth returned';;
+        mcp-wrapper-unknown-ignored) test='^TestMCPWrapperRefusesUnknownTopLevelKeys$'; message='bundle loaded while ignoring MCP wrapper keys';;
         *) printf 'unknown bundle control: %s\n' "$control" >&2; exit 2;;
     esac
     patch=$here/controls/$control.patch

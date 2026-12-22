@@ -724,3 +724,33 @@ func TestAbsentFieldDoesNotUseEmptyKey(t *testing.T) {
 		t.Fatalf("absent auth returned %v; want nil", got)
 	}
 }
+
+func TestMCPWrapperRefusesUnknownTopLevelKeys(t *testing.T) {
+	for _, file := range []string{".mcp.json", "servers/custom.json"} {
+		for _, tc := range []struct{ name, body, key string }{
+			{"case alias", `{"mcpServers":{"kept":{"command":"one"}},"McpServers":{"lost":{"command":"two"}}}`, "McpServers"},
+			{"unrelated field", `{"mcpServers":{"kept":{"command":"one"}},"extra":1}`, "extra"},
+			{"bare map", `{"kept":{"command":"one"},"McpServers":{"command":"two"}}`, ""},
+		} {
+			t.Run(file+"/"+tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				write(t, dir, ".claude-plugin/plugin.json", fmt.Sprintf(`{"name":"fixture","mcpServers":%q}`, file))
+				write(t, dir, file, tc.body)
+				b, err := LoadBundle(dir, t.TempDir())
+				if tc.key == "" {
+					if err != nil || len(b.MCPServers) != 2 || b.MCPServers[0].Name != "McpServers" || b.MCPServers[1].Name != "kept" {
+						t.Fatalf("bare server map did not load: %+v, %v", b.MCPServers, err)
+					}
+					return
+				}
+				var refusal *LoadError
+				if !errors.As(err, &refusal) {
+					t.Fatalf("bundle loaded while ignoring MCP wrapper keys: %v", err)
+				}
+				if want := fmt.Sprintf("%s: unexpected top-level key %q; server names belong inside mcpServers", file, tc.key); !slices.Contains(refusal.Parts, want) {
+					t.Errorf("refusal omitted wrapper key %q: %v", tc.key, refusal.Parts)
+				}
+			})
+		}
+	}
+}
