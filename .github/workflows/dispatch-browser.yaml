@@ -153,15 +153,11 @@ jobs:
           path: |
             ${{ steps.outputs.outputs.dir }}/blob-report
             ${{ steps.outputs.outputs.dir }}/rows
-      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
-      - name: What the run left behind
-        if: always()
-        run: .github/scripts/dispatch-browser-alone-record.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: ${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dispatch-e2e-record
+          path: ${{ steps.outputs.outputs.dir }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#alone-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
