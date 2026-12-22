@@ -67,6 +67,13 @@ type hooks struct {
 	// staged part key is acknowledged, with the key's subject: a test holds a change there after
 	// its step 1 stored the key and before its step 2 reads the head again.
 	bucketWritten func(ctx context.Context, subject string)
+	// guardWriting is called by createIfAbsent before the guard reads the subject of an
+	// expect-empty write, with the write's kind and that subject, so a test sees each kind guarded.
+	guardWriting func(ctx context.Context, kind writeKind, subject string)
+	// guardReads stands in for the JetStream API every guard read goes through (guardAPI), given
+	// the one the replica made on the write's connection: a test answers the leader's reads of one
+	// subject from a script of its own.
+	guardReads func(api bus.JetStreamAPI) bus.JetStreamAPI
 	// noticePublishing is called once a dead-letter record that names a notice is durable, before
 	// the service publishes the notice under the nonce that record holds, with the dead-letter
 	// subject: a message stored here under that nonce is one the notice's publish is answered as a
@@ -191,6 +198,12 @@ func (h hooks) bucketWrites(ctx context.Context, subject string) {
 func (h hooks) bucketStored(ctx context.Context, subject string) {
 	if h.bucketWritten != nil {
 		h.bucketWritten(ctx, subject)
+	}
+}
+
+func (h hooks) guardWrite(ctx context.Context, kind writeKind, subject string) {
+	if h.guardWriting != nil {
+		h.guardWriting(ctx, kind, subject)
 	}
 }
 

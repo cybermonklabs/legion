@@ -116,7 +116,7 @@ func newBudgetRig(t *testing.T, perMinute, burst int) *budgetRig {
 // budget is a budget of the rig's own of limit, on the operator's connection and the rig's clock.
 func (r *budgetRig) budget(limit senderbudget.Limit) *senderbudget.Budget {
 	r.t.Helper()
-	budget, err := senderbudget.New(r.client, limit, r.clock.now)
+	budget, err := senderbudget.New(r.client, bus.JetStreamAPI{Requests: r.client.APIRequester()}, limit, r.clock.now)
 	if err != nil {
 		r.t.Fatalf("make the budget of %+v: %v", limit, err)
 	}
@@ -947,7 +947,7 @@ func TestARecordEntryHoldsTheKeyDigestAndNoPublicationID(t *testing.T) {
 // a burst of 2,000 at the rate's largest, 60,000 a minute.
 func TestNewRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 	for _, limit := range []senderbudget.Limit{{PerMinute: 60, Burst: 2001}, {PerMinute: 2001, Burst: 2001}} {
-		_, err := senderbudget.New(nil, limit, nil)
+		_, err := senderbudget.New(nil, bus.JetStreamAPI{}, limit, nil)
 		if err == nil {
 			t.Errorf("New(%+v) made a budget, want a refusal", limit)
 			continue
@@ -959,7 +959,7 @@ func TestNewRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 		}
 	}
 	for _, limit := range []senderbudget.Limit{{PerMinute: 60000, Burst: 2000}, {PerMinute: 2000, Burst: 2000}} {
-		if _, err := senderbudget.New(nil, limit, nil); err != nil {
+		if _, err := senderbudget.New(nil, bus.JetStreamAPI{}, limit, nil); err != nil {
 			t.Errorf("New(%+v): %v, want a budget", limit, err)
 		}
 	}

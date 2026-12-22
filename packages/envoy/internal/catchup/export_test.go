@@ -48,6 +48,12 @@ type Hooks struct {
 	// BucketWritten is called once a fenced append of a topic text, authority part or staged part
 	// key is acknowledged, with the key's subject.
 	BucketWritten func(ctx context.Context, subject string)
+	// GuardWriting is called before the guard reads the subject of each expect-empty write, with
+	// the write's kind and that subject.
+	GuardWriting func(ctx context.Context, kind string, subject string)
+	// GuardReads stands in for the JetStream API each guard read goes through, given the one the
+	// replica made on the write's connection.
+	GuardReads func(api bus.JetStreamAPI) bus.JetStreamAPI
 	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
 	// its notice is published, with the dead-letter subject.
 	NoticePublishing func(ctx context.Context, subject string)
@@ -89,6 +95,10 @@ type Hooks struct {
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
 // oldest-owed observations that run (OwedObservationsRunning).
 func SetHooks(cfg *Config, h Hooks) {
+	var guardWriting func(context.Context, writeKind, string)
+	if h.GuardWriting != nil {
+		guardWriting = func(ctx context.Context, kind writeKind, subject string) { h.GuardWriting(ctx, string(kind), subject) }
+	}
 	cfg.hooks = hooks{
 		started:             h.Started,
 		captured:            h.Captured,
@@ -102,6 +112,8 @@ func SetHooks(cfg *Config, h Hooks) {
 		recordWriting:       h.RecordWriting,
 		bucketWriting:       h.BucketWriting,
 		bucketWritten:       h.BucketWritten,
+		guardWriting:        guardWriting,
+		guardReads:          h.GuardReads,
 		noticePublishing:    h.NoticePublishing,
 		admissionReading:    h.AdmissionReading,
 		landingReading:      h.LandingReading,

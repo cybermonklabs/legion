@@ -155,6 +155,9 @@ type Service struct {
 	noticeNonceTaken *metrics.Counter
 	// unfinishedPasses counts the collection passes still running at their hour mark, each once.
 	unfinishedPasses *metrics.Counter
+	// unreadable counts each subject a guard read or a reader of catch-up found listed by its
+	// stream's leader with no last message it could read (guardAPI, countUnreadable).
+	unreadable *metrics.Counter
 	// refused and deadLettered count the permanent refusals libraries reported and the dead-letter
 	// records stored, and owed is what each live context owed at its last tail check, which the
 	// oldest-owed gauge reads: the series of observed delivery (ObservedSeries).
@@ -253,6 +256,7 @@ func New(cfg Config) (*Service, error) {
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
+	s.unreadable = bus.RegisterUnreadableSubjects(s.registry)
 	s.registry.NewGaugeFunc(OldestOwedSeries, "Age in seconds, by catch-up's clock, of the oldest data item a live context still owes: the largest over the contexts this replica's tail checks read in the last heartbeat period, 0 when none of them owes one.", func() int64 {
 		return s.owed.oldest(s.now())
 	})
@@ -321,6 +325,9 @@ func (s *Service) start(ctx context.Context) error {
 	s.mu.Lock()
 	s.store = store
 	s.mu.Unlock()
+	for _, stream := range guardedStreams {
+		s.guardAPI(store).RegisterUnreadableSeries(stream, guardWriter)
+	}
 	for _, client := range []struct {
 		what   string
 		client *bus.Client
@@ -333,7 +340,7 @@ func (s *Service) start(ctx context.Context) error {
 	if err := s.startPinned(ctx); err != nil {
 		return err
 	}
-	budget, err := senderbudget.New(store, senderbudget.Limit{PerMinute: s.settings.SenderMessagesPerMinute, Burst: s.settings.SenderMessageBurst}, s.now)
+	budget, err := senderbudget.New(store, s.guardAPI(store), senderbudget.Limit{PerMinute: s.settings.SenderMessagesPerMinute, Burst: s.settings.SenderMessageBurst}, s.now)
 	if err != nil {
 		return &startRefusal{err}
 	}

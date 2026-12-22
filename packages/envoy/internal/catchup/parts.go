@@ -280,10 +280,12 @@ func (s *Service) manifestUnfollow(ctx context.Context, sid, cid string, request
 		if decided.again {
 			continue
 		}
-		if err := s.refreshTexts(ctx, conn, sid, cid, digests); err != nil {
+		h := decided.c.head
+		if err := s.refreshTexts(ctx, conn, sid, cid, digests, h.revision); errors.Is(err, errHeadMoved) {
+			continue
+		} else if err != nil {
 			return native.ContextCommitAnswer{}, nil, err
 		}
-		h := decided.c.head
 		value := h.kept()
 		value.StatusBefore, value.Collect, value.Retirement = value.Status, nil, nil
 		value.Follows = slices.Clone(value.Follows)

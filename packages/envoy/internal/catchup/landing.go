@@ -267,7 +267,7 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client) (landed bo
 }
 
 // syncKey is h.sync's last revision and stored time, read at the leader of the bucket's stream: 0
-// while the key holds no message.
+// while the key holds no message or a delete marker, which holds no sync.
 func (s *Service) syncKey(ctx context.Context, conn *bus.Client) (uint64, time.Time, error) {
 	msg, err := conn.LastBySubject(ctx, contextRecordsStream, native.ContextSyncKeySubject)
 	if errors.Is(err, bus.ErrNoMessage) {
@@ -276,30 +276,48 @@ func (s *Service) syncKey(ctx context.Context, conn *bus.Client) (uint64, time.T
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("read the key %s: %w", native.ContextSyncKey, err)
 	}
+	if markerMessage(msg) {
+		return 0, time.Time{}, nil
+	}
 	return msg.Sequence, msg.Time, nil
 }
 
 // putFallbackSync puts a nonce to h.sync conditional on its revision revision, as a settling write,
 // and answers the revision a wait proves the pass's heads by: the put's own, or, where the put was
-// refused or neither of its two sends was answered, h.sync's revision read again.
+// refused or neither of its two sends was answered, h.sync's revision read again. At revision 0 the
+// put goes through the guard (createIfAbsent), at 0 or at a delete marker's revision: a sync the
+// guard finds is the one waited for, and a record the leader cannot read, or a put the guard leaves
+// unknown, is an error, which leaves the pass's unproved contexts to the next pass.
 func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revision uint64) (uint64, error) {
 	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
 	if err != nil {
 		return 0, err
 	}
+	put := func(ctx context.Context, expected uint64) (uint64, error) {
+		s.hooks.bucketWrites(ctx, native.ContextSyncKeySubject)
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		defer cancel()
+		return conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, expected)
+	}
 	for sent := 1; ; sent++ {
 		if _, err := s.admit(ctx, softlimit.Settling, syncCharge(uint64(native.JSONSequenceMax), body)); err != nil {
 			return 0, err
 		}
-		s.hooks.bucketWrites(ctx, native.ContextSyncKeySubject)
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		stored, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, revision)
-		cancel()
+		var stored uint64
+		if revision == 0 {
+			stored, err = s.createIfAbsent(ctx, conn, contextRecordsStream, native.ContextSyncKeySubject, kindFallbackSync, put)
+		} else {
+			stored, err = put(ctx, revision)
+		}
+		var found *bus.SubjectExistsError
 		switch {
 		case err == nil:
 			return stored, nil
+		case errors.As(err, &found):
+			return found.Seq, nil
 		case errors.Is(err, bus.ErrUnacknowledged) && sent < 2 && ctx.Err() == nil:
 			continue
+		case errors.Is(err, bus.ErrCreateUnknown):
 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil:
 			current, _, err := s.syncKey(ctx, conn)
 			return current, err
