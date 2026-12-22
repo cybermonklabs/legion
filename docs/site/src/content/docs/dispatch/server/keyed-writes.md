@@ -69,6 +69,7 @@ An `Expect: 100-continue` repeat is `KEY_IN_FLIGHT` at once, with nothing read.
 The key is claimed, and its answer recorded, on a context the client's leaving does not end, bounded at 10 s.
 
 Command plan review and reversal require the person's own sign-in before Dispatch looks up a key.
+Once admitted, review, reversal and replay recheck the current cookie session and membership without renewing or ending either.
 Reversal also refuses any request body at that point, including JSON `null`.
 These pre-key refusals do not echo the key.
 

@@ -213,7 +213,7 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 			}
 		}
 	}
-	if err := s.confirmGoingSignIn(ctx, signIn); err != nil {
+	if err := s.confirmGoingSignInOn(ctx, pool, signIn); err != nil {
 		return out, err
 	}
 	if len(keys) != 0 {

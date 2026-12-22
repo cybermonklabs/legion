@@ -778,7 +778,7 @@ type server struct {
 	deps           Deps
 	goingRunEvents *GoingRunEventSignal
 	agentReads     http.Handler
-	goingWrites    http.Handler
+	goingWrites    *http.ServeMux
 	goingReaders   goingRunReaders
 	// searchItemsFilled holds that the search items fill has finished, once a search has read it
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
@@ -1304,6 +1304,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.referenceReads = referenceReadsMux(s, routes)
 	agentReads := http.NewServeMux()
 	s.agentReads = agentReads
+	// Only command-write routes are mounted here, never the document socket or
+	// any other HTTP handler that would resolve the caller again.
 	goingWrites := http.NewServeMux()
 	s.goingWrites = goingWrites
 	for _, route := range routes {
@@ -2669,6 +2671,10 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 
 func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)
+	return s.actingResolvedPerson(w, r, actor, err)
+}
+
+func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, actor model.Actor, err error) (model.Actor, bool) {
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false

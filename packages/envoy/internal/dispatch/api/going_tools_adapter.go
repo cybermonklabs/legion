@@ -139,7 +139,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 		if name == "dispatch_doc_read" {
 			artifact = named.ID
 			var valid bool
-			pinned, valid = goingReferenceVersion(ref)
+			pinned, valid = text.DocumentReferenceVersion(ref)
 			if !valid {
 				return refuse("document reference has an invalid version")
 			}
@@ -291,27 +291,6 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	answer.Body, err = json.Marshal(detail)
 	answer.ETag = ""
 	return answer, err
-}
-
-func goingReferenceVersion(ref string) (int, bool) {
-	parsed, err := url.Parse(ref)
-	if err != nil {
-		return 0, false
-	}
-	version := parsed.Query().Get("version")
-	if version == "" {
-		version = parsed.Query().Get("v")
-	}
-	if version == "" && parsed.Scheme == "dispatch" {
-		if _, suffix, found := strings.Cut(parsed.Path, "@v"); found {
-			version = suffix
-		}
-	}
-	if version == "" {
-		return 0, true
-	}
-	number, err := strconv.Atoi(version)
-	return number, err == nil && number > 0
 }
 
 // goingPeopleCandidates narrows the existing directory. It never invents a people tool or

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -23,11 +24,22 @@ type goingReviewInput struct {
 }
 
 func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (string, model.Actor, goingGrant, bool) {
-	id, person, ok := s.callGoingRun(w, r)
+	// The route's scope gate has already resolved the credential for this request.
+	// Neither a key hook nor a handler may fall back to sign-in bookkeeping.
+	caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	if !ok {
+		s.writeAuthenticationError(w, r, identity.ErrNoIdentity)
+		return "", model.Actor{}, goingGrant{}, false
+	}
+	person, ok := s.actingResolvedPerson(w, r, caller.actor, caller.err)
 	if !ok {
 		return "", model.Actor{}, goingGrant{}, false
 	}
-	grant, err := s.goingGrantOf(r)
+	id, ok := parseGoingRunID(w, r)
+	if !ok {
+		return "", model.Actor{}, goingGrant{}, false
+	}
+	grant, err := s.goingGrantFor(r, caller.actor, caller.human)
 	if err != nil || grant.kind == goingGrantToken {
 		writeError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
 		return "", model.Actor{}, goingGrant{}, false
@@ -56,7 +68,7 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 		return "", nil, false
 	}
 	if signIn.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, pool, signIn, true); err != nil {
+		if err := s.goingSignInStands(ctx, pool, signIn, true, currentGoingMembership); err != nil {
 			var ended goingGrantEnded
 			if errors.As(err, &ended) {
 				writeError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
@@ -238,13 +250,9 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	return &next, nil
 }
 
-func (s *server) confirmGoingSignIn(ctx context.Context, grant goingGrant) error {
-	return s.confirmGoingSignInOn(ctx, nil, grant)
-}
-
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, q, grant, true); err != nil {
+		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
 			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
 		}
 	}
