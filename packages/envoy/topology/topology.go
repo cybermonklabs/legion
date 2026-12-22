@@ -1,6 +1,7 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). The webhook listener is the only serving program that
-// creates stores in this table: it makes the CI events stream and ClickHouse's durable if absent.
+// source of its settings (Declared). No serving program makes these stores for itself but the
+// webhook listener, which creates the CI events stream and ClickHouse's durable when the hub lacks
+// them. Each call to Declared returns fresh values that callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -31,6 +32,8 @@ const (
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
 	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
+	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
+	PrivateProjectsBucket = "envoy_private_projects"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -269,7 +272,9 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
-// Declared returns the hub's ordered topology, including intake's stream and body store.
+// Declared returns the hub's ordered topology, including the private-projects bucket and intake's
+// stream and body store. Every row uses file storage at 3 replicas. Each call returns fresh values
+// callers may change.
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
 	return []Store{
@@ -334,6 +339,16 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PrivateProjectsBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-9386",
+			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
 		},
 		{
 			Stream: &nats.StreamConfig{
