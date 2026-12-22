@@ -444,7 +444,7 @@ func TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied(t *testing
 	w.catchUpRootTimeout = 3 * time.Second
 
 	for attempt := 1; ; attempt++ {
-		err := w.catchUpCheckStates(context.Background())
+		err := w.catchUpCheckStates(testwait.Context(t))
 		if err == nil {
 			break
 		}

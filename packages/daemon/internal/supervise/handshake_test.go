@@ -231,7 +231,7 @@ func TestADeathTakesTheHandshakesConfirmationBackOnlyWhileItIsInDoubt(t *testing
 		unconfirmed := EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued}
 		h.wantHandshake("after the death took the task back with its send in flight,", unconfirmed)
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		h.wantHandshake("after the send of the dead process answered,", unconfirmed)
 		h.restart()
 		h.wantHandshake("after a restart read the claim back,", unconfirmed)
@@ -308,7 +308,7 @@ func TestADeathTakesTheHandshakesConfirmationBackOnlyWhileItIsInDoubt(t *testing
 		tookBack(t, h)
 		h.wantHandshake("after the death took the task back once its prompt's result had come, its send still in flight,", kept)
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		h.wantHandshake("after the send of the dead process answered,", kept)
 		h.restart()
 		h.wantHandshake("after a restart read the claim back,", kept)

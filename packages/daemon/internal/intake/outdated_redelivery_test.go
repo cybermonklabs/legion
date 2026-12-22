@@ -205,7 +205,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 	go func() { done <- consumers.Run(run, append(handlers, r)...) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 			t.Errorf("Run: %v", err)
 		}
 	})

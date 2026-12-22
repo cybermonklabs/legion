@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // heldTaskTurnBound is the rig's wait for the turn of an acknowledged prompt
@@ -69,7 +70,7 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	if fired := clock.fire(heldTaskTurnBound); fired != 1 {
 		t.Fatalf("firing the wait for the turn ran %d timers, want 1", fired)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	taken := r.pending()
 	if taken == nil || taken.ID != first || !taken.ConfirmedAt.IsZero() {
 		t.Fatalf("the architect holds %#v after the wait ran out, want the task back under its id %s, unconfirmed", taken, first)
@@ -81,7 +82,7 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	if err := machine.Handle(r.ctx, aliveObservation(machine)); err != nil {
 		t.Fatalf("post the sweep's observation: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	r.conn.FailPrompt(nil)
 	prompts = r.conn.Prompts()
 	if len(prompts) != 2 || prompts[1].DeliveryID != first || !strings.Contains(prompts[1].Message, ref) {
@@ -92,7 +93,7 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token}); err != nil {
 		t.Fatalf("start the late turn: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if confirmed := r.pending(); confirmed == nil || confirmed.ConfirmedAt.IsZero() {
 		t.Fatalf("the architect holds %#v in the late turn, want its task confirmed by the turn of its outstanding prompt %s",
 			confirmed, first)
@@ -110,7 +111,7 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	if pending := r.pending(); pending != nil {
 		t.Fatalf("the architect still holds %#v, want the task settled by its prompt's result", pending)
@@ -176,7 +177,7 @@ func (r *heldTaskRig) turnOn(machine *supervise.Machine, delivery string) {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T: %v", ev, err)
 		}
-		machine.Wait()
+		testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	if pending := r.pending(); pending != nil {
 		r.t.Fatalf("the architect still holds %#v after the turn on %s, want it settled", pending, delivery)
@@ -203,7 +204,7 @@ func (r *heldTaskRig) relaunchArchitect(machine *supervise.Machine) {
 		Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
 		r.t.Fatalf("end the architect's process: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
 	r.bootArchitect(machine, "the relaunched architect")
 }
