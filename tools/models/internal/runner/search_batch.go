@@ -3,9 +3,14 @@ package runner
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
+	"strconv"
+	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
@@ -57,7 +62,11 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 	if len(q.inductive) != 0 {
 		flags = groupedFlags([]string{"--invariants"}, q.inductive)
 	}
-	out, seed := q.run(ctx, tree, check{flags: groupedFlags(append(flags, "--witnesses"), props)}, "witness", "")
+	flags = groupedFlags(append(flags, "--witnesses"), props)
+	if q.bounds.WitnessShards > 1 {
+		return q.witnessShards(ctx, tree, props, flags)
+	}
+	out, seed := q.run(ctx, tree, check{flags: flags}, "witness", "")
 	verdicts := verdict.QuintWitnesses(out, props, q.bounds.Samples)
 	batch := searchBatch{kind: "witness", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
 	var unresolved verdict.Exploration
@@ -83,6 +92,87 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 				batch.rows = append(batch.rows, row)
 			}
 		}
+	}
+	return batch
+}
+
+// witnessShards changes only the sample stream. Each process checks every invariant and reports
+// every witness, and occupies one slot in the same pool as the proof and the fault searches.
+func (q *search) witnessShards(ctx context.Context, tree string, props []manifest.Property, flags []string) searchBatch {
+	count := uint64(q.bounds.WitnessShards)
+	total, _ := strconv.ParseUint(q.bounds.Samples.String(), 10, 64) // The manifest validated both.
+	base, _ := manifest.ParseSeed(q.bounds.Seed)
+	type shard struct {
+		out     checker.Output
+		seed    string
+		samples uint64
+	}
+	shards := make([]shard, count)
+	start := time.Now()
+	var group sync.WaitGroup
+	for i := range shards {
+		group.Go(func() {
+			sub := *q
+			part := total / count
+			if uint64(i) < total%count {
+				part++
+			}
+			sub.bounds.Samples = json.Number(strconv.FormatUint(part, 10))
+			sub.bounds.Seed = fmt.Sprintf("0x%x", base+uint64(i))
+			sub.args = sub.simulateArgs()
+			out, seed := sub.run(ctx, tree, check{flags: flags}, "witness", "")
+			shards[i] = shard{out, seed, part}
+		})
+	}
+	group.Wait()
+	elapsed := time.Since(start)
+
+	reached := make(map[string]string, len(props))
+	batch := searchBatch{kind: "witness", limits: fmt.Sprintf("samples=%d shards=%d", total, count), elapsed: &elapsed}
+	var completed uint64
+	var problem string
+	for i, shard := range shards {
+		n := verdict.QuintExplored(shard.out, false, "").Explored // Do not equate requested and completed samples.
+		witnesses := verdict.QuintWitnesses(shard.out, props)
+		unavailable := false
+		for _, v := range witnesses {
+			unavailable = unavailable || v.Status == verdict.NoResult || v.Status == verdict.NotRun
+		}
+		if unavailable || shard.out.Incomplete() || shard.out.Code != 0 || n == nil || *n != shard.samples {
+			if problem == "" {
+				problem = fmt.Sprintf("witness shard %d (seed %s) did not pass with %d completed samples", i+1, shard.seed, shard.samples)
+			}
+		} else {
+			completed += *n
+		}
+		for name, v := range witnesses {
+			if v.Status == verdict.Pass && reached[name] == "" {
+				reached[name] = shard.seed
+			}
+		}
+		holds := verdict.QuintHolds(shard.out, q.inductive, false)
+		for _, p := range q.inductive {
+			if v := holds[p.Name]; v.Status == verdict.Fail {
+				row := q.row(p.Name, "witness", "", v)
+				row.Seed, row.Elapsed = shard.seed, shard.out.Elapsed
+				batch.rows = append(batch.rows, row)
+			}
+		}
+	}
+	for _, p := range props {
+		seed := reached[p.Name]
+		v := verdict.Verdict{Status: verdict.Pass, Detail: "observed " + p.Name}
+		switch {
+		case problem != "":
+			v = noResult(problem)
+		case seed == "":
+			v = verdict.Verdict{Status: verdict.Fail, Detail: "no shard reached " + p.Name}
+		}
+		v.Exploration = verdict.Exploration{Unit: "samples", Explored: &completed}
+		row := q.row(p.Name, "witness", "", v)
+		row.Bounds += fmt.Sprintf(" shards=%d base_seed=%s", count, q.bounds.Seed)
+		row.Seed, row.Elapsed = seed, &elapsed
+		batch.rows = append(batch.rows, row)
 	}
 	return batch
 }

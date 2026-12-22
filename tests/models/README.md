@@ -212,7 +212,12 @@ It prints one line per build, `models: built <module> <package> in <seconds>s`, 
 
 ### Quint search
 
-Simulation checks non-temporal `hold` invariants together and checks witnesses together in a separate run.
+Simulation checks non-temporal `hold` invariants together and checks witnesses in a separate batch.
+The CI-only `simulate.witness_shards` divides the same sample budget among separate Quint
+processes. Seeds start at `simulate.seed` and increase by one per shard. Each process checks the
+same invariants and takes one slot from `--jobs`. The batch requires the reported sample count
+of every shard and each witness in at least one shard. An incomplete shard cannot produce a
+passing batch; an invariant violation still fails that invariant.
 If the invariant run stops at a violation, it fails only the invariants it names.
 TLC decides the others, or simulation checks each alone if `exhaustive` does not follow.
 Simulation checks each `violate` property in its own run.
@@ -318,7 +323,9 @@ The rows still come in stage order: the faults' after the Go tests'.
 An exhaustive check that a simulated trace in the same main file and module can decide waits for its own property's simulated row, not for the rest of `simulate`, and enters the stage's pool only once that row is decided, so it holds none of the stage's workers while it waits; the stage's other checks start at once.
 A Lean model runs its stages one after another, since each needs the build.
 Within a stage, a TLC search runs up to `max(1, jobs / workers)` checks at once, and Rust simulation and Quint test files up to `jobs`.
-A combined hold or witness run stays one task. Holds left undecided by a combined violation run in a second bounded batch.
+A combined hold run stays one task. A witness batch also stays one task in its stage's queue,
+but each of its processes uses a separate checker slot. Holds left undecided by a combined
+violation run in a second bounded batch.
 Set `--jobs 1` to run one checker at a time. Result rows, reports and summaries keep stage order and, within a stage, property, test-file or fault declaration order, whatever order the checkers end in; timings are collected in the same order.
 Lean build and axioms faults use `none` for their bounds.
 Ctrl-C stops running checkers and leaves queued tasks unstarted; the stage records only the checks that finished before it, in declaration order. Under `--enforce-limit`, a model-limit expiry stops the checkers of every stage running side by side and records `NORESULT` for the remaining tasks without starting more checker processes; without it, every stage runs to its end and the model's wall time is reported against the limit.

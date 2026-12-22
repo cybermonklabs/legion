@@ -394,7 +394,7 @@
       "depths": {
         "ci": {
           "limit": "5m",
-          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40, "trace_module": "agentsessionSim" },
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40, "witness_shards": 4, "trace_module": "agentsessionSim" },
           "inductive": { "invariant": "IndInv", "module": "agentsessionInd", "timeout": "4m", "heap": "3G", "faults": false }
         },
         "deep": {

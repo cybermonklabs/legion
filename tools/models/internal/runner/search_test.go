@@ -181,6 +181,92 @@ func searchFixture(t *testing.T) (*session, *manifest.Model) {
 	return s, m
 }
 
+func TestWitnessShardsRequireAllSamplesAndUnionOfWitnesses(t *testing.T) {
+	for _, tc := range []struct {
+		name, second string
+		code         int
+		want         string
+	}{
+		{"complete", "second was observed in 1 trace(s) out of 50 explored\n", 0, verdict.Pass},
+		{"missing", "second was observed in 0 trace(s) out of 50 explored\n", 0, verdict.Fail},
+		{"short", "second was observed in 1 trace(s) out of 49 explored\n", 0, verdict.NoResult},
+		{"unreported-count", "", 0, verdict.NoResult},
+		{"checker-failed", "second was observed in 1 trace(s) out of 50 explored\n", 2, verdict.NoResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			s.options.Jobs = 2
+			m.Depths["ci"].Simulate.WitnessShards = 2
+			m.Properties = []manifest.Property{
+				{Name: "first", Kind: "witness", Stage: "simulate"},
+				{Name: "second", Kind: "witness", Stage: "simulate"},
+			}
+			var counts sync.Map
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if !slices.Contains(c.Args, "--witnesses") {
+					t.Errorf("unexpected check: %v", c.Args)
+					return checker.Output{Code: -1}
+				}
+				if !slices.Contains(c.Args, "--max-samples=50") {
+					t.Errorf("each shard must request exactly 50 samples: %v", c.Args)
+				}
+				for _, seed := range []string{"--seed=0x51a7", "--seed=0x51a8"} {
+					if slices.Contains(c.Args, seed) {
+						if _, repeated := counts.LoadOrStore(seed, true); repeated {
+							t.Errorf("repeated seed %s", seed)
+						}
+						if seed == "--seed=0x51a7" {
+							return checker.Output{Text: simOK + "first was observed in 1 trace(s) out of 50 explored\n"}
+						}
+						return checker.Output{Text: simOK + tc.second, Code: tc.code}
+					}
+				}
+				t.Errorf("unknown shard seed: %v", c.Args)
+				return checker.Output{Code: -1}
+			}
+			s.runSearchForTest(t, *m, []string{"simulate"})
+			if len(s.results.Rows) != 2 || s.results.Rows[1].Verdict.Status != tc.want {
+				t.Fatalf("shard rows = %+v, second witness want %s", s.results.Rows, tc.want)
+			}
+			if tc.want == verdict.Pass {
+				for _, row := range s.results.Rows {
+					if row.Verdict.Status != verdict.Pass ||
+						row.Verdict.Exploration.Explored == nil || *row.Verdict.Exploration.Explored != 100 {
+						t.Fatalf("aggregate witness must report 100 samples: %+v", row)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestWitnessShardsKeepInvariantViolations(t *testing.T) {
+	s, m := searchFixture(t)
+	s.slots = newSlots(2)
+	bounds := *m.Depths["ci"].Simulate
+	bounds.WitnessShards = 2
+	q, err := s.newSearch(t.Context(), *m, "simulate", bounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.inductive = []manifest.Property{{Name: "mutex", Kind: "hold", Stage: "inductive"}}
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		i := slices.Index(c.Args, "--invariants")
+		if i < 0 || i+1 >= len(c.Args) || c.Args[i+1] != "mutex" {
+			t.Errorf("shard does not check the inductive invariant: %v", c.Args)
+		}
+		if slices.Contains(c.Args, "--seed=0x51a8") {
+			return checker.Output{Text: "[violation] Found an issue (3ms).\n  ❌ mutex\n", Code: 1}
+		}
+		return checker.Output{Text: simOK + "seen was observed in 1 trace(s) out of 50 explored\n"}
+	}
+	rows := q.witnessBatch(t.Context(), s.Root, []manifest.Property{{Name: "seen", Kind: "witness"}}).rows
+	if len(rows) != 2 || rows[0].Property != "mutex" || rows[0].Verdict.Status != verdict.Fail ||
+		!rows[0].Verdict.Counterexample || rows[0].Seed != "0x51a8" || rows[1].Verdict.Status != verdict.NoResult {
+		t.Fatalf("witness batch hid a shard's invariant violation: %+v", rows)
+	}
+}
+
 func faultPatch(t *testing.T, s *session, name, target, before, after string) manifest.Fault {
 	t.Helper()
 	path := "patches/" + name + ".patch"

@@ -292,6 +292,7 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		switch depth {
 		case "ci":
 			required = "seed " + required
+			optional += " witness_shards"
 		case "deep":
 			// The fit rule (Fit) takes each deep check at its bound, so each quint run needs one.
 			required, optional = required+" timeout", "main module trace_module"
@@ -305,6 +306,16 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		}
 		if depth == "ci" && !seedPattern.matches(bounds.get("seed")) {
 			return v.error(field+".seed", "expected a nonnegative integer string")
+		}
+		if bounds.has("witness_shards") {
+			shards, countErr := number(bounds, "witness_shards").Int64()
+			samples, sampleErr := number(bounds, "samples").Int64()
+			if countErr != nil || shards < 1 || shards > int64(HostedRunner.CPUs) || sampleErr != nil || shards > samples {
+				return v.error(field+".witness_shards", fmt.Sprintf("expected 1–%d shards and no more shards than samples", HostedRunner.CPUs))
+			}
+			if _, err := ParseSeed(bounds.text("seed")); err != nil {
+				return v.error(field+".seed", "a sharded search needs an unsigned 64-bit seed")
+			}
 		}
 		ints = []string{"samples", "steps"}
 	} else {

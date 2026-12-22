@@ -722,8 +722,8 @@ func (s *schedule) inductiveLane(m Model, d Depth, rows bool, proved []Property)
 }
 
 // simulateLane runs the simulate stage's calls on the pool (runner/search_batch.go, baseline): the
-// fault module's first, then one for the holds together, one for the witnesses together, and one
-// for each other property.
+// fault module's first, then one for the holds together, one batch for the witnesses, and one
+// for each other property. Each process in a witness batch takes one checker slot.
 func (s *schedule) simulateLane(m Model, d Depth, searched []Property, bound time.Duration, ended *latch) {
 	var calls [][]string
 	if d.Faults != nil && slices.ContainsFunc(m.Faults, func(f Fault) bool {
@@ -745,10 +745,13 @@ func (s *schedule) simulateLane(m Model, d Depth, searched []Property, bound tim
 			singles = append(singles, []string{p.Name})
 		}
 	}
-	for _, group := range [][]string{holds, witnesses} {
-		if len(group) != 0 {
-			calls = append(calls, group)
-		}
+	if len(holds) != 0 {
+		calls = append(calls, holds)
+	}
+	witnessIndex := -1
+	if len(witnesses) != 0 {
+		witnessIndex = len(calls)
+		calls = append(calls, witnesses)
 	}
 	calls = append(calls, singles...)
 	end := s.countdown(len(calls), func() {
@@ -756,18 +759,25 @@ func (s *schedule) simulateLane(m Model, d Depth, searched []Property, bound tim
 		s.open(ended)
 	})
 	p := &pool{free: width(s.jobs, 1, len(calls))}
-	for _, decides := range calls {
+	for i, decides := range calls {
 		for _, name := range decides {
 			s.latch("simulate:" + name)
 		}
 		p.add(func(done func()) {
-			s.check(1, bound, 0, func() {
+			shards := 1
+			if i == witnessIndex {
+				shards = max(1, d.Simulate.WitnessShards)
+			}
+			finish := s.countdown(shards, func() {
 				for _, name := range decides {
 					s.open(s.latch("simulate:" + name))
 				}
 				done()
 				end()
 			})
+			for range shards {
+				s.check(1, bound, 0, finish)
+			}
 		})
 	}
 }

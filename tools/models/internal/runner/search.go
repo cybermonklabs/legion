@@ -59,7 +59,7 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 		if b.Timeout != "" {
 			q.limits += " timeout=" + b.Timeout
 		}
-		q.args = []string{s.env["QUINT"], "run", "--backend=rust", "--n-threads=1", "--max-samples=" + b.Samples.String(), "--max-steps=" + b.Steps.String()}
+		q.args = q.simulateArgs()
 		return q, nil
 	}
 	apalache, err := s.apalacheVersion(ctx)
@@ -79,6 +79,11 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 	q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
 	q.limits = fmt.Sprintf("workers=%s heap=%s", b.Workers, b.Heap)
 	return q, nil
+}
+
+func (q *search) simulateArgs() []string {
+	return []string{q.env["QUINT"], "run", "--backend=rust", "--n-threads=1",
+		"--max-samples=" + q.bounds.Samples.String(), "--max-steps=" + q.bounds.Steps.String()}
 }
 
 func (q *search) tlc() bool         { return q.stage == "exhaustive" }

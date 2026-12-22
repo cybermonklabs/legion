@@ -59,14 +59,31 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 	return m
 }
 
-// The serial sum of this entry's deep bounds is 514 minutes, above a 350-minute serial cap; the
-// runner's schedule ends them within 223 minutes on the hosted runner's 4 CPUs.
+func TestFitChargesEachWitnessShardASeparateSlot(t *testing.T) {
+	m := agentsessionDeep(t, nil)
+	m.Faults = nil
+	m.Properties = []Property{{Name: "seen", Kind: "witness"}}
+	depth := m.Depths["ci"]
+	depth.Simulate.WitnessShards = 4
+	depth.Simulate.Timeout = "1m"
+	m.Depths["ci"] = depth
+	for jobs, want := range map[int]time.Duration{
+		1: 4 * time.Minute, 2: 2 * time.Minute, 4: time.Minute,
+	} {
+		if got := WorstCase(m, "ci", []string{"simulate"}, jobs); got != want {
+			t.Errorf("witness shards with %d jobs cost %s, want %s", jobs, got, want)
+		}
+	}
+}
+
+// The checked-in agent-session entry is too large to run serially. Its model of four
+// slots, including setup, fits the hosted job.
 func TestFitReplacesSerialCap(t *testing.T) {
 	m := agentsessionDeep(t, nil)
-	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 514 {
-		t.Fatalf("W(1), the serial sum = %v minutes, want 514", serial.WorstMinutes)
+	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 622 {
+		t.Fatalf("W(1), the serial sum = %v minutes, want 622", serial.WorstMinutes)
 	}
-	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 223, HeapGiB: 10.5, Fits: true}); got != want {
+	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 268, HeapGiB: 10.5, Fits: true}); got != want {
 		t.Fatalf("Fit = %+v, want %+v", got, want)
 	}
 	// Without simulation TLC runs the hold, the witness and the fault: 120 minutes each, 360 in
@@ -80,15 +97,15 @@ func TestFitReplacesSerialCap(t *testing.T) {
 	}
 }
 
-// At the re-reviewed bounds, simulate.timeout 30m, W(4) is 284 and 284 + 15 > 288.
+// At 30 minutes per simulation, 372 + 15 minutes of setup exceeds the 288-minute fit bound.
 func TestFitRefusesOversizedLeg(t *testing.T) {
 	m := agentsessionDeep(t, func(entry map[string]any) { deepBounds(entry, "simulate")["timeout"] = "30m" })
-	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 284 || at.Fits {
-		t.Fatalf("FitAt(4) = %+v, want W 284 and no fit", at)
+	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 372 || at.Fits {
+		t.Fatalf("FitAt(4) = %+v, want W 372 and no fit", at)
 	}
 	got := Fit(m, "deep", "", HostedRunner)
-	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 299 of 288 minutes") {
-		t.Fatalf("Fit = %+v, want no fit, naming the time term and 299 of 288 minutes", got)
+	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 387 of 288 minutes") {
+		t.Fatalf("Fit = %+v, want no fit, naming the time term and 387 of 288 minutes", got)
 	}
 	for _, jobs := range []int{3, 2, 1} {
 		if at := FitAt(m, "deep", "", HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {
