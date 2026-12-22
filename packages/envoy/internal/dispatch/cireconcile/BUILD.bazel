@@ -54,6 +54,7 @@ go_test(
         "listener_rollback_test.go",
         "main_test.go",
         "older_listener_test.go",
+        "parent_pull_request_test.go",
         "pass_test.go",
         "passes_test.go",
         "replicas_test.go",
