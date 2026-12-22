@@ -18,6 +18,7 @@ bun_test(
 # which tsconfig.json includes though sleep-rule/ is a Bazel package of its own.
 bun_script_test(
     name = "typecheck",
+    size = "small",
     data = glob(["**"]) + [
         "//packages/test-fixtures/sleep-rule:check-package.ts",
         "//packages/test-fixtures/sleep-rule:check-policy.ts",
