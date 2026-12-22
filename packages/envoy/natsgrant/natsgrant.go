@@ -58,9 +58,9 @@ const inboxes = nats.InboxPrefix + ">"
 const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 
 // listenerGrant is the grant every user that runs envoy-listener holds as machine machineID, built
-// from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls) and
-// the selection bucket's calls to it, ListenerHost those and the subscribe to every notification topic,
-// Dispatch what Dispatch itself needs, and Host the session's entries. Publish, in this order:
+// from Envoy's own names: Listener adds the session consumers', selection bucket's and repair
+// claims' calls, ListenerHost those and the subscribe to every notification topic, Dispatch what
+// Dispatch itself needs, and Host the session's entries. Publish, in this order:
 //   - every notification topic (bus.NotificationTopicPrefix) but the three lanes the deny below
 //     names: the stream's subjects, the role lanes, every exception lane, the session relay
 //     subjects (bus.DeliverSubjectPrefix), and any other topic the listener publishes over core
@@ -155,10 +155,10 @@ func listenerGrant(machineID string) Permissions {
 
 // sessionConsumerCalls are the calls bus.SessionConsumers makes, which only the sets of a user no
 // session shares hold (Listener and ListenerHost): consumer create, with and without a filter
-// subject in its subject, info, delete, pull (CONSUMER.MSG.NEXT) and acknowledgements, each on any
-// consumer of the stream, since a session consumer is named for its session
-// (bus.SessionConsumerName), and the stream's consumer list, which a listener that starts relaying
-// every session at once reads instead of one info each
+// subject in its subject, info, delete, pull (CONSUMER.MSG.NEXT), pause, reset and
+// acknowledgements, each on any consumer of the stream, since a session consumer is named for its
+// session (bus.SessionConsumerName), and the stream's consumer list, which a listener that starts
+// relaying every session at once reads instead of one info each
 // (bus.SessionConsumers.ListSessionConsumers). A NATS wildcard is a whole token, so these reach
 // every consumer of the stream, other listeners' durables and Dispatch's included, and a consumer
 // created through them can deliver the stream's messages to any subject. That reach is the
@@ -169,6 +169,13 @@ func listenerGrant(machineID string) Permissions {
 //
 // The grant gives CONSUMER.LIST and CONSUMER.INFO together. bus.SessionConsumers.ProbeConsumerCalls
 // uses LIST to check for the INFO permission bus.Client.SessionReadFloor needs.
+//
+// PAUSE and RESET are the calls of a relay's hand-over of a session's consumer: a pause holds the
+// consumer's deliveries while the old relay's pull request can still reach the server, and a
+// reset gives back what the old relay took. nats-server answers RESET from v2.14.0 on. No listener
+// of this build sends either yet; the grant holds them first, so that every hub renders them
+// before a listener that sends them connects, since a listener keeps the grant it connected with
+// until it reconnects.
 func sessionConsumerCalls() []string {
 	return []string{
 		jsAPI + "CONSUMER.CREATE." + bus.Stream + ".*",
@@ -176,16 +183,40 @@ func sessionConsumerCalls() []string {
 		jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
 		jsAPI + "CONSUMER.DELETE." + bus.Stream + ".*",
 		jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".*",
+		jsAPI + "CONSUMER.PAUSE." + bus.Stream + ".*",
+		jsAPI + "CONSUMER.RESET." + bus.Stream + ".*",
 		jsAPI + "CONSUMER.LIST." + bus.Stream,
 		jsAck + bus.Stream + ".*.>",
 	}
 }
 
+// ConsumerRepairs are the calls of the store that keeps the claims of a fixed-mode repair of a
+// session consumer past the stream's end, on bus.ConsumerRepairsBucket, and no other: the bucket's
+// create (STREAM.INFO, then STREAM.CREATE, with no update, so its holder never changes a bucket
+// another made), the leader read of a key's last message and the walk over a session's keys
+// (STREAM.MSG.GET, which only the stream's leader answers, so a copy behind the newest claims
+// cannot list too few), and the claims' writes, each an expected-sequence publish on the key. It
+// holds none of nats.go's KV reads (a direct get, a watcher's consumer), which a member behind the
+// newest claims answers. No listener of this build makes these calls yet.
+func ConsumerRepairs() []string {
+	stream := kvStream + bus.ConsumerRepairsBucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.CREATE." + stream,
+		jsAPI + "STREAM.MSG.GET." + stream,
+		kvSubjects + bus.ConsumerRepairsBucket + ".>",
+	}
+}
+
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
-// (listenerGrant), then the session consumers' calls (sessionConsumerCalls). Last come the session
-// consumers' selection bucket's leader read and key writes (KVRecordStore of
+// (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
+// generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
+// no Host, Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls).
+// Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates. ListenerHost, WebhookListener and WebhookListenerHost hold these calls too.
+// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
+// WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites)
+// and holds no repair-bucket create.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -195,8 +226,10 @@ func sessionConsumerCalls() []string {
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
+	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	return grant
 }
 
@@ -271,6 +304,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - the agent subjects (contracts.AgentTopicPrefix): a send;
 //   - the role subjects of each project, in the form that names the project
 //     (contracts.RoleTopicPrefix + project): a role message;
+//   - the Legion report subject of each project (bus.LegionReportSubject): the receipt its relay
+//     sends a Legion daemon of that project once its session answered a frame done. So an edge
+//     machine can write a receipt or a dead letter for its own projects' daemon notices alone, as
+//     it can already message their roles; a shared listener writes every project's;
 //   - the relay subjects (bus.DeliverSubjectPrefix): a frame to a session whose consumer it holds;
 //   - every edge machine's relay receipts (bus.RelayReplyPrefix), which the listener serving a
 //     session's relay socket publishes a frame's receipt on, on the family of the machine that
@@ -327,15 +364,19 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // stream names ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its
 // stream's create, its update and its direct get, the purges of the interest bucket and of the
 // known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
-// consumers' calls, and the session consumers' selection bucket's leader read (KVRecordStore of
+// consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
 // consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
-// fresh mode's selection records take, and which holds no direct get. Its writes to that bucket are
-// narrowed (edgeSelectionWrites): a session's record, under a key of one token, and its own
-// durable's record alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another
-// listener's durable record. A shared listener's sweep ends the bucket's replay mode, which
-// rewrites the sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
+// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
+// but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
+// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
+// (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
+// alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
+// durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
+// sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
+// Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
+// so it retires no merge-state record.
 //
 // Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
 // githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
@@ -367,9 +408,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - The session consumers' calls name the consumer by *, since each session's consumer is named
 //     for its session (bus.SessionConsumerName). A NATS wildcard matches a whole token and a
 //     consumer name is one token, so no permission can hold these calls to the edge's own
-//     consumers: the edge can create, update (a create with the update action), delete, read and
-//     pull any consumer of the stream, every other listener's durable, Dispatch's and every
-//     session's consumer among them, and so take another listener's push deliveries.
+//     consumers: the edge can create, update (a create with the update action), delete, read,
+//     pull, pause and reset any consumer of the stream, every other listener's durable,
+//     Dispatch's and every session's consumer among them, and so take another listener's push
+//     deliveries.
 //   - nats-server checks a push consumer's deliver subject against no permission: 2.15.4, which
 //     the clustered hub runs, checks only that it is not reserved, which refuses one under
 //     $JS.API. (consumer.go:840 at v2.15.4), and that the stream does not carry it, and it
@@ -406,11 +448,12 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     notification stream's own consumers.
 //   - Today's agent, relay and resume subjects name no project, so it can publish on any
 //     session's, and a consumer on any filter reads any stored message.
-//   - Its KV calls write every record of the seven buckets of bus.ListenerBuckets: interests,
-//     roles, sessions, known sessions, Legion agents, CI state and DPoP proofs. Its selection
+//   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
+//     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
 //     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
-//     consumer a session's messages come from in the fresh naming mode: no reach past the consumer
-//     calls above, which already create, update and delete any session's consumer.
+//     consumer a session's messages come from in the fresh naming mode, and its repair claims'
+//     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
+//     above, which already create, update and delete any session's consumer.
 func Edge(machineID string, projects []string) (Permissions, error) {
 	if !MachineIDToken(machineID) {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)
@@ -430,9 +473,16 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
+	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
+	}
+	// Each entry is written for each project in turn, as a hub renders the golden's one project's
+	// entries (edge.golden.json), so a multi-project grant lists every role subject, then every
+	// report subject.
+	for _, project := range projects {
+		publish = append(publish, bus.LegionReportSubject(project))
 	}
 	publish = append(publish,
 		bus.DeliverSubjectPrefix+"*",
@@ -508,6 +558,38 @@ func KVRecordStore(bucket string) []string {
 	return []string{
 		jsAPI + "STREAM.MSG.GET." + kvStream + bucket,
 		kvSubjects + bucket + ".>",
+	}
+}
+
+// KVRead are the subjects of the read presence.ReadSession makes on bucket, which presence.StopIf
+// makes before its delete: the last entry of each of one session's keys, read at the bucket's
+// stream leader. In the order they are sent:
+//   - $JS.API.STREAM.INFO.KV_<bucket>: the stream info with subjects_filter $KV.<bucket>.<sid>.*,
+//     one request for each page, which presence sends on the connection itself
+//     ((*nats.Conn).RequestWithContext), since nats.go's stream info gathers the pages and keeps
+//     only the last page's cluster; the stream's leader answers it. The same subject is the read
+//     of the stream's configuration that presence.StopIf makes when its delete draws no responder,
+//     jetstream's (*jetStream).Stream (nats.go v1.55.0 jetstream/jetstream.go:815).
+//   - $JS.API.STREAM.MSG.GET.KV_<bucket>: the stream message get of each key's last message
+//     (last_by_subj), which only the stream's leader answers: nats.go's legacy (*js).GetLastMsg
+//     (jsm.go:1294), which sends it through getMsg (jsm.go:1304-1334) unless asked for a direct
+//     get.
+//
+// Every reply arrives on the connection's reply inbox, which the grant this set joins subscribes.
+// The set holds no direct get, which a copy of the stream behind its leader may answer, and no
+// consumer create, flow control or consumer delete, since a consumer reads whichever copy holds it.
+// It holds no write of a key and no create, update, delete or purge of the stream, so its holder
+// changes nothing in the bucket; a delete at a revision, presence.StopIf's, is a key write that a
+// grant adds beside it. NATS authorizes subjects alone, and the info's filter and the get's subject
+// are in the request's body, so the holder reads every key and every stored message of the bucket,
+// every session's presence, as the Legion daemon must. As every grant that holds a JetStream API
+// request, it can have the server publish a JetStream answer on a reply subject of its choosing;
+// operatorReleased's comment says what that reaches.
+func KVRead(bucket string) []string {
+	stream := kvStream + bucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.MSG.GET." + stream,
 	}
 }
 
@@ -643,9 +725,8 @@ func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }
 
-// DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
-// bind, beside the listener durable of its machine id: the two delivery intakes' and the Legion
-// state intake's. Two users holding Dispatch would bind the same ones.
+// DispatchDurables are the fixed consumers whose Dispatch grant includes deletion. The merge bot's
+// runner durable is granted separately and never deleted by Dispatch.
 func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
@@ -658,9 +739,10 @@ func DispatchDurables() []string {
 // names. No session connects as this user either, so it holds none of the session's grant: it is
 // a direct publish to a session's frames, or a subscription to its control subject, that is
 // refused. The user's reach is the whole server even so: its _INBOX.> subscription receives every
-// reply any client gets, other listeners' durable push deliveries included; the filtered create on
-// delivery-events lets it create that durable on any filter, so it can read any retained
-// notification; and a consumer it creates can deliver any payload onto a session's frames, since
+// reply any client gets, other listeners' durable push deliveries included; the create on
+// delivery-events, with a filter in its subject or none, lets it create that durable on any
+// filter, so it can read any retained notification; and a consumer it creates can deliver any
+// payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
 // and every session's agent stream control subject. Subscribe: every session's agent stream
@@ -706,10 +788,26 @@ func Dispatch(machineID string) Permissions {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
 			jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable+".>",
+		)
+		// The delivery intake's durable has several filter subjects, and the create or update of
+		// such a consumer names no filter in its subject (nats.go's and bus's
+		// consumerCreateSubject).
+		if durable == bus.DispatchDeliveryDurable {
+			publish = append(publish, jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable)
+		}
+		publish = append(publish,
 			jsAPI+"CONSUMER.DELETE."+bus.Stream+"."+durable,
 			jsAck+bus.Stream+"."+durable+".>",
 		)
 	}
+	durable := bus.DispatchMergeBotRunnerDurable
+	publish = append(publish,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable+".>",
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable,
+		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durable,
+		jsAck+bus.Stream+"."+durable+".>",
+	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
@@ -1221,6 +1319,49 @@ func ConsumerAge() Permissions {
 	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
 }
 
+// ConsumerDrillInbox is the drill service's inbox prefix (nats.CustomInboxPrefix) under ReplyRoot.
+const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
+
+// ConsumerDrill is the grant for the consumer-drill service. It can create, update, inspect or
+// delete clickhouse-drill on the notification stream and read that stream's info and stored
+// messages. It has no direct notification publish, pull or ack subjects, and cannot manage other
+// consumers. NATS checks request subjects, not bodies: a stored-message get can read message
+// bodies, and the drill can create a push consumer that sends copies to another subscriber
+// or to a stream that captures its chosen delivery subject (see Edge). Delete lets it
+// recreate that consumer at any time. It can also choose where the server sends an API
+// reply (see operatorReleased).
+func ConsumerDrill() Permissions {
+	const durable = bus.Stream + ".clickhouse-drill"
+	return Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.CREATE." + durable,
+			jsAPI + "CONSUMER.INFO." + durable,
+			jsAPI + "CONSUMER.DELETE." + durable,
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+		},
+		Subscribe: []string{ConsumerDrillInbox + ".>"},
+	}
+}
+
+// CaptureReadInbox is the NATS CLI reply prefix (--inbox-prefix) for CaptureRead.
+const CaptureReadInbox = ReplyRoot + "._capture_read"
+
+// CaptureRead lets the NATS CLI read the notification stream's info, its stored messages one
+// at a time, and the info of ClickHouse's notification durable. It holds no pulls, acknowledgements
+// or writes. Like ConsumerAge, it can choose where the server sends a JetStream reply; the grant
+// itself subscribes only to replies under CaptureReadInbox.
+func CaptureRead() Permissions {
+	return Permissions{
+		Publish: []string{
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable,
+		},
+		Subscribe: []string{CaptureReadInbox + ".>"},
+	}
+}
+
 // TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one
 // subscribe of its grant (Topology), which envoy-infra topology apply and check connect with. It
 // sits under ReplyRoot.
@@ -1231,21 +1372,19 @@ const TopologyInbox = ReplyRoot + "._topology"
 // them (internal/topology.Apply and Check, which envoy-infra topology apply and check run). Its
 // lists are built from that table (topology.Declared), so a store reaches the grant only through a
 // row of it. Publish, in order: JetStream's account info; then, for each declared store, the info,
-// create and update of its stream by the stream's exact name, a bucket's stream being KV_<bucket>
-// (topology.Store.Name); and, after each store, the calls of its declared consumers
+// create and update of its stream by the exact name: KV_<bucket> for key-value and OBJ_<bucket>
+// for object stores (topology.Store.Name). After each store, it lists the calls of its declared consumers
 // (declaredConsumerCalls). It names no wildcard over a stream or a consumer, and nothing of the
 // notification stream.
 //
 // What its names do not hold back. A stream create or update carries a configuration of the
 // caller's choosing, and a source or a republish in it can read any stream of the account (the
-// comment on Measure). A consumer create carries one too, so while a declared durable
-// (topology.DispatchCIRevisionsDurable) is absent, a holder can create it as a push consumer that
-// delivers each message of its stream that a filter the holder names admits to a subject of its
-// choosing, and since the create subject also updates a durable that exists, it can bring that
-// absence about as OSSVFindConsumers' comment says; Edge's comment, "What the lists do not hold
-// back", says what such a delivery reaches. A NATS grant checks no request's body, so the grant
-// keeps that reach, and only the provisioning Job's service account holds the kind: its token
-// reaches no serving process. It holds no pull (CONSUMER.MSG.NEXT), no acknowledgement, no delete
+// comment on Measure). A consumer create carries one too. The provisioner can create a declared
+// durable, including an intake route, as a push consumer with a filter and delivery subject of its
+// choosing. The same subject can update a durable (see the OSSVFindConsumers comment).
+// Edge's comment explains where such a delivery can reach. The grant does not check request bodies.
+// Only the provisioning Job's service account holds the kind. Its token reaches no serving process.
+// The grant holds no pull (CONSUMER.MSG.NEXT), no acknowledgement, no delete
 // of a stream or a consumer, no stored-message get (STREAM.MSG.GET) and no direct get
 // (DIRECT.GET), and publishes nothing outside the JetStream API. As every grant that holds a
 // JetStream API request, it can have the server publish a JetStream answer on a reply subject of
@@ -1387,14 +1526,16 @@ func otherDeclaredStreams() []string {
 // durable is absent, can create it as a push
 // consumer that hands each notification the durable's filters admit to a deliver subject it
 // chooses (OSSVFindConsumers' comment; Edge's comment, "What the lists do not hold back", says
-// which deliver subjects each nats-server version takes and what such a delivery reaches). Edge
-// holds no DIRECT.GET of the buckets it writes, but can publish a notification and have it stored
-// elsewhere through its pull of any consumer, as Daemon can, and hand a record or a notification
-// on through a push consumer it creates (Edge's comment). A push consumer delivers only while some
-// client subscribes its deliver subject (Operator's comment).
-// Every other principal can store only a server JSON document, this list's among them;
-// Operator(held) writes keys by design. Session grants hold no $JS.API. publish. So no record the
-// hold trusts for completion is in NATS (the broker's cutover record in Postgres decides), and
+// which deliver subjects each nats-server version takes and what such a delivery reaches).
+// ConsumerDrill can delete and recreate its own notification durable as a push consumer
+// at any time. Edge holds no DIRECT.GET of the buckets it writes, but can publish a notification
+// and have it stored elsewhere through its pull of any consumer, as Daemon can, and hand a record
+// or a notification on through a push consumer it creates (Edge's comment). A push consumer delivers
+// only while some client subscribes its deliver subject (Operator's comment). Topology can set
+// a republish or source on the streams it creates or updates (Topology's comment).
+// This released operator grant can store only a server JSON document; Operator(held) writes
+// keys by design. Session grants hold no $JS.API. publish. So no record the hold trusts for
+// completion is in NATS (the broker's cutover record in Postgres decides), and
 // every reader of a bucket value decodes strictly and fails closed on a value that is not an exact
 // record of its key's kind.
 func operatorReleased() []string {

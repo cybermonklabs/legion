@@ -108,17 +108,15 @@ The loader refuses each of these, naming the key, and `legion config check` show
 - an `agent_secrets.audience` or `agent_secrets.exchange_audience` equal to `workload_pool` while `metadata` is set and an issue pod runs in a microVM: `runtime.kubernetes.agent_secrets.audience must differ from runtime.kubernetes.sandbox.microvm.metadata.workload_pool (both <pool>) while an issue pod runs in a microVM: the cluster projects one volume per audience, so the two tokens would be one`, and likewise `runtime.kubernetes.agent_secrets.exchange_audience`.
   The refusal names the pool only where the part before `.svc.id.goog` is a Google Cloud project id that holds no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, as a token does; otherwise it says `(the two are one value)` in place of `(both <pool>)`.
 
+On GKE Sandbox nodes at `1.37.2-gke.1606000`, a microVM guest's TCP sends to another node can stall with segmentation offload enabled.
+Before upgrading Legion, ensure every node eligible for microVM pods runs a version without that fault, such as `1.37.4-gke.1117000`.
+
 **Where a microVM pod runs.**
 The daemon renders the placement of a microVM pod, an issue pod or the controller's, from the block (`placement`, `manifest.go`):
 
 - `runtimeClassName: <runtime_class>`, `microvm` where the block names none, in place of `gvisor`.
 
 - The annotation `io.katacontainers.config.hypervisor.default_memory: "<default_memory>"`, `"256"` where the block names none, by which the pod asks Kata for the memory its guest boots with (`podTemplate`, `manifest.go`).
-
-- The annotation `io.katacontainers.config.hypervisor.kernel_params: "virtio_net.gso=0"`, by which the pod asks Kata to turn off its guest NIC's TCP segmentation offload (`podTemplate`, `manifest.go`).
-  On GKE Sandbox nodes the host drops each segmentation-offload packet a guest sends to another node, while single packets pass, so with the offload on the pod's TCP sends to another node stall.
-  With it off the guest's own stack cuts each packet to the MTU, which costs the guest CPU and caps a pod's sends below those of a gVisor or runc pod.
-  No key of the block changes it, and it is not part of the pod's recorded shape ("Drift", below), so a microVM pod built before it carries it only from its next build.
 
 - The node selector is a gVisor pod's, the operator's `scheduling.node_selector`, with `cloud.google.com/compute-class` set to `microvm.compute_class`.
   That entry replaces any class the operator's selector names, and every other entry stays.
@@ -138,6 +136,8 @@ A microVM pod, an issue pod or the controller's, carries the label `legion.dev/s
 It is the label a NetworkPolicy selects the microVM pods by: `podSelector: {matchLabels: {legion.dev/sandbox: microvm}}`.
 It is on the pod template alone, so on the pod, and never on the Sandbox or its Secrets, which carry the labels they carry in gVisor.
 A Sandbox is kept across its pods, and each of them can run in either sandbox, while the daemon builds the template again for each pod.
+Under gVisor and in a microVM alike, each project controller pod and each issue pod whose record resolves to P0 also carries the pod-template label `legion.dev/gateway-class: high` beside its fencing counter annotation `legion.dev/gateway-class-seq` (`labelGatewayClass`, `gatewayClassSeqAnnotation`, `names.go`).
+Both sit on `spec.podTemplate.metadata` alone — never on the Sandbox, its Secrets or any volume claim template — and no repository cache or image probe pod carries the label ([The gateway-class mark](anatomy-of-a-sandbox-pod.md#the-gateway-class-mark)).
 
 **The disk.**
 A microVM issue pod's workspace volume, its generic ephemeral volume, is of `microvm.storage_class`, else of `storage_class`, at `issue_volume` (`claimSpec`, `manifest.go`).
@@ -158,13 +158,15 @@ A role there runs without a PID namespace or a `/proc` of its own, with its home
 **The stop-eviction annotations.**
 A microVM issue pod carries the annotations a gVisor issue pod carries, by the same rule: `karpenter.sh/do-not-disrupt: "true"` and `legion.dev/pod-shape` always, and `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` only while its reservation is `Guaranteed` (`podKind.asksExtendedRunTime`, `podkind.go`); a microVM controller's pod carries the three a gVisor controller's pod carries, its safe-to-evict annotation whatever its reservation.
 The rule reads the pod's reservation and never its runtime, so a `Burstable` microVM issue pod carries no safe-to-evict annotation, as a `Burstable` gVisor issue pod carries none ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
-Every microVM pod also carries two annotations that no gVisor pod carries, `io.katacontainers.config.hypervisor.default_memory` and `io.katacontainers.config.hypervisor.kernel_params` ("Where a microVM pod runs", above).
+Every microVM pod also carries an annotation that no gVisor pod carries, `io.katacontainers.config.hypervisor.default_memory` ("Where a microVM pod runs", above).
 On the nodes of a custom ComputeClass neither stop-eviction annotation holds a node upgrade off the way GKE Autopilot's extended duration does ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
 The cluster's maintenance window decides when such a node is upgraded, and a pod the upgrade evicts ends as a pod whose node goes does ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 A kept volume stays through that end, and the issue's next pod mounts it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 
 **Drift.**
 A microVM pod's recorded shape (`legion.dev/pod-shape`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)) holds a `sandbox` member: its RuntimeClass and its guest memory (`runtime_class` and `default_memory`, as the pod renders them), its ComputeClass and its metadata endpoint, and an issue pod's disk's StorageClass and `keep_volume` where it is `true` (`sandboxShape`, `drift.go`).
+Guest kernel parameters are not part of the recorded shape.
+A pod recreated from an existing template keeps that template's parameters; a change to the parameters takes effect when the daemon renders a new template and creates a pod from it.
 A microVM controller pod's member holds no StorageClass, since its disk stays on `storage_class` ("The disk", above), and no `keep_volume`, which changes nothing for the controller's pod.
 A gVisor pod's shape holds no `sandbox` member, so it reads byte for byte as a shape recorded before the block existed, and adding the block drifts no gVisor pod.
 The sweep compares each issue pod with the shape of the sandbox the configuration now gives the pod's issue (`storedShapeKey`, `drift.go`).

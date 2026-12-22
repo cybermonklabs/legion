@@ -44,7 +44,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":answerloop"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
-    # its release ships linux-x64 alone (x86_64).
+    # its release's only Linux build is linux-x64 (x86_64).
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     # The loop's workers, one goroutine per conversation being answered, share its running,
     # waiting and kept state under Loop.mu.

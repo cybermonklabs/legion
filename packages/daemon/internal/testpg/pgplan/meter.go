@@ -36,12 +36,12 @@
 // from its own transaction's counters, which are exact for a plan that launches no worker; an
 // execution there that launched workers fails, naming the statement and those backends. An
 // autovacuum worker is not one of them: it can connect even when table options disable
-// autovacuum, but VACUUM and ANALYZE move none of the counters the Meter reads
-// (TestVacuumAndAnalyzeMoveNoCounterTheMeterReads). The lock also keeps maintenance off the
-// relation during the samples (otherBackends). Only the measured statement plans under the
-// transaction's planner settings: every statement measureOn sends, its counters and its
-// read of the relation's indexes among them, runs with max_parallel_workers_per_gather = 0, so a
-// test's parallel settings take workers from the server's pool for the measured statement alone.
+// autovacuum, but VACUUM and ANALYZE move none of the counters the Meter reads. The lock also
+// keeps maintenance off the relation during the samples (otherBackends). Only the measured
+// statement plans under the transaction's planner settings: every statement measureOn sends, its
+// counters and its read of the relation's indexes among them, runs with
+// max_parallel_workers_per_gather = 0, so a test's parallel settings take workers from the
+// server's pool for the measured statement alone.
 //
 // A statement that writes the relation is measured on a database of its own (WritesOn), a copy of
 // the seeded template, in a transaction that first replays the statements the store's transaction
@@ -95,9 +95,6 @@ type Measurement struct {
 	// RowsRead and HeapRowsFetched are the counters' exact counts of the relation (the package
 	// comment).
 	RowsRead, HeapRowsFetched int64
-	// LeaderRowsRead is RowsRead as this backend's own transaction counters give it, without its
-	// workers' reads, which a parallel execution's RowsRead adds.
-	LeaderRowsRead int64
 	// Workers is the workers the execution launched; Isolated whether it ran under the lock with
 	// no backend connected that can move the counters (otherBackends).
 	Workers  int64
@@ -465,8 +462,8 @@ func updateCounts(ctx context.Context, q queryer, relation string) (updated, hot
 // workers, as pg_stat_activity gives it after its snapshot is cleared: each backend that can move
 // the relation's shared counters. A client's backend or a background worker is named. An
 // autovacuum worker is left out: its vacuum and analyze of the relation move none of the counters
-// the Meter reads (TestVacuumAndAnalyzeMoveNoCounterTheMeterReads), and while the Meter holds its
-// access exclusive lock on the relation no autovacuum works on it.
+// the Meter reads, and while the Meter holds its access exclusive lock on the relation no
+// autovacuum works on it.
 func otherBackends(ctx context.Context, q queryer) ([]string, error) {
 	if _, err := q.Exec(ctx, "select pg_stat_clear_snapshot()", pgx.QueryExecModeSimpleProtocol); err != nil {
 		return nil, err
@@ -688,7 +685,6 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 	}
 	measured.Workers = int64(workers)
 	rows, fetched, searches := second.returned-first.returned, second.fetched-first.fetched, second.searches-first.searches
-	measured.LeaderRowsRead = rows
 	if measured.Workers > 0 {
 		if !measured.Isolated {
 			return measured, fmt.Errorf("the execution launched %d workers while other backends were connected (%s), so its counts cannot be told from theirs",

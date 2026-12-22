@@ -17,10 +17,10 @@
 # LABEL_DOMAIN is the build farm's label domain and BUCKET its input and output bucket, the
 # deployment's own; this public file names neither, so the render refuses when one is unset, as it
 # refuses any variable unset. PATCH_GENERATION and PATCH_SHA256 are `none` for a run with no patch;
-# TURN_PATCH_ARMS names the arms the temporary turn patch of the checkout
-# (scripts/e2e/admission-pass-load-turn-holder.patch) is applied to: `base head`, `head` or `none`,
+# TURN_PATCH_ARMS names the arms the temporary turn patch is applied to, each arm the patch of its
+# own commit (scripts/e2e/admission-pass-load-turn-holder.patch): `base head`, `head` or `none`,
 # and RANK_PATCH_ARMS the arms the temporary rank patch of the checkout
-# (scripts/e2e/admission-pass-load-rank-reader.patch) is applied to, the same way;
+# (scripts/e2e/admission-pass-load-rank-reader.patch) is applied to, with the same three values;
 # DELAY_MS is the round-trip delay, 1 for every run; LIVE_ISSUES_SLEEP
 # is Y, the sleep each live records read takes after its query, and PASS_READ_SLEEP X, the sleep
 # each pass's read takes after its reads, in both arms' rig builds

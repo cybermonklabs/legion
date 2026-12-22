@@ -103,6 +103,7 @@ func seededCallers() []seededCaller {
 // credential with no person sees public projects and the private ones it lists.
 func TestTheRuleOverTheSeededCallers(t *testing.T) {
 	database := seedAccess(t)
+	inline := "select " + ResolveArgumentSQL("$1") + " = $2::jsonb"
 	for _, caller := range seededCallers() {
 		got, err := Resolve(context.Background(), database.Pool, caller.actor)
 		if err != nil {
@@ -110,6 +111,14 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 		}
 		if !viewersEqual(got, caller.want) {
 			t.Errorf("%s: Resolve = %+v, want %+v", caller.name, got, caller.want)
+		}
+		credential, err := CredentialArgument(caller.actor)
+		if err != nil {
+			t.Fatalf("%s: bind credential: %v", caller.name, err)
+		}
+		var same bool
+		if err := database.Pool.QueryRow(context.Background(), inline, credential, VisibilityArgument(caller.want)).Scan(&same); err != nil || !same {
+			t.Errorf("%s: inline visibility matches the expected viewer: %t (error %v)", caller.name, same, err)
 		}
 	}
 }

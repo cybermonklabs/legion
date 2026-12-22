@@ -3,15 +3,21 @@ package leakguard_test
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // prepushGURL is G, the repository of github.com that the trusted list names beside Q for every
@@ -34,6 +40,8 @@ type prepushGitHub struct {
 	env []string
 	// sshLog is the file the ssh program appends each command it is handed to.
 	sshLog string
+	// standIn is the GitHub stand-in, whose Presented says which requests reached G.
+	standIn *fixturegit.GitHubStandIn
 }
 
 // serveGitHub serves G for the rig and puts it on the kit's trusted list beside Q until the test
@@ -51,7 +59,7 @@ func (r *prepushRig) serveGitHub(t *testing.T) *prepushGitHub {
 	r.bare(t, g.path)
 	r.git(t, g.path, "config", "http.receivepack", "true")
 	r.git(t, g.path, "fetch", r.q, "refs/heads/main:refs/heads/main")
-	standIn := fixturegit.NewGitHubStandIn(t, g.path, false, prepushGitHubToken)
+	g.standIn = fixturegit.NewGitHubStandIn(t, g.path, false, prepushGitHubToken)
 	if err := os.Mkdir(g.bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +95,7 @@ func (r *prepushRig) serveGitHub(t *testing.T) *prepushGitHub {
 		"esac\n"+
 		"echo \"the harness's ssh runs git-receive-pack alone, not $2\" >&2\n"+
 		"exit 255\n"))
-	g.env = slices.Concat(standIn.Env, []string{"GIT_SSH_COMMAND=" + shellprefix.Literal(ssh), "GIT_SSH_VARIANT=simple"})
+	g.env = slices.Concat(g.standIn.Env, []string{"GIT_SSH_COMMAND=" + shellprefix.Literal(ssh), "GIT_SSH_VARIANT=simple"})
 	r.kit.trust(t, prepushGURL)
 	return g
 }
@@ -115,6 +123,148 @@ func newGitHubRig(t *testing.T, kit *prepushKit) (r *prepushRig, g *prepushGitHu
 	r = newPrepushRig(t, kit)
 	g = r.serveGitHub(t)
 	return r, g, r.gitHubRepo(t, g, "repo", true)
+}
+
+// prepushRoute is an operator's route of github.com to a cache of G, as admission gives a pod's
+// container: one numbered Git configuration pair that names an include file. The role's Git
+// environment is the launcher's (workspace.RoleGitEnvironment) of that pair and the runtime's own
+// pairs (sandbox.GitConfigEnv), and the role's GitHub credential is the kit's `legion
+// git-credential`, which reads the token from the owner's hosts.yml in the role's bundle.
+type prepushRoute struct {
+	// cached is the cache's bare repository: G's main, and refs/heads/cached-only, which G lacks,
+	// so a fetch that wrote that ref was served by the cache. It takes no push: git http-backend
+	// refuses receive-pack where the CGI request names no user, and Go's CGI handler names none.
+	cached string
+	cache  *fixturegit.HTTPOrigin
+	// file is the include file the container's pair names, and helper the route's credential
+	// helper (prepushRouteHelper).
+	file, helper string
+	// bin holds the kit's legion and G's gh, and no other program: the runtime's helper names
+	// legion by its name alone, and the stand-in legion of G's bin must answer no credential.
+	bin string
+	// env is what a push carries after G's environment: the role's Git environment, a certificate
+	// file that trusts G and the cache, no proxy for the cache, whose address G's proxy would
+	// tunnel to G, and the role's bundle.
+	env []string
+}
+
+// prepushRouteHelper is the route's credential helper. The cache takes the role's GitHub token,
+// so the helper asks git for github.com's credential for the same path, which the role's own
+// helpers answer. Only the username and the password go back: any other attribute a helper prints
+// replaces the request's, and the credential must stay the cache's.
+const prepushRouteHelper = "#!/bin/sh\n" +
+	"[ \"$1\" = get ] || { cat >/dev/null; exit 0; }\n" +
+	"path=\n" +
+	"while IFS= read -r line && [ -n \"$line\" ]; do\n" +
+	"  case $line in path=*) path=${line#path=} ;; esac\n" +
+	"done\n" +
+	"[ -n \"$path\" ] || exit 1\n" +
+	"printf 'protocol=https\\nhost=github.com\\npath=%s\\n\\n' \"$path\" | git credential fill | grep -E '^(username|password)='\n"
+
+func (r *prepushRig) serveRoute(t *testing.T, g *prepushGitHub, helper bool) *prepushRoute {
+	t.Helper()
+	route := &prepushRoute{
+		cached: filepath.Join(r.root, "cache.git"), file: filepath.Join(r.root, "route.gitconfig"),
+		helper: filepath.Join(r.root, "route-credential"), bin: filepath.Join(r.root, "role-bin"),
+	}
+	r.bare(t, route.cached)
+	r.git(t, route.cached, "fetch", g.path, "refs/heads/main:refs/heads/main")
+	r.git(t, route.cached, "update-ref", "refs/heads/cached-only", r.main[1])
+	route.cache = fixturegit.NewHTTPOrigin(t, route.cached, "acme/widgets.git", prepushGitHubToken)
+	writeExecutable(t, route.helper, []byte(prepushRouteHelper))
+	route.writeRoute(t, helper)
+	if err := os.Mkdir(route.bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"legion": r.kit.legion, "gh": filepath.Join(g.bin, "gh")} {
+		if err := os.Symlink(target, filepath.Join(route.bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owners := filepath.Join(r.root, "owners")
+	if _, err := ghconfig.Write(ghconfig.Dir(owners, "acme"), ghconfig.Render(prepushGitHubToken, "implement", time.Time{}), paneuser.Modes{}); err != nil {
+		t.Fatal(err)
+	}
+	githubCA, _ := prepushLookup(g.env, "GIT_SSL_CAINFO")
+	trusted, err := os.ReadFile(githubCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(r.root, "route-ca.pem")
+	if err := os.WriteFile(ca, slices.Concat(trusted, route.cache.CA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var launch []string
+	for _, setting := range sandbox.GitConfigEnv() {
+		launch = append(launch, setting.Name+"="+setting.Value)
+	}
+	container := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + route.file}
+	role, err := workspace.RoleGitEnvironment(container, launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route.env = slices.Concat(role, []string{"GIT_SSL_CAINFO=" + ca, "no_proxy=127.0.0.1", "NO_PROXY=127.0.0.1", "LEGION_GH_OWNERS_DIR=" + owners})
+	return route
+}
+
+// A fixture path may have spaces, so the helper must stay one shell word.
+func (route *prepushRoute) writeRoute(t *testing.T, helper bool) {
+	t.Helper()
+	body := "[url \"" + route.cache.Base + "/\"]\n\tinsteadOf = https://github.com/\n" +
+		"[credential \"" + route.cache.Base + "\"]\n\tuseHttpPath = true\n"
+	if helper {
+		command := "!" + shellprefix.Literal(route.helper)
+		body += "\thelper = \"" + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(command) + "\"\n"
+	}
+	if err := os.WriteFile(route.file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (route *prepushRoute) pushing(g *prepushGitHub, args []string, env ...string) prepushPush {
+	return prepushPush{args: args, env: slices.Concat(g.env, route.env, env), path: []string{route.bin}, protocols: "https"}
+}
+
+func (c prepushClient) fetch() []string {
+	if c == gitClient {
+		return []string{"git", "fetch", "origin"}
+	}
+	return []string{"jj", "git", "fetch"}
+}
+
+func (r *prepushRig) remoteRef(t *testing.T, repo, name string) string {
+	t.Helper()
+	out, err := r.setup.Try(repo, r.kit.git, "rev-parse", "-q", "--verify", "refs/remotes/origin/"+name)
+	var exited *exec.ExitError
+	switch {
+	case err == nil:
+		return strings.TrimSpace(out)
+	case errors.As(err, &exited) && exited.ExitCode() == 1:
+		return ""
+	default:
+		t.Fatalf("git rev-parse -q --verify refs/remotes/origin/%s in %s: %v\n%s", name, repo, err, out)
+		return ""
+	}
+}
+
+// A user-defined push step may run Git again. It must not reload the fetch route.
+func (r *prepushRig) sawNoRoute(t *testing.T, res prepushResult) {
+	t.Helper()
+	for _, run := range res.runs {
+		count, err := strconv.Atoi(run.env["GIT_CONFIG_COUNT"])
+		if err != nil {
+			t.Errorf("the run of %s saw GIT_CONFIG_COUNT=%q: %v", run.head, run.env["GIT_CONFIG_COUNT"], err)
+			continue
+		}
+		pairs := make([][2]string, 0, max(count, 0))
+		for i := range count {
+			index := strconv.Itoa(i)
+			pairs = append(pairs, [2]string{run.env["GIT_CONFIG_KEY_"+index], run.env["GIT_CONFIG_VALUE_"+index]})
+		}
+		if !slices.Equal(pairs, r.pairs) {
+			t.Errorf("the run of %s saw the git settings %q, want the runtime's %q alone", run.head, pairs, r.pairs)
+		}
+	}
 }
 
 // sshCommands is each command the ssh program was handed so far.

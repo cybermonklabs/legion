@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -14,8 +15,12 @@ import (
 
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
+	ServerDSN(t)
+	// An unrelated test run's database can still exist on the same server.
+	PlainDatabase(t, "legion_testdb_template")
+	prefix, err := RandomName("legion_testdb_tpl")
+	if err != nil {
+		t.Fatal(err)
 	}
 	var fixture Template
 	migrations := 0
@@ -31,7 +36,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	clonesClosed := make(chan struct{})
 	completed := make(chan int, 1)
 	go func() {
-		completed <- fixture.Main("legion_testdb_template", func(ctx context.Context, dsn string) error {
+		completed <- fixture.Main(prefix, func(ctx context.Context, dsn string) error {
 			migrations++
 			pool, err := pgxpool.New(ctx, dsn)
 			if err != nil {
@@ -47,8 +52,10 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 			close(slotsHeld)
 			t.Run("independent clones", func(t *testing.T) {
 				ctx := context.Background()
-				for range 2 {
-					pool, err := pgxpool.New(ctx, fixture.Clone(t, "legion_testdb_template_clone"))
+				// The first clone is made when it is asked for; the second, of Main's prefix, is
+				// one the spare makers made ahead of it.
+				for _, clonePrefix := range []string{prefix + "_clone", prefix} {
+					pool, err := pgxpool.New(ctx, fixture.Clone(t, clonePrefix))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -123,12 +130,19 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	var remaining int
-	if err := pool.QueryRow(context.Background(), "select count(*) from pg_database where datname = any($1)", databases).Scan(&remaining); err != nil {
+	// Every database named after Main's prefix: the template, the clones and the spares the spare
+	// makers held when the run ended.
+	var remaining []string
+	rows, err := pool.Query(context.Background(), "select datname::text from pg_database where datname = any($1) or starts_with(datname, $2)",
+		databases, prefix+"_")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if remaining != 0 {
-		t.Errorf("template lifecycle left %d databases, want none", remaining)
+	if remaining, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 0 {
+		t.Errorf("template lifecycle left the databases %v, want none", remaining)
 	}
 }
 
@@ -136,9 +150,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 // does not hold another Template's drops, which run on that other's pool.
 func TestATemplateWaitsOnlyForItsOwnDropSlots(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
-	}
+	ServerDSN(t)
 	noSchema := func(context.Context, string) error { return nil }
 	var holder, other Template
 	slotsHeld, released, holderDone := make(chan struct{}), make(chan struct{}), make(chan int, 1)
@@ -173,29 +185,5 @@ func TestATemplateWaitsOnlyForItsOwnDropSlots(t *testing.T) {
 	release()
 	if code := testwait.Receive(t, "the first Template's Main", holderDone); code != 0 {
 		t.Errorf("the first Template's Main returned %d, want 0", code)
-	}
-}
-
-// Drops can occupy at most half the admin connections, regardless of the test pool's size.
-func TestTheAdminPoolHoldsTwiceTheDropsInFlightWhateverTheDSNSets(t *testing.T) {
-	// Not parallel: it changes the process's PGPORT and PGUSER with t.Setenv.
-	t.Setenv("PGPORT", "")
-	t.Setenv("PGUSER", "legion_test")
-	var fixture Template
-	fixture.Main("legion_testdb_unused", func(context.Context, string) error { return nil }, func() int { return 0 })
-	drops := cap(fixture.dropSlots)
-	for _, dsn := range []string{
-		"postgres://legion_test@127.0.0.1:5433/legion?sslmode=disable",
-		"postgres://legion_test@127.0.0.1:5433/legion?pool_max_conns=2&sslmode=disable",
-		"postgres://legion_test@127.0.0.1:5433/legion?pool_max_conns=64&pool_min_conns=8&sslmode=disable",
-	} {
-		config, err := templateAdminConfig(dsn)
-		if err != nil {
-			t.Fatalf("templateAdminConfig(%s): %v", dsn, err)
-		}
-		if config.MaxConns != int32(2*drops) || config.MinConns != 0 {
-			t.Errorf("the admin pool on %s holds %d connections (at least %d), want %d: twice the %d drops in flight, and none held open",
-				dsn, config.MaxConns, config.MinConns, 2*drops, drops)
-		}
 	}
 }

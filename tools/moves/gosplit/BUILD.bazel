@@ -16,11 +16,12 @@ go_test(
         "testdata/model.go",
         "testdata/table",
     ],
-    # Its tests run the host go (go build of split.go and join.go, go vet of temporary modules, and
-    # the carry's go run of both programs), which writes the build cache that GOCACHE names: outside
-    # the sandbox, which mounts the runner's HOME read-only (.bazelrc).
-    tags = ["no-sandbox"],  # keep
+    # These tests build and run the embedded, standalone map programs the way a carry
+    # does, then build and vet the generated modules. The declared Go SDK writes its
+    # caches under TEST_TMPDIR; Go needs nothing from the live checkout.
+    tools = ["go"],  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/moves/internal/carry",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",

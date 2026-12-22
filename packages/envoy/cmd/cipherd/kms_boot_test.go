@@ -99,7 +99,7 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 			kms.AddVersion(policytest.FixtureKMSKeyVersion, key)
 			github := &bootGitHub{appID: row.answered, calls: map[string]int{}}
 			cfg := config.Config{
-				Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.serve(t).URL,
+				PolicyConfiguration: policy.Configuration{Prefix: policytest.Prefix}, Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.serve(t).URL,
 				KMSAppSecrets: map[string]string{"APP_KEY": policytest.FixtureKMSKeyVersion},
 			}
 			signer := &secrets.KMS{Signers: kms.Client()}
@@ -111,7 +111,7 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 			)
 			profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"), policytest.AppProfile("MALLORY")))
 
-			current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, signer)), reader, metrics.New(), firstGroupReadsWait)
+			current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, signer)), reader, metrics.New(), firstGroupReadsWait)
 			if err != nil {
 				t.Fatalf("loadFirstPolicy: %v", err)
 			}
@@ -163,8 +163,9 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 // the deployment's import instructions read the line by that literal text. Named revert: log no
 // binding line, under another message, or the fingerprint in another form, and the line is missing
 // or differs.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const bindingLine = `msg="github app kms binding"`
 	logged := captureLog(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -181,13 +182,13 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	kms.AddVersion(policytest.FixtureKMSKeyVersion, key)
 	github := &bootGitHub{appID: "123456", calls: map[string]int{}}
 	cfg := config.Config{
-		Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.serve(t).URL,
+		PolicyConfiguration: policy.Configuration{Prefix: policytest.Prefix}, Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.serve(t).URL,
 		KMSAppSecrets: map[string]string{"APP_KEY": policytest.FixtureKMSKeyVersion},
 	}
 	reader := newGroupReader(cfg, "", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
 	local := memory.New(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS)))
 	profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")))
-	if _, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, &secrets.KMS{Signers: kms.Client()})), reader, metrics.New(), firstGroupReadsWait); err != nil {
+	if _, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, &secrets.KMS{Signers: kms.Client()})), reader, metrics.New(), firstGroupReadsWait); err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
 	var line string

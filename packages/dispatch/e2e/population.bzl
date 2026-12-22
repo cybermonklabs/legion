@@ -36,9 +36,15 @@ _IDENTITY_TAGS = [
 ]
 
 # The projects each lane runs, by stack, as .github/scripts/dispatch-browser-shard-suite.sh
-# selects them: its `case $lane` lists, split by the rule that a `--project=stub*` is the stub
-# stack's and every other project the real stack's. e2e/__tests__/population.test.ts holds this
-# table to that script, so the two cannot drift.
+# selects them: its one `projects=` list, the full lane's, split by the rule that a
+# `--project=stub*` is the stub stack's and every other project the real stack's.
+# e2e/population.test.ts holds this table to that script, so the two cannot drift.
+FULL_STUB_PROJECTS = [
+    "stub",
+    "stub-phone",
+    "stub-layout",
+]
+
 _LANE_PROJECTS = {
     "full": {
         "real": [
@@ -51,22 +57,7 @@ _LANE_PROJECTS = {
             "chromium-plain-http",
             "chromium-plain-http-sign-out",
         ],
-        "stub": [
-            "stub",
-            "stub-phone",
-            "stub-layout",
-        ],
-    },
-    "pull-request": {
-        "real": [
-            "chromium",
-            "iphone",
-        ],
-        "stub": [
-            "stub",
-            "stub-phone",
-            "stub-layout",
-        ],
+        "stub": FULL_STUB_PROJECTS,
     },
 }
 
@@ -74,14 +65,6 @@ _LANE_PROJECTS = {
 # runner that selects them. population.test.ts reads each runner and holds the entry to the
 # projects that runner names, so a runner that changes its projects fails the test.
 _STEP_PROJECTS = {
-    "e2e_ask_card": {
-        "projects": ["chromium", "iphone"],
-        "runner": "package.json script e2e:ask-card:run",
-    },
-    "e2e_cross_build_first_rollout": {
-        "projects": ["chromium"],
-        "runner": "package.json script e2e:multiprocess:run",
-    },
     "e2e_cross_build_previous": {
         "projects": ["chromium"],
         "runner": "package.json script e2e:multiprocess:run",
@@ -135,16 +118,21 @@ _index_file = rule(
 )
 
 def _projects_of(name, tags, words):
-    """The Playwright projects the target's command selects: its identity project, the lane and
-    stack its suite runner takes, the `--project=` words of its own command, or its entry in
-    _STEP_PROJECTS. A target whose projects none of these gives fails loading, since an index that
-    guessed them would be read as measured."""
+    """The Playwright projects the target's command selects: its identity project, the lane of its
+    `e2e-lane:` tag with the stack its command names, the `--project=` words of its own command, or
+    its entry in _STEP_PROJECTS. A target whose projects none of these gives fails loading, since an
+    index that guessed them would be read as measured. The lane comes from the tag, not from a word
+    of the command: the suite runner takes the stack alone now that it runs the one lane
+    (.github/scripts/dispatch-browser-shard-suite.sh)."""
     for tag in tags:
         if tag.startswith("e2e-project:"):
             return [tag[len("e2e-project:"):]]
-    lanes = [word for word in words if word in _LANE_PROJECTS]
+    lanes = [tag[len("e2e-lane:"):] for tag in tags if tag.startswith("e2e-lane:")]
     stacks = [word for word in words if word in ["real", "stub"]]
     if lanes and stacks:
+        if lanes[0] not in _LANE_PROJECTS:
+            fail(("//%s:%s carries e2e-lane:%s, a lane _LANE_PROJECTS in e2e/population.bzl does " +
+                  "not hold") % (native.package_name(), name, lanes[0]))
         return _LANE_PROJECTS[lanes[0]][stacks[0]]
     named = [word[len("--project="):] for word in words if word.startswith("--project=")]
     if named:

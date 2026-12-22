@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -226,10 +227,15 @@ func outboxRows(t *testing.T, pool *store.Pool) int {
 
 // isolatedOutboxPool is a pool on a database carrying every migration, cloned from the package's
 // template (testpg.ClonePool), as testDSN clones the database a test's daemons write in: each call
-// is a database of its own.
+// is a database of its own. Under Bazel it fails where the target has lost its Postgres, as
+// testDSN does: the kept-decision property test reaches the database through here alone, and its
+// seeds would each skip and the target pass.
 func isolatedOutboxPool(t *testing.T) *store.Pool {
 	t.Helper()
-	return store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
+	testdb.RequireUnderBazel(t)
+	pool := store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
+	pool.UseProject(testpg.Project)
+	return pool
 }
 
 func outboxSuffix(t *testing.T) string {
@@ -884,8 +890,9 @@ const probeStatusRowKind = record.StatusRowKind("probe")
 // fails on that resolution, which is where a kind with no rule stops the row on that path. The
 // list and the switch are made to disagree from this file rather than in the production list, so
 // the hole is probed without one being left open.
+//
+//nolint:paralleltest // it writes the package variable record.StatusRowKinds, which parallel tests read.
 func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
-	// Not parallel: it writes the package variable record.StatusRowKinds, which parallel tests read.
 	listed := record.StatusRowKinds
 	record.StatusRowKinds = append(slices.Clone(listed), probeStatusRowKind)
 	t.Cleanup(func() { record.StatusRowKinds = listed })
@@ -1265,7 +1272,7 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1303,7 +1310,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1355,7 +1362,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1444,7 +1451,7 @@ func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil {

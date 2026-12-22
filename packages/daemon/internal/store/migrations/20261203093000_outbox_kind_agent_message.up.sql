@@ -20,7 +20,7 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- earlier image is pinned, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
--- ON_ERROR_STOP=1 (docs/kubernetes.md, "Reaching the daemon's database by hand"). The release
+-- ON_ERROR_STOP=1 (docs/kubernetes/reaching-the-daemons-database-by-hand.md, "Reaching the daemon's database by hand"). The release
 -- before writes and runs no agent_message row, since it puts the kind in no lane and its outbox
 -- runs a row only on the lane of its kind (record's UnfinishedLanes leaves out a kind no lane
 -- holds). The way back deletes each queued agent_message row first (since outbox_kind_fkey refuses

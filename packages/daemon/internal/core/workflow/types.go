@@ -142,6 +142,11 @@ type PullRequest struct {
 	ConflictRead       string
 	ConflictingHead    string
 	Decision           ReviewDecision
+	// CommentReviews is the project's `review_on_github: comment` (the engine's
+	// Config.CommentReviews), which the loader gives every pull request: no review of the review
+	// App decides its round, so a round stuck on it names the reviewer's verdict at its completion
+	// as what ends it (undecidedWords, setAsideWords, personApprovalUnreadWords).
+	CommentReviews bool
 }
 
 type Task struct {
@@ -176,10 +181,13 @@ type Task struct {
 	// read:<task>, the digest of the inputs that read compared
 	// (record.StoredPlan.ReadInputs: the join's inputs and the heads at which its inputs were
 	// attested), and a read stands only while that digest names the inputs the task needs now
-	// (record.StoredPlan.ReadStands). The record keeps only the digest, so the loader reads it back:
-	// where the record's read:<task> is the digest of the task's ReadInputs at load, it sets these to
-	// those inputs and ReadComparedKnown; otherwise to none and not known. The core compares them
-	// with the inputs the task needs at each point of the step (readStands).
+	// (record.StoredPlan.ReadStands); beside it, read:<task>.compared holds those inputs themselves.
+	// The loader sets these to them and ReadComparedKnown wherever their digest is the read's
+	// (record.ReadCompared), whatever the inputs at load; for a digest-only read, to the inputs its
+	// answer found where their digest is the read's, else only where the digest is of the task's
+	// ReadInputs at load; otherwise to none and not known. The core compares them with the inputs the
+	// task needs at each point of the step (readStands), a pass of the settle that moved one of those
+	// inputs among them.
 	ReadCompared []Input
 	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
 	ReadComparedKnown bool
@@ -187,6 +195,10 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
+	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
+	// of the task asked (EffectReadForward), From "" where none is.
+	Forward Forward
 }
 
 type LineStep struct {
@@ -416,12 +428,12 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 const EventPullRequest EventKind = "pull_request"
 
-// PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
-// handler's write of the record.
+// PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
+// applied after its handler's write of the record. Whether the pull request is the task's own is
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Own         bool
 	Tells       bool
 }
 
@@ -490,6 +502,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Forward ReadForward
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -541,7 +554,9 @@ type Owe struct {
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
-// session, the head, the verdict, the summary and the body.
+// session, the head, the verdict, the summary, the body, and the Record that holds it, the row's.
+// The runner tells a late review's report from what the Handoff carries, since the step that
+// carried it may have joined the reviewed task again and cleared the reviewer's row (rejoinedRow).
 type Handoff struct {
 	Word    string
 	Version int64
@@ -551,6 +566,7 @@ type Handoff struct {
 	Verdict string
 	Summary string
 	Body    string
+	Record  string
 }
 
 // Notice kinds.

@@ -1,5 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags e2e
 
 go_library(
     name = "dispatch",
@@ -22,11 +24,6 @@ go_library(
         "//packages/envoy/tlsalert",
     ],
 )
-
-# The approval inventory's scan of every production Go file of the daemon: it is
-# dispatch_approval_scan_test's, whose data is //packages/daemon:tree; dispatch_test skips it, so a
-# change to the daemon outside this package's data reaches that part alone.
-APPROVAL_SCAN = ["TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory"]
 
 go_test(
     name = "dispatch_test",
@@ -53,12 +50,9 @@ go_test(
         "replies_test.go",
         "resolved_test.go",
         "review_kind_test.go",
+        "status_kept_test.go",
         "unreachable_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(APPROVAL_SCAN),
-    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -82,25 +76,6 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "dispatch_approval_scan_test",
-    of = "dispatch_test",
-    args = [
-        "-test.run",
-        anchored(APPROVAL_SCAN),
-    ],
-    data = [
-        "//packages/contracts:testdata/approval-readers.json",
-        "//packages/daemon:tree",
-    ],
-    # The scan reads files alone, so it starts no Postgres.
-    tags = [
-        "no-test-services",
-        "x86_64",
     ],
 )
 

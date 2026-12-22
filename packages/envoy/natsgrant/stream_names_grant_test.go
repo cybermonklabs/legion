@@ -123,13 +123,13 @@ func streamNamesServerGrant(grant natsgrant.Permissions) testnats.Grant {
 // streamNamesConnection connects to uri as the nkey user seed signs for, named after the test and
 // role, and returns the connection with the channel its asynchronous errors, a permissions
 // violation among them, arrive on.
-func streamNamesConnection(t *testing.T, uri, seed, role string) (*natsgo.Conn, <-chan error) {
+func streamNamesConnection(t *testing.T, uri, seed, role string, opts ...natsgo.Option) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 8)
-	conn, err := testnats.AwaitConnectSeed(t, uri, seed,
+	conn, err := testnats.AwaitConnectSeed(t, uri, seed, append(opts,
 		natsgo.Name(t.Name()+"/"+role),
 		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }),
-	)
+	)...)
 	if err != nil {
 		t.Fatalf("connect the %s as its ephemeral granted nkey user: %v", role, err)
 	}

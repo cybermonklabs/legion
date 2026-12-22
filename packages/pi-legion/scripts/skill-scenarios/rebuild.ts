@@ -603,9 +603,6 @@ async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGe
   if (archived !== null) yield* archived.split("\n");
 }
 
-// rebuild-session-archive.test.ts reads the session store through it, as the staging command does.
-export { sessionStoreRead };
-
 /**
  * One statement, given on standard input, in a read-only transaction over the rebuild service,
  * with each of `variables` (`name=value`) set for it: what psql printed, its lines one at a time,

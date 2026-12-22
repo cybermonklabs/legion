@@ -67,6 +67,7 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import * as askCard from "../inbox/AskCard";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -79,6 +80,7 @@ import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import * as nearCards from "./near-cards";
 import * as tabValues from "./tab-values";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -628,7 +630,8 @@ test("agent authors render the registry title and fall back to a short id", asyn
   }
 });
 
-// Each issue a status change's option moves or unlinks, and each issue R25's fix changes, gets a
+// Each issue a status change's option moves or unlinks, and each closed issue that a reopen moves
+// to in progress, gets a
 // comment written as Dispatch's system actor: no person and no session. Its thread names it as
 // `AgentName` names every actor that is not a session, by its id, and reads no registry for it.
 test("a comment from Dispatch's system actor shows its author", async () => {
@@ -946,7 +949,7 @@ test("renders an anchored comment with the owner controls in Conversation", asyn
         name: "Copy reference dispatch://CORE-1/comment/comment-1",
       })
     ).toHaveLength(1);
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/artifacts/supporting-document?comment=comment-1"
     );
@@ -1032,7 +1035,7 @@ test("a comment on the primary document links to the Spec route, not its artifac
 
   try {
     await screen.findByText("Please revise this.");
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/spec?comment=comment-1"
     );
@@ -1461,6 +1464,40 @@ test("landing on a reply under an ask marks that ask's card and the reply's own 
   }
 });
 
+test("refreshing the conversation's asks redraws only the card whose row changed", async () => {
+  const unchanged = askRow({ id: "ask-unchanged", question: "Keep this question?" });
+  const changed = askRow({ id: "ask-changed", question: "Original question?" });
+  const stub = stubLists({ asks: [unchanged, changed] });
+  const draw = spyOn(askCard, "AskCard");
+  const held = spyOn(nearCards, "HeldUntilNear");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const queryKey = ["asks", "CORE-1", "thread"];
+
+  try {
+    await screen.findByText("Keep this question?");
+    await screen.findByText("Original question?");
+    const originalStamp = queryClient.getQueryState(queryKey)?.dataUpdatedAt;
+    expect(originalStamp).toBeGreaterThan(0);
+    draw.mockClear();
+    held.mockClear();
+
+    stub.lists.asks = [structuredClone(unchanged), { ...changed, question: "Revised question?" }];
+    setSystemTime(new Date(now + 100));
+    await act(() => queryClient.invalidateQueries({ queryKey, exact: true }));
+
+    await screen.findByText("Revised question?");
+    expect(queryClient.getQueryState(queryKey)?.dataUpdatedAt).toBeGreaterThan(originalStamp ?? 0);
+    expect(draw.mock.calls.map(([props]) => props.ask.id)).not.toContain("ask-unchanged");
+    expect(held.mock.calls.map(([props]) => props.id)).not.toContain("ask:ask-unchanged");
+  } finally {
+    view.unmount();
+    draw.mockRestore();
+    held.mockRestore();
+    stub.restore();
+  }
+});
+
 // A thread the reader has open is in their hand: resolving its comment leaves the card, its open
 // thread and the reply they are writing where they are, whatever the filter would do with it,
 // until they close the thread.
@@ -1534,6 +1571,42 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
   } finally {
     view.unmount();
     resolveComment.mockRestore();
+    stub.restore();
+  }
+});
+
+test("changing an ask does not redraw a comment whose Resolve failure is unchanged", async () => {
+  const user = userEvent.setup();
+  const ask = askRow({ question: "Original question?" });
+  const stub = stubLists({
+    asks: [ask],
+    comments: [comment("root-comment", { body: "Root comment" })],
+  });
+  const resolve = spyOn(api, "resolveComment").mockRejectedValue(
+    new ApiError(409, { error: "Could not resolve the comment." })
+  );
+  const held = spyOn(nearCards, "HeldUntilNear");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    await screen.findByText("Original question?");
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    await user.click(await screen.findByRole("button", { name: "Resolve" }));
+    await screen.findByText("Could not resolve the comment.");
+    held.mockClear();
+
+    stub.lists.asks = [{ ...ask, question: "Revised question?" }];
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: ["asks", "CORE-1", "thread"], exact: true })
+    );
+
+    await screen.findByText("Revised question?");
+    expect(screen.getByText("Could not resolve the comment.")).toBeInTheDocument();
+    expect(held.mock.calls.map(([props]) => props.id)).not.toContain("comment:root-comment");
+  } finally {
+    view.unmount();
+    held.mockRestore();
+    resolve.mockRestore();
     stub.restore();
   }
 });

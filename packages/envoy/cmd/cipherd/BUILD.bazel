@@ -1,14 +1,19 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags multiprocess
+
 go_library(
     name = "cipherd_lib",
     srcs = [
+        "approvals.go",
         "approve.go",
         "boot.go",
         "edge_server.go",
         "logs.go",
         "main.go",
         "natscallout_boot.go",
+        "policyconfig.go",
+        "policyhead.go",
         "profilescheck.go",
         "profilescheck_store.go",
         "rdsauth.go",
@@ -18,15 +23,16 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/fileerr",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
-        "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
@@ -44,6 +50,7 @@ go_library(
         "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/cipher/proof",
@@ -69,6 +76,7 @@ go_library(
         "@com_github_aws_aws_sdk_go_v2_feature_rds_auth//:auth",
         "@com_github_go_logr_logr//:logr",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@io_opentelemetry_go_otel//:otel",
         "@org_golang_google_grpc//grpclog",
@@ -91,7 +99,15 @@ go_binary(
     srcs = ["test_time_unit.go"],
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
-    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# The broker whose BROKER_UPPERCASE_NAMES default is off, set at link time in config's
+# uppercaseNamesDefault: policyconfig_test.go's buildBrokerWithUppercaseDefault(t, "off").
+# keep
+go_binary(
+    name = "cipherd_test_uppercase_off",
+    embed = [":cipherd_lib"],
+    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
 # The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each
@@ -115,10 +131,19 @@ _CIPHERD_BINARIES = [
         "command": "agent-secrets-test-time-unit",
     },
     {
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath :cipherd)",
-        }],
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :cipherd)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    "-X github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault=off",
+                ],
+                "path": "$(rlocationpath :cipherd_test_uppercase_off)",
+            },
+        ],
         "command": "broker",
     },
     {
@@ -143,9 +168,12 @@ go_test(
         "answer_record_test.go",
         "app_operations_check_test.go",
         "approval_page_test.go",
+        "approvals_test.go",
         "approve_capability_test.go",
         "broker_moved_test.go",
+        "configuration_test.go",
         "cross_daemon_exchange_test.go",
+        "decisions_multiprocess_test.go",
         "detached_reread_test.go",
         "development_settings_test.go",
         "device_grant_test.go",
@@ -156,6 +184,7 @@ go_test(
         "grant_protocol_test.go",
         "groups_test.go",
         "hold_compiled_test.go",
+        "introspect_binding_nats_test.go",
         "introspect_binding_test.go",
         "judge_boot_test.go",
         "kms_boot_test.go",
@@ -176,7 +205,6 @@ go_test(
         "oauth_secret_timeout_test.go",
         "ordering_test.go",
         "outage_test.go",
-        "parallel_rule_test.go",
         "peer_reread_test.go",
         "person_containers_test.go",
         "person_pod_test.go",
@@ -185,6 +213,8 @@ go_test(
         "pod_audiences_test.go",
         "pod_broker_test.go",
         "pod_person_test.go",
+        "policyconfig_test.go",
+        "policyhead_test.go",
         "private_secret_test.go",
         "profilescheck_kinds_test.go",
         "profilescheck_load_test.go",
@@ -232,6 +262,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_time_unit",  # keep
+        ":cipherd_test_uppercase_off",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipher",  # keep
         "//packages/envoy/cmd/cipher:cipher_test_time_unit",  # keep
@@ -272,6 +303,7 @@ go_test(
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/proof",
@@ -306,7 +338,6 @@ go_test(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_smithy_go//logging",
         "@com_github_go_logr_stdr//:stdr",
@@ -392,12 +423,16 @@ go_test(
 # The tests of cipherd_test's //go:build multiprocess files, in its build with that tag. They take
 # cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of the brokers Bazel built
 # on that Postgres and reach them on the sandbox's loopback, and the database-skip count runs
-# after them as after cipherd_test.
+# after them as after cipherd_test. Its uncached run took at most 117 s on CI's runners
+# (.github/ci/test-times.json, group runs 50592398535 and 50601219288), so 300 s, the moderate
+# category's ceiling, holds it with room. A deadline above 300 s makes it long or eternal
+# (bazel/sh/defs.bzl's deadline_timeout), and no pull-request run starts such a test
+# (.github/scripts/ci-targets/targets.py's pull_request_left_out).
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
     of = "cipherd_test",
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 1200,
+    deadline = 300,
     tag = "multiprocess",
 )

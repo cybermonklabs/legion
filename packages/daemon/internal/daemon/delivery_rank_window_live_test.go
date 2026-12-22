@@ -50,6 +50,13 @@ const (
 	// rankWindowWait bounds a wait for the window's verdicts: a restart of Dispatch, its first
 	// reconcile and an evaluator pass after it.
 	rankWindowWait = 90 * time.Second
+	// rankReconcileLease and rankReconcilePeriod are the merge window reconcile's lease and the
+	// period of its complete passes (delivery's windowReconcileLease and WindowReconcileInterval).
+	// duty records the period each pass served in duty_passes, in the row of the lease's name and
+	// the row duty.passKey names, <name>/<period in nanoseconds>, and duty.readPeriod skips a
+	// period either row records as served.
+	rankReconcileLease  = "merge-window-reconcile"
+	rankReconcilePeriod = 5 * time.Minute
 )
 
 // rankWindow is one step's merge window: its git origin, the conflict worker over it, the fake
@@ -118,8 +125,8 @@ func (w *rankWindow) on(env ...string) {
 }
 
 // turnOn stops the step's Dispatch process and starts it again on the same database with the
-// window on over its repositories, and env besides.
-func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) {
+// window on over its repositories, and env besides, and answers those repositories.
+func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) []string {
 	w.t.Helper()
 	server.stop()
 	repos := []string{w.repo}
@@ -131,6 +138,67 @@ func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) {
 	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+strings.Join(repos, ","), "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
 	server.start()
 	w.board.note("started Dispatch at %s again on the step's database with its merge window on over %v", server.base, repos)
+	return repos
+}
+
+// rollTo ends the roll in branch, a process of the branch beside the step's first Dispatch process,
+// the earlier release's. It stops that process, turns the window on in branch (turnOn), and waits
+// until the branch's first complete read has recorded the review rules of each of the window's
+// repositories (merge_window_repositories.reviews_read). Until then the branch's window judges no
+// pull request (mergewindow.UnreadReviewRules): a repository row written before the migration that
+// adds the review rules holds them unread, and the earlier release's reads never write them. A row
+// that release inserts after the migration counts as read, so only a read begun after the window
+// turned on counts. The reconcile makes a complete pass at its start and once in each period
+// after, and skips a period another process's pass served (rankReconcilePeriod), so the window
+// turns on once no pass has served the period it is in. The earlier process stops first: while it
+// runs, it can serve each period before the branch does.
+func (w *rankWindow) rollTo(branch *scratchDispatch) {
+	w.t.Helper()
+	if !w.board.server.stop() {
+		w.t.Fatal("the earlier process did not stop cleanly")
+	}
+	w.board.note("the earlier process stopped")
+	key := rankReconcileLease + "/" + strconv.FormatInt(rankReconcilePeriod.Nanoseconds(), 10)
+	asked := time.Now()
+	periodBound := testwait.Bounded(w.t, rankReconcilePeriod+time.Minute, 5*time.Second)
+	var passes string
+	if !testwait.Holds(periodBound, time.Second, func() bool {
+		var rows int
+		var served bool
+		if err := w.board.pool.QueryRow(w.t.Context(), `select count(*),
+				coalesce(string_agg(format('%s period_ns %s boundary %s', lease, period_ns, boundary), '; ' order by lease), ''),
+				coalesce(bool_or(period_ns = $3 and boundary >= $4), false)
+			from duty_passes where lease in ($1, $2)`,
+			rankReconcileLease, key, rankReconcilePeriod.Nanoseconds(), time.Now().UTC().Truncate(rankReconcilePeriod)).Scan(&rows, &passes, &served); err != nil {
+			w.t.Fatal(err)
+		}
+		if rows == 0 {
+			w.t.Fatalf("duty_passes holds no row of %s or %s, and the earlier process's first reconcile pass writes one: these names no longer match duty.passKey and duty.readPeriod", rankReconcileLease, key)
+		}
+		return !served
+	}) {
+		w.t.Fatalf("waited %s for a reconcile period that no process's pass has served: duty_passes holds %s", periodBound, passes)
+	}
+	w.board.note("no process's pass has served the reconcile period of %s, %s after the step asked: duty_passes holds %s", time.Now().UTC().Truncate(rankReconcilePeriod).Format(time.TimeOnly), time.Since(asked).Round(time.Second), passes)
+	var on time.Time
+	if err := w.board.pool.QueryRow(w.t.Context(), `select clock_timestamp()`).Scan(&on); err != nil {
+		w.t.Fatal(err)
+	}
+	repos := w.turnOn(branch)
+	readBound := testwait.Bounded(w.t, rankWindowWait, 5*time.Second)
+	var read bool
+	var rows string
+	if !testwait.Holds(readBound, 250*time.Millisecond, func() bool {
+		if err := w.board.pool.QueryRow(w.t.Context(), `select count(*) filter (where reviews_read and read_at >= $3) = $2,
+				coalesce(string_agg(format('%s reviews_read %s read_at %s', repo, reviews_read, read_at), '; ' order by repo), 'no row')
+			from merge_window_repositories where repo = any($1)`, repos, len(repos), on).Scan(&read, &rows); err != nil {
+			w.t.Fatal(err)
+		}
+		return read
+	}) {
+		w.t.Fatalf("waited %s for a complete read of the branch's window, begun after %s, to record the review rules of %v: %s", readBound, on.UTC().Format(time.RFC3339Nano), repos, rows)
+	}
+	w.board.note("a complete read of the branch's window recorded the review rules: %s", rows)
 }
 
 // origin makes the step's git origin, a bare repository with partial-clone support that answers
@@ -249,9 +317,11 @@ type rankWindowStack struct {
 }
 
 // rankWindowPull is one pull request of the window's repository as the fake GitHub answers it.
+// Body is its description, empty unless a caller claims an issue there.
 type rankWindowPull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
+	Body                          string
 	Stack                         *rankWindowStack
 	ApprovedAt                    time.Time
 	ChangesRequestedAt            time.Time
@@ -260,11 +330,13 @@ type rankWindowPull struct {
 // open puts pull request number of issue at head on the fake GitHub, its head branch
 // legion/<issue> into baseRef, approved at head by an account that can write to the repository,
 // with its required check passed at head in the listener's CI record. The title names the issue,
-// as a Legion pull request's does, which is how Dispatch's attribution links it.
+// as a Legion pull request's does, which is how Dispatch's attribution links it; the body claims
+// it on a standalone `Dispatch:` line (statesClaim), which is how the merge bot and its window take
+// a pull request's issue, never from its title.
 func (w *rankWindow) open(number int, issue scratchIssue, head, baseRef string, stack *rankWindowStack) rankWindowPull {
 	w.t.Helper()
 	pull := rankWindowPull{Number: number, Head: head, HeadRef: "legion/" + issue.Key, BaseRef: baseRef,
-		Title: issue.Key + ": the change of " + issue.Key, Stack: stack, ApprovedAt: time.Now().UTC()}
+		Title: issue.Key + ": the change of " + issue.Key, Body: statesClaim(issue.Key), Stack: stack, ApprovedAt: time.Now().UTC()}
 	w.github.put(pull)
 	w.passed(number, head)
 	w.board.note("opened #%d of %s at %s, %s into %s, approved and %s passed at its head", number, issue.Key, head[:7], pull.HeadRef, baseRef, rankWindowRequired)
@@ -355,9 +427,17 @@ func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, 
 // judgeAgain drains earlier passes under the real evaluator's lease, then clears only its
 // completed-input cache. The next completed judgement must read after this call, even when a
 // numeric-level edit leaves the input fingerprint unchanged. No rank or verdict is written here.
-func (w *rankWindow) judgeAgain() {
+// It answers the last judgement for the merge bot that the window issued (merge_window_judgements)
+// before it gave the lease back: a pass takes a judgement under the lease, so a judgement above it
+// is one of a pass that began after this call held the lease.
+func (w *rankWindow) judgeAgain() int64 {
 	w.t.Helper()
 	release := w.board.holdWindowLease()
+	var issued int64
+	if err := w.board.pool.QueryRow(w.t.Context(), `select case when is_called then last_value else 0 end
+		from merge_window_judgements`).Scan(&issued); err != nil {
+		w.t.Fatal(err)
+	}
 	tag, err := w.board.pool.Exec(w.t.Context(), `update merge_window_passes
 		set completed = '', pending = '', retry_at = null where repo = $1`, w.repo)
 	if err != nil {
@@ -379,6 +459,25 @@ func (w *rankWindow) judgeAgain() {
 		return complete
 	})
 	w.board.note("the window completed a new judgement after the edit")
+	return issued
+}
+
+// botJudgesAgain is judgeAgain for a repository whose merge bot is on: it also waits until the
+// bot has taken a judgement above the one judgeAgain answers (merge_bot_judgements), which the
+// bot advances whether or not the judgement changes its group. An unchanged group writes no new
+// row, so the newest group alone cannot show that the bot judged the edit.
+func (w *rankWindow) botJudgesAgain() {
+	w.t.Helper()
+	issued := w.judgeAgain()
+	var judged int64
+	testwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "the merge bot's judgement of a pass after the edit", func() bool {
+		if err := w.board.pool.QueryRow(w.t.Context(), `select coalesce(max(judgement), 0) from merge_bot_judgements
+			where repo = $1`, w.repo).Scan(&judged); err != nil {
+			w.t.Fatal(err)
+		}
+		return judged > issued
+	})
+	w.board.note("the merge bot took judgement %d, above %d, the last the window issued before the edit's pass", judged, issued)
 }
 
 func rankVerdictsText(verdicts map[int]rankVerdict) string {
@@ -616,7 +715,7 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 		g.encode(w, http.StatusOK, []any{})
 	default:
 		g.encode(w, http.StatusOK, map[string]any{
-			"number": n, "title": p.Title, "body": "", "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, n),
+			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, n),
 			"state": "open", "merged": false, "updated_at": p.ApprovedAt.Format(time.RFC3339),
 			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": g.repo}},
 			"base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": g.repo}},
@@ -625,8 +724,12 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 }
 
 // node is p as the reconcile's GraphQL selection reads a pull request: alice's latest opinion
-// and full review history, with her write access. ChangesRequestedAt adds her later request for
-// changes to the history and replaces the approval in her latest opinion.
+// and full review history, with her write access, and GitHub's mergeable answer, MERGEABLE, which
+// GitHub gives where the merge into the base branch adds no conflict, as the commit of each pull
+// request of the proof is made on its base's commit. The merge bot takes a pull request only on
+// that answer (mergebot.Ready); the window reads it only to refuse a CONFLICTING one.
+// ChangesRequestedAt adds her later request for changes to the history and replaces the approval
+// in her latest opinion.
 func (p rankWindowPull) node() map[string]any {
 	var stack any
 	if p.Stack != nil {
@@ -638,7 +741,11 @@ func (p rankWindowPull) node() map[string]any {
 	history["authorCanPushToRepository"] = true
 	opinion := review
 	histories := []any{history}
+	updatedAt := p.ApprovedAt
+	reviewDecision := "APPROVED"
 	if !p.ChangesRequestedAt.IsZero() {
+		updatedAt = p.ChangesRequestedAt
+		reviewDecision = "CHANGES_REQUESTED"
 		opinion = maps.Clone(review)
 		opinion["databaseId"] = 100*p.Number + 2
 		opinion["state"] = "CHANGES_REQUESTED"
@@ -647,8 +754,10 @@ func (p rankWindowPull) node() map[string]any {
 		changed["authorCanPushToRepository"] = true
 		histories = append(histories, changed)
 	}
-	return map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
-		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "stack": stack, "title": p.Title,
+	return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": updatedAt.Format(time.RFC3339Nano),
+		"headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
+		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE",
+		"reviewDecision": reviewDecision, "stack": stack, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
 		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{opinion}},
 		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": histories}}

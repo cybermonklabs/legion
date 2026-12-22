@@ -3,14 +3,14 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A move on stated as an `end_step` only is no settle
 
-doc.go:658-660: "Any other task that waits for attestation at a step whose work stands moves on, carrying its row's
-report"; doc.go:553-557 (to move on): past the last place the task is done or passed, otherwise it stands at the next
-place, which is entered (owe_task and its open, doc.go:613-614); either way notice (phase-finished) tells Owner. At
-`e6eeae09` `AttestRule`'s move clause asked only `EndsStep`, and the frame let a task that waited for attestation be
-anything once such an effect named it, so each planted output below met `settle_moves` and `settle_passes`. The pass is
-now the chain of its tasks' steps (`SettleAttest.SettleChain`): a task that moves on leaves its place as `MovesFrom`
-says, and a pass where nothing moves emits only the rounds' tells and reads. Each step of the chain is whole, so the
-chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
+doc.go "To settle the attestations": "Any other task that waits for attestation at a step whose work stands moves on,
+carrying its row's report"; doc.go "To move on": past the last place the task is done or passed, otherwise it stands at
+the next place, which is entered (owe_task and its open, doc.go "To enter a place"); either way notice (phase-finished)
+tells Owner. At `e6eeae09` `AttestRule`'s move clause asked only `EndsStep`, and the frame let a task that waited for
+attestation be anything once such an effect named it, so each planted output below met `settle_moves` and
+`settle_passes`. The pass is now the chain of its tasks' steps (`SettleAttest.SettleChain`): a task that moves on leaves
+its place as `MovesFrom` says, and a pass where nothing moves emits only the rounds' tells and reads. Each step of the
+chain is whole, so the chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 
 In `enterCase` task `x` waits for attestation at its implementing place, its row there completed, before a testing
 place; the copy moves it to place 2 and emits owe_task, open, the phase-finished notice and end_step. `stayOut` leaves
@@ -139,8 +139,7 @@ theorem junkOut_is_not_a_settle :
     ¬ AttestationsSettled completeCase junkOut ∧ ¬ SettleMovesFor (patched completeCase junkOut) := by
   have hlen : (finishedTasks completeCase.s).length = 1 := by decide +kernel
   have hL : ∀ k, k < 1 →
-      ¬ (RejoinsIdle completeCase.s (completeCase.s.tasks.getD k default) ∨
-        RejoinsWaiting completeCase.s (completeCase.s.tasks.getD k default)) ∧
+      ¬ Rejoins completeCase.s (completeCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn completeCase.s (completeCase.s.tasks.getD k default) := by decide +kernel
   have key : SettleChain completeCase junkOut → False := by
     intro hc
