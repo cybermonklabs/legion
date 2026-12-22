@@ -1,13 +1,13 @@
-// Command ci-report is the last step of a CI job: it writes one result to Dispatch for each check
-// of the spec files whose test part names the job and whose test ran in the job's go test report.
-// A check whose test did not run gets no result (R12: nobody writes a result for work that it did
-// not do). The composite action .github/actions/dispatch-results runs it.
+// Command ci-report publishes CI evidence to Dispatch.
+// The tests mode prepares one Bazel report per run attempt, then sends it under a result grant.
+// The spec-file mode writes a result for each check whose named Go test ran in the named job.
 //
 // Usage:
 //
 //	ci-report --dir <dir> --job <job> --report <file> --project <key> [--dispatch-cli <argv>]
+//	ci-report tests --help
 //
-// It reads the commit with `git rev-parse HEAD` in its working directory, the checkout, and never
+// The spec-file mode reads the commit with `git rev-parse HEAD` in its working directory, and never
 // from GITHUB_SHA, which it prints beside it. It reads the check nodes of the spec files in the
 // directory at that commit, through git from the commit's tree (filesAt), and never the files of
 // the working tree, so a step before it that changes a spec file and commits nothing changes no
@@ -101,9 +101,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf16"
@@ -128,6 +130,8 @@ never the files of the working tree. A second run writes each result again, and 
 each result and decides the state from all of them.
 At one commit, a pass and a failure of one check make its state unknown,
 and a later pass does not end the report of the failure (R7).
+
+For Bazel test reports, use ci-report tests --help.
 
 Exit status:
   0  each call stored its result, or no check of the job had a test that ran
@@ -157,6 +161,11 @@ func main() {
 
 // run is the command with args, answering its exit status.
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 && args[0] == "tests" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runTests(ctx, args[1:], stderr, nil)
+	}
 	flags := flag.NewFlagSet("ci-report", flag.ContinueOnError)
 	dirFlag := flags.String("dir", "", "the directory of spec files")
 	job := flags.String("job", "", "the job whose checks to report")

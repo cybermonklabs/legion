@@ -1,0 +1,5 @@
+kind: Added
+body: Add a reusable workflow and reporter for Bazel test results. The reporter checks that its input names the current GitHub Actions run, attempt and tested commit before preparing a report for Dispatch.
+time: 2026-12-22T19:25:54.781428579Z
+custom:
+    Issue: pr12301
