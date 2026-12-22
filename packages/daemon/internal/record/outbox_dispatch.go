@@ -307,6 +307,10 @@ type PlanDocument struct {
 type PlanRecordTask struct {
 	ID        string          `json:"id"`
 	BlockID   string          `json:"block_id,omitempty"`
+	Owner     string          `json:"owner,omitempty"`
+	PartOf    string          `json:"part_of,omitempty"`
+	Issue     string          `json:"issue,omitempty"`
+	View      string          `json:"view,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs,omitempty"`
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`

@@ -40,12 +40,23 @@ type SubWorkflowNestedFence struct {
 	ReportRevision int64  `json:"report_revision"`
 }
 
+type SubWorkflowMilestone struct {
+	Binding    SubWorkflow
+	Generation uint64
+	Version    int
+	Tasks      map[string]SubWorkflowTaskFence
+	Nested     map[string]SubWorkflowNestedFence
+	Inputs     []SubWorkflowInput
+	Pending    []string
+}
+
 const subWorkflowInForce = `select b.child, b.issue, b.generation, b.task, t.block_id, b.owner,
 	b.view, b.started, b.revision, b.reported_generation, b.reported_version, b.reported_heads, b.reported_tasks,
 	b.reported_nested, b.report_current, b.report_revision
 	from sub_workflows b
-	join issues i on i.key = b.issue and i.generation = b.generation
-	join plan_tasks t on t.issue = b.issue and t.generation = b.generation and t.task = b.task`
+	left join issues i on i.key = b.issue and i.generation = b.generation
+	join plan_tasks t on t.issue = b.issue and t.generation = b.generation and t.task = b.task
+		and (b.generation = 0 or i.key is not null)`
 
 // PutSubWorkflows replaces the references in a version. A view is the result of a separate
 // Dispatch receipt; only removal of its declaring task can take it away here.
@@ -72,9 +83,11 @@ func (s *Postgres) PutSubWorkflows(ctx context.Context, tx pgx.Tx, issue string,
 			return fmt.Errorf("%s: clear the earlier binding of %s: %w", describe, b.Child, err)
 		}
 		noteRowsWritten(ctx, tag)
-		tag, err = tx.Exec(ctx, `insert into sub_workflows (child, issue, generation, task, owner) values ($1, $2, $3, $4, $5)
-			on conflict (child) do update set owner = excluded.owner where sub_workflows.owner <> excluded.owner`,
-			b.Child, b.Issue, int64(b.Generation), b.Task, b.Owner)
+		tag, err = tx.Exec(ctx, `insert into sub_workflows (child, issue, generation, task, owner, revision)
+			values ($1, $2, $3, $4, $5, $6) on conflict (child) do update set
+			owner = excluded.owner, revision = greatest(sub_workflows.revision, excluded.revision)
+			where sub_workflows.owner <> excluded.owner or sub_workflows.revision < excluded.revision`,
+			b.Child, b.Issue, int64(b.Generation), b.Task, b.Owner, b.Revision)
 		if err != nil {
 			return fmt.Errorf("%s: %s: %w", describe, b.Child, err)
 		}
@@ -255,10 +268,10 @@ type SubWorkflowMerge struct {
 func (s *Postgres) PutSubWorkflowMerge(ctx context.Context, tx pgx.Tx, m SubWorkflowMerge) error {
 	tag, err := tx.Exec(ctx, `insert into sub_workflow_merges (child, generation, required_heads, repo, number, head, merge_commit)
 		values ($1, $2, coalesce($3::jsonb, '{}'), $4, $5, $6, $7)
-		on conflict (child, merge_commit) do update set required_heads = excluded.required_heads
+		on conflict (child, merge_commit) do update set required_heads = excluded.required_heads, generation = excluded.generation
 		where sub_workflow_merges.required_heads = '{}' and excluded.required_heads <> '{}'
-		and (sub_workflow_merges.generation, sub_workflow_merges.repo, sub_workflow_merges.number, sub_workflow_merges.head)
-			= (excluded.generation, excluded.repo, excluded.number, excluded.head)`,
+		and (sub_workflow_merges.repo, sub_workflow_merges.number, sub_workflow_merges.head)
+			= (excluded.repo, excluded.number, excluded.head)`,
 		m.Child, int64(m.Generation), m.RequiredHeads, m.Repo, m.Number, m.Head, m.MergeCommit)
 	if err != nil {
 		return fmt.Errorf("record the containing merge of %s: %w", m.Child, err)
@@ -278,4 +291,31 @@ func (s *Postgres) SubWorkflowMerges(ctx context.Context, tx pgx.Tx, child strin
 		err := row.Scan(&m.Generation, &m.RequiredHeads, &m.Repo, &m.Number, &m.Head, &m.MergeCommit)
 		return m, err
 	})
+}
+
+// SubWorkflowBindQueued includes leased rows: a replay must send the original request body.
+func SubWorkflowBindQueued(ctx context.Context, tx pgx.Tx, issue, block string) (bool, error) {
+	var queued bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from outbox
+		where issue = $1 and kind = 'sub_workflow_bind' and payload->>'block_id' = $2)`, issue, block).Scan(&queued)
+	return queued, err
+}
+
+func SetSubWorkflowPartsOnly(ctx context.Context, tx pgx.Tx, child string, partsOnly bool) (bool, error) {
+	tag, err := tx.Exec(ctx, `with selected as (
+		select generation, version from issue_plans where issue = $1
+		and generation = coalesce((select generation from issues where key = $1), 0)
+		order by version desc limit 1
+	)
+	update issue_plans p set parts_only = $2 from selected s
+	where p.issue = $1 and p.generation = s.generation and p.version = s.version and p.parts_only <> $2`,
+		child, partsOnly)
+	if err != nil {
+		return false, fmt.Errorf("set merge scope of the selected plan of %s: %w", child, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	noteIssueWrite(ctx, child)
+	return true, nil
 }

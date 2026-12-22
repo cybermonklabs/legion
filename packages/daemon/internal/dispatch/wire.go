@@ -27,6 +27,7 @@ type issueSummaryResponse struct {
 	Claim            *claimResponse  `json:"claim"`
 	// PrimaryArtifactID is the issue's spec, "" for an issue that holds none.
 	PrimaryArtifactID string `json:"primary_artifact_id"`
+	SubWorkflowView   bool   `json:"sub_workflow_view"`
 }
 
 // summary is the row as IssueSummary: one issue of Dispatch's listing.
@@ -48,6 +49,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		BlockedBy:         r.BlockedBy,
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
+		SubWorkflowView:   r.SubWorkflowView,
 	}
 }
 
@@ -71,7 +73,8 @@ type issueResponse struct {
 	Claim                  *claimResponse  `json:"claim"`
 	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
 	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
-	ExternalLinks []IssueLink `json:"external_links"`
+	ExternalLinks   []IssueLink `json:"external_links"`
+	SubWorkflowView bool        `json:"sub_workflow_view"`
 }
 
 // issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
@@ -99,6 +102,7 @@ func (r issueResponse) issue() Issue {
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
+		SubWorkflowView:        r.SubWorkflowView,
 	}
 }
 

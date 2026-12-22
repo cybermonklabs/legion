@@ -91,6 +91,7 @@ import {
   LegionSignOffRequest,
   LegionStallStoppedRequest,
   LegionStateResponse,
+  LegionSubWorkflowReportResponse,
   LegionTakeInRequest,
   LegionTakeInResponse,
   LegionTaskStopRequest,
@@ -408,6 +409,8 @@ const schemas: Record<string, z.ZodType> = {
   "review-assign.json": LegionEmptyResponse,
   // The owner's plan and the stop results with and without a message.
   "plan-register.json": LegionPlanRegisterResponse,
+  "sub-workflow-report.json": LegionSubWorkflowReportResponse,
+  "sub-workflow-report-unchanged.json": LegionSubWorkflowReportResponse,
   "task-stop.json": LegionTaskStopResponse,
   "task-stop-awaiting-plan.json": LegionTaskStopResponse,
   // The project pause (contract 178), each written from what the route itself answers
@@ -878,6 +881,7 @@ const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
   "agent-action": LegionAgentActionResponse,
   "take-in": LegionTakeInResponse,
   "acknowledge-takeover": LegionAcknowledgeTakeoverResponse,
+  "plan-register": LegionPlanRegisterResponse,
 };
 
 /** The schemas this module parses each answer of the daemon's table that writes a body with, by
@@ -902,7 +906,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   refusal: [LegionErrorResponse, LegionPauseFailureResponse],
   "project-pause": [LegionProjectPauseResponse],
   "project-resume": [LegionProjectResumeResponse],
-  "plan-register": [LegionPlanRegisterResponse],
+  "sub-workflow-report": [LegionSubWorkflowReportResponse],
   "task-stop": [LegionTaskStopResponse],
   "intake-discard": [LegionIntakeDiscardResponse],
   "p0-bound": [LegionP0BoundResponse],

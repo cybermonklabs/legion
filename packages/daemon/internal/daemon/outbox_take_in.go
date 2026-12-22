@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.TakeInWrite) error {
@@ -26,6 +27,9 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 		return err
 	}); err != nil || take == nil || take.State != record.TakeInPending {
 		return err
+	}
+	if take.Kind == intake.SubWorkflowTakeIn {
+		return r.takeInSubWorkflow(ctx, *take, write.Architect)
 	}
 	request := dispatch.TakeInRequest{ExpectedParent: take.ExpectedParent, Tree: take.Tree, Session: take.Session,
 		Operation: take.Operation, BlockID: take.BlockID, IncludeChildren: take.IncludeChildren}
@@ -126,6 +130,118 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 			"code", fact.Refusal.Code, "message", fact.Refusal.Message)
 	}
 	return nil
+}
+
+func (r *outbox) takeInSubWorkflow(ctx context.Context, take record.TakeIn, architect claim.Token) error {
+	fact := intake.TakeInSettled{Kind: intake.SubWorkflowTakeIn, Operation: take.Operation, Architect: architect}
+	request, err := r.reserveSubWorkflowSend(ctx, take, &fact)
+	if err != nil || request == nil && fact.Refusal == nil {
+		return err
+	}
+	if request != nil {
+		answer, err := r.dispatch.TakeIn(ctx, take.Issue, *request)
+		if err != nil {
+			var refused *dispatch.Error
+			if dispatch.VerdictOf(err) != dispatch.Refused || !errors.As(err, &refused) {
+				return err
+			}
+			code := refused.Code
+			if code == "" {
+				code = "HTTP_" + strconv.Itoa(refused.Status)
+			}
+			fact.Refusal = &intake.Refusal{Status: refused.Status, Code: code, Message: refused.Message}
+		} else {
+			receipt := answer.TakenIn
+			if receipt.Operation != take.Operation || receipt.Kind != intake.SubWorkflowTakeIn || len(receipt.Children) != len(take.Issues) {
+				return fmt.Errorf("Dispatch did not return the complete receipt of sub-workflow operation %s", take.Operation)
+			}
+			seen := make(map[string]bool, len(take.Issues))
+			for _, child := range receipt.Children {
+				if child.ManagementRevision <= 0 || !slices.Contains(take.Issues, child.Child) || seen[child.Child] {
+					return fmt.Errorf("Dispatch returned an invalid child receipt for %s in sub-workflow operation %s", child.Child, take.Operation)
+				}
+				seen[child.Child] = true
+				fact.SubWorkflowChildren = append(fact.SubWorkflowChildren, intake.SubWorkflowChildReceipt(child))
+			}
+			fact.Taken = true
+			fact.Issues = take.Issues
+			for _, child := range take.Issues {
+				reading, err := r.dispatch.IssueRow(ctx, child)
+				if err != nil {
+					return err
+				}
+				view := intake.ObservedIssue(reading)
+				known, err := r.recordedIssue(ctx, child)
+				if err != nil {
+					return err
+				}
+				if known == nil {
+					view, err = r.prepareTakeIn(ctx, view)
+					if err != nil {
+						return err
+					}
+				}
+				fact.Readings = append(fact.Readings, view)
+			}
+		}
+	}
+	_, err = intake.ApplyFact(ctx, r.pool, "outbox", "take-in-settled:"+take.Operation, fact, r.handlers...)
+	return err
+}
+
+func (r *outbox) reserveSubWorkflowSend(ctx context.Context, take record.TakeIn, fact *intake.TakeInSettled) (*dispatch.TakeInRequest, error) {
+	var request *dispatch.TakeInRequest
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select key from issues where key = any($1::text[]) order by key for no key update`, take.Issues); err != nil {
+			return err
+		}
+		var sentAtGeneration *uint64
+		err := tx.QueryRow(ctx, `select sub_workflow_send_generation from take_ins where operation = $1 and state = 'pending' for update`,
+			take.Operation).Scan(&sentAtGeneration)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		staged, err := r.records.StagedPlanVersion(ctx, tx, take.Operation)
+		if err != nil {
+			return err
+		}
+		if staged == nil || staged.State != "pending" {
+			return fmt.Errorf("sub-workflow operation %s has no pending plan", take.Operation)
+		}
+		children, err := workflow.StagedSubWorkflowChildren(*staged)
+		if err != nil {
+			return err
+		}
+		generation := staged.Generation
+		if sentAtGeneration == nil {
+			for _, child := range take.Issues {
+				holder, err := r.engine.SubWorkflowLiveHolder(ctx, tx, child, true)
+				if err != nil {
+					return err
+				}
+				if holder != "" {
+					fact.Refusal = intake.TakeInRefused(child, take.Tree, "TAKE_IN_HELD", fmt.Sprintf("%s started work before the binding was reserved", holder))
+					return nil
+				}
+			}
+			// Once Dispatch may have acted, a retry must read that same receipt with the same body.
+			if _, err := tx.Exec(ctx, `update take_ins set sub_workflow_send_generation = $2 where operation = $1`, take.Operation, int64(generation)); err != nil {
+				return err
+			}
+		} else {
+			generation = *sentAtGeneration
+		}
+		request = &dispatch.TakeInRequest{Kind: intake.SubWorkflowTakeIn, Tree: take.Tree, Session: take.Session, Operation: take.Operation,
+			Parent: &take.Parent, Generation: generation, Children: make([]dispatch.SubWorkflowChild, len(children))}
+		for i, child := range children {
+			request.Children[i] = dispatch.SubWorkflowChild(child)
+		}
+		return nil
+	})
+	return request, err
 }
 
 func takeInReceiptMismatch(take *record.TakeIn, issue, parent string, got, want *dispatch.TakeInReceipt, committed bool) bool {

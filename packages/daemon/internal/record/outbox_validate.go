@@ -701,6 +701,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
+		for _, task := range value.Tasks {
+			if task.Issue != "" && (!claim.IsIssueKey(task.Issue) || task.View != "") ||
+				task.View != "" && !claim.IsIssueKey(task.View) {
+				return fmt.Errorf("plan task %s must name either a bound issue or a view by issue key", task.ID)
+			}
+		}
 	// An attestation names its key and its whole fact on every write, as task_attestations holds
 	// them (PutAttestation refuses a row without its heads, step or verdict), and the id of the
 	// attesting run's step record, which Dispatch takes as a uuid, or "" where the store found no

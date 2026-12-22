@@ -56,7 +56,7 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 		needs := append([]string{}, w.Needs...)
 		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
 		if task, ok := stored.TaskOf(w.Task); ok {
-			node.Tasks[i].BlockID = task.BlockID
+			node.Tasks[i].BlockID, node.Tasks[i].Owner, node.Tasks[i].PartOf = task.BlockID, task.Owner, task.PartOf
 		}
 		if attesterLists != nil {
 			attesterLists[i] = attestersByTask[w.Task]
@@ -216,6 +216,16 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 	case stored.Version.Generation != issue.Generation:
 		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
 			return err
+		}
+		version := stored.Version
+		version.Generation = issue.Generation
+		for _, task := range stored.Tasks {
+			steps := stored.Steps[task.Task]
+			if len(steps) != 0 && steps[0].Role == string(claim.RoleSubOwner) {
+				if err := e.queueSubWorkflowView(ctx, tx, version, task.Task, task.BlockID); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
@@ -428,7 +438,23 @@ func (e *Engine) writePlanOnWalks(ctx context.Context, tx pgx.Tx, issue record.I
 	if !recordsSteps(issue) {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks, stored))
+	node := planNode(issue, walks, stored)
+	for i := range node.Tasks {
+		task := &node.Tasks[i]
+		if task.Owner == "" {
+			continue
+		}
+		binding, found, err := e.store.SubWorkflowForTask(ctx, tx, issue.Key, issue.Generation, task.ID)
+		if err != nil {
+			return err
+		}
+		if found && binding.View {
+			task.View = binding.Child
+		} else if found {
+			task.Issue = binding.Child
+		}
+	}
+	return e.enqueue(ctx, tx, issue.Key, node)
 }
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in

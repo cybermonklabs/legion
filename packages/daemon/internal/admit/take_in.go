@@ -41,6 +41,9 @@ func (a *operation) settleTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn
 	if err != nil || take == nil || take.State != record.TakeInPending {
 		return nil, nil, err
 	}
+	if take.Kind == intake.SubWorkflowTakeIn {
+		return nil, nil, a.engine.SettleSubWorkflow(ctx, tx, *take, f)
+	}
 	if !f.Taken {
 		if f.Refusal == nil || f.Refusal.Code == "" {
 			return nil, nil, fmt.Errorf("refused take-in %s has no Dispatch refusal", f.Operation)

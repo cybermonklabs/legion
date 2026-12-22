@@ -2442,6 +2442,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
 		written.Phase, written.Hold = phase.Admitted, nil
+	} else if err := a.store.CarryStagedPlanVersion(ctx, tx, stored.Key, oldGeneration, stored.Generation); err != nil {
+		return fmt.Errorf("carry the staged plan of re-admitted %s: %w", stored.Key, err)
 	}
 	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)

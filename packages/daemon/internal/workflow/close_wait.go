@@ -92,6 +92,9 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			}
 		}
 	}
+	if err := e.subWorkflowCloseFacts(ctx, tx, issue, &view); err != nil {
+		return closeView{}, err
+	}
 	view.wait = record.CloseWaitOf(view.facts)
 	return view, nil
 }

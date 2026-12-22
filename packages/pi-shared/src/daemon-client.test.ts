@@ -1009,6 +1009,40 @@ test("register_plan's answer keeps each task's needs and the tasks its version a
   ).resolves.toEqual(taken);
 });
 
+// An older decoder drops the staged reply. The same registration must keep both the
+// pending reservation and the terminal refusal, including its operation and reason.
+test("register_plan keeps pending and settled staging receipts", async () => {
+  const operation = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+  const replies = [
+    { staged: { operation, state: "pending" } },
+    { staged: { operation, state: "taken" } },
+    {
+      staged: {
+        operation,
+        state: "refused",
+        code: "TAKE_IN_HELD",
+        message: "The child already started.",
+      },
+    },
+  ];
+  for (const reply of replies) {
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() =>
+        Response.json(reply, { status: reply.staged.state === "pending" ? 202 : 200 })
+      ).fetch,
+    });
+    await expect(
+      client.planRegister({
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        artifactId: operation,
+        version: 2,
+      })
+    ).resolves.toEqual(reply);
+  }
+});
+
 test("a workflow refusal surfaces its stable code and message", async () => {
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,

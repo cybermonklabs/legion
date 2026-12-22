@@ -192,11 +192,15 @@ func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id strin
 	if !ok {
 		return credential.Grant{}, false
 	}
-	if grant.Controller || !claim.OwnsPlan(grant.Role) {
+	return grant, s.requireArchitectGrant(w, r, grant)
+}
+
+func (s *server) requireArchitectGrant(w http.ResponseWriter, r *http.Request, grant credential.Grant) bool {
+	if grant.Controller || grant.Role != claim.RoleArchitect {
 		s.writeFailure(w, r, http.StatusForbidden, "ARCHITECT_REQUIRED", "architect grant required")
-		return credential.Grant{}, false
+		return false
 	}
-	return grant, true
+	return true
 }
 
 func (s *server) phaseWorkerGrant(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
@@ -1888,8 +1892,8 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
-	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.architectOwns(w, r, grant, recorded, "sign_off") {
+	grant, recorded, ok := s.signOffGrant(w, r, req.GrantID, req.Issue)
+	if !ok {
 		return
 	}
 	if req.Place < 0 {
@@ -1898,6 +1902,13 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	}
 	entry, ok := s.openStep(w, r, req.Issue, recorded.Generation, req.Task)
 	if !ok {
+		return
+	}
+	task := req.Task
+	if task == "" {
+		task = entry.Place.Task
+	}
+	if !s.signOffTaskOwner(w, r, grant, recorded, task) {
 		return
 	}
 	// One grant of the architect's spans every acceptance of its issue, so a sign-off of a task's

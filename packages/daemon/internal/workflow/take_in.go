@@ -17,6 +17,9 @@ import (
 )
 
 func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn, earlier *record.TakeIn) (record.TakeIn, *intake.Refusal, error) {
+	if f.Kind == intake.SubWorkflowTakeIn {
+		return e.subWorkflowTakeIn(ctx, tx, f)
+	}
 	refuse := func(code, reason string) (record.TakeIn, *intake.Refusal, error) {
 		return record.TakeIn{}, intake.TakeInRefused(f.Issue.Key, f.Tree, code, reason), nil
 	}
@@ -181,6 +184,8 @@ type takeInCensus struct {
 	cleaning       map[string]bool
 	managers       map[string]record.Manager
 	owners         takeoverCensusOwners
+	binding        bool
+	ignoreLeases   bool
 }
 
 func newTakeInCensus(issue dispatch.Issue, recorded *record.Issue) *takeInCensus {
@@ -284,16 +289,18 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 	if shown.Claim != nil {
 		r.Claims = append(r.Claims, core.AcquireClaim{Issue: issue.Key, Role: "Dispatch holder", Token: shown.Claim.Holder(), State: "claimed", Kind: core.AcquireHolds})
 	}
-	starts, err := e.store.TakeInStarts(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	for _, start := range starts {
-		if start.Role == claim.RoleArchitect && managed != issue.Tree {
-			continue
+	if !c.ignoreLeases {
+		starts, err := e.store.TakeInStarts(ctx, tx, issue.Key)
+		if err != nil {
+			return err
 		}
-		if issue.Tree == "" || start.Generation == issue.GenerationOf("start", start.Role) {
-			r.Starts = append(r.Starts, core.AcquireStart{Issue: issue.Key, Role: string(start.Role), Acting: start.Acting, Kind: acquireKind(start.Role)})
+		for _, start := range starts {
+			if !c.binding && start.Role == claim.RoleArchitect && managed != issue.Tree {
+				continue
+			}
+			if issue.Tree == "" || start.Generation == issue.GenerationOf("start", start.Role) {
+				r.Starts = append(r.Starts, core.AcquireStart{Issue: issue.Key, Role: string(start.Role), Acting: start.Acting, Kind: acquireKind(start.Role)})
+			}
 		}
 	}
 	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
@@ -301,7 +308,7 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 		return err
 	}
 	for _, candidate := range claims {
-		if candidate.Role == claim.RoleArchitect && managed != issue.Tree {
+		if !c.binding && candidate.Role == claim.RoleArchitect && managed != issue.Tree {
 			continue
 		}
 		run, err := e.store.RoleRun(ctx, tx, candidate.Token, issue, candidate.Role)
@@ -309,10 +316,14 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 			return err
 		}
 		if run.Claim != nil && run.Claim.State != supervise.StateRetired {
-			r.Claims = append(r.Claims, acquireClaim(issue.Key, candidate.Role, candidate.Token, run.Claim))
+			holder := acquireClaim(issue.Key, candidate.Role, candidate.Token, run.Claim)
+			if c.binding && run.Claim.LastStartRow != 0 {
+				holder.Unstarted = false
+			}
+			r.Claims = append(r.Claims, holder)
 		}
 	}
-	if managed != "" && (managed != issue.Key || issue.Tree != managed) {
+	if !c.binding && managed != "" && (managed != issue.Key || issue.Tree != managed) {
 		if err := e.takeInManager(ctx, tx, project, issue, c, r); err != nil {
 			return err
 		}
@@ -330,6 +341,9 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 		if cleaning {
 			r.Claims = append(r.Claims, core.AcquireClaim{Issue: issue.Key, Role: "cleanup", Token: issue.Tree, State: "running", Kind: core.AcquireHolds})
 		}
+	}
+	if c.binding {
+		return nil
 	}
 	plans, err := e.store.PlansInForce(ctx, tx, issue.Key)
 	if err != nil {
