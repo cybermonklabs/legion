@@ -27,6 +27,7 @@ type StagingStore interface {
 	StagingSelectionReader
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
+	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
 	// StagingEvidenceNumbers is the number of each member of every in-flight staging and of every
 	// pending (unconsumed) half of repo, in order: the pull requests whose window evidence a group

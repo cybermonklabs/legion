@@ -30,6 +30,9 @@ func (s *modeStepStore) ExcludedHeads(context.Context, string, []mergebot.Member
 func (s *modeStepStore) StagingEvidenceNumbers(context.Context, string) ([]int, error) {
 	return nil, nil
 }
+func (*modeStepStore) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
+	return true, nil
+}
 func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, error) {
 	return new(true), true, true, nil
 }
