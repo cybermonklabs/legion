@@ -35,9 +35,9 @@ My Pi profile.
 |---|---|---|
 | wrong-tgt | X, B0 | a drop of a task no plan has leaves x-wrong's first task to reach its agent |
 | control-B | X, B0 (silence 6 min) | FAILS: x-silent, on the older plugin (which neither asks nor reminds), gets its task from the silence sweep with no ask |
-| control-C | Y, B0 restarted | FAILS: y-old (older plugin, task dropped) still has no task after B0 boots again |
-| case-C | Y, B2 | B2's boot gives y-old its task on the current plugin |
-| case-A | Y, B2 | y-drop's plugin asks, the daemon answers with the held delivery, and the same session takes the task |
+| control-C | Z, B0 restarted | FAILS: z-old (older plugin, task dropped) still has no task after B0 boots again |
+| case-C | Z, B2 | B2's boot gives z-old its task on the current plugin; Z holds its slot (a start needs it), unlike Y, which y-wait's wait released |
+| case-A | Y, B2 | y-drop's plugin asks, the daemon answers its step's resume task (D4) although y-wait's wait released Y's slot, and the same session takes the task |
 | control-A | Y, B2 | FAILS: y-noask, which never asks, has no task past the former silence deadline |
 | case-B | Y, B2 | no task because of silence; y-wait has one prompt of its task until the time its wait named |
 
