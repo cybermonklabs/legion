@@ -195,19 +195,23 @@ func GithubCICopyMarker(copied Envelope, input GithubEnvelopeInput, bodyBytes in
 // ObjectName is left out. RunAttempt is the attempt of the run, or of the job's run, that a
 // workflow delivery belongs to: GitHub's read of a run answers its latest attempt, so a reader that
 // keys a run by its repository, id and attempt reads the attempt here. CheckRun keeps the fields
-// needed to place a check run whose body was omitted.
+// needed to place a check run whose body was omitted. RepositoryID and RepositoryNodeID are
+// GitHub's ids of the repository, as every payload of a delivery carries them beside its
+// owner/name (githubRepositoryIDs), each left out where GitHub sent none.
 type GithubCIMarker struct {
-	BodyOmitted string         `json:"body_omitted"`
-	BodyBytes   int            `json:"body_bytes"`
-	Event       string         `json:"event"`
-	Action      string         `json:"action"`
-	Delivery    string         `json:"delivery"`
-	Repository  string         `json:"repository"`
-	ObjectID    string         `json:"object_id"`
-	ObjectName  string         `json:"object_name,omitempty"`
-	RunAttempt  string         `json:"run_attempt"`
-	HeadSHA     string         `json:"head_sha"`
-	CheckRun    map[string]any `json:"check_run,omitempty"`
+	BodyOmitted      string         `json:"body_omitted"`
+	BodyBytes        int            `json:"body_bytes"`
+	Event            string         `json:"event"`
+	Action           string         `json:"action"`
+	Delivery         string         `json:"delivery"`
+	Repository       string         `json:"repository"`
+	RepositoryID     string         `json:"repository_id,omitempty"`
+	RepositoryNodeID string         `json:"repository_node_id,omitempty"`
+	ObjectID         string         `json:"object_id"`
+	ObjectName       string         `json:"object_name,omitempty"`
+	RunAttempt       string         `json:"run_attempt"`
+	HeadSHA          string         `json:"head_sha"`
+	CheckRun         map[string]any `json:"check_run,omitempty"`
 }
 
 // githubCIMarkerEnvelope is the marker of a delivery on topic, whose subject names token: a
@@ -216,18 +220,21 @@ type GithubCIMarker struct {
 // summary.
 func githubCIMarkerEnvelope(input GithubEnvelopeInput, topic, token string, bodyBytes int, reason string) Envelope {
 	owner, repo := githubRepo(input.Body)
+	repositoryID, repositoryNodeID := githubRepositoryIDs(input.Body)
 	objectID, objectName, runAttempt, headSHA := githubCIObject(input.Event, input.Body)
 	marker := GithubCIMarker{
-		BodyOmitted: reason,
-		BodyBytes:   bodyBytes,
-		Event:       input.Event,
-		Action:      stringValue(input.Body["action"]),
-		Delivery:    input.Delivery,
-		Repository:  owner + "/" + repo,
-		ObjectID:    objectID,
-		ObjectName:  objectName,
-		RunAttempt:  runAttempt,
-		HeadSHA:     headSHA,
+		BodyOmitted:      reason,
+		BodyBytes:        bodyBytes,
+		Event:            input.Event,
+		Action:           stringValue(input.Body["action"]),
+		Delivery:         input.Delivery,
+		Repository:       owner + "/" + repo,
+		RepositoryID:     repositoryID,
+		RepositoryNodeID: repositoryNodeID,
+		ObjectID:         objectID,
+		ObjectName:       objectName,
+		RunAttempt:       runAttempt,
+		HeadSHA:          headSHA,
 	}
 	if input.Event == "check_run" {
 		if run, ok := input.Body["check_run"].(map[string]any); ok {
