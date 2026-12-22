@@ -3,8 +3,7 @@ body: |-
   The block schema is version 23, and `GET /api/v1/schema/blocks` serves it.
   Set `DISPATCH_CREATE_TASK_PULL_REQUEST=on` to let an architect put a task's `pull_request`
   (`owner/repo#N`) into a plan that holds none. The setting defaults to off. Both modes read
-  stored pull requests, which schema 20 introduced. `attests`, `workspace` and the issue-tree
-  form of `needs` stay staged at 24.
+  stored pull requests, which schema 20 introduced. `attests` and `workspace` stay staged at 25.
   Before enabling this setting in production, run `legion/checks/daemon-release-read.sh` in
   `theorem-labs/agent-infra` against a commit no released daemon holds. The control must end
   with `K of N members failed`, with `K` greater than zero. Then run it with the merge commit

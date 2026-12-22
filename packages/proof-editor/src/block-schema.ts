@@ -18,9 +18,14 @@ import {
 import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/kit/transformer";
 import { $nodeSchema } from "@milkdown/kit/utils";
 
-import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import {
+  assertScalarReference,
+  issueTreeCreationRefusal,
+  otherIssueRefusal,
+  parseBlockPointers,
+} from "./block-pointers.js";
 import { maxDirectiveNesting } from "./directive-container.js";
-import { withBlockIdSpec } from "./editor/schema/block-ids.js";
+import { blockIdOf, withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 import {
   minutesText,
@@ -80,7 +85,12 @@ export function elementVersions(
   );
 }
 
-function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
+function uncreatableNode(
+  schema: BlockSchema,
+  node: ProseMirrorNode,
+  documentRef: string | undefined,
+  prior: ProseMirrorNode | undefined
+): string | undefined {
   const name = node.type.name;
   const type = schema.types.find((candidate) => candidate.name === name);
   if (!creatable(schema.version, elementVersions(schema, "node", name))) {
@@ -101,13 +111,37 @@ function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | u
       return `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`;
     }
   }
-  return undefined;
+  return type === undefined
+    ? undefined
+    : issueTreeCreationRefusal(
+        schema.version,
+        type,
+        node.attrs,
+        documentRef,
+        prior?.type === node.type ? prior.attrs : undefined
+      );
 }
 
-export function assertCreatable(schema: BlockSchema, content: Fragment): void {
+export function assertCreatable(
+  schema: BlockSchema,
+  content: Fragment,
+  documentRef?: string,
+  prior?: ProseMirrorNode
+): void {
+  // A whole replacement may keep a need on the same typed block. Paste supplies no prior.
+  const held = prior === undefined ? undefined : new Map<string, ProseMirrorNode>();
+  if (held !== undefined) {
+    prior?.descendants((node) => {
+      const id = blockIdOf(node);
+      if (id !== null && !held.has(id)) held.set(id, node);
+    });
+  }
   let refusal: string | undefined;
   content.descendants((node) => {
-    refusal ??= uncreatableNode(schema, node);
+    const id = held === undefined ? null : blockIdOf(node);
+    const retained = id === null ? undefined : held?.get(id);
+    if (id !== null) held?.delete(id);
+    refusal ??= uncreatableNode(schema, node, documentRef, retained);
     return refusal === undefined;
   });
   if (refusal !== undefined) throw new Error(refusal);
@@ -457,7 +491,11 @@ function parsedDomAttrs(
     }
     if (!creatableValue(version, definition, attributes[name])) return false;
   }
-  if (otherIssueRefusal(type, attributes, documentRef) !== undefined) return false;
+  if (
+    otherIssueRefusal(type, attributes, documentRef) !== undefined ||
+    issueTreeCreationRefusal(version, type, attributes, documentRef) !== undefined
+  )
+    return false;
   return attributes;
 }
 

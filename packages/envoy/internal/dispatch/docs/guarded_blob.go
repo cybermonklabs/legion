@@ -28,7 +28,7 @@ func splitGuardedBlob(update, markers []byte) (kept, guarded []byte, err error) 
 // incrementalWithGuarded preserves GetUpdate's incremental bytes, including ordinary pending
 // structs. Only a guarded landing's committed diff is added; encoding the scratch document would
 // instead discard an incomplete guarded group and could change the incremental update's shape.
-func incrementalWithGuarded(kept, guarded []byte, maxPending int) ([]byte, error) {
+func incrementalWithGuarded(kept, guarded []byte, maxPending int, issue string) ([]byte, error) {
 	if len(guarded) == 0 {
 		return kept, nil
 	}
@@ -43,7 +43,7 @@ func incrementalWithGuarded(kept, guarded []byte, maxPending int) ([]byte, error
 			parts = append(parts, landing.Update)
 		}
 	})
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := restoreGuardedScratch(doc, guarded, issue); err != nil {
 		return nil, err
 	}
 	return mergeUpdates(parts)

@@ -2,9 +2,9 @@ kind: Added
 body: |-
   Block schema 24 lets an architect write a task need in another issue of the same tree,
   for example `dispatch://ACME-2/artifact/plan-md#b-build`, with
-  `DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on`. Writes are off by default. Both modes read stored
-  qualified needs and accept ordinary needs within a plan. `attests` and `workspace` stay staged
-  at version 25.
+  `DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on`. Writes from the command, API and browser editor
+  are off by default. Both modes read stored qualified needs and accept ordinary needs within
+  a plan. `attests` and `workspace` stay staged at version 25.
 
   Before enabling writes in production, set `selector_free_merge` in
   `legion/checks/daemon-release-read.sh` in a private deployment checkout to a commit no released

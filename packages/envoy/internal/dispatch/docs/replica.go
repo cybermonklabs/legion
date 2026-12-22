@@ -479,6 +479,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	}
 	changed := r.scratch.changed
 	fragmentChanged, inFragment := false, false
+	changedBlock := false
 	for _, kind := range view.ChangedTypes() {
 		block, under := r.scratch.topLevelBlock(root, kind)
 		switch {
@@ -488,9 +489,10 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		default:
 			changed[block], inFragment = struct{}{}, true
 		}
+		changedBlock = changedBlock || under && changesBlockAttributesOrPlacement(kind)
 	}
 	if inFragment {
-		r.sizeHolds.noteCommit(view, fragment)
+		r.sizeHolds.noteCommit(view, fragment, changedBlock)
 		r.moveGeneration()
 	}
 	moved = true

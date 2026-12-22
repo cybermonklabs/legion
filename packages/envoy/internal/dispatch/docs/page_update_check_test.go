@@ -356,6 +356,93 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 	}
 }
 
+func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
+	var schema pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := pmdoc.Install(schema); err != nil {
+			t.Error(err)
+		}
+	})
+	const kept = "dispatch://DOC-2/artifact/plan-md#b-kept"
+	const local = "dispatch://DOC-1/artifact/plan-md#b-local"
+	const fresh = "dispatch://DOC-2/artifact/plan-md#b-fresh"
+	const seed = ":::plan_task{#build needs=\"" + kept + "\"}\nBody.\n:::\n"
+	for _, tc := range []struct {
+		name  string
+		stage bool
+	}{
+		{name: "off", stage: true},
+		{name: "on"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opts pmdoc.InstallOptions
+			if tc.stage {
+				opts.StageIssueTreeAttribute = pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "needs"}
+			}
+			if err := opts.Install(schema); err != nil {
+				t.Fatal(err)
+			}
+			s, room, page, _, _ := pageCheckRoom(t, seed)
+			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil), 847)
+			sendFrame := func(update []byte) uint64 {
+				t.Helper()
+				prior := len(page.statuses)
+				page.sendSync(ygsync.EncodeUpdate(update))
+				page.readUntil("the page update's answer", func() bool { return len(page.statuses) > prior })
+				return page.statuses[len(page.statuses)-1]
+			}
+			send := func(values ...any) uint64 {
+				t.Helper()
+				return sendFrame(pageAttribute("plan_task", "needs", values)(t, writer))
+			}
+			if got := send(kept, local); got != 1 {
+				t.Fatalf("the kept qualified need and a new local need got status %d, want accepted", got)
+			}
+			// An outliner move sends the cut and paste as two separate updates. The pasted
+			// task has fresh Yjs items, but it keeps the stable id and needs of the cut task.
+			fragment := writer.GetXmlFragment(fragmentName)
+			cut := docspeer.Transact(writer, func(tx *crdt.Transaction) { fragment.Delete(tx, 0, 1) })
+			if got := sendFrame(cut); got != 1 {
+				t.Fatalf("cut got status %d, want accepted", got)
+			}
+			waitForLandedAppends(t, s, room)
+			if findElement(s.srv.GetDoc(room).GetXmlFragment(fragmentName), "plan_task") != nil {
+				t.Fatal("the task was still in the room after its cut was stored")
+			}
+			paste := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+				task := crdt.NewYXmlElement("plan_task")
+				fragment.InsertElement(tx, 0, task)
+				task.SetAttribute(tx, pmdoc.BlockIDAttr, "build")
+				task.SetAttributeValue(tx, "needs", []any{kept, local})
+				body := crdt.NewYXmlElement("paragraph")
+				task.InsertElement(tx, 0, body)
+				text := crdt.NewYXmlText()
+				body.InsertText(tx, 0, text)
+				text.Insert(tx, 0, "Body.", nil)
+			})
+			if got := sendFrame(paste); got != 1 {
+				t.Fatalf("the paste after the cut got status %d, want accepted", got)
+			}
+			waitForLandedAppends(t, s, room)
+			before := crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)
+			got := send(kept, local, fresh)
+			if tc.stage {
+				if got != 0 {
+					t.Fatalf("new qualified need with writes off got status %d, want refused", got)
+				}
+				if !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)) {
+					t.Fatal("the refused frame changed the room")
+				}
+			} else if got != 1 {
+				t.Fatalf("new qualified need with writes on got status %d, want accepted", got)
+			}
+		})
+	}
+}
+
 func TestAPageUpdateThatOnlyBreaksACountOrOrderRuleApplies(t *testing.T) {
 	t.Parallel()
 	rows := []pageCheckRow{
@@ -1321,7 +1408,7 @@ func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
 	service := &Service{store: traced}
 	calls := 0
 	service.pageCheckJudged = func(crdt.InsertedItem) { calls++ }
-	service.installPageUpdateCheck("no-query", scratch)
+	service.installPageUpdateCheck("no-query", scratch, "DOC-1")
 	origin := &struct{ page bool }{true}
 	service.pageApplies.Store(origin, struct{}{})
 	before := counter.Count()
@@ -1555,9 +1642,9 @@ func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T)
 			t.Parallel()
 			live := copyPageDocument(t, seed, 851)
 			fragment := live.GetXmlFragment(fragmentName)
-			holds := heldSizesOf(live, fragment)
+			holds := heldSizesOf(live, fragment, "")
 			live.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
-				holds.noteCommit(view, fragment)
+				holds.noteCommit(view, fragment, false)
 				return nil
 			})
 			live.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
@@ -1603,7 +1690,7 @@ func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *te
 	changed := setTaskSize("zero", float64(45))(t, writer)
 	setBack := setTaskSize("zero", float64(0))(t, writer)
 	scratch := copyPageDocument(t, seed, 862)
-	if err := restoreGuardedScratch(scratch, setBack); err != nil {
+	if err := restoreGuardedScratch(scratch, setBack, "DOC-1"); err != nil {
 		t.Fatal(err)
 	}
 	if scratch.PendingStats().Guarded == 0 {
@@ -1642,7 +1729,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	again := setTaskSize("zero", float64(0))(t, copyPageDocument(t, seed, 873))
 
 	scratch := copyPageDocument(t, seed, 874)
-	if err := restoreGuardedScratch(scratch, texts); err != nil {
+	if err := restoreGuardedScratch(scratch, texts, "DOC-1"); err != nil {
 		t.Fatalf("the first restore, of a part that writes no size: %v", err)
 	}
 	for _, row := range [][]byte{toForty, backToZero} {
@@ -1655,7 +1742,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 		t.Fatalf("after the durable rows zero holds size %v (%t), want 0", size, held)
 	}
 	before := crdt.EncodeStateAsUpdateV1(scratch, nil)
-	if err := restoreGuardedScratch(scratch, again); err != nil {
+	if err := restoreGuardedScratch(scratch, again, "DOC-1"); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(scratch, nil)) {

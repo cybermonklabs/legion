@@ -49,6 +49,15 @@ func rangeColumns(ranges []guardedRange) (clients, clocks, lengths []int64) {
 type guardedCuts struct {
 	rows  map[int64]map[crdt.ClientID][]crdt.ClockRange
 	parts map[int64][]byte
+	issue string
+}
+
+// writingIssue is empty when the history has no guarded bytes or the document has no issue.
+func (c *guardedCuts) writingIssue() string {
+	if c == nil {
+		return ""
+	}
+	return c.issue
 }
 
 func (c *guardedCuts) add(version int64, client int64, clock, length int64) {
@@ -87,8 +96,9 @@ func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept,
 
 func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
 	rows, err := q.Query(ctx, `
-		select retained.version, g.client, g.clock, g.length
+		select retained.version, g.client, g.clock, g.length, coalesce(a.issue_key, '')
 		from doc_guarded_ranges g
+		join artifacts a on a.id = g.artifact_id
 		cross join lateral (
 			select version from doc_updates
 			where artifact_id = g.artifact_id and version >= g.version
@@ -103,7 +113,7 @@ func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through 
 	var cuts guardedCuts
 	for rows.Next() {
 		var version, client, clock, length int64
-		if err := rows.Scan(&version, &client, &clock, &length); err != nil {
+		if err := rows.Scan(&version, &client, &clock, &length, &cuts.issue); err != nil {
 			return nil, fmt.Errorf("read the document's guarded ranges: %w", err)
 		}
 		cuts.add(version, client, clock, length)
@@ -170,6 +180,7 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 type guardedLoadResult struct {
 	persistence.LoadResult
 	guarded []byte
+	issue   string
 }
 
 type guardedLoadKey struct{}
@@ -179,16 +190,17 @@ type guardedLoadKey struct{}
 // the load would otherwise keep the loaded history reachable with it, as a losing socket preload's
 // must not be (TestALosingPreloadIsReleasedAtOnce). The sink is emptied once read.
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
-	sink := new([]byte)
-	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, sink), room)
-	guarded := *sink
-	*sink = nil
-	return guardedLoadResult{LoadResult: result, guarded: guarded}, err
+	var deferred guardedLoadResult
+	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, &deferred), room)
+	loaded := deferred
+	deferred = guardedLoadResult{}
+	loaded.LoadResult = result
+	return loaded, err
 }
 
 // stateWithGuarded is a read-only materialization, not a durable landing. Legacy, unmarked bytes
 // are applied unjudged. Only the marked bytes enter the guarded queue and membership check.
-func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
+func stateWithGuarded(state, guarded []byte, maxPending int, issue string) ([]byte, error) {
 	if len(guarded) == 0 {
 		return state, nil
 	}
@@ -197,7 +209,7 @@ func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
 	if err := decodeStoredState(doc, state); err != nil {
 		return nil, err
 	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := restoreGuardedScratch(doc, guarded, issue); err != nil {
 		return nil, err
 	}
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil

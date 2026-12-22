@@ -118,7 +118,7 @@ func runPageUpdateCheck(b *testing.B, service *Service, traced *store.Store, cou
 	writer := doc.Clone(crdt.WithClientID(costBenchPageClient))
 	testcleanup.Add(b, writer.Destroy)
 	if check {
-		service.installPageUpdateCheck(room, doc)
+		service.installPageUpdateCheck(room, doc, "DOC-1")
 	}
 	// typed is a requirement (costBenchMarkdown) and typed+1 a plain paragraph.
 	typed := blocks/10*5 + 1
@@ -538,7 +538,7 @@ func (f *durableFixture) probeLoadGuarded(b *testing.B) {
 	}
 	f.probe(b, func() {}, func() {
 		doc := f.loadOnce(b)
-		f.service.installPageUpdateCheck(f.artifactID, doc)
+		f.service.installPageUpdateCheck(f.artifactID, doc, "DOC-1")
 		f.service.onRoomReady(f.artifactID, doc)
 	})
 	if f.service.roomFailed(f.artifactID) {
@@ -638,7 +638,7 @@ func (f *durableFixture) loadMarked(b *testing.B) {
 		doc = f.loadOnce(b)
 		// A room's load installs the check once its observers exist, and ygo then calls
 		// OnRoomReady (onLoadDocument, onRoomReady).
-		f.service.installPageUpdateCheck(f.artifactID, doc)
+		f.service.installPageUpdateCheck(f.artifactID, doc, "DOC-1")
 		f.service.onRoomReady(f.artifactID, doc)
 	}
 	b.StopTimer()

@@ -562,7 +562,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - A task's need on another issue.
     Schema 21 reads a task's `needs` that names a task in the same issue tree, such as `dispatch://ACME-2/artifact/plan-md#b-build`.
-    A structured write can introduce it at schema 24 or later only with `DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on`; with the setting off or unset, it can only keep a qualified need that the plan already holds.
+    A command, API edit or browser editor can introduce it at schema 24 or later only with `DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on`; with the setting off or unset, edits can keep qualified needs a task already holds.
     Needs on other tasks in the same plan do not depend on the setting.
     Before enabling qualified needs in production, set `selector_free_merge` in `legion/checks/daemon-release-read.sh` in a private deployment checkout to a commit that no released daemon holds.
     Run the script and require the control to end with `K of N members failed`, with `K` greater than zero.

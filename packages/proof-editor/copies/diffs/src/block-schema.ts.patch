@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
-@@ -1,27 +1,134 @@
+@@ -1,27 +1,168 @@
 +import type {
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
@@ -25,9 +25,15 @@
  import { $nodeSchema } from "@milkdown/kit/utils";
 -import type { DOMOutputSpec, Node as ProseMirrorNode, NodeSpec } from "@milkdown/kit/prose/model";
  
-+import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+-import { withBlockIdSpec } from "./editor/schema/block-ids.js";
++import {
++  assertScalarReference,
++  issueTreeCreationRefusal,
++  otherIssueRefusal,
++  parseBlockPointers,
++} from "./block-pointers.js";
 +import { maxDirectiveNesting } from "./directive-container.js";
- import { withBlockIdSpec } from "./editor/schema/block-ids.js";
++import { blockIdOf, withBlockIdSpec } from "./editor/schema/block-ids.js";
 +import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 +import {
 +  minutesText,
@@ -93,7 +99,12 @@
 -  choices?: readonly string[];
 -  default?: string | boolean | readonly string[];
 -  server?: boolean;
-+function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
++function uncreatableNode(
++  schema: BlockSchema,
++  node: ProseMirrorNode,
++  documentRef: string | undefined,
++  prior: ProseMirrorNode | undefined
++): string | undefined {
 +  const name = node.type.name;
 +  const type = schema.types.find((candidate) => candidate.name === name);
 +  if (!creatable(schema.version, elementVersions(schema, "node", name))) {
@@ -114,7 +125,15 @@
 +      return `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`;
 +    }
 +  }
-+  return undefined;
++  return type === undefined
++    ? undefined
++    : issueTreeCreationRefusal(
++        schema.version,
++        type,
++        node.attrs,
++        documentRef,
++        prior?.type === node.type ? prior.attrs : undefined
++      );
  }
  
 -export interface BlockTypeSchema {
@@ -122,10 +141,26 @@
 -  content: string;
 -  render: "host";
 -  attributes: Readonly<Record<string, BlockAttributeSchema>>;
-+export function assertCreatable(schema: BlockSchema, content: Fragment): void {
++export function assertCreatable(
++  schema: BlockSchema,
++  content: Fragment,
++  documentRef?: string,
++  prior?: ProseMirrorNode
++): void {
++  // A whole replacement may keep a need on the same typed block. Paste supplies no prior.
++  const held = prior === undefined ? undefined : new Map<string, ProseMirrorNode>();
++  if (held !== undefined) {
++    prior?.descendants((node) => {
++      const id = blockIdOf(node);
++      if (id !== null && !held.has(id)) held.set(id, node);
++    });
++  }
 +  let refusal: string | undefined;
 +  content.descendants((node) => {
-+    refusal ??= uncreatableNode(schema, node);
++    const id = held === undefined ? null : blockIdOf(node);
++    const retained = id === null ? undefined : held?.get(id);
++    if (id !== null) held?.delete(id);
++    refusal ??= uncreatableNode(schema, node, documentRef, retained);
 +    return refusal === undefined;
 +  });
 +  if (refusal !== undefined) throw new Error(refusal);
@@ -153,7 +188,7 @@
  }
  
  export type HostBlockRenderer = (node: ProseMirrorNode, type: BlockTypeSchema) => DOMOutputSpec;
-@@ -79,27 +186,84 @@ export function validateBlockSchema(schema: BlockSchema): void {
+@@ -79,27 +220,84 @@ export function validateBlockSchema(schema: BlockSchema): void {
            `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
          );
        }
@@ -240,7 +275,7 @@
      case "enum":
        if (!attribute.choices?.includes(value)) {
          throw new Error(
-@@ -123,29 +287,80 @@ function parseAttribute(
+@@ -123,29 +321,80 @@ function parseAttribute(
        }
        return values;
      }
@@ -329,7 +364,7 @@
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +378,18 @@ function directiveAttrs(
+@@ -163,6 +412,18 @@ function directiveAttrs(
    return parsed;
  }
  
@@ -348,7 +383,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +398,183 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +432,187 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -385,11 +420,10 @@
 +    const value = node.attrs[name];
 +    if (definition.server || value === undefined || value === null) continue;
 +    attributes[domAttributeName(name)] = attributeText(type.name, name, definition, value);
-   }
-   return attributes;
- }
- 
--export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
++  }
++  return attributes;
++}
++
 +/**
 + * The client-owned attributes a typed block's section carries, parsed as its markdown would be;
 + * the others keep their defaults. A section whose attribute the schema refuses, or holds a value an
@@ -418,11 +452,16 @@
 +      return false;
 +    }
 +    if (!creatableValue(version, definition, attributes[name])) return false;
-+  }
-+  if (otherIssueRefusal(type, attributes, documentRef) !== undefined) return false;
-+  return attributes;
-+}
-+
+   }
++  if (
++    otherIssueRefusal(type, attributes, documentRef) !== undefined ||
++    issueTreeCreationRefusal(version, type, attributes, documentRef) !== undefined
++  )
++    return false;
+   return attributes;
+ }
+ 
+-export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
 +/** What the spec of one typed block reads off the rest of the schema and the open document. */
 +export interface TypedBlockSpecContext {
 +  /** The typed blocks this one admits after its own content (`admittedAfterContent`). */
@@ -589,7 +628,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +582,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +620,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -609,7 +648,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +601,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +639,14 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {

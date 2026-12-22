@@ -27,7 +27,7 @@ type BlockPointer struct {
 	Targets           []string
 	Scope             BlockAttributeScope
 	issueTree         bool
-	issueTreeCreation creationBlock
+	issueTreeCreation issueTreeCreation
 }
 
 // ChecksIssueTree tells the resolver to check visibility and tree membership for a pointer
@@ -76,13 +76,7 @@ func BlockPointers(tree *Node) []BlockPointer {
 				continue
 			}
 			declared := typ.Attributes.Get(name)
-			issueTree := declared.IssueTreeCreatableSince > 0
-			var issueTreeCreation creationBlock
-			if issueTree {
-				element := Element{Kind: AttributeElement, Block: node.Type, Name: name}
-				issueTreeCreation = creationBlockFor(manifest.schema.Version, declared.IssueTreeCreatableSince,
-					element == manifest.stagedIssueTreeAttribute)
-			}
+			creation, issueTree := manifest.issueTreeCreation[Element{Kind: AttributeElement, Block: node.Type, Name: name}]
 			for _, ref := range refs {
 				target, canonical := text.CanonicalBlockRef(ref)
 				if !canonical {
@@ -91,13 +85,49 @@ func BlockPointers(tree *Node) []BlockPointer {
 				pointers = append(pointers, BlockPointer{
 					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
 					Targets: declared.Targets, Scope: declared.Scope,
-					issueTree: issueTree, issueTreeCreation: issueTreeCreation,
+					issueTree: issueTree, issueTreeCreation: creation,
 				})
 			}
 		}
 		return true
 	})
 	return pointers
+}
+
+// CheckIssueTreeCreation applies the manifest's creation rule to a page update. The socket
+// checks the issue the reference names; it does not resolve targets.
+func CheckIssueTreeCreation(block, attribute, id, issue string, value any, held []string) error {
+	creation := active.Load().issueTreeCreation[Element{Kind: AttributeElement, Block: block, Name: attribute}]
+	if issue == "" || creation.block.allows(createStaged.Load()) {
+		return nil
+	}
+	values, _ := stringSlice(value)
+	for _, value := range values {
+		if slices.Contains(held, value) {
+			continue
+		}
+		ref, ok := text.CanonicalBlockRef(value)
+		if ok && ref.IssueKey != "" && ref.IssueKey != issue {
+			return creation.refusal(fmt.Sprintf("typed block %q %s attribute %q points into another issue",
+				block, TypedBlockIDAttribute(id), attribute))
+		}
+	}
+	return nil
+}
+
+// IssueTreeReferences reads the raw attribute values a page can leave on a typed block.
+func IssueTreeReferences(block, attribute string, value any) []string {
+	if _, ok := active.Load().issueTreeCreation[Element{Kind: AttributeElement, Block: block, Name: attribute}]; !ok {
+		return nil
+	}
+	refs, _ := stringSlice(value)
+	return refs
+}
+
+// IssueTreeAttributes lists the attributes whose reference scope can reach other issues.
+// The caller must not modify the list.
+func IssueTreeAttributes(block string) []string {
+	return active.Load().issueTreeAttributes[block]
 }
 
 // BlockTarget is a block a pointer names, as the write naming it would leave it: the types the
@@ -201,8 +231,8 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 			if !target.InIssueTree {
 				return fmt.Errorf("%w: %s; it points only at a block of this issue tree", ErrBlockPointer, at())
 			}
-			if !pointer.issueTreeCreation.allows(createStaged.Load()) {
-				return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce needs into other issues", ErrBlockPointer, at())
+			if !pointer.issueTreeCreation.block.allows(createStaged.Load()) {
+				return pointer.issueTreeCreation.refusal(at())
 			}
 			continue
 		case target.Issue != writing.Issue && !slices.Contains(writing.Ancestors, target.Issue):

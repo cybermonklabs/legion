@@ -792,7 +792,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// above, or since the admission read it, fails this load as the issue's read fails the load of
 	// a deleted document (issueOpen). No browser types into the room before this hook returns, so
 	// none types before the instance holds the count.
-	deletes, err := readLiveDeletes(ctx, rooms, room)
+	deletes, issueKey, err := readLiveDeletes(ctx, rooms, room)
 	if err != nil {
 		return err
 	}
@@ -852,7 +852,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// reader that takes document state from a room reads the stored document, the next admission
 	// to it is refused (admitDeleteFence), and the gate refuses every run of its instance
 	// (gateAppend, roomCursor.outlivedDelete).
-	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
+	if current, _, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
 	} else if current != deletes {
 		return fmt.Errorf("%w: the document's count of deletes moved from %d to %d while its room loaded",
@@ -991,7 +991,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	})
 	// Judging starts after the trusted load and with every observer above in place. A guarded part
 	// the load cut out is restored in OnRoomReady, after ygo's persistence observer exists.
-	rendering.sizeHolds = s.installPageUpdateCheck(room, doc)
+	rendering.sizeHolds = s.installPageUpdateCheck(room, doc, issueKey)
 	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
 	// lock): every commit from here on - and nothing ygo hands out commits before this hook
 	// returns - is classified under the document's lock, against the state above.

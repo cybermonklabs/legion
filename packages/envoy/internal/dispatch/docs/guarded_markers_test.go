@@ -115,7 +115,7 @@ func TestAnAppendGateDoesNotTrustHistoryWithAGuardedGap(t *testing.T) {
 	_, p, room, f := storeGuardedHistory(t, false, false)
 	ctx := context.Background()
 	scratch := copyPageDocument(t, f.base, 73)
-	if err := restoreGuardedScratch(scratch, f.update); err != nil {
+	if err := restoreGuardedScratch(scratch, f.update, "DOC-1"); err != nil {
 		t.Fatal(err)
 	}
 	if scratch.PendingStats().Guarded == 0 {
@@ -895,7 +895,7 @@ func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {
 
 func mustGuardedState(t *testing.T, kept, guarded []byte) []byte {
 	t.Helper()
-	state, err := stateWithGuarded(kept, guarded, maxUpdateItems)
+	state, err := stateWithGuarded(kept, guarded, maxUpdateItems, "DOC-1")
 	if err != nil {
 		t.Fatal(err)
 	}

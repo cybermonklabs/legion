@@ -163,11 +163,11 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 		if err != nil {
 			return err
 		}
-		if sink, deferred := ctx.Value(guardedLoadKey{}).(*[]byte); deferred {
-			*sink = guarded
+		if sink, deferred := ctx.Value(guardedLoadKey{}).(*guardedLoadResult); deferred {
+			sink.guarded, sink.issue = guarded, cuts.writingIssue()
 			return nil
 		}
-		update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
+		update, err = stateWithGuarded(update, guarded, p.maxPendingItems, cuts.writingIssue())
 		return err
 	})
 	if err != nil {
@@ -648,14 +648,16 @@ func (p *PgVersioned) GetUpdate(ctx context.Context, room string, version persis
 		return nil, persistence.VersionMeta{}, false, err
 	}
 	var update, markers []byte
+	var issue string
 	var updatedAt time.Time
 	err := p.pool().QueryRow(ctx, `
-		select stored.update, stored.created_at, `+rowMarkersSQL+`
+		select stored.update, stored.created_at, `+rowMarkersSQL+`, coalesce(a.issue_key, '')
 		from doc_updates stored
+		join artifacts a on a.id = stored.artifact_id
 		where stored.artifact_id = $1
 		  and stored.version = $2
 		  and stored.version <= `+headVersion+`
-	`, room, int64(version)).Scan(&update, &updatedAt, &markers)
+	`, room, int64(version)).Scan(&update, &updatedAt, &markers, &issue)
 	if err == pgx.ErrNoRows {
 		return nil, persistence.VersionMeta{}, false, nil
 	}
@@ -664,7 +666,7 @@ func (p *PgVersioned) GetUpdate(ctx context.Context, room string, version persis
 	}
 	kept, guarded, err := splitGuardedBlob(update, markers)
 	if err == nil {
-		update, err = incrementalWithGuarded(kept, guarded, p.maxPendingItems)
+		update, err = incrementalWithGuarded(kept, guarded, p.maxPendingItems, issue)
 	}
 	if err != nil {
 		return nil, persistence.VersionMeta{}, false, fmt.Errorf("read a guarded document update: %w", err)
@@ -712,7 +714,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
+	update, err = stateWithGuarded(update, guarded, p.maxPendingItems, cuts.writingIssue())
 	if err != nil {
 		return nil, err
 	}
@@ -763,15 +765,17 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 		return nil, 0, false, err
 	}
 	var state, markers []byte
+	var issue string
 	var version int64
 	err := p.pool().QueryRow(ctx, `
 		select s.state, s.version, (
 			select jsonb_agg(array[g.client, g.clock, g.length])
 			from doc_guarded_ranges g
 			where g.artifact_id = s.artifact_id and g.version <= s.version
-		)
-		from doc_snapshots s where s.artifact_id = $1 and s.name = $2
-	`, room, name).Scan(&state, &version, &markers)
+		), coalesce(a.issue_key, '')
+		from doc_snapshots s join artifacts a on a.id = s.artifact_id
+		where s.artifact_id = $1 and s.name = $2
+	`, room, name).Scan(&state, &version, &markers, &issue)
 	if err == pgx.ErrNoRows {
 		return nil, 0, false, nil
 	}
@@ -780,7 +784,7 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	}
 	kept, guarded, err := splitGuardedBlob(state, markers)
 	if err == nil {
-		state, err = stateWithGuarded(kept, guarded, p.maxPendingItems)
+		state, err = stateWithGuarded(kept, guarded, p.maxPendingItems, issue)
 	}
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("read a guarded document snapshot: %w", err)

@@ -242,7 +242,6 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   // At 22, `branches` sets R to 18, with or without task metadata; without `branches`, the task's
   // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
   // then plan_role, then the decision group, in their reader order. Version 19 has that R too.
-  // This build's version, 23, creates the task's pull_request, which sets R to its since.
   const at22: BlockSchema = { ...compiledBlockSchema, version: 22 };
   expect(schemaCreatable(at22)).toBe(versionsOf(branches).since);
   expect(schemaCreatable(at22)).toBe(18);

@@ -7,6 +7,7 @@ import {
   assertScalarReference,
   blockPointerRefusal,
   findBlock,
+  issueTreeCreationRefusal,
   otherIssueRefusal,
 } from "./block-pointers.js";
 import {
@@ -171,7 +172,7 @@ function selectedParagraph(state: EditorState): LocatedBlock | null {
 
 /** Dispatches `tr`, or throws the refusal of the block it leaves, unchanged: a `block[]` pointer
  *  at a block of the document whose type the attribute does not allow (`blockPointerRefusal`), or
- *  something of another issue than the document's (`otherIssueRefusal`). */
+ *  something of another issue than the document's (`otherIssueRefusal`), or a staged qualified need. */
 function dispatchUnlessRefused(
   context: TypedBlockCommandContext,
   tr: Transaction,
@@ -181,7 +182,16 @@ function dispatchUnlessRefused(
 ): void {
   const refusal =
     blockPointerRefusal(tr.doc, type, prior, attrs, context.documentRef) ??
-    otherIssueRefusal(type, attrs, context.documentRef);
+    otherIssueRefusal(type, attrs, context.documentRef) ??
+    (context.blockSchema === undefined
+      ? undefined
+      : issueTreeCreationRefusal(
+          context.blockSchema.version,
+          type,
+          attrs,
+          context.documentRef,
+          prior?.type.name === type.name ? prior.attrs : undefined
+        ));
   if (refusal !== undefined) throw new Error(refusal);
   context.dispatch(tr);
 }

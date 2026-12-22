@@ -378,7 +378,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 			report.Refused = fmt.Sprintf("update %d does not apply to the fold before it: %v", version, err)
 			return nil
 		}
-		if err := restoreGuardedScratch(doc, guarded); err != nil {
+		if err := restoreGuardedScratch(doc, guarded, cuts.writingIssue()); err != nil {
 			report.Refused = fmt.Sprintf("update %d's guarded part does not apply to the fold before it: %v", version, err)
 			return nil
 		}
@@ -548,7 +548,7 @@ func judgeParkedRows(ctx context.Context, tx pgx.Tx, artifactID string, resolved
 			if err := decodeStoredState(prefix, update); err != nil {
 				return err
 			}
-			return restoreGuardedScratch(prefix, guarded)
+			return restoreGuardedScratch(prefix, guarded, cuts.writingIssue())
 		}); err != nil {
 			return err
 		}
@@ -598,7 +598,7 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 		if err != nil {
 			return err
 		}
-		if err := restoreGuardedScratch(full, guarded); err != nil {
+		if err := restoreGuardedScratch(full, guarded, cuts.writingIssue()); err != nil {
 			return err
 		}
 		if applies && version != omitted.mismatch.Update {
@@ -606,7 +606,7 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 		}
 		if applies {
 			// Guarded parts are not the omitted row's ordinary parked content; both sides get them.
-			applies = restoreGuardedScratch(without, guarded) == nil
+			applies = restoreGuardedScratch(without, guarded, cuts.writingIssue()) == nil
 		}
 		return nil
 	})

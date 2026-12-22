@@ -1913,7 +1913,7 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		s.failRoom(artifactID, fmt.Errorf("decode live document: %w", err))
 		return nil, nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
-	if err := restoreGuardedScratch(doc, loaded.guarded); err != nil {
+	if err := restoreGuardedScratch(doc, loaded.guarded, loaded.issue); err != nil {
 		return nil, nil, fmt.Errorf("judge the stored document's guarded part: %w", err)
 	}
 	tree, err = treeOf(doc)

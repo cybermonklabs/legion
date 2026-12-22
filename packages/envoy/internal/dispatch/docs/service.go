@@ -4108,15 +4108,14 @@ func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID str
 // record it, be published after the delete, and take keystrokes while the document was deleted
 // that nothing would refuse once a restore had cleared the mark. q is the pool that owns loads
 // (Pool.Rooms), as the load's other reads are.
-func readLiveDeletes(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
-	var deletes int64
+func readLiveDeletes(ctx context.Context, q store.Queryer, artifactID string) (deletes int64, issue string, err error) {
 	if err := q.QueryRow(ctx, `
-		select coalesce(d.delete_count, 0) from artifacts a left join artifact_deletions d on d.artifact_id = a.id
+		select coalesce(d.delete_count, 0), coalesce(a.issue_key, '') from artifacts a left join artifact_deletions d on d.artifact_id = a.id
 		where a.id = $1 and a.kind = 'doc' and d.deleted_at is null
-	`, artifactID).Scan(&deletes); err != nil {
-		return 0, fmt.Errorf("read the live document's count of deletes: %w", err)
+	`, artifactID).Scan(&deletes, &issue); err != nil {
+		return 0, "", fmt.Errorf("read the live document's count of deletes: %w", err)
 	}
-	return deletes, nil
+	return deletes, issue, nil
 }
 
 // waitForPendingUpdates waits until the room has handed persistence every update its update

@@ -409,7 +409,7 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 	if err != nil {
 		return false, err
 	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := restoreGuardedScratch(doc, guarded, cuts.writingIssue()); err != nil {
 		return false, err
 	}
 	if parksOrGuards(doc) {

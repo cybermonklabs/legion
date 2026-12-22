@@ -300,9 +300,10 @@ func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string
 		t.Fatal("boot must accept the settings with no RUM configuration")
 	}
 	const mode = "<meta name=\"dispatch-create-task-pull-request\" content=\"off\">\n"
-	want := strings.Replace(rumShellHTML, "</head>", mode+"</head>", 1)
+	const qualifiedNeedsMode = "<meta name=\"dispatch-create-task-qualified-needs\" content=\"off\">\n"
+	want := strings.Replace(rumShellHTML, "</head>", mode+qualifiedNeedsMode+"</head>", 1)
 	if rumShell(t, boot) != want {
-		t.Error("with RUM disabled, the dashboard shell must add only the default creation mode")
+		t.Error("with RUM disabled, the dashboard shell must add only the default creation modes")
 	}
 	records := logged.Records()
 	for name, value := range values {

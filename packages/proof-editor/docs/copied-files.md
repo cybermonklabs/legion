@@ -346,6 +346,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
 
+94. `src/block-schema.ts` and `src/typed-block-commands.ts` use `issueTreeCreationRefusal` from `./block-pointers` for new references to another issue. `src/lib.ts` passes the open document's reference to the Markdown creation check, and passes the prior tree for a whole replacement so the same typed block can keep a stored reference. Paste supplies no prior. The editor leaves ordinary needs writable when the issue-tree form is staged.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

@@ -75,7 +75,7 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room 
 	if !carried && s.srv.GetDoc(room) == nil {
 		return false
 	}
-	deletes, err := readLiveDeletes(r.Context(), s.queryFrom(r.Context()), room)
+	deletes, _, err := readLiveDeletes(r.Context(), s.queryFrom(r.Context()), room)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		// The document was deleted, or has gone, since the read of its issue a moment ago.

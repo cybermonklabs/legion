@@ -209,6 +209,33 @@ export function blockPointerRefusal(
   return undefined;
 }
 
+/** Refuses only new cross-issue values of an attribute whose issue-tree form is staged. */
+export function issueTreeCreationRefusal(
+  version: number,
+  type: BlockTypeSchema,
+  attrs: Readonly<Record<string, unknown>>,
+  documentRef: string | undefined,
+  held?: Readonly<Record<string, unknown>>
+): string | undefined {
+  if (documentRef === undefined) return undefined;
+  const issue = DOCUMENT_OWNER.exec(documentRef)?.[1];
+  if (issue === undefined || !ISSUE_KEY_ONLY.test(issue)) return undefined;
+  for (const [name, attribute] of Object.entries(type.attributes)) {
+    const since = attribute.issue_tree_creatable_since;
+    const values = attrs[name];
+    if (since === undefined || since <= version || !Array.isArray(values)) continue;
+    const prior = held?.[name];
+    for (const value of values as readonly string[]) {
+      if (Array.isArray(prior) && prior.includes(value)) continue;
+      const target = parseCanonicalBlockReference(value);
+      if (target?.issue !== undefined && target.issue !== issue) {
+        return `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} cannot introduce ${value} while qualified needs are staged`;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * Why a typed block of `type` holding the attribute values `attrs` may not stand in the document
  * `documentRef` (its unversioned reference), or undefined when it may: it names something of

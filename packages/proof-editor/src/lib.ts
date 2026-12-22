@@ -676,13 +676,13 @@ function installSelfHealingParser(ctx: Ctx): void {
  * so its content is kept without it. A document the editor reads (the collab sync, a node it
  * already draws) passes through neither, so it keeps every element it holds.
  */
-function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
+function installCreationGate(ctx: Ctx, blockSchema: BlockSchema, documentRef?: string): void {
   const schema = ctx.get(schemaCtx);
   schema.cached.domParser = creatableDomParser(schema, blockSchema);
   const parse = ctx.get(parserCtx);
   ctx.set(parserCtx, (markdown) => {
     const doc = parse(markdown);
-    assertCreatable(blockSchema, doc.content);
+    assertCreatable(blockSchema, doc.content, documentRef);
     return doc;
   });
 }
@@ -1007,7 +1007,7 @@ async function theConstruction(
 
   editor.action((ctx) => {
     installSelfHealingParser(ctx);
-    if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
+    if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema, opts.documentRef);
     setDefaultMarkdownParser(ctx.get(parserCtx));
   });
 
@@ -1116,7 +1116,7 @@ async function theConstruction(
       // no mark Go's reader refuses (./editor/schema/refused-marks.ts).
       const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
       if (opts.blockSchema && currentAccess === "edit")
-        assertCreatable(opts.blockSchema, parsed.content);
+        assertCreatable(opts.blockSchema, parsed.content, opts.documentRef, view.state.doc);
       loadDocument(editor.ctx, view, parsed.content, options);
     },
     setDocumentJSON(tree: DocumentJSON): void {

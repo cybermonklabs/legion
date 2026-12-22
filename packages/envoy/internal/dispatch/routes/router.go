@@ -133,6 +133,8 @@ type AppContextOptions struct {
 	// CreateTaskPullRequest is the boot creation mode ("on" or "off") sent to the dashboard.
 	// An empty value omits the mode for callers that do not supply boot settings.
 	CreateTaskPullRequest string
+	// CreateTaskQualifiedNeeds is the separate boot mode for needs on other issues.
+	CreateTaskQualifiedNeeds string
 	// DashboardEntry is the entry chunk of the dashboard build at WebDistDir, which main read
 	// when it published the build (dashboard.Publish); "" when it serves none. See
 	// api.DepsInput.
@@ -446,13 +448,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		eventHead = func(context.Context) (int64, error) { return 0, errNoEventLog }
 	}
 	cspReports, cspReportsRefused := registerCSPReports(opts.Metrics)
-	var creationMeta string
-	switch opts.CreateTaskPullRequest {
-	case "off":
-		creationMeta = "<meta name=\"dispatch-create-task-pull-request\" content=\"off\">\n"
-	case "on":
-		creationMeta = "<meta name=\"dispatch-create-task-pull-request\" content=\"on\">\n"
-	}
+	creationMeta := creationModeMeta("dispatch-create-task-pull-request", opts.CreateTaskPullRequest) +
+		creationModeMeta("dispatch-create-task-qualified-needs", opts.CreateTaskQualifiedNeeds)
 	var dashboardHead []byte
 	var rumIntakeURL url.URL
 	if opts.RUM != nil {
@@ -502,6 +499,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		dashboardHead:     dashboardHead,
 		rumIntakeURL:      rumIntakeURL,
 	}, nil
+}
+
+func creationModeMeta(name, mode string) string {
+	if mode != "on" && mode != "off" {
+		return ""
+	}
+	return "<meta name=\"" + name + "\" content=\"" + mode + "\">\n"
 }
 
 // errNoEventLog is what a context built with no Store answers for the event log's head.

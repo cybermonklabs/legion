@@ -17,7 +17,8 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	const setting = "DISPATCH_CREATE_TASK_QUALIFIED_NEEDS"
-	const refusal = "this Dispatch build reads but cannot introduce needs into other issues"
+	const deploymentRefusal = "this Dispatch deployment reads needs into other issues but does not take a new one. Remove it, or write it again after the deployment enables qualified needs (DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on)"
+	const schemaRefusal = "this Dispatch build reads but cannot introduce needs into other issues. Remove it, or write it again once Dispatch serves block schema version 24, the version that creates them"
 	requireIssueTreeThreshold := func(schema pmdoc.BlockSchema, want int) {
 		t.Helper()
 		for _, block := range schema.Types {
@@ -44,8 +45,12 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 	}
 	// The off-box worker supplies the released CLI; ordinary Go tests use the same route directly.
 	cli := os.Getenv("LEGION_QUALIFIED_NEEDS_DISPATCH_CLI")
-	write := func(p *dispatchProcess, issue, markdown string, want int) {
+	write := func(p *dispatchProcess, issue, markdown, refusal string) {
 		t.Helper()
+		want := http.StatusOK
+		if refusal != "" {
+			want = http.StatusBadRequest
+		}
 		ops := []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}}
 		if cli != "" {
 			dir := t.TempDir()
@@ -102,8 +107,8 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 	ordinary := fmt.Sprintf(":::plan_task{#local needs=%q}\nUse the local calibration.\n:::\n",
 		"dispatch://"+parent+"/artifact/plan-md#b-calibrate")
 	qualified := fmt.Sprintf(":::plan_task{#assemble needs=%q}\nUse the child calibration.\n:::\n", ref)
-	write(off, parent, ordinary, http.StatusOK)
-	write(off, parent, qualified, http.StatusBadRequest)
+	write(off, parent, ordinary, "")
+	write(off, parent, qualified, deploymentRefusal)
 	if text := off.documentText(t, parentPlan); strings.Contains(text, ref) || !strings.Contains(text, "#local") {
 		t.Fatalf("refused write changed the plan or lost a local need: %s", text)
 	}
@@ -131,14 +136,14 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 		t.Fatalf("the schema-23 control serves version %d", oldSchema.Version)
 	}
 	requireIssueTreeThreshold(oldSchema, 24)
-	write(old, parent, qualified, http.StatusBadRequest)
+	write(old, parent, qualified, schemaRefusal)
 	old.Terminate(t)
 	old.WaitExit(t, "the version-23 process to release the database")
 	setStoreVersion(current)
 
 	on := startDispatchProcessWith(t, dsn, options)
 	on.waitHealthy(t)
-	write(on, parent, qualified, http.StatusOK)
+	write(on, parent, qualified, "")
 	onSchema := on.servedSchema(t)
 	if onSchema.Version != current || onSchema.Version < 24 {
 		t.Fatalf("served schema with the setting on = %d, want the same version as off (%d), at or above 24", onSchema.Version, current)
@@ -146,7 +151,7 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 	requireIssueTreeThreshold(onSchema, 24)
 	off = startDispatchProcessWith(t, dsn, dispatchOptions{SigningKey: signingKey, Env: map[string]string{setting: "off"}})
 	off.waitHealthy(t)
-	write(off, parent, "The instrument is ready.", http.StatusOK)
+	write(off, parent, "The instrument is ready.", "")
 	if text := off.documentText(t, parentPlan); !strings.Contains(text, ref) || !strings.Contains(text, "The instrument is ready.") {
 		t.Fatalf("the edit with the setting off did not keep both the stored need and the new prose: %s", text)
 	}
@@ -155,5 +160,5 @@ func TestAProcessCreatesQualifiedTaskNeedsOnlyWhenEnabled(t *testing.T) {
 		return servedType(schema, "claim")
 	})
 	requireIssueTreeThreshold(reloaded, current+1)
-	write(off, parent, strings.Replace(qualified, "#assemble ", "#second-assembly ", 1), http.StatusBadRequest)
+	write(off, parent, strings.Replace(qualified, "#assemble ", "#second-assembly ", 1), deploymentRefusal)
 }

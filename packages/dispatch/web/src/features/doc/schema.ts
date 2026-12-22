@@ -23,38 +23,46 @@ const compiledEditorSchema: EditorSchema = {
   schema: compiledBlockSchema,
   creatable: compiledSchemaCreatable,
 };
-let stagedEditorSchema: EditorSchema | undefined;
+const editorSchemas = new Map<number, EditorSchema>();
 
 /** The live editor uses the build's reader schema with just the deployment's creation limit. */
 export function liveEditorSchema(): EditorSchema {
-  const mode = document.head.querySelector<HTMLMetaElement>(
-    'meta[name="dispatch-create-task-pull-request"]'
-  )?.content;
-  if (mode === "on") return compiledEditorSchema;
-  stagedEditorSchema ??= stageTaskPullRequest();
-  return stagedEditorSchema;
+  const stagePullRequest = creationMode("dispatch-create-task-pull-request") !== "on";
+  const stageNeeds = creationMode("dispatch-create-task-qualified-needs") !== "on";
+  if (!stagePullRequest && !stageNeeds) return compiledEditorSchema;
+  const key = (stagePullRequest ? 1 : 0) | (stageNeeds ? 2 : 0);
+  let editorSchema = editorSchemas.get(key);
+  if (editorSchema === undefined) {
+    editorSchema = stageTaskAttributes(stagePullRequest, stageNeeds);
+    editorSchemas.set(key, editorSchema);
+  }
+  return editorSchema;
 }
 
-function stageTaskPullRequest(): EditorSchema {
+function creationMode(name: string): string | undefined {
+  return document.head.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content;
+}
+function stageTaskAttributes(stagePullRequest: boolean, stageNeeds: boolean): EditorSchema {
   const { types, version } = compiledBlockSchema;
   const index = types.findIndex(({ name }) => name === "plan_task");
   const task = types[index];
-  const pullRequest = task?.attributes.pull_request;
+  if (task === undefined) return compiledEditorSchema;
+  const attributes = { ...task.attributes };
+  const pullRequest = attributes.pull_request;
   if (
-    task === undefined ||
-    pullRequest === undefined ||
-    (pullRequest.creatable_since ?? 1) > version
+    stagePullRequest &&
+    pullRequest !== undefined &&
+    (pullRequest.creatable_since ?? 1) <= version
   ) {
-    return compiledEditorSchema;
+    attributes.pull_request = { ...pullRequest, creatable_since: version + 1 };
+  }
+  const needs = attributes.needs;
+  const since = needs?.issue_tree_creatable_since;
+  if (stageNeeds && needs !== undefined && since !== undefined && since <= version) {
+    attributes.needs = { ...needs, issue_tree_creatable_since: version + 1 };
   }
   const stagedTypes = types.slice();
-  stagedTypes[index] = {
-    ...task,
-    attributes: {
-      ...task.attributes,
-      pull_request: { ...pullRequest, creatable_since: version + 1 },
-    },
-  };
+  stagedTypes[index] = { ...task, attributes };
   const schema = { ...compiledBlockSchema, types: stagedTypes };
   return { schema, creatable: schemaCreatable(schema) };
 }

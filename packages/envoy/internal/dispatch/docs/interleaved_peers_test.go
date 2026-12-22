@@ -238,7 +238,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if err := crdt.ApplyUpdateV1(restarted, loaded.Update, nil); err != nil {
 		t.Fatalf("open the parked update after restart: %v", err)
 	}
-	if err := restoreGuardedScratch(restarted, loaded.guarded); err != nil {
+	if err := restoreGuardedScratch(restarted, loaded.guarded, loaded.issue); err != nil {
 		t.Fatal(err)
 	}
 	if err := crdt.ApplyUpdateV1(restarted, base, nil); err != nil {
@@ -375,7 +375,7 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	if err := crdt.ApplyUpdateV1(restarted, loaded.Update, nil); err != nil {
 		t.Fatalf("open the stored history after a restart: %v", err)
 	}
-	if err := restoreGuardedScratch(restarted, loaded.guarded); err != nil {
+	if err := restoreGuardedScratch(restarted, loaded.guarded, loaded.issue); err != nil {
 		t.Fatal(err)
 	}
 	if err := crdt.ApplyUpdateV1(restarted, predecessor, nil); err != nil {

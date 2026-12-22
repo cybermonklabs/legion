@@ -489,10 +489,10 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		wantRefuse  string
 	}{
 		{name: "without the scope extension", version: reader, legacy: true, target: "CORE-2", inIssueTree: true, wantRefuse: "its own document"},
-		{name: "reader refuses creation", version: reader, target: "CORE-2", inIssueTree: true, wantRefuse: "cannot introduce needs"},
+		{name: "reader refuses creation", version: reader, target: "CORE-2", inIssueTree: true, wantRefuse: "once Dispatch serves block schema version 24"},
 		{name: "writer permits its tree", version: writer, target: "CORE-2", inIssueTree: true},
-		{name: "writer with setting off", version: writer, off: true, target: "CORE-2", inIssueTree: true, wantRefuse: "cannot introduce needs"},
-		{name: "test override keeps deployment setting off", version: writer, off: true, override: true, target: "CORE-2", inIssueTree: true, wantRefuse: "cannot introduce needs"},
+		{name: "writer with setting off", version: writer, off: true, target: "CORE-2", inIssueTree: true, wantRefuse: "after the deployment enables qualified needs"},
+		{name: "test override keeps deployment setting off", version: writer, off: true, override: true, target: "CORE-2", inIssueTree: true, wantRefuse: "after the deployment enables qualified needs"},
 		{name: "staging override permits its tree", version: reader, override: true, target: "CORE-2", inIssueTree: true},
 		{name: "override keeps tree scope", version: reader, override: true, target: "CORE-3", wantRefuse: "this issue tree"},
 		{name: "project document cannot point into an issue", version: writer, project: true, target: "CORE-2", wantRefuse: "a document a project holds"},

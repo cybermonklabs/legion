@@ -14,11 +14,10 @@ import (
 // installs the manifest again at each wake, leaves it as it is.
 var createStaged atomic.Bool
 
-// CreateStagedForTest makes this process create each element its manifest reads but stages for
-// the next version, until restore is called: refuseUncreatable refuses none. It changes what a
-// write may create and nothing a reader is told (SchemaCreatable, the editor's offer). Dispatch's
-// test setting DISPATCH_TEST_CREATE_STAGED calls it, and only beside DISPATCH_TEST_HOOKS=1, so a
-// test process can write what the next release creates. restore may be called more than once.
+// CreateStagedForTest allows creation the installed schema stages for a later version until
+// restore is called. It does not override a deployment setting or change the advertised schema.
+// Dispatch's test setting DISPATCH_TEST_CREATE_STAGED calls it with DISPATCH_TEST_HOOKS=1.
+// restore may be called more than once.
 func CreateStagedForTest() (restore func()) {
 	previous := createStaged.Swap(true)
 	return func() { createStaged.Store(previous) }

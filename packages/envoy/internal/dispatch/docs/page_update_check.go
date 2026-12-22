@@ -40,9 +40,9 @@ func isGuardedLanding(origin any) bool {
 // installPageUpdateCheck runs after the room's trusted load. The judged-origin predicate, guarded
 // queue and membership check therefore never see that load. It answers the counts the check admits
 // as held (heldSizes), which the room's commit note keeps current (roomRendering.note).
-func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
+func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc, issue string) *heldSizes {
 	fragment := doc.GetXmlFragment(fragmentName)
-	holds := heldSizesOf(doc, fragment)
+	holds := heldSizesOf(doc, fragment, issue)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
 	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged))
@@ -62,22 +62,66 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 type heldSizes struct {
 	mu     sync.Mutex
 	counts map[heldBlock]map[string][]float64
+	issue  string
+	refs   map[heldBlock]map[string]heldReferences
 }
 
 // heldBlock is a typed block's id and type, under which heldSizes keeps its counts.
 type heldBlock struct{ id, typ string }
 
+type heldReferences struct {
+	element weak.Pointer[crdt.YXmlElement]
+	values  []string
+}
+
+// rememberIssueTree records the references on a live typed block. A move can keep them on the
+// same typed id even if it writes a new element. It cannot copy the allowance to a second live
+// element.
+func (h *heldSizes) rememberIssueTree(view *crdt.ApplyView, element *crdt.YXmlElement, block heldBlock) {
+	if h.issue == "" {
+		return
+	}
+	for _, attribute := range pmdoc.IssueTreeAttributes(block.typ) {
+		value, _ := view.XMLAttribute(element, attribute)
+		refs := pmdoc.IssueTreeReferences(block.typ, attribute, value)
+		if len(refs) == 0 {
+			continue
+		}
+		if h.refs == nil {
+			h.refs = make(map[heldBlock]map[string]heldReferences)
+		}
+		if h.refs[block] == nil {
+			h.refs[block] = make(map[string]heldReferences)
+		}
+		if _, exists := h.refs[block][attribute]; !exists {
+			h.refs[block][attribute] = heldReferences{element: weak.Make(element), values: refs}
+		}
+	}
+}
+
+func (h *heldSizes) checkIssueTree(view *crdt.ApplyView, node *crdt.YXmlElement, id, attribute string, value any) error {
+	if h == nil || h.issue == "" {
+		return nil
+	}
+	held := h.refs[heldBlock{id: id, typ: node.NodeName}][attribute]
+	if old := held.element.Value(); old != nil && old != node && !view.Deleted(old) {
+		held.values = nil
+	}
+	return pmdoc.CheckIssueTreeCreation(node.NodeName, attribute, id, h.issue, value, held.values)
+}
+
 // heldSizesOf reads fragment, doc's, once for its heldSizes.
-func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment) *heldSizes {
-	holds := &heldSizes{counts: map[heldBlock]map[string][]float64{}}
+func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment, issue string) *heldSizes {
+	holds := &heldSizes{counts: map[heldBlock]map[string][]float64{}, issue: issue}
 	doc.View(func(view *crdt.ApplyView) {
 		eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+			block := heldBlock{id: id, typ: element.NodeName}
+			holds.rememberIssueTree(view, element, block)
 			for name, value := range view.XMLAttributes(element) {
 				count, outside := pmdoc.SetOutsideBound(element.NodeName, name, value)
 				if !outside {
 					continue
 				}
-				block := heldBlock{id: id, typ: element.NodeName}
 				if holds.counts[block] == nil {
 					holds.counts[block] = map[string][]float64{}
 				}
@@ -105,9 +149,25 @@ func (h *heldSizes) holds(id, typ, name string, count float64) bool {
 // block that no element of the fragment is keeps its entries, so a block that a commit deletes and
 // a later one writes again, as an undo does, keeps its count. It reads the whole fragment, each
 // element against its own block's entries alone, and only while the index holds an entry.
-func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment, changedBlock bool) {
 	if h == nil {
 		return
+	}
+	if h.issue != "" && changedBlock {
+		// As with sizes, keep the values of a missing block: a move or undo may put it back
+		// in a later update. A block still present only keeps the references it holds now.
+		previous := h.refs
+		h.refs = nil
+		eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+			block := heldBlock{id: id, typ: element.NodeName}
+			delete(previous, block)
+			h.rememberIssueTree(view, element, block)
+		})
+		if h.refs == nil {
+			h.refs = previous
+		} else {
+			maps.Copy(h.refs, previous)
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -127,6 +187,15 @@ func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment
 			delete(h.counts, block)
 		}
 	})
+}
+
+func changesBlockAttributesOrPlacement(kind crdt.SharedType) bool {
+	switch kind.(type) {
+	case *crdt.YXmlElement, *crdt.YXmlFragment:
+		return true
+	default:
+		return false
+	}
 }
 
 // eachTypedElement calls fn for each typed block of fragment, at any depth, that carries a block
@@ -327,6 +396,9 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 						rule = pmdoc.CheckAttribute(node.NodeName, item.Key, item.Content)
 						if count, outside := pmdoc.SetOutsideBound(node.NodeName, item.Key, item.Content); rule == nil && outside && !holds.holds(blockIDOf(view, node), node.NodeName, item.Key, count) {
 							rule = pmdoc.SetOutsideBoundRefusal(node.NodeName, item.Key)
+						}
+						if rule == nil {
+							rule = holds.checkIssueTree(view, node, place.block, item.Key, item.Content)
 						}
 						if rule != nil {
 							inserted = fmt.Sprintf("attribute %q", item.Key)
@@ -532,7 +604,7 @@ var scratchSizes sync.Map
 // kept (scratchSizes). Durable bytes applied before or after it stay unjudged, and an incomplete
 // group stays out of the scratch document's encodes. doc is a copy no room serves, so it has no
 // commit note of its own.
-func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
+func restoreGuardedScratch(doc *crdt.Doc, guarded []byte, issue string) error {
 	if len(guarded) == 0 {
 		return nil
 	}
@@ -541,9 +613,10 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 	if listed, ok := scratchSizes.Load(weak.Make(doc)); ok {
 		holds = listed.(*heldSizes)
 	} else {
-		holds = heldSizesOf(doc, fragment)
+		holds = heldSizesOf(doc, fragment, issue)
 		doc.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
-			holds.noteCommit(view, fragment)
+			changedBlock := issue != "" && slices.ContainsFunc(view.ChangedTypes(), changesBlockAttributesOrPlacement)
+			holds.noteCommit(view, fragment, changedBlock)
 			return nil
 		})
 		listResident(&scratchSizes, doc, holds)

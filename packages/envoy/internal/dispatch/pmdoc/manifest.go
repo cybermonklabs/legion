@@ -93,20 +93,43 @@ func (block creationBlock) allows(createStaged bool) bool {
 	return block == creationAllowed || createStaged && block == creationBlockedBySchema
 }
 
+func (block creationBlock) retry(since int, capability, element string) string {
+	if block == creationBlockedByDeployment {
+		return "after the deployment enables " + capability
+	}
+	return fmt.Sprintf("once Dispatch serves block schema version %d, the version that creates %s", since, element)
+}
+
+// issueTreeCreation is independent of whether the attribute itself is creatable.
+type issueTreeCreation struct {
+	block creationBlock
+	since int
+}
+
+func (creation issueTreeCreation) refusal(at string) error {
+	cause := "this Dispatch build reads but cannot introduce needs into other issues"
+	if creation.block == creationBlockedByDeployment {
+		cause = "this Dispatch deployment reads needs into other issues but does not take a new one"
+	}
+	return fmt.Errorf("%w: %s; %s. Remove it, or write it again %s",
+		ErrBlockPointer, at, cause, creation.block.retry(creation.since, "qualified needs (DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on)", "them"))
+}
+
 // compiledManifest is a manifest decoded, checked and indexed. It is built whole, off to the
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
 type compiledManifest struct {
-	schema                   BlockSchema
-	types                    map[string]BlockTypeSchema
-	waitingTypes             map[string]bool
-	waitingOrder             []string
-	nodes                    map[string]bool
-	marks                    map[string]bool
-	versions                 map[Element]BlockElementVersions
-	uncreatable              map[Element]creationBlock
-	creatable                int
-	stagedIssueTreeAttribute Element
+	schema              BlockSchema
+	types               map[string]BlockTypeSchema
+	waitingTypes        map[string]bool
+	waitingOrder        []string
+	nodes               map[string]bool
+	marks               map[string]bool
+	versions            map[Element]BlockElementVersions
+	uncreatable         map[Element]creationBlock
+	creatable           int
+	issueTreeCreation   map[Element]issueTreeCreation
+	issueTreeAttributes map[string][]string
 	// linkKinds is the edge kinds the manifest's `block[]` attributes make, sorted (LinkKinds),
 	// and pointerAttributes maps each typed block declaring such an attribute to those
 	// attributes' names, sorted.
@@ -193,11 +216,10 @@ func (options InstallOptions) Install(value BlockSchema) error {
 	if err != nil {
 		return fmt.Errorf("encode block schema: %w", err)
 	}
-	compiled, err := compileManifestWithStage(encoded, options.StageAttribute)
+	compiled, err := compileManifestWithStage(encoded, options)
 	if err != nil {
 		return fmt.Errorf("block schema: %w", err)
 	}
-	compiled.stagedIssueTreeAttribute = options.StageIssueTreeAttribute
 	compiled.install()
 	return nil
 }
@@ -424,10 +446,10 @@ func EmbeddedWaitingTypes() []string {
 const readingType = "reading"
 
 func compileManifest(raw []byte) (*compiledManifest, error) {
-	return compileManifestWithStage(raw, Element{})
+	return compileManifestWithStage(raw, InstallOptions{})
 }
 
-func compileManifestWithStage(raw []byte, staged Element) (*compiledManifest, error) {
+func compileManifestWithStage(raw []byte, options InstallOptions) (*compiledManifest, error) {
 	var value BlockSchema
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
@@ -464,7 +486,7 @@ func compileManifestWithStage(raw []byte, staged Element) (*compiledManifest, er
 		}
 		compiled.versions[element] = versions
 		compiled.maxSince = max(compiled.maxSince, versions.Since)
-		if block := creationBlockFor(value.Version, versions.CreatableSince, element == staged); block != creationAllowed {
+		if block := creationBlockFor(value.Version, versions.CreatableSince, element == options.StageAttribute); block != creationAllowed {
 			compiled.uncreatable[element] = block
 		} else {
 			compiled.creatable = max(compiled.creatable, versions.Since)
@@ -531,7 +553,19 @@ func compileManifestWithStage(raw []byte, staged Element) (*compiledManifest, er
 					markdownServer = append(markdownServer, name)
 				}
 			}
-			if err := declare(Element{Kind: AttributeElement, Block: typ.Name, Name: name}, elementVersions(attr.Since, attr.CreatableSince)); err != nil {
+			element := Element{Kind: AttributeElement, Block: typ.Name, Name: name}
+			if since := attr.IssueTreeCreatableSince; since > 0 {
+				if compiled.issueTreeCreation == nil {
+					compiled.issueTreeCreation = make(map[Element]issueTreeCreation)
+					compiled.issueTreeAttributes = make(map[string][]string)
+				}
+				compiled.issueTreeAttributes[typ.Name] = append(compiled.issueTreeAttributes[typ.Name], name)
+				compiled.issueTreeCreation[element] = issueTreeCreation{
+					block: creationBlockFor(value.Version, since, element == options.StageIssueTreeAttribute),
+					since: since,
+				}
+			}
+			if err := declare(element, elementVersions(attr.Since, attr.CreatableSince)); err != nil {
 				return nil, err
 			}
 			for choice := range attr.ChoiceVersions {
@@ -881,10 +915,8 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 }
 
 func (m *compiledManifest) uncreatableRefusal(element Element) error {
-	if m.uncreatable[element] == creationBlockedByDeployment {
-		return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the deployment enables its creation", ErrSchema, element)
-	}
-	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again once Dispatch serves block schema version %d, the version that creates it", ErrSchema, element, m.versions[element].CreatableSince)
+	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again %s",
+		ErrSchema, element, m.uncreatable[element].retry(m.versions[element].CreatableSince, "its creation", "it"))
 }
 
 // minutesAttribute reports whether element is an attribute of a typed block whose kind is

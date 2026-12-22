@@ -484,6 +484,44 @@ test("the editor writes a task's pull request from schema 23 and schema 22 only 
   );
 });
 
+test.each([23, 24])(
+  "the editor respects the issue-tree needs threshold at schema %i",
+  async (version) => {
+    const documentRef = "dispatch://ACME-1/artifact/plan-md";
+    const local = `${documentRef}#b-local`;
+    const kept = "dispatch://ACME-2/artifact/plan-md#b-kept";
+    const fresh = "dispatch://ACME-2/artifact/plan-md#b-fresh";
+    await withMarksEditor(
+      `:::plan_task{#local}\nBuild it.\n:::\n\n:::plan_task{#task needs="${kept}"}\nReview it.\n:::\n`,
+      ({ handle, view }) => {
+        expect(handle.setBlockAttributes("task", { needs: [kept, local] })).toBe(true);
+        const paste = `<section data-proof-block-type="plan_task" data-proof-block-attr-needs="${fresh}"><p>New work.</p></section>`;
+        if (version === 23) {
+          expect(() => handle.setBlockAttributes("task", { needs: [kept, local, fresh] })).toThrow(
+            /needs.*cannot introduce/
+          );
+          const before = handle.getMarkdown();
+          expect(() =>
+            handle.setMarkdown(before.replace("Review it.", "Review it now."))
+          ).not.toThrow();
+          expect(handle.getMarkdown()).toContain("Review it now.");
+          expect(() => handle.setMarkdown(before.replace(kept, fresh))).toThrow(
+            /needs.*cannot introduce/
+          );
+          withHTMLElementGlobal(() => pasteHtml(view, paste));
+          expect(handle.getMarkdown()).toContain("New work.");
+          expect(handle.getMarkdown()).not.toContain(fresh);
+          expect(handle.getMarkdown()).toContain(kept);
+        } else {
+          expect(handle.setBlockAttributes("task", { needs: [kept, local, fresh] })).toBe(true);
+          expect(handle.getMarkdown()).toContain(fresh);
+        }
+      },
+      { blockSchema: { ...manifest, version }, documentRef }
+    );
+  }
+);
+
 test("a stored task keeps its attestation target but the reader cannot introduce it", async () => {
   const target = "dispatch://ACME-1/artifact/plan-md#b-build";
   const markdown =

@@ -410,7 +410,7 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 		if err != nil {
 			return err
 		}
-		return restoreGuardedScratch(doc, guarded)
+		return restoreGuardedScratch(doc, guarded, cuts.writingIssue())
 	})
 	if err != nil {
 		return LoadedDocument{}, err

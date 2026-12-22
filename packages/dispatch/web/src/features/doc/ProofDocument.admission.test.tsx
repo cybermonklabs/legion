@@ -1531,9 +1531,9 @@ test("ProofDocument names a reload again for a schema's admission when a close a
 // The page uses its own build's manifest, not the server's. The shell supplies only a creation
 // mode; an off, missing or unrecognized mode still lets the editor read a stored pull request.
 test.each([
-  [undefined, 18, 24],
-  ["off", 18, 24],
-  ["unexpected", 18, 24],
+  [undefined, 18, 25],
+  ["off", 18, 25],
+  ["unexpected", 18, 25],
   ["on", 20, 23],
 ] as const)(
   "ProofDocument uses shell mode %s to advertise R%s without fetching a schema",
@@ -1544,6 +1544,10 @@ test.each([
       meta.content = mode;
       document.head.append(meta);
     }
+    const qualifiedNeedsMode = document.createElement("meta");
+    qualifiedNeedsMode.name = "dispatch-create-task-qualified-needs";
+    qualifiedNeedsMode.content = "on";
+    document.head.append(qualifiedNeedsMode);
     const realFetch = globalThis.fetch;
     const schemaReads: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1559,7 +1563,7 @@ test.each([
     try {
       await waitFor(() => expect(connections).toHaveLength(1));
       expect(callbacks[0]?.schemaCreatable).toBe(writerVersion);
-      expect(callbacks[0]?.schemaVersion).toBe(23);
+      expect(callbacks[0]?.schemaVersion).toBe(24);
       act(() => admit(false));
       await sync();
       await waitFor(() => expect(editors).toHaveLength(1));
@@ -1585,6 +1589,37 @@ test.each([
     } finally {
       view.unmount();
       globalThis.fetch = realFetch;
+      meta.remove();
+      qualifiedNeedsMode.remove();
+    }
+  }
+);
+
+test.each([
+  [undefined, 25],
+  ["off", 25],
+  ["unexpected", 25],
+  ["on", 24],
+] as const)(
+  "ProofDocument uses qualified-needs mode %s without staging local needs",
+  async (mode, since) => {
+    const meta = document.createElement("meta");
+    meta.name = "dispatch-create-task-qualified-needs";
+    if (mode !== undefined) {
+      meta.content = mode;
+      document.head.append(meta);
+    }
+    const { admit, editors, sync, view } = renderProofDocument();
+    try {
+      act(() => admit(false));
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const needs = editors[0]?.options.blockSchema?.types.find(({ name }) => name === "plan_task")
+        ?.attributes.needs;
+      expect(needs?.issue_tree_creatable_since).toBe(since);
+      expect(needs?.creatable_since).toBeUndefined();
+    } finally {
+      view.unmount();
       meta.remove();
     }
   }

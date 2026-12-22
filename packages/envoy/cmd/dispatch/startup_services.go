@@ -371,6 +371,10 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	if boot.CreateTaskPullRequest {
 		built.CreateTaskPullRequest = "on"
 	}
+	built.CreateTaskQualifiedNeeds = "off"
+	if boot.CreateTaskQualifiedNeeds {
+		built.CreateTaskQualifiedNeeds = "on"
+	}
 	built.TrustedProxyRanges = boot.TrustedProxyRanges
 	built.InsecureCookie = boot.InsecureCookie
 	built.EnvoyURL = boot.EnvoyURL

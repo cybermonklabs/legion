@@ -2227,7 +2227,7 @@ False or unset renders no variable; `clusterOnly` refuses true because it runs n
 Enable it only with a Dispatch image that reads the setting and Legion daemons that can run tasks with a stored `pull_request`.
 Turning it off replaces the app's pods, disables creation of the attribute, and leaves stored values readable.
 
-`createTaskQualifiedNeeds` lets the structured writer introduce a plan task's `needs` on another issue in the same tree.
+`createTaskQualifiedNeeds` lets Dispatch introduce a plan task's `needs` on another issue in the same tree.
 When true, it renders `DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on` on the `envoy-dispatch` container alone in every mode that runs Dispatch.
 False or unset renders no variable; `clusterOnly` refuses true because it runs no Dispatch.
 Follow the [qualified-needs release check](../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) before enabling it in production.
