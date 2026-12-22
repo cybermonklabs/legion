@@ -49,7 +49,7 @@ func init() {
 // stagePlan is what the stage builds and runs. Mount is the directory it covers with a memory
 // filesystem of its own, so the layout it builds — and the role's own mounts over it — stay out
 // of the machine's filesystem and out of the test process's view. Deadline is when a wait of the
-// stage's, or of its agents', gives up: the test's beforeDeadline, which ends before the stage's
+// stage's, or of its agents', gives up: the test's waitBound, which ends before the stage's
 // own -test.timeout (reentry) and its agents', so a wait spent to it still leaves the stage its
 // time to print what it read.
 type stagePlan struct {
@@ -84,8 +84,9 @@ type agentPlan struct {
 
 // TestRoleNamespaceProbeHelper is the probe itself: cloned into a role's namespaces, it does the
 // first thing role-init does there. A machine may allow the namespaces and refuse the mounts.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleNamespaceProbeHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	dir := os.Getenv(roleProbeEnv)
 	if dir == "" {
 		return
@@ -127,7 +128,7 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := stagePlan{Mount: stageMountPoint(t), Role: "a", Sibling: "b", Owner: "acme", Deadline: time.Now().Add(beforeDeadline(t))}
+	plan := stagePlan{Mount: stageMountPoint(t), Role: "a", Sibling: "b", Owner: "acme", Deadline: time.Now().Add(waitBound(t))}
 	encoded, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -371,8 +372,9 @@ func reported(output string) map[string]string {
 // root and a home inside a memory filesystem of its own, gives the home a mount of its own to
 // carry, starts a process outside the role's namespaces, runs role-init over that layout, and
 // reports what the container can see once the role is gone.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleInitStageEnv)
 	if encoded == "" {
 		return
@@ -1014,8 +1016,8 @@ func takeDetached(who, token string, hold roleHold) detachedReading {
 // for only once every other process of the namespace is gone (kernel/pid_namespace.c,
 // zap_pid_ns_processes), so there the first reading is the answer. gVisor's init sends each of
 // them SIGKILL and exits without that wait (pkg/sentry/kernel/task_exit.go, exitChildrenLocked),
-// so a process can still be ending: the reading waits for it until deadline, the test binary's
-// own less beforeDeadline's margin, and a process still there then is one the namespace's end
+// so a process can still be ending: the reading waits for it until deadline, the end of the
+// test's waitBound, and a process still there then is one the namespace's end
 // left alive. It reads every generation's at once, after the last generation: a wait spent to
 // the deadline then leaves no generation still to run, so the row fails by name rather than at
 // the binary's own deadline. A scan reads every process of the machine, which on a loaded
@@ -1308,8 +1310,9 @@ func procStat(pid string) (string, string, error) {
 // TestRoleInitAgentHelper is the worker shim's stand-in: the process role-init starts inside the
 // role's namespaces, which reports what the role can reach and leaves a detached process behind.
 // Every line it prints carries its generation's label, so the stage's two runs read apart.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitAgentHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleInitAgentEnv)
 	if encoded == "" {
 		return
@@ -2024,9 +2027,9 @@ func TestAMountPointsPlaceFollowsNoLinkARoleLeft(t *testing.T) {
 // refusals are unchanged behaviour: a new link at the component's name is refused, and so is a
 // directory where a file's mount point goes. No walk here, refused or not, leaves a descriptor
 // behind.
+//
+//nolint:paralleltest // it reads every descriptor of the whole process (descriptorsKept), so a parallel test's open file would read as a descriptor the walk left behind.
 func TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk(t *testing.T) {
-	// Not parallel: it reads every descriptor of the whole process (descriptorsKept), so a parallel
-	// test's open file would read as a descriptor the walk left behind.
 	dir := t.TempDir()
 	root, elsewhere := filepath.Join(dir, "home"), filepath.Join(dir, "elsewhere")
 	for _, path := range []string{root, elsewhere} {

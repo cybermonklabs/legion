@@ -279,10 +279,9 @@ func recordedContractAtOrBelow(n int) int {
 // (entryNumber(repositoryRoleContract)). They follow strip too, and placedByPod places the caller
 // of a registration that carries any of these keys by its pod.
 //
-// The agent actions' row takes off `phaseNotRestarted`, the one key the claim start entry
-// (contract_20261127094305_claim-start.go) added to the controller's agent actions' answer, below
-// that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
-// the caller of an answer that carries the key by its pod.
+// The agent actions' row takes off `phaseNotRestarted` below the claim start entry and `claim`
+// below the claim-identities entry. It follows strip, and placedByPod places a caller of an
+// answer that carries either key by its pod.
 //
 // The owed answer's row takes off `wait`, the one key the step-run waits entry
 // (contract_20261209015059_step-run-waits.go) added to the owed answer, below that entry's number
@@ -407,6 +406,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		if strip < entryNumber(claimStartContract) {
 			action.PhaseNotRestarted = ""
+		}
+		if strip < entryNumber(claimIdentitiesContract) {
+			action.Claim = ""
 		}
 		return action, took
 	case answerUnparsed:
@@ -1657,8 +1659,16 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 // before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `close_waits` is served as
 // `at_work`: the word a merged issue whose close waits read before defectCallsContract gave the
 // wait its own word, in `merging`, the phase a reader below verifyingContract is served for it
-// (phaseStandIn), and in `verifying` from that entry on. Both `children_first` and `at_work`
-// arrived with the field at heldContract, so no reader that knows `admission.held` refuses either
+// (phaseStandIn), and in `verifying` from that entry on. `root_merge_read` is served as
+// `tree_closed`, held by the same root: the owed members of a re-admitted root whose request for
+// new work waits for its merge read read `tree_closed` before blockedCycleAndMergeReadContract
+// gave the wait its own while the root's linger deadline was still ahead, and `design_gate` once
+// it had passed. The strip stands one word in for each word, whatever state the row's issue is
+// in, and of those two only `tree_closed` is true in both windows: the root is closed and
+// lingers. `design_gate`, a person's approval owed, is not what holds such an issue, so a reader
+// below the entry reads `tree_closed` after the deadline too. `children_first`, `at_work` and
+// `tree_closed` arrived with the field at
+// heldContract, so no reader that knows `admission.held` refuses any of them
 // (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
 // is served as `unclassified` (withoutUnadmittedHeldWords).
 func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
@@ -1667,6 +1677,8 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldChildrenFirst, true
 	case record.HeldCloseWaits:
 		return record.HeldAtWork, true
+	case record.HeldRootMergeRead:
+		return record.HeldTreeClosed, true
 	}
 	return "", false
 }
@@ -2194,20 +2206,23 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // reader does not admit. It follows the declared table (answers.go's heldReasons) and takes any
 // word the table holds back from restore (fieldArrivals.heldBack says which words and why): today
 // the `children_before_retro` and `task_stopped` of OwnerPlanContract, the `awaiting_children` of
-// gateBasisContract and the `close_waits` of defectCallsContract, and tomorrow any word the table
-// gives a later arrival. A reader from heldContract up to such a contract reads `reason` with a
-// `z.enum` of the words before it and refuses the whole body for another.
+// gateBasisContract, the `close_waits` of defectCallsContract and the `root_merge_read` of
+// blockedCycleAndMergeReadContract, and tomorrow any word the table gives a later arrival. A reader
+// from heldContract up to such a contract reads `reason` with a `z.enum` of the words before it and
+// refuses the whole body for another.
 //
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
 // (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
-// gateBasisContract gave it its own, and `close_waits` as `at_work`, the word a merged issue whose
-// close waits read before defectCallsContract gave the wait its own. Every other such word is
+// gateBasisContract gave it its own, `close_waits` as `at_work`, the word a merged issue whose
+// close waits read before defectCallsContract gave the wait its own, and `root_merge_read` as
+// `tree_closed`, held by the same root. Every other such word is
 // served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
 // read `unclassified` at every daemon before that contract, and a word no row of the table
-// declares is no word any older reader is known to admit. `unclassified`, `children_first` and
-// `at_work` all arrived with the field, so every reader that knows the field admits them. So the
+// declares is no word any older reader is known to admit. `unclassified`, `children_first`,
+// `at_work` and `tree_closed` all arrived with the field, so every reader that knows the field
+// admits them. So the
 // row is served as that reader read it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the
@@ -2819,10 +2834,10 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
 // `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted`, and false
-// for every other answer. Those answers' shapes moved at pauseContract, at OwnerPlanContract, at
-// the replaces entry, at the claim start entry, at the watched-workflows entry and at the
-// repository-role entry, and their writers answer from no snapshot of their own, so writeAnswer
+// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted` or
+// `claim`, and false for every other answer. Those answers' shapes moved at pauseContract, at
+// OwnerPlanContract, at the replaces, claim start, claim-identities, watched-workflows and
+// repository-role entries, and their writers answer from no snapshot of their own, so writeAnswer
 // reads the claims for them (placingClaims). A registration
 // that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
@@ -2849,7 +2864,7 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && action.PhaseNotRestarted != ""
+		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "")
 	default:
 		return false
 	}
