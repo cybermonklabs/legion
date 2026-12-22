@@ -807,11 +807,15 @@ case $verb in
         exit $?
         ;;
       "sh -c while :; do"*)
-        # Keep the idle exec stream open on a read/write FIFO without a child.
-        # sample_role_once sends TERM to this PID when parse_samples stops reading.
-        while [ -d "$FAKE_DIR" ]; do
-          read -r -t 1 || :
-        done <>"$FAKE_DIR/sample-hold"
+        if [ -n "${FAKE_SAMPLE:-}" ]; then
+          printf 'usage_usec 123456\nthrottled_usec 0\ncpu_max 1600000 100000\nmemory_current 1048576\ninactive_file 4096\nmemory_max 34359738368\nend\n'
+        else
+          # Keep the idle exec stream open on a read/write FIFO without a child.
+          # sample_role_once sends TERM to this PID when parse_samples stops reading.
+          while [ -d "$FAKE_DIR" ]; do
+            read -r -t 1 || :
+          done <>"$FAKE_DIR/sample-hold"
+        fi
         ;;
       # A runner job's start (runner_start). One started with the copy's credentials (-c) runs the
       # runner's own script here, on the fake runner's /work with this call's standard input, so
@@ -1753,7 +1757,7 @@ export FAKE_DIR=$fake FAKE_NS=$ns
 export LOADTEST_CLUSTER_ROOT=$tmp/root
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$bin:$PATH"
-unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
+unset FAKE_SAMPLE FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_FAST_SLEEP FAKE_TYPING_RC \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \

@@ -352,7 +352,7 @@ Other environment:
 	unitLife := fs.Duration("unit-life", 5*time.Minute, "how long a unit session lives before it publishes its exit message, unsubscribes and stops heartbeating")
 	loopListeners := fs.String("loop-listeners", "", "the listener endpoints the loop's sessions register on, comma separated: the unit sessions round-robin over all but the last, and the driver session takes the last")
 	driverTopics := fs.Int("driver-topics", 614, "issue topics the driver session follows: every proposal the loop's driver is live on first, then the others by the size of their part documents")
-	receiptDeadline := fs.Duration("receipt-deadline", time.Second, fmt.Sprintf("the deadline a receipt is expected by, from the write's commit: a session whose unsubscribe was acknowledged inside it is counted on the boundary, not lost (the pass rule judges delivery p99 from arrival at %s ms)", num(curveDeliveryP99Ms, 0)))
+	receiptDeadline := fs.Duration("receipt-deadline", time.Second, fmt.Sprintf("the deadline a receipt is expected by, from the write's commit: a session whose unsubscribe was acknowledged inside it is counted on the boundary, not lost (the pass rule judges delivery p99 from arrival at %s ms); the dashboard's live sockets read frames for it after the window's end, so a write answered at the end has it too", num(curveDeliveryP99Ms, 0)))
 	loopFactor := fs.Float64("loop-factor", 0, fmt.Sprintf("the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ %d or events/s ÷ %d, which is the cluster series' baseline)", clusterBaselineRPS, clusterBaselineEPS))
 	generatorRole := fs.String("generator-role", "", "the cgroup.json role of the machine that runs this generator (vm-<host>, as loadgen vm-sample names a VM's own series), recorded in summary.json as config.generator_role: loadgen curves voids a step whose generator was starved, and the application VMs report a vm- role too, so no name can be guessed")
 	buildCommit := fs.String("build-commit", "", "commit Dispatch was built from, for meta.json")
@@ -1268,6 +1268,8 @@ func execute(cfg runConfig, sf seedFile) error {
 		merges.finish(cfg.out, lg)
 	}
 	pr.wait()
+	// A -grace shorter than -receipt-deadline ends before the dashboard's post-window read does.
+	sleepUntil(ctx, st.framesUntil())
 	// The sockets close on cancel, so their open counts are read now, while they are still open at
 	// the window's end; buildSummary and the mix record carry them.
 	liveSocketsOpen := live.sockets.open.Load()
@@ -1534,7 +1536,8 @@ func (p *population) topics(s session) []string {
 func issueTopicOf(key string) string { return "notifications.dispatch.issue." + key + ".>" }
 
 // openWindow starts the generators' clock at start: the window opens after the warm-up. The
-// restart of -restart-at is due that long after the window opens.
+// restart of -restart-at is due that long after the window opens. A saved mix's replay keeps the
+// window's end, at or after which a write's answer is owed no frame (liveOwed).
 func (st *step) openWindow(start time.Time) {
 	st.start = start
 	st.winStart = start.Add(st.cfg.warmup)
@@ -1543,7 +1546,14 @@ func (st *step) openWindow(start time.Time) {
 		st.restart = &restarter{stackSh: st.cfg.stackSh, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
 			sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
 	}
+	if st.mix != nil {
+		st.mix.winEnd = st.winEnd.UnixNano()
+	}
 }
+
+// framesUntil is when the dashboard's streams stop being read: the receipt deadline after the
+// window's end, so a write answered at the window's last instant has the deadline for its frames.
+func (st *step) framesUntil() time.Time { return st.winEnd.Add(st.cfg.receiptDeadline) }
 
 // ratePlan is a generator's rate plan for its 1x rate: the warm-up at 1x, then the window's
 // -schedule factors, or the 1x rate throughout without a schedule.
@@ -1570,7 +1580,8 @@ func (st *step) startAccessProbe(ctx context.Context) *probe {
 }
 
 // dashboard is the step's dashboard streams, live sockets or SSE streams (probeDashboard), the
-// event frames of theirs that arrived in the window, and the routes a reconnect's refetch issues.
+// event frames of theirs that arrived from the window's start until framesUntil, and the routes a
+// reconnect's refetch issues.
 type dashboard struct {
 	sockets *liveSockets
 	frames  *collector[liveFrame]
@@ -1583,14 +1594,15 @@ type dashboard struct {
 // build that serves /ws/live (liveSockets.stand), else the SSE streams of one that serves GET
 // /api/v1/events (probeDashboard, followSSE). Each stream subscribes to the event feed as a
 // dashboard tab does, until ctx ends. Every event frame is timed on arrival (readLive, readSSE),
-// and those that arrive in the window are kept. With -live-resume each live socket reopens as the
-// dashboard does, and each reconnect whose subscription did not replay in full refetches the
-// dashboard's routes through a. A saved mix's run opens more live sockets in place of these
-// (startLiveOpens).
+// and those that arrive from the window's start until framesUntil are kept. With -live-resume each
+// live socket reopens as the dashboard does, and each reconnect whose subscription did not replay
+// in full refetches the dashboard's routes through a. A saved mix's run opens more live sockets in
+// place of these (startLiveOpens).
 func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboard {
 	d := &dashboard{frames: newCollector[liveFrame](1 << 14), refetch: refetchRoutes(st.cfg.routes), head: &eventHead{url: st.cfg.ep.pg}}
+	from, until := st.winStart, st.framesUntil()
 	onFrame := func(f liveFrame) {
-		if st.inWindow(time.Unix(0, f.at)) {
+		if inWindow(time.Unix(0, f.at), from, until) {
 			d.frames.add(f)
 		}
 	}
@@ -1981,7 +1993,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		},
 		CommitOrderLock: summarizeLock(pr.lp.samples, pr.lp.errors),
 		UngrantedLocks:  summarizeUngranted(pr.ls.samples, pr.ls.errors),
-		Live:            summarizeLive(frames, ws, commits),
+		Live:            summarizeLive(frames, st.winEnd.UnixNano(), ws, commits),
 		LiveBytes:       live.sockets.bytes.Load(),
 		Minutes:         minuteFailuresOf(st.winStart, st.winEnd, reqs, ws),
 		Parts:           cfg.parts(),

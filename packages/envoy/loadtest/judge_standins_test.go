@@ -14,10 +14,10 @@ import (
 // where its sample is of a day other than the mix's, the UTC date where the mix's day runs 04:00Z to
 // 04:00Z among them. A stand-in that served nothing is unmeasured, even in a low-rate window:
 // no answered call measured its replacement service. An unmeasured stand-in's line is named by
-// the judge's exit, and a step with no stand-ins.json has no such line. Where the file store is
-// the stand-in, each time line of a route that calls the store, and of its family and kind, says
-// its time includes the stand-in's answer, with the answer's source and time; a route that calls
-// no store, a line of no time and a run with no file-store stand-in say nothing of it.
+// the judge's exit, and a step with no stand-ins.json has no such line. Where the file store or
+// the secrets broker is the stand-in, each time line of a route that calls it, and of its family
+// and kind, says its time includes that stand-in's answer, with the answer's source and time; a
+// route that calls neither, a line of no time and a run with no such stand-in say nothing of it.
 func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 	t.Parallel()
 	day := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
@@ -75,40 +75,60 @@ func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 
 	delta := map[string]float64{}
 	httpObs(delta, "POST", "/api/v1/issues/{key}/artifacts", "2xx", slices.Repeat([]float64{0.1}, 100)...)
+	httpObs(delta, "GET", "/api/v1/credentials/capabilities", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
-	storeWindow := func(standIns stepStandIns) judgeInput {
-		return judgeInput{Window: windowSeries{Delta: delta}, Families: []routeClass{{familyDocuments, kindWrite}, {familyIssueRead, kindRead}},
-			RouteDaily: map[string]int64{"POST /api/v1/issues/{key}/artifacts": 5000, "GET /api/v1/issues/{key}": 5000}, StandIns: &standIns}
+	answerWindow := func(standIns stepStandIns) judgeInput {
+		return judgeInput{Window: windowSeries{Delta: delta}, Families: []routeClass{{familyDocuments, kindWrite}, {familyOther, kindRead}, {familyIssueRead, kindRead}},
+			RouteDaily: map[string]int64{"POST /api/v1/issues/{key}/artifacts": 5000, "GET /api/v1/credentials/capabilities": 5000, "GET /api/v1/issues/{key}": 5000},
+			StandIns:   &standIns}
 	}
-	const upload, read, storeNote = "route.POST /api/v1/issues/{key}/artifacts", "route.GET /api/v1/issues/{key}", "file-store stand-in"
-	for _, c := range []struct {
-		name  string
-		in    *standIn
-		facts []string
-	}{
-		{"a fallback", &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "no sample of the named day", Served: alive(10)},
-			[]string{storeNote, "fallback", "1s", "no sample of the named day"}},
-		{"a sample", sampleOf(1440, alive(10)), []string{storeNote, "1440", "2026-11-30", "the access log", "p95 1s"}},
-		{"an unread record", nil, []string{storeNote, standInsFileName}},
-	} {
-		ms := runJudgeMeasures(storeWindow(stepStandIns{stubFileStoreKey: c.in}))
-		for _, id := range []string{upload + ".p50", upload + ".p95", upload + ".p99", "family.documents.write.p50", "family.documents.write.p95", "family.documents.write.p99"} {
-			m := measureByID(t, ms, id)
-			for _, fact := range c.facts {
-				if !strings.Contains(m.Reason, fact) {
-					t.Errorf("%s: %s says %q, which does not name %q", c.name, id, m.Reason, fact)
+	const read = "route.GET /api/v1/issues/{key}"
+	answering := []struct{ key, note, route, family string }{
+		{stubFileStoreKey, "file-store stand-in", "route.POST /api/v1/issues/{key}/artifacts", "family.documents.write"},
+		{stubBrokerKey, "secrets-broker stand-in", "route.GET /api/v1/credentials/capabilities", "family.other.read"},
+	}
+	for _, s := range answering {
+		for _, c := range []struct {
+			name  string
+			in    *standIn
+			facts []string
+		}{
+			{"a fallback", &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "no sample of the named day", Served: alive(10)},
+				[]string{s.note, "fallback", "1s", "no sample of the named day"}},
+			{"a sample", sampleOf(1440, alive(10)), []string{s.note, "1440", "2026-11-30", "the access log", "p95 1s"}},
+			{"an unread record", nil, []string{s.note, standInsFileName}},
+		} {
+			ms := runJudgeMeasures(answerWindow(stepStandIns{s.key: c.in}))
+			for _, id := range []string{s.route + ".p50", s.route + ".p95", s.route + ".p99", s.family + ".p50", s.family + ".p95", s.family + ".p99"} {
+				m := measureByID(t, ms, id)
+				for _, fact := range c.facts {
+					if !strings.Contains(m.Reason, fact) {
+						t.Errorf("%s of the %s: %s says %q, which does not name %q", c.name, s.note, id, m.Reason, fact)
+					}
+				}
+			}
+			for _, id := range []string{read + ".p95", read + ".p99", "family.issue-read.read.p95", s.route + ".count", s.route + ".5xx_rate", s.family + ".5xx_rate"} {
+				if m := measureByID(t, ms, id); strings.Contains(m.Reason, s.note) {
+					t.Errorf("%s of the %s: %s says %q, want nothing of it", c.name, s.note, id, m.Reason)
+				}
+			}
+			for _, other := range answering {
+				if other.key == s.key {
+					continue
+				}
+				for _, m := range ms {
+					if strings.Contains(m.Reason, other.note) {
+						t.Errorf("%s of the %s alone: %s says %q", c.name, s.note, m.ID, m.Reason)
+					}
 				}
 			}
 		}
-		for _, id := range []string{read + ".p95", read + ".p99", "family.issue-read.read.p95", upload + ".count", upload + ".5xx_rate", "family.documents.write.5xx_rate"} {
-			if m := measureByID(t, ms, id); strings.Contains(m.Reason, storeNote) {
-				t.Errorf("%s: %s says %q, want nothing of the file store", c.name, id, m.Reason)
-			}
-		}
 	}
-	for _, m := range runJudgeMeasures(storeWindow(stepStandIns{"chat": sampleOf(1440, alive(10))})) {
-		if strings.Contains(m.Reason, storeNote) {
-			t.Errorf("a run with no file-store stand-in has %s saying %q", m.ID, m.Reason)
+	for _, m := range runJudgeMeasures(answerWindow(stepStandIns{"chat": sampleOf(1440, alive(10))})) {
+		for _, s := range answering {
+			if strings.Contains(m.Reason, s.note) {
+				t.Errorf("a run with no %s has %s saying %q", s.note, m.ID, m.Reason)
+			}
 		}
 	}
 }

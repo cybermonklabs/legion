@@ -128,8 +128,11 @@ type mixRun struct {
 	live                   *liveSockets
 	liveOpened, liveClosed atomic.Int64
 	// deadline is -receipt-deadline: a live socket a newer one closed within it of a write's
-	// answer is not owed the write's frames, which may still have been on their way.
+	// answer is not owed the write's frames, which may still have been on their way. The
+	// dashboard's sockets read for it past winEnd (step.framesUntil), the window's end in Unix ns,
+	// so a write answered at the window's last instant has it for its frames too.
 	deadline time.Duration
+	winEnd   int64
 	lg       *log.Logger
 }
 
@@ -428,7 +431,8 @@ func (mr *mixRun) effects(nonce int64, commits []commitRow, frames mixFrames) ef
 		}
 		writes = append(writes, effectsWrite{Kind: w.entry, Ref: markerTag(nonce, w.marker), Project: w.project, AckedAt: time.Unix(0, w.acked).UTC(), DBCount: count[markerType{w.marker, w.eventType}]})
 	}
-	return effectsInput{Writes: writes, Numbers: mr.numbers.snapshot(), Subscribers: framesSubscribers(frames), MissedEvents: frames.MissedEvents}
+	return effectsInput{Writes: writes, Numbers: mr.numbers.snapshot(), Subscribers: framesSubscribers(frames), MissedEvents: frames.MissedEvents,
+		FramesReadAfterWindowS: frames.ReadAfterWindowS}
 }
 
 // framesSubscribers re-expresses the run's live-frame tally (frames) as effectsInput subscribers so
@@ -486,7 +490,7 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 	if err != nil {
 		return nil, fmt.Errorf("read the missed events' rows of events: %w", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	rows, err := conn.Query(ctx, `
 		select e.id, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.type, e.payload,
 		       e.published_at, e.published_destinations, coalesce(e.publish_error, '')
@@ -785,17 +789,19 @@ type mixRecord struct {
 }
 
 // mixFrames are the live sockets' frames of the run's own committed marked writes: each socket
-// should get each such event it was owed once (Expected, liveOwed), Got those that came in the
-// window, Missed the difference, and OutOfOrder those whose id was not above the previous frame's
-// of the same owner on the same connection. The run re-expresses Missed and OutOfOrder as
-// effects.json's subscribers (framesSubscribers), from which effects.missed_frames and
-// effects.out_of_order are judged.
+// should get each such event it was owed once (Expected, liveOwed), Got those that came by the end
+// of the sockets' read, ReadAfterWindowS seconds after the window's end (step.framesUntil), Missed
+// the difference, and OutOfOrder those whose id was not above the previous frame's of the same
+// owner on the same connection. The run re-expresses Missed and OutOfOrder as effects.json's
+// subscribers (framesSubscribers), from which effects.missed_frames and effects.out_of_order are
+// judged.
 type mixFrames struct {
-	Events     int `json:"events"`
-	Expected   int `json:"expected"`
-	Got        int `json:"got"`
-	Missed     int `json:"missed"`
-	OutOfOrder int `json:"out_of_order"`
+	Events           int     `json:"events"`
+	Expected         int     `json:"expected"`
+	Got              int     `json:"got"`
+	Missed           int     `json:"missed"`
+	OutOfOrder       int     `json:"out_of_order"`
+	ReadAfterWindowS float64 `json:"read_after_window_s"`
 	// LastAt is when the last frame Got counts arrived, zero for none, and MissedEvents the events
 	// fewer sockets got than were owed them, in id order: effects-faults.json's, not summary.json's.
 	LastAt       time.Time            `json:"-"`
@@ -937,12 +943,12 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 	if mr.live != nil {
 		lives = mr.live.lives()
 	}
-	owed := liveOwed{standing: standing, lives: lives, deadline: int64(mr.deadline)}
+	owed := liveOwed{standing: standing, lives: lives, deadline: int64(mr.deadline), end: mr.winEnd}
 	owedTo := make([]int, len(ordered))
 	for socket := range max(standing, len(lives)) {
 		owed.tally(socket, bySent, owedTo)
 	}
-	out := mixFrames{Events: len(ordered)}
+	out := mixFrames{Events: len(ordered), ReadAfterWindowS: mr.deadline.Seconds()}
 	var last int64
 	// Each (event's place, socket) of a frame Got counts, so that a socket's second frame of one
 	// event counts it as got once.
@@ -984,11 +990,13 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 // before the write was sent; neither is owed one a newer socket of its viewer closed it before,
 // or within the receipt deadline after, the write was answered. An event written across either
 // edge is owed to no socket of that edge, whose frame may come or not with nothing wrong, as
-// sessionWindow.classify places a session's edges.
+// sessionWindow.classify places a session's edges. A write answered at or after end, the window's
+// end, is not the window's, and no socket is owed its event.
 type liveOwed struct {
 	standing int
 	lives    []liveLife
 	deadline int64
+	end      int64
 }
 
 func (o liveOwed) life(socket int) liveLife {
@@ -1000,7 +1008,7 @@ func (o liveOwed) life(socket int) liveLife {
 
 func (o liveOwed) owes(socket int, w liveWrite) bool {
 	life := o.life(socket)
-	if life.closed != 0 && w.acked+o.deadline >= life.closed {
+	if w.acked >= o.end || life.closed != 0 && w.acked+o.deadline >= life.closed {
 		return false
 	}
 	return socket < o.standing || life.subscribed != 0 && w.sent >= life.subscribed

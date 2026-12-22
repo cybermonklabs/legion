@@ -16,11 +16,14 @@ body: |-
   pods. The replay opens `GET /ws/live` inside the window at the mix's rate times the rate
   multiple, each open closing one standing socket of its viewer, and `summary.json`'s
   `mix.live_sockets` counts the window's opens and closes; each socket is owed only the frames of
-  events written while it was subscribed. Beside `effects.json` the run writes
+  events written while it was subscribed and answered before the window's end, and the sockets read
+  frames for `-receipt-deadline` after that end, which `mix.frames.read_after_window_s` and the
+  `effects.missed_frames` line state. Beside `effects.json` the run writes
   `effects-faults.json`, which the Job's log carries: each lost and doubled write, with when its
   answer arrived, and each event a live socket missed, with its type, its write, the sockets owed
-  it and those that got it, and its row of the copy's events table. Each time line of a route that calls the
-  file store says that its time holds the file-store stand-in's answer, and that answer's source.
+  it and those that got it, and its row of the copy's events table. Each time line of a route that
+  calls the file store or the secrets broker says that its time holds that stand-in's answer, and
+  that answer's source.
   The copy keeps `merge_bot_pull_request_claims` once, scrubbing a claim of a private issue; each
   run makes its own Web Push key, never production's; and the copy's NATS file store is 225Gi,
   production's rule for the topology's streams with the webhook intake's. Dispatch's check states

@@ -293,7 +293,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	// Part E's probe lines, and the lines of each part the run ran whose file the step lacks.
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
-	return withLackedChanges(withFileStoreStandIn(measures, in.StandIns), in.NamedChanges)
+	return withLackedChanges(withStandInAnswers(measures, in.StandIns), in.NamedChanges)
 }
 
 // keepDeliveryPath accepts the live delivery histogram's series of path.

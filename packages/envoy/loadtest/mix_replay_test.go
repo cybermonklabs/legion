@@ -696,6 +696,7 @@ func TestAMixRunWithTrackingOffReachesTheJudge(t *testing.T) {
 	const nonce = 99
 	s := mixTestSetup(t, mixReplayOptions{})
 	mr := newMixRun(s, newLogger("test", io.Discard))
+	mr.winEnd = time.Now().UnixNano()
 	for m := int64(1); m <= 3; m++ {
 		mr.writes.add(mixWrite{marker: m, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true})
 		if _, err := database.Pool.Exec(ctx, `insert into public.loadtest_event_commits (event_id, type, marker) values ($1, 'comment.created', $2)`,
@@ -830,13 +831,14 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 		t.Errorf("the record's sockets %+v hold GET /ws/live, a scheduled entry", rec.Sockets)
 	}
 
-	// Sockets 0 and 1 stand from before the window; socket 2 opens at 10 s, closing socket 0, and
-	// socket 3 at 20 s, closing socket 1. Each frame arrives 50 ms after its write's answer.
+	// Sockets 0 and 1 stand from before the window of 30 s; socket 2 opens at 10 s, closing socket
+	// 0, and socket 3 at 20 s, closing socket 1. Each frame arrives 50 ms after its write's answer.
 	at := func(seconds float64) int64 {
 		return st.winStart.Add(time.Duration(seconds * float64(time.Second))).UnixNano()
 	}
 	mr := newMixRun(s, st.lg)
 	mr.deadline = time.Second
+	mr.winEnd = at(30)
 	mr.live = &liveSockets{standing: 2, socks: []*liveSocket{
 		{life: liveLife{subscribed: at(-5), closed: at(10)}}, {life: liveLife{subscribed: at(-5), closed: at(20)}},
 		{life: liveLife{subscribed: at(10)}}, {life: liveLife{subscribed: at(20)}}}}
@@ -856,11 +858,11 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 	// gets 104's, inside its close's deadline, and socket 2 101's, from before its subscription.
 	frames := []liveFrame{frame(0, 101), frame(1, 101), frame(1, 102), frame(1, 104), frame(2, 101), frame(2, 102), frame(2, 103), frame(2, 104), frame(3, 103)}
 	last := time.Unix(0, frame(3, 103).at).UTC()
-	if got, want := mr.record(nil, commits, frames, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 7, LastAt: last}); !reflect.DeepEqual(got, want) {
+	if got, want := mr.record(nil, commits, frames, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 7, ReadAfterWindowS: 1, LastAt: last}); !reflect.DeepEqual(got, want) {
 		t.Errorf("frames %+v, want %+v", got, want)
 	}
 	missing := slices.DeleteFunc(slices.Clone(frames), func(f liveFrame) bool { return f.socket == 2 && f.id == 102 })
-	if got, want := mr.record(nil, commits, missing, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 6, Missed: 1, LastAt: last,
+	if got, want := mr.record(nil, commits, missing, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 6, Missed: 1, ReadAfterWindowS: 1, LastAt: last,
 		MissedEvents: []effectsMissedEvent{{EventID: 102, Type: "comment.created", Write: "POST /api/v1/issues/{key}/comments", SocketsOwed: 2, SocketsGot: 1}}}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with socket 2's frame of 102 missing, frames %+v, want %+v: a frame from before its subscription stands for none it missed", got, want)
 	}

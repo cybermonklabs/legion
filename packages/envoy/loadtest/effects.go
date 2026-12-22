@@ -29,16 +29,18 @@ const effectsInputFile = "effects.json"
 
 // effectsInput is a run's record of what the judge checks: its acknowledged writes with how many
 // rows the database holds of each, the issue numbers it created, the blocked_by links it created,
-// and the marked frames each live subscriber was owed and got. MissedEvents, which the judge does
-// not read, names the events behind the missed frames for effects-faults.json; MissedEventsReadError
-// is why the run could not read their rows of the copy's events table (readMissedEventRows).
+// and the marked frames each live subscriber was owed and got, read until FramesReadAfterWindowS
+// seconds after the window's end. MissedEvents, which the judge does not read, names the events
+// behind the missed frames for effects-faults.json; MissedEventsReadError is why the run could not
+// read their rows of the copy's events table (readMissedEventRows).
 type effectsInput struct {
-	Writes                []effectsWrite       `json:"writes"`
-	Numbers               []effectsNumber      `json:"numbers"`
-	Links                 []effectsLink        `json:"links"`
-	Subscribers           []effectsSubscriber  `json:"subscribers"`
-	MissedEvents          []effectsMissedEvent `json:"missed_events,omitempty"`
-	MissedEventsReadError string               `json:"missed_events_read_error,omitempty"`
+	Writes                 []effectsWrite       `json:"writes"`
+	Numbers                []effectsNumber      `json:"numbers"`
+	Links                  []effectsLink        `json:"links"`
+	Subscribers            []effectsSubscriber  `json:"subscribers"`
+	FramesReadAfterWindowS float64              `json:"frames_read_after_window_s,omitempty"`
+	MissedEvents           []effectsMissedEvent `json:"missed_events,omitempty"`
+	MissedEventsReadError  string               `json:"missed_events_read_error,omitempty"`
 }
 
 // effectsWrite is one acknowledged write the run logged: its kind and Ref, the run's marker the
@@ -116,7 +118,8 @@ type effectsEventRow struct {
 // evaluateEffects is the six effects measures of input. A gated measure the run has no evidence to
 // judge is unmeasured with its reason, not a false pass: a gated measure that cannot fail is no
 // check. The replay sends no blocked_by write (mixRun.effects), so a run with no link reports its
-// cycle line ungated, since a gated line no run can measure would end every run unmeasured.
+// cycle line ungated, since a gated line no run can measure would end every run unmeasured. A
+// measured effects.missed_frames names how long the live sockets read after the window's end.
 func evaluateEffects(input effectsInput) []measure {
 	lost, doubled := 0, 0
 	for _, w := range input.Writes {
@@ -133,13 +136,17 @@ func evaluateEffects(input effectsInput) []measure {
 			owed += len(seqs)
 		}
 	}
+	missed := effectMeasure(measureEffectsMissed, owed > 0, missedFrames(input.Subscribers), "no live subscriber was owed a frame")
+	if owed > 0 {
+		missed.Reason = fmt.Sprintf("the live sockets read frames for %g s after the window's end", input.FramesReadAfterWindowS)
+	}
 	return []measure{
 		atMostMeasure(measureEffectsLost, float64(lost), 0, unitCount),
 		atMostMeasure(measureEffectsDoubled, float64(doubled), 0, unitCount),
 		effectMeasure(measureEffectsGaps, len(input.Numbers) > 0, numberGaps(input.Numbers), "the replay created no issue"),
 		cycleMeasure(input.Links),
 		effectMeasure(measureEffectsOrder, owed > 0, outOfOrderOwners(input.Subscribers), "no live subscriber was owed a frame"),
-		effectMeasure(measureEffectsMissed, owed > 0, missedFrames(input.Subscribers), "no live subscriber was owed a frame"),
+		missed,
 	}
 }
 
