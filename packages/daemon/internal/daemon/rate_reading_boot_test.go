@@ -89,7 +89,7 @@ func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing
 //nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport).
 func TestARefusedWorkflowBootReleasesItsRateTransport(t *testing.T) {
 	counter := githubrate.NewCounter()
-	githubrest.SetTransport(counter.Transport(nil))
+	githubrest.SetTransport(counter.Transport("", nil))
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	if githubrest.HTTPClient() == http.DefaultClient {
 		t.Fatal("the control did not install a nondefault transport")
@@ -114,7 +114,7 @@ func TestARefusedWorkflowBootReleasesItsRateTransport(t *testing.T) {
 func TestWorkflowStopReleasesOnlyItsOwnedRateTransport(t *testing.T) {
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	for _, owns := range []bool{false, true} {
-		githubrest.SetTransport(githubrate.NewCounter().Transport(nil))
+		githubrest.SetTransport(githubrate.NewCounter().Transport("", nil))
 		workflow := &workflowRuntime{ownsTransport: owns}
 		if owns {
 			workflow.receipts = githubrate.NewReceiptStream(githubrate.ProcessIdentity{

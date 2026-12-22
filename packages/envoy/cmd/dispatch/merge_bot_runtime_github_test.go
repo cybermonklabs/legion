@@ -422,7 +422,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 					query := next.Query()
 					query.Set("page", strconv.Itoa(page+1))
 					next.RawQuery = query.Encode()
-					w.Header().Set("Link", fmt.Sprintf("<http://%s%s>; rel=\"next\"", r.Host, next.RequestURI()))
+					w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", githubtest.URL(r, next.RequestURI())))
 				}
 				return encode(commits[start:end])
 			}
