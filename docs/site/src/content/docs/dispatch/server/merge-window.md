@@ -519,7 +519,8 @@ So a write whose answer was lost costs at most two complete reads of its own: th
 A read that fails moves the head's next read five minutes on; a head that a pass's read budget does not reach, or that falls past the pass's 60 heads (`publicationReadsPerPass`), stays due for the next pass.
 Create and patch attempts share limits of 60 per rolling minute and 480 per rolling hour across every repository and replica on one App installation, below GitHub's [secondary limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits) of 80 content-generating requests a minute and 500 an hour.
 For named checks such as `Dispatch verification`, the publisher records each posted run by repository, head commit, and check name in `check_run_verdicts`.
-`check_run_post_attempts` records their write attempts. The installation limit counts attempts from both `check_run_post_attempts` and `merge_window_post_attempts`.
+`check_run_post_attempts` records their write attempts.
+The installation limit counts attempts from both `check_run_post_attempts` and `merge_window_post_attempts`.
 For those checks, a first run at a pull request head, including a run replacing another App's, uses at most half of either limit; a first run on an active merge group can use the full limit.
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
 Among the planned new runs of an installation, those that free a pull request (a success) post first, and the holds (a failure) after them; every new run posts before every patch.
