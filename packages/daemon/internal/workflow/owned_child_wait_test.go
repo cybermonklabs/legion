@@ -551,7 +551,9 @@ func ownedIssue(t *testing.T, key string, stored *record.StoredPlan, owner strin
 
 // The wait holds its owner's task alone: each other running task stands where its own row puts it,
 // at the wait's phase on another agent too, and the issue stands where those tasks' work puts it,
-// in awaiting_children only once none of them runs (TaskScope.standing, derivedStanding).
+// in awaiting_children only once none of them runs (TaskScope.standing, derivedStanding). Task z,
+// needing a and b and not started, is the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks); it stands at admitted.
 //
 // The fault it catches is a wait projected onto every task at its start's phase:
 // the unrelated reviewer a stands in awaiting_children.
@@ -564,19 +566,20 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 	}{
 		{name: "an unrelated task at the wait's phase on another agent",
 			a:    planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-			want: map[string]phase.Phase{"a": phase.Reviewing, "b": phase.AwaitingChildren, "": phase.Reviewing}},
+			want: map[string]phase.Phase{"a": phase.Reviewing, "b": phase.AwaitingChildren, "z": phase.Admitted, "": phase.Reviewing}},
 		{name: "an unrelated task at another phase",
 			a:    planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-			want: map[string]phase.Phase{"a": phase.Implementing, "b": phase.AwaitingChildren, "": phase.Implementing}},
+			want: map[string]phase.Phase{"a": phase.Implementing, "b": phase.AwaitingChildren, "z": phase.Admitted, "": phase.Implementing}},
 		{name: "no other task runs",
 			a:    planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"}, needs: []string{"b"}, state: record.TaskWaiting},
-			want: map[string]phase.Phase{"a": phase.Admitted, "b": phase.AwaitingChildren, "": phase.AwaitingChildren}},
+			want: map[string]phase.Phase{"a": phase.Admitted, "b": phase.AwaitingChildren, "z": phase.Admitted, "": phase.AwaitingChildren}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			stored := ownedStandings(t, pool, cwParent, tc.a,
-				planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)})
+				planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
+				sinkOf("a", "b"))
 			issue := ownedIssue(t, cwParent, stored, "b", phase.Reviewing)
 			for _, s := range scopesOn(issue, stored) {
 				if s.at() != tc.want[s.Task()] {
@@ -593,13 +596,14 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 // The standing of a parent whose wait holds its owner's start is where its other running tasks'
 // work puts it, and awaiting_children where none runs; a wait whose owner stands elsewhere than its
 // start stands no task in it (derivedStanding). It is a pure table of the derived phase: it reads
-// no write of the wait.
+// no write of the wait. The plan of several tasks ends with z, needing a and b and not started, its
+// one task that no task needs, as intake requires (record.HoldPlanSinks).
 func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	a := planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)}
 	b := planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)}
-	several := ownedStandings(t, pool, cwParent, a, b)
+	several := ownedStandings(t, pool, cwParent, a, b, sinkOf("a", "b"))
 	one := ownedStandings(t, pool, "LEGION-210",
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
 	held := ownedStandings(t, pool, "LEGION-211",
@@ -628,6 +632,12 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sinkOf is task z, `implementer:z`, waiting and needing needs: the one task that no task needs of a
+// plan whose other tasks it needs, as intake requires (record.HoldPlanSinks).
+func sinkOf(needs ...string) planTask {
+	return planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-z"}, needs: needs, state: record.TaskWaiting}
 }
 
 // A task that comes due while its parent's owner waits on an open Dispatch child inherits nothing

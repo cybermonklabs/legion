@@ -1,0 +1,9 @@
+# Admit a GraphQL document with multiple operations based on the first alone.
+# must fail: TestBoundAppGraphQLQueryAllowRejectsMutationAndBatch
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -810,3 +810,3 @@
+ 	switch operations := graphQLOperationTypes(graphql.tokens); {
+-	case len(operations) != 1:
++	case len(operations) == 0:
+ 		return "its document holds " + strconv.Itoa(len(operations)) + " operations"
