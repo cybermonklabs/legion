@@ -77,8 +77,8 @@ private def agentCase (known : Bool) : State :=
     runs := [run "a" 2 Merger mergerClaim 1, run "b" 1 Implementer implB 1]
     runningAgentsKnown := known
     runningAgents := if known then [
-      { task := "a", place := 2, agent := "", claimAgent := implA, childrenHeld := false },
-      { task := "b", place := 1, agent := "", claimAgent := implB, childrenHeld := false }] else []
+      { task := "a", place := 2, agent := "", claimAgent := implA },
+      { task := "b", place := 1, agent := "", claimAgent := implB }] else []
     lastEffect := 10 }
 
 private def implementationReport : Report :=

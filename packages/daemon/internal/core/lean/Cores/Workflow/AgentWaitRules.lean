@@ -423,9 +423,10 @@ theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : Str
           obtain ⟨w, hw, hc⟩ := List.any_eq_true.1 hany
           simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, beq_iff_eq] at hc
           have hg : w.generation = s.generation := by
-            by_contra h
-            have hs := hc.1.2
-            simp [invalidAgentWait, h, Core.RunEnd] at hs
+            by_cases h : w.generation = s.generation
+            · exact h
+            · have hs := hc.1.2
+              simp [invalidAgentWait, h, Core.RunEnd] at hs
           exact iff_of_true ⟨w, hw, hc.1.1.1, hg, hc.1.1.2, by rw [staleWait_eq]; exact hc.1.2,
             (sameAgent_iff _ _).2 hc.2⟩ rfl
         · simp only [hany, Bool.false_eq_true, ↓reduceIte]
@@ -482,7 +483,7 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
     ((taskIndex s.tasks e.task).2 &&
       ((s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning || e.start.auxiliaryRead.isSome)) = true
   by_cases hg : (!ok || !aux && t.state != TaskRunning || aux && aTaskVerifies s.tasks) = true
-  · simp only [hg, ↓reduceIte]
+  · simp (config := { zetaDelta := true }) only [hg, ↓reduceIte, Id.run_pure]
     refine iff_of_false ?_ (by intro h; cases h)
     rintro ⟨he, -, -⟩
     cases ha : aux <;>
@@ -491,15 +492,16 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
   have he : (ok && (if aux then !aTaskVerifies s.tasks else t.state == TaskRunning)) = true := by
     cases ha : aux <;> simp_all [ha, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
       beq_iff_eq, not_or, Classical.not_not]
-  simp only [hg, Bool.false_eq_true, ↓reduceIte, taskWithId_eq, hti, valid, he, true_and]
+  simp (config := { zetaDelta := true }) only
+    [hg, Bool.false_eq_true, ↓reduceIte, taskWithId_eq, hti, valid, he, true_and, Option.getD_some]
   let step := (stepAt t w.place).1
   let agent : AgentIdentity := if !aux && (stepAt t w.place).2 then startIdentity s t step w.claim
     else ⟨w.agent, w.claimAgent⟩
   let heldAgent := if aux then auxiliaryStartHeld s step agent else agentHeld s w.task step agent
   have hagent : (if aux then ({ planned := w.agent, claim := w.claimAgent } : AgentIdentity)
-      else if (stepAt t w.place).2 then startIdentity s t step w.claim else ⟨w.agent, w.claimAgent⟩) = agent := by
+      else if !aux && (stepAt t w.place).2 then startIdentity s t step w.claim else ⟨w.agent, w.claimAgent⟩) = agent := by
     cases h : aux <;> simp [agent, h]
-  rw [hagent]
+  simp (config := { zetaDelta := true }) only [hagent]
   have hold_iff :
       (if aux then HoldsForStep s "" step agent ∨ MergerHeld s "" agent
        else HoldsForStep s w.task step agent) ↔ heldAgent = true := by
