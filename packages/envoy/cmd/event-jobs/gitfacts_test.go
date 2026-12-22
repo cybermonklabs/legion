@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // sharedText is shared.txt with its third line set to third.
@@ -873,7 +874,7 @@ func TestGitHubClientRetriesARateLimitedReadWithTheTokenItHoldsThen(t *testing.T
 func gitWrapper(t *testing.T, script string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "git")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\nexec git \"$@\"\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(path, []byte("#!/bin/sh\n"+script+"\nexec git \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
