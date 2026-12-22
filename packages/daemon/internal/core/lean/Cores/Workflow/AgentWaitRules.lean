@@ -156,19 +156,18 @@ def WaitStepOf (s : State) (w : AgentWaiter) : LineStep :=
   | some t => (stepAt t w.place).1
   | none => default
 
-/-- The held start `j` of `s` may start (doc.go 333-336, 341-343) if its task is running and neither the task
-nor its start is held by children. No other task may hold its agent (`HoldsForStep` under `WaitAgentOf`),
-and no earlier held start may share its logical agent or claim agent by the names that start recorded.
-The earlier start must be current and not stale, with a running task and no hold by children on either. -/
+/-- Ordinary starts require a running task. An auxiliary wait may outlive that phase, uses its
+recorded agent, can be held by its own task's work, and cannot start while a task verifies. -/
 def WaitReady (s : State) (j : Nat) : Prop :=
-  (taskWithId s (s.agentWaiters.getD j default).task).any
-      (fun t => t.state == TaskRunning && !t.agentHeldByChildren) = true ∧
-    (s.agentWaiters.getD j default).childrenHeld = false ∧
-    ¬ HoldsForStep s (s.agentWaiters.getD j default).task
-      (WaitStepOf s (s.agentWaiters.getD j default)) (WaitAgentOf s (s.agentWaiters.getD j default)) ∧
+  let w := s.agentWaiters.getD j default
+  let auxiliary := w.start.auxiliaryRead.isSome
+  (taskWithId s w.task).any (fun t => (t.state == TaskRunning || auxiliary) && !t.agentHeldByChildren) = true ∧
+    (w.childrenHeld || auxiliary && aTaskVerifies s.tasks) = false ∧
+    ¬ HoldsForStep s (if auxiliary then "" else w.task) (WaitStepOf s w) (WaitAgentOf s w) ∧
     ∀ e ∈ s.agentWaiters.take j, e.generation = s.generation → e.childrenHeld = false → staleWait s e = "" →
-      (taskWithId s e.task).any (fun u => u.state == TaskRunning && !u.agentHeldByChildren) = true →
-        ¬ SameAgent (WaitAgentOf s (s.agentWaiters.getD j default)) ⟨e.agent, e.claimAgent⟩
+      (taskWithId s e.task).any
+        (fun u => (u.state == TaskRunning || e.start.auxiliaryRead.isSome) && !u.agentHeldByChildren) = true →
+        ¬ SameAgent (WaitAgentOf s w) ⟨e.agent, e.claimAgent⟩
 
 instance (s : State) (j : Nat) : Decidable (WaitReady s j) := by unfold WaitReady; infer_instance
 
@@ -455,6 +454,11 @@ theorem startBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) 
     StartBusy s t step claim ↔ startBusy s t step claim = true :=
   agentBusyUnder_iff s t step claim (startIdentity s t step claim)
 
+private theorem waitGuard_iff (ok aux running child held verifying : Bool) :
+    (!ok || !aux && !running || child || held || aux && verifying) = false ↔
+      (ok && ((running || aux) && !held)) = true ∧ (child || aux && verifying) = false := by
+  cases ok <;> cases aux <;> cases running <;> cases child <;> cases held <;> cases verifying <;> decide
+
 /-- The ready rule is the copy's `agentWaitReady`. -/
 theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s j = true := by
   unfold WaitReady agentWaitReady WaitAgentOf WaitStepOf
@@ -463,43 +467,46 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
   cases hti : taskIndex s.tasks w.task with
   | mk ti ok =>
   dsimp only
-  by_cases hg : (!ok || (s.tasks.getD ti default).state != TaskRunning || w.childrenHeld ||
-      (s.tasks.getD ti default).agentHeldByChildren) = true
-  · simp only [hg, ↓reduceIte]
+  let aux := w.start.auxiliaryRead.isSome
+  let t := s.tasks.getD ti default
+  let bad := !ok || !aux && t.state != TaskRunning || w.childrenHeld || t.agentHeldByChildren ||
+    aux && aTaskVerifies s.tasks
+  have hgRule := waitGuard_iff ok aux (t.state == TaskRunning) w.childrenHeld t.agentHeldByChildren
+    (aTaskVerifies s.tasks)
+  by_cases hg : bad = true
+  · have hb : (!ok || !aux && t.state != TaskRunning || w.childrenHeld || t.agentHeldByChildren ||
+        aux && aTaskVerifies s.tasks) = true := hg
+    simp only [hb, ↓reduceIte]
     refine iff_of_false ?_ (by intro h; cases h)
     rintro ⟨h1, h2, -, -⟩
-    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h1
-    rw [h1.1, h1.2.1, h1.2.2, h2] at hg
-    exact absurd hg (by decide)
-  · have hg' := hg
-    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, not_or, ne_eq, Classical.not_not,
-      Bool.not_eq_true] at hg'
-    obtain ⟨⟨⟨hok, hst⟩, hch⟩, hah⟩ := hg'
-    have hok2 : ok = true := by simpa using hok
+    exact absurd (show bad = false from hgRule.2 ⟨h1, h2⟩) (by rw [hg]; decide)
+  · have hb : (!ok || !aux && t.state != TaskRunning || w.childrenHeld || t.agentHeldByChildren ||
+        aux && aTaskVerifies s.tasks) = false := Bool.not_eq_true _ |>.mp hg
+    have ⟨hpre, hch⟩ := hgRule.1 (show bad = false from hb)
+    have hok2 : ok = true := (Bool.and_eq_true.1 hpre).1
+    simp only [hb, Bool.false_eq_true, ↓reduceIte]
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     simp only [taskWithId_eq, hti, hok2, ↓reduceIte]
     generalize stepAt (s.tasks.getD ti default) w.place = p
     obtain ⟨step, found⟩ := p
     dsimp only
-    generalize (if found = true then startIdentity s (s.tasks.getD ti default) step w.claim
+    generalize (if (!aux && found) = true then startIdentity s (s.tasks.getD ti default) step w.claim
       else ({ planned := w.agent, claim := w.claimAgent } : AgentIdentity)) = I
-    by_cases hr : agentHeld s w.task step I = true
+    let except := if aux then "" else w.task
+    by_cases hr : agentHeld s except step I = true
     · simp only [hr, ↓reduceIte]
       refine iff_of_false ?_ (by intro h; cases h)
       rintro ⟨-, -, h3, -⟩
       exact h3 ((holdsForStep_iff _ _ _ _).2 hr)
     · simp only [hr, Bool.false_eq_true, ↓reduceIte, Id.run_bind]
       let E := fun e : AgentWaiter => e.generation = s.generation ∧ e.childrenHeld = false ∧ staleWait s e = "" ∧
-        ((taskIndex s.tasks e.task).2 && ((s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning &&
-          !(s.tasks.getD (taskIndex s.tasks e.task).1 default).agentHeldByChildren)) = true ∧
+        ((taskIndex s.tasks e.task).2 &&
+          (((s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning || e.start.auxiliaryRead.isSome) &&
+            !(s.tasks.getD (taskIndex s.tasks e.task).1 default).agentHeldByChildren)) = true ∧
         SameAgent I { planned := e.agent, claim := e.claimAgent }
       rw [forIn_congr _ _ (g := fun e _ => if decide (E e) = true then pure (ForInStep.done (some false, ()))
         else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
-      · have hpre : (true && ((s.tasks.getD ti default).state == TaskRunning &&
-            !(s.tasks.getD ti default).agentHeldByChildren)) = true := by
-          rw [hst, hah]
-          decide
-        have hnr : ¬ HoldsForStep s w.task step I :=
+      · have hnr : ¬ HoldsForStep s except step I :=
           fun h => hr ((holdsForStep_iff _ _ _ _).1 h)
         by_cases hany : ((s.agentWaiters.take j).any fun e => decide (E e)) = true
         · simp only [hany, ↓reduceIte]
