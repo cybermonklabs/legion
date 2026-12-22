@@ -84,8 +84,10 @@ func TestRegisterPlanKeepsBackfilledAttestsAcrossVersions(t *testing.T) {
 						return err
 					}
 				}
-				// Restore the schema the running plan had before the attests migration.
-				_, err = tx.Exec(ctx, `alter table plan_tasks drop column attests, drop column attests_from_needs, drop column attempt_attests;
+				// Restore the schema the running plan had before the attests migration: drop every
+				// column it adds, as its way back does, so applying it again adds them all.
+				_, err = tx.Exec(ctx, `alter table plan_tasks drop column attests, drop column attests_from_needs,
+					drop column attempt_attests, drop column attestation_replay_place;
 					delete from schema_version where version = 20261221101726`)
 				return err
 			}); err != nil {
