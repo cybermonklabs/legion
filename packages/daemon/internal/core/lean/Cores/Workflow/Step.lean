@@ -739,9 +739,14 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
 that entry again (LEGION, 2026-12-16 16:31Z, on INFRA-6532's finding that the re-owe reached a task waiting for its
 agent while another task held it). A task in any wait — for its agent, its children, an attestation or a join — gets
 the refusal alone, and the release of its wait owes a fresh entry. -/
-def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
+def freeTaskAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
   (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
     (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
+
+/-- The phase on the line of the run's own task, at the run's place (rule 8c). -/
+def entryStepPhase (tasks : List Task) (entry : Run) : Phase :=
+  let (i, found) := taskIndex tasks entry.task
+  if found then (stepAt (tasks.getD i default) entry.place).1.phase else ""
 
 /-- Go's `runsStep`: the task `t`, running at `step` at `place`, runs that step: it does not wait for its agent (a held
 start, which raises no run while the agent is busy), and no start of it there is owed above the run the record holds
@@ -832,11 +837,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
-      let (step, _) := stepAt t entry.place
       let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
+        claim := r.claim, role := entry.role, task := entry.task, place := entry.place,
+        phase := entryStepPhase s.tasks entry, entry := entry.entry, movedBack := entry.movedBack }
+      if freeTaskAt s.tasks entry.task entry.place then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else

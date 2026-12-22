@@ -68,6 +68,40 @@ func TestStep(t *testing.T) {
 	}
 }
 
+func TestStaleEntryOwesCheckedRunPhase(t *testing.T) {
+	t.Parallel()
+	const claim = "LEG-7/linter"
+	lint := LineStep{Role: "linter", Claim: claim, Phase: StepPhase}
+	for _, c := range []struct {
+		name string
+		line []LineStep
+		task string
+	}{
+		{"same_task", []LineStep{{Role: "checker", Phase: StepPhase}, lint}, "t"},
+		{"removed_step", []LineStep{{Role: "checker", Phase: StepPhase}}, "m"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := State{Issue: issueKey, Generation: 3, Tasks: []Task{
+				{ID: "m", At: 2, State: TaskRunning, Line: []LineStep{{Role: "checker", Phase: StepPhase}, lint}},
+				{ID: "t", At: int64(len(c.line)), State: TaskRunning, Line: c.line},
+			}, Runs: []Run{
+				{Task: "t", Place: 2, Role: "linter", Claim: claim, Entry: 1, Given: true},
+				{Task: c.task, Place: 2, Role: "linter", Claim: claim, Entry: 2, Given: true},
+			}, Owed: []Owed{{Effect: 1, Task: c.task, Place: 2, Role: "linter", Claim: claim, Entry: 2}}, LastEffect: 1}
+			_, effects := Step(s, NewReport(200, Report{Key: "old-lint", Task: "t", Role: "linter", Claim: claim,
+				Serving: 3, Generation: 3, Entry: 1}))
+			if len(effects) != 2 || effects[0].Kind != EffectOweEntry || effects[1].Kind != EffectRefuse ||
+				effects[1].Refuse.Status != 409 || effects[1].Refuse.Code != "HANDOFF_STALE_ENTRY" {
+				t.Fatalf("effects = %+v; want an entry resend then 409 HANDOFF_STALE_ENTRY", effects)
+			}
+			got := effects[0].Owe
+			if got.Task != c.task || got.Place != 2 || got.Phase != StepPhase || got.Entry != 2 || !got.Resent {
+				t.Fatalf("owe = %+v; want %s:2 phase %q entry 2 resent", got, c.task, StepPhase)
+			}
+		})
+	}
+}
+
 // The composed step ignores a close or a moot of an episode it already closed, and refuses one of an
 // episode never opened, so every close and every moot this core emits must name an obligation it
 // opened: one of this run of events, or, for a task the start state already owes, the open that owed
