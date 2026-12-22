@@ -5,9 +5,7 @@ import (
 	"strings"
 )
 
-// The words of the three requests the workflow core takes: the move back (request_backward_move),
-// the retry of a step's worker (legion claims retry) and the scope of an owner's act. Each is the
-// engine's sentence, word for word. The Lean copy's RequestWords.lean holds the same words.
+// RequestWords.lean mirrors the words the workflow core uses to refuse requests.
 
 // taskNotAtPhaseWords is the engine's intake.TaskNotAtPhase.
 func taskNotAtPhaseWords(issue, task string, stands, at Phase) string {
@@ -58,10 +56,10 @@ func backwardNoToWords(role, issue string) string {
 	return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing", role, issue)
 }
 
-func backwardTwoWords(task, issue string, p1 int64, r1 string, p2 int64, r2 string, at Phase, roles string) string {
-	return fmt.Sprintf("task %s of %s has more than one earlier step that runs as step; the two nearest are %d (%s) and %d (%s), ", task, issue, p1, r1, p2, r2) +
-		fmt.Sprintf("so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names ", at) +
-		fmt.Sprintf("the place with request_backward_move and returnTo, sent by %s.", roles)
+func backwardTwoWords(task, issue string, p1 int64, r1 string, p2 int64, r2 string, at, to Phase, roles string) string {
+	return fmt.Sprintf("task %s of %s has more than one earlier step that runs as %s; the two nearest are %d (%s) and %d (%s), "+
+		"so a move back to %s does not say which one the task returns to; this move changed nothing. A move back from %s names "+
+		"the place with request_backward_move and returnTo, sent by %s.", task, issue, to, p1, r1, p2, r2, to, at, roles)
 }
 
 func backwardUnservedWords(at, to Phase, role, issue string) string {

@@ -349,32 +349,19 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 	return fmt.Sprintf("sign %s off with `sign_off`, or call `request_backward_move` to move it back to %s", subject, listed(named, "or"))
 }
 
-// MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
-// the phases its task walks (Walk.Line, LineOf): each phase that stands once before accepting, in
-// the line's order, as the walk's backward rows reach it (backwardRows). A phase that stands at
-// more than one place before it, two steps of roles the issue's plan defines that run as step, names
-// no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the
-// answer of the news (acceptingAnswer) names no phase a move would be refused for, where the task
-// has no step for it or more than one, and leaves out none a move reaches. A task that needs other
-// tasks may run `acceptance:owner` as its first step (plan.Supported takes it where the task has no
-// step of the type implementation), and a move back of it reaches none: its targets are empty, not
-// nil. A line that holds no accepting is an error, since no issue stands in accepting on it, and so
-// is a line whose steps before the acceptance a move back reaches none of, a record the news cannot
-// answer.
+// MoveBackTargets lists the distinct phases before acceptance in order of their first place.
+// The owner's news includes a repeated phase because returnTo can select one of its places.
+// A task that starts at acceptance has an empty list. A line without acceptance has no such news.
 func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
 	at := slices.Index(line, phase.Accepting)
 	if at < 0 {
 		return nil, fmt.Errorf("the line %v holds no acceptance", line)
 	}
-	before := line[:at]
 	back := []phase.Phase{}
-	for i, p := range before {
-		if !slices.Contains(before[:i], p) && !slices.Contains(before[i+1:], p) {
+	for _, p := range line[:at] {
+		if !slices.Contains(back, p) {
 			back = append(back, p)
 		}
-	}
-	if len(before) > 0 && len(back) == 0 {
-		return nil, fmt.Errorf("the line %v holds no step before an acceptance that a move back reaches", line)
 	}
 	return back, nil
 }
