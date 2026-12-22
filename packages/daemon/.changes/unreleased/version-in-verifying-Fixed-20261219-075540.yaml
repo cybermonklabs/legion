@@ -21,12 +21,7 @@ body: >-
   says that a later version of the plan that adds a task opens the issue's next change. A todo on a
   root that a release before held for a task stopped while a task verified leaves the stop standing
   and writes the root's status back with why, where it restarted the task at the generation whose
-  work merged. The `PLAN_REFUSED` reasons for a task that runs, is held, or passed its own steps no
-  longer call every such task running, and the reason for a version
-  that makes a task that passed its own steps the task that merges says that the version changes
-  which task merges, where it said that task's work would never merge. The reason for a version
-  that moves the base of a task that runs, is held, or passed its own steps says that the task stands
-  on that base, where it said that the task had started there. A next change that carries a task
+  work merged. A next change that carries a task
   waiting on a passed need keeps the ended run's attestation rules until its own run starts
   (`issue_plans.carried_task_attestations`), so the need counts at the change's gate and the task
   starts, where nothing started. The migrations `20261221042130` and `20261221042131` add the two
