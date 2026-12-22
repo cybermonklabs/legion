@@ -2479,6 +2479,9 @@ func main() {
 		// sends it again.
 		repositories.refresh(context.Background())
 	}
+	if webhookCfg.GitHub != nil {
+		awaitAuditControlBucket(starting, client, cfg.NATSReplicas, logger)
+	}
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
 	parts := listenerParts{
@@ -3114,4 +3117,15 @@ func bucketAgeAdvice(hostListener bool) string {
 		return "a host's listener may not change the bucket: set ENVOY_SESSION_MAX_AGE on a listener with a NATS user of its own"
 	}
 	return "raise ENVOY_SESSION_MAX_AGE"
+}
+
+func awaitAuditControlBucket(ctx context.Context, client *bus.Client, replicas int, logger *logging.Logger) {
+	for {
+		_, err := bus.EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: topology.AuditControlBucket, History: 1, Storage: nats.FileStorage, Replicas: max(replicas, 1)})
+		if err == nil {
+			return
+		}
+		logger.Warn("the start waits for KV_"+topology.AuditControlBucket+" before /v1 opens: "+err.Error(), slog.String("error", err.Error()))
+		time.Sleep(bucketWaitInterval)
+	}
 }
