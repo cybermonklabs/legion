@@ -1536,3 +1536,13 @@ func requireSeededUpkeepSnapshot(t *testing.T, before, after map[string]json.Raw
 		}
 	}
 }
+
+// requireBooting fails t when the process has exited.
+func requireBooting(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	select {
+	case <-process.Exited:
+		t.Fatalf("Dispatch exited during its boot. %s", process.exitCause())
+	default:
+	}
+}

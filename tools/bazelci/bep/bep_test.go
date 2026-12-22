@@ -423,6 +423,10 @@ func TestStreamWithoutCommandLineStillReads(t *testing.T) {
 const (
 	capturedFailedAction = `{"id":{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/bad.out","label":"//:bad","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}},"action":{"exitCode":1,"stderr":{"name":"stderr","uri":"file:///mnt/scratch/sami/session-tmp/2147575-Jn48Ezvu/tmp.lJspdEwdJw/root/22d6d4208429740bfddd2eaad5b87f66/execroot/_main/bazel-out/_tmp/actions/stderr-3"},"label":"//:bad","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"},"type":"Genrule","commandLine":["/bin/bash","-c","source external/bazel_tools/tools/genrule/genrule-setup.sh; echo \u0027bad.c:3:5: error: expected semicolon\u0027 \u003e\u00262; echo \u0027second line\u0027 \u003e\u00262; exit 1"],"failureDetail":{"message":"bash failed: error executing Genrule command (from target //:bad) /bin/bash -c \u0027source external/bazel_tools/tools/genrule/genrule-setup.sh; echo \u0027\\\u0027\u0027bad.c:3:5: error: expected semicolon\u0027\\\u0027\u0027 \u003e\u00262; echo \u0027\\\u0027\u0027second line\u0027\\\u0027\u0027 \u003e\u00262; exit 1\u0027\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}},"startTime":"2026-12-20T14:49:14.029049983Z","endTime":"2026-12-20T14:49:14.506049983Z"}}`
 	capturedFailedTarget = `{"id":{"targetCompleted":{"label":"//:uses_bad","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}},"children":[{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/bad.out","label":"//:bad","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}}],"completed":{"failureDetail":{"message":"bash failed: error executing Genrule command (from target //:bad) /bin/bash -c \u0027source external/bazel_tools/tools/genrule/genrule-setup.sh; echo \u0027\\\u0027\u0027bad.c:3:5: error: expected semicolon\u0027\\\u0027\u0027 \u003e\u00262; echo \u0027\\\u0027\u0027second line\u0027\\\u0027\u0027 \u003e\u00262; exit 1\u0027\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}}`
+	// capturedKilledTarget is the TargetCompleted Bazel 8.9.0 wrote, verbatim, under linux-sandbox
+	// on 2026-12-20, for a genrule //:killed whose command killed its own shell with SIGKILL
+	// (`kill -9 $$`): the spawn's exit status is 128 + 9.
+	capturedKilledTarget = `{"id":{"targetCompleted":{"label":"//:killed","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}},"children":[{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/killed.out","label":"//:killed","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}}],"completed":{"failureDetail":{"message":"bash failed: error executing Genrule command (from target //:killed) /bin/bash -c \u0027source external/bazel_tools/tools/genrule/genrule-setup.sh; echo \u0027\\\u0027\u0027about to be killed\u0027\\\u0027\u0027 \u003e\u00262; kill -9 $$\u0027\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}}`
 )
 
 // A failed target's TargetCompleted carries Bazel's failure detail, its category and code, and the
@@ -453,9 +457,9 @@ func TestCompletedCarriesTheFailureDetailAndStderr(t *testing.T) {
 			if c.Label != "//:uses_bad" || c.Success || !c.HasPayload {
 				t.Fatalf("TargetCompleted %+v, want the failed //:uses_bad", c)
 			}
-			if d := c.FailureDetail; d == nil || d.Category != "spawn" || d.Code != "NON_ZERO_EXIT" ||
+			if d := c.FailureDetail; d == nil || d.Category != "spawn" || d.Code != "NON_ZERO_EXIT" || d.SpawnExitCode != 1 ||
 				!strings.HasPrefix(d.Message, "bash failed: error executing Genrule command (from target //:bad)") {
-				t.Fatalf("failure detail %+v, want spawn NON_ZERO_EXIT with Bazel's message", d)
+				t.Fatalf("failure detail %+v, want spawn NON_ZERO_EXIT, exit 1, with Bazel's message", d)
 			}
 			if !slices.Equal(c.RootCauses, []bep.ActionID{cause}) {
 				t.Fatalf("root causes %+v, want %+v", c.RootCauses, cause)
@@ -478,6 +482,16 @@ func TestCompletedCarriesTheFailureDetailAndStderr(t *testing.T) {
 		}
 		if c := s.Completed[0]; c.Stderr != nil || c.FailureDetail == nil || len(c.RootCauses) != 1 {
 			t.Fatalf("TargetCompleted %+v, want its failure detail and root cause, and no stderr", c)
+		}
+	})
+	t.Run("a spawn killed by a signal", func(t *testing.T) {
+		t.Parallel()
+		s, err := bep.Read(strings.NewReader(capturedKilledTarget + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := s.Completed[0].FailureDetail; d == nil || d.Category != "spawn" || d.Code != "NON_ZERO_EXIT" || d.SpawnExitCode != 137 {
+			t.Fatalf("failure detail %+v, want spawn NON_ZERO_EXIT with the spawn's exit 137", d)
 		}
 	})
 	t.Run("a successful target", func(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -681,9 +682,9 @@ var currentMarkedIssues = `
 	mark_texts as (
 		select m.key, m.id, m.written_at,
 			` + contentHash(`case when m.title is not null then issue_embedding_text(m.title,
-				case when t.mark_id is not null then t.markdown else v.markdown end) end`) + ` as hash
+				case when t.mark_id is not null then t.markdown else v.markdown_text end) end`) + ` as hash
 		from marks m
-		left join lateral (select markdown from artifact_versions where id = m.version_id offset 0) v on true
+		left join lateral (select ` + versions.TextOf("") + ` as markdown_text from artifact_versions where id = m.version_id offset 0) v on true
 		left join lateral (select mark_id, markdown from search_upkeep_mark_texts where mark_id = m.id offset 0) t on true
 		where m.source = 'issue_text'
 	), text_changes as (
