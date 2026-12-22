@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Short subscription topics are followed and reported under their `notifications.` names, and
+  either spelling can remove them. Listener warnings for a short name remain visible.
+  A named unsubscribe can also remove matching short keys found in that session's registry row.
+time: 2026-12-21T00:20:11Z
+custom:
+    Issue: INFRA-3663
