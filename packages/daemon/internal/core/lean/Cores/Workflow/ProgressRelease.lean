@@ -228,14 +228,14 @@ theorem read_releases (s : State) (i : Nat) (inputs : List Input) (digest compar
 def ownHeadAnswer (t : Task) : List Input := [{ key := OwnHeadRead.ownKey t, head := t.joinedHead }]
 
 /-- The engine's guard admits the own-head answer of the task at `i` wherever it admits any answer: the task's joined
-head is not empty, the inputs its read compares are ready, and its pull request, where it has one, stands at its joined
-head. -/
+head is not empty, and the inputs its read compares are ready. Where its pull request stands does not fence the read
+of its joined head (`ReadAnswerOK`). -/
 theorem ownHead_admitted (s : State) (i : Nat) (hj : (s.tasks.getD i default).joinedHead ≠ "")
     (hready : (readInputs s (s.tasks.getD i default)).2 = true)
-    (hp : (s.tasks.getD i default).pullState = "" ∨
+    (_hp : (s.tasks.getD i default).pullState = "" ∨
       (s.tasks.getD i default).pullHead = (s.tasks.getD i default).joinedHead) :
     ReadAnswerOK s i (ownHeadAnswer (s.tasks.getD i default)) := by
-  refine ⟨hj, hready, fun x hx => Or.inl ?_, hp⟩
+  refine ⟨hj, hready, fun x hx => Or.inl ?_⟩
   simp only [ownHeadAnswer, List.mem_singleton] at hx
   subst hx
   exact ⟨rfl, rfl⟩

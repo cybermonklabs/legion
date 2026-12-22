@@ -742,6 +742,10 @@ theorem Ph.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ph 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ph_step
 
+theorem Ph.readForward {st : Stepping} {t : Task} {head : String} (h : Ph st) : Ph (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' ph_step
+
 /-- A report's evidence keeps the rule where each row it keeps does. -/
 theorem Ph.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation}
     (hk : ∀ a ∈ kept, Good a) (h : Ph st) : Ph (keepAttestations st ti r kept) := by
@@ -1177,7 +1181,9 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
         exact Ph.returnInput hy
     · split
       · exact Ph.rejoinAttester hy
-      · exact hy
+      · split
+        · exact Ph.readForward hy
+        · exact hy
 
 /-! ## Every event keeps the rule -/
 
