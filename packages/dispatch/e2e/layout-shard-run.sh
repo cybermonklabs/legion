@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run one measured Playwright shard and retain the browser lane's row and blob reports.
+# Run one Playwright shard and retain its row, blob, and JUnit reports.
 set -euo pipefail
 
 [[ ${1:-} =~ ^--shard=([1-9][0-9]*)/[1-9][0-9]*$ ]] || {
@@ -20,11 +20,16 @@ export PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 worker_logs="$out/dispatch-e2e-record/workers"
 mkdir -p "$worker_logs" "$DISPATCH_E2E_LEG_ROWS_DIR"
+reporters=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts
+junit_env=()
+if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
+  reporters+=,junit
+  junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
+fi
 start=$SECONDS
 status=0
-bunx playwright test --config=e2e/playwright.config.ts --workers=4 \
-  --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts \
-  --output="$out/test-results" "$@" || status=$?
+env "${junit_env[@]}" bunx playwright test --config=e2e/playwright.config.ts --workers=4 \
+  --reporter="$reporters" --output="$out/test-results" "$@" || status=$?
 printf '%s\n' "$((SECONDS - start))" > "$DISPATCH_E2E_LEG_ROWS_DIR/$leg.seconds"
 for log in "$scratch"/dispatch-e2e-run-*/worker-*/log; do
   [[ -d "$log" ]] || continue
