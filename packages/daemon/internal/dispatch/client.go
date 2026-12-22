@@ -684,6 +684,12 @@ func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan PlanWrite
 	}, nil)
 }
 
+func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error {
+	path := fmt.Sprintf("/api/v1/issues/%s/attestations/%d/%s/%s/%d", url.PathEscape(issue), key.Generation,
+		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
+	return c.request(ctx, http.MethodPut, path, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
+}
+
 // HandOver writes issue's status for its hand-over to Legion, on the issue's sequence as the client
 // read it (expected_sequence), so a person's move since that read is refused (ISSUE_CHANGED) rather
 // than overwritten. An issue that does not yet carry LegionLabel has it added in the same PATCH
@@ -1211,8 +1217,8 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 }
 
 // PlanDocument reads one version of a document with its typed blocks: GET
-// /api/v1/artifacts/{id}/versions/{version}?blocks=true, whose blocks Dispatch reads from that
-// version's own text, then GET /api/v1/artifacts/{id} for the issue carrying it. Each block's
+// /api/v1/artifacts/{id}/versions/{version}?blocks=true&task-identities=true, whose blocks Dispatch
+// reads from that version's own text, then GET /api/v1/artifacts/{id} for the issue carrying it. Each block's
 // text is its body, cut from the markdown of the same answer at the block's byte range, without
 // its opening line and its closing fence. A Dispatch that answers no blocks key predates that read
 // and gives ErrNoBlocks. An answer for another version, or a block whose range is not a fenced
@@ -1223,7 +1229,7 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
 	}
 	var response versionBlocksResponse
-	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?blocks=true"
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?blocks=true&task-identities=true"
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return DocumentVersion{}, err
 	}
@@ -1248,7 +1254,7 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		for _, attribute := range block.Attributes {
 			attributes[attribute.Name] = string(attribute.Value)
 		}
-		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
+		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, BlockID: block.BlockID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
 	}
 	// The artifact read is decoded for its issue key alone, so no shape of its approval fails a
 	// plan read: the plan reads no approval.

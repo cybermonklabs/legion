@@ -33,9 +33,11 @@ import (
 // release before writes phases.last_handoff, which phase_handoff_report drops, and st.Migrate
 // applies both at the boot as a real upgrade does. The round counts' drop (no_round_count) is left
 // out too: the release before writes phases.rounds, which it drops. No kept migration reads these
-// columns.
+// columns. The attestation block identity migration also waits for boot because it alters
+// task_attestations, which does not exist until the pending task attestations migration runs.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
-	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql"}
+	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
+	"_attestation_block_identity.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second

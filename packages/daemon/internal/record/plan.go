@@ -310,13 +310,14 @@ type PlanTask struct {
 	Issue       string
 	Generation  uint64
 	Task        string
+	BlockID     string
 	PlanVersion int
 	BlockText   string
 	Needs       []string
 	Merges      bool
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
-	// with the block as it was given, which names none (plan.ChangedTasks).
+	// with the block as it was given, which names none (plan.CompareTasks).
 	StepsByDefault bool
 	State          TaskState
 	StoppedReason  string
@@ -370,6 +371,13 @@ type PlanTask struct {
 	// migration), the engine names the task the loader reads as verifying before it writes a version
 	// (workflow's planGiven). A carry to a new generation copies no mark (CarryPlan).
 	VerifyingOver bool
+}
+
+// CanRemoveFromPlan reports whether a later plan version may remove this task: a waiting or a
+// stopped task, since a version changes nothing that runs or ran. Workflow refuses a version that
+// removes any other task, and keeps such a task on its held block when its block comes back.
+func (task PlanTask) CanRemoveFromPlan() bool {
+	return task.State == TaskWaiting || task.State == TaskStopped
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -877,10 +885,11 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 // document's alone, which no row stores.
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
-		ID:     t.Task,
-		Needs:  t.Needs,
-		Merges: t.Merges,
-		Text:   t.BlockText,
+		ID:      t.Task,
+		BlockID: t.BlockID,
+		Needs:   t.Needs,
+		Merges:  t.Merges,
+		Text:    t.BlockText,
 	}
 }
 
@@ -1078,14 +1087,20 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			needs = []string{}
 		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, block_id)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
+			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default,
+			block_id = coalesce(nullif(excluded.block_id, ''), plan_tasks.block_id)`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, moves); err != nil {
+			task.Counts.Pass, moves, task.BlockID); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
+		}
+	}
+	if slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.BlockID != "" }) {
+		if err := s.bindLegacyAttestationBlocks(ctx, tx, v.Issue, v.Generation); err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = $2 and task = any($3)`,
@@ -1481,7 +1496,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.start_fresh,
-	plan_tasks.ended_unmerged, plan_tasks.verifying_over`
+	plan_tasks.ended_unmerged, plan_tasks.verifying_over, plan_tasks.block_id`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1523,7 +1538,8 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh, &task.EndedUnmerged, &task.VerifyingOver}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh, &task.EndedUnmerged, &task.VerifyingOver,
+		&task.BlockID}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1802,8 +1818,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state)
-		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting'
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state, block_id)
+		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting', block_id
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
@@ -1813,19 +1829,20 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to, ended_unmerged)
+			join_reported, join_return_to, ended_unmerged, block_id)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to, ended_unmerged
+			join_reported, join_return_to, ended_unmerged, block_id
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
-		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
-			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report
+		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report,
+			task_block_id, attester_block_id, step_id)
+			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report, task_block_id, attester_block_id, step_id
 			from task_attestations where issue = $1 and generation = $2`)
 		// A wait for an agent is the workflow core's, and its start obligation is of the generation
 		// that opened it: the carried row keeps no such wait, nor the start it kept, and the new
@@ -1846,6 +1863,19 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	}, names...) {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
+		}
+	}
+	if carried {
+		// Each carried attestation is a row of the new generation, which Dispatch keys by its
+		// generation: its write is queued as each write of the row is (PutAttestation).
+		carriedEvidence, err := s.Attestations(ctx, tx, issue, to)
+		if err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
+		}
+		for _, a := range carriedEvidence {
+			if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+				return fmt.Errorf("%s: %w", describe, err)
+			}
 		}
 	}
 	noteRecordWrite(ctx)
@@ -1911,9 +1941,8 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 // DeleteTasks deletes each of tasks from the plan of issue at generation, with its steps: what a
-// later version that removes a task writes. Only a waiting or a stopped task is removed, since a
-// later version changes nothing that runs or ran; a name that is neither, or that the plan does not
-// hold, is refused, naming it.
+// later version that removes a task writes. Its SQL enforces the state restriction in
+// PlanTask.CanRemoveFromPlan. It refuses each name the plan does not hold in an allowed state.
 //
 // It also gives back the carry of each open reported defect the generation carries for a removed
 // task (Defect.CarriedTask, workflow's carryReturn): carried_by and carried_task are cleared, so
