@@ -155,23 +155,36 @@ func wakePluginNoRate(t *testing.T) {
 			return state.Paused != nil && len(state.Paused.WaitsOn) == 0
 		})
 		for _, token := range tokens {
-			// The listener's real no-holder/lapsed-holder report is the wake input.
+			// The listener's real no-holder report is the wake input.
 			wakePluginPublish(r, token, "PAUSED-WAKE-"+string(token), false)
 		}
-		var held []api.PauseHeldView
-		wakePluginAwait(r, "every-wake-has-a-held-row", time.Minute, func() bool {
-			state := r.d.state()
-			if state.Paused == nil {
-				return false
-			}
-			held = state.Paused.Held
+		// A worker's message while its session is ended starts nothing: the report marks its claim
+		// (workflow's listenerWake, markMessage), Envoy keeps the message, and the resume starts
+		// the queued owner of each open step (workflow's projectResumed). Only a root architect's
+		// ended session is woken by a message (sessionWake). So the pause holds no start of these
+		// claims, and each claim carries the mark of its message.
+		wakePluginAwait(r, "every-message-marks-its-claim", time.Minute, func() bool {
 			for _, token := range tokens {
-				if !slices.ContainsFunc(held, func(row api.PauseHeldView) bool { return row.Claim == token }) {
+				var marked bool
+				if err := r.st.Pool().QueryRow(context.Background(), `select message_mark_at is not null from claims where token = $1`,
+					string(token)).Scan(&marked); err != nil {
+					r.fails("message-mark-read", "%s: %v", token, err)
+				}
+				if !marked {
 					return false
 				}
 			}
 			return true
 		})
+		var held []api.PauseHeldView
+		if state := r.d.state(); state.Paused != nil {
+			held = state.Paused.Held
+		}
+		for _, row := range held {
+			if slices.Contains(tokens, row.Claim) {
+				r.fails("no-held-worker-start", "the pause holds row %d (%s) for %s, want no start of a worker its message reached", row.ID, row.Kind, row.Claim)
+			}
+		}
 		wakePluginEvidence(r, "held-rows.json", held)
 		mark := r.daemon.count()
 		status, body = r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
