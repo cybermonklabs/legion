@@ -1349,7 +1349,7 @@ func (e *Engine) stackedBranchRows(ctx context.Context, tx pgx.Tx, repo, branch 
 	case named:
 		err = treelock.ProjectReadOfIssues(ctx, tx, key)
 	case len(rows) == 0:
-		err = treelock.ProjectRead(ctx)
+		err = treelock.ProjectReadOfIssues(ctx, tx)
 	}
 	if err != nil {
 		return nil, "", err
