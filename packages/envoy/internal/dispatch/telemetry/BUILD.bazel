@@ -34,11 +34,25 @@ go_library(
 # named part, the volume case's under the eternal timeout (CONTAINER_PART_TIMEOUTS).
 # keep
 CONTAINER_PARTS = {
+    "telemetry_containers_acceptance_edges_test": [
+        "TestAStackedPrerequisiteIsABlockedByEdge",
+        "TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone",
+        "TestTheCheckResultsOfAnIssue",
+        "TestTheDeploysAnnouncedOnAnIssue",
+    ],
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
+    ],
+    "telemetry_containers_prerequisite_edges_test": [
+        "TestAStackedPullRequestIsABlockedByEdgeWithNoLink",
+        "TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone",
+    ],
+    "telemetry_containers_project_deploys_test": [
+        "TestEveryDeployOfAProjectsRepositories",
+        "TestLegionReaderReadsTheDeploysOfAPublicProjectAlone",
     ],
     "telemetry_containers_timeline_refresh_test": [
         "TestTheStoredTimelineFollowsEachChange",
@@ -115,8 +129,16 @@ CONTAINER_PARTS = {
         "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
     ],
     "telemetry_containers_9_test": [
+        "TestEachVisitNamesItsWorkflowVersion",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
+    ],
+    "telemetry_containers_versions_blockers_test": [
+        "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
+        "TestTheHoursIssuesWaitedOnABlocker",
+        "TestThePromptsCountDeliveriesNotSends",
+        "TestTheReleaseAResumedSessionLoaded",
+        "TestTheSpecAndPlanVersionsOfAnIssue",
     ],
 }
 
@@ -134,12 +156,16 @@ CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 go_test(
     name = "telemetry_test",
     srcs = [
+        "acceptance_edges_test.go",
         "design_gate_golden_test.go",
+        "dispatch_record_golden_test.go",
         "export_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
+        "prerequisite_edges_test.go",
+        "project_deploys_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
@@ -152,6 +178,8 @@ go_test(
         "timeline_visit_records_test.go",
         "timeline_volume_test.go",
         "timeline_waits_test.go",
+        "versions_blockers_test.go",
+        "visit_versions_test.go",
     ],
     # The container cases are the telemetry_containers_*_test parts'.
     args = [
@@ -159,15 +187,21 @@ go_test(
         anchored(CONTAINERS),
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
-    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden.
+    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden, and
+    # dispatch_record_golden_test.go holds the dispatch-record case to the outbox's events.
     data = [
         "REFERENCE.md",
         "//packages/contracts:fixtures/daemon-api/state-events.json",
+        "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",
+        "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",

@@ -60,7 +60,7 @@ func TestAStepRunAndItsOverlappingLaunchAreOneVisit(t *testing.T) {
 	if got := visits(); got != want {
 		t.Errorf("events.stage_visits of TL-31 and TL-32:\n got %s\nwant %s", got, want)
 	}
-	restore := changedView(t, store, "stage_visits", "arrayFirstIndex((l, n) -> l.stage = x.stage", "arrayFirstIndex((l, n) -> 0 AND l.stage = x.stage")
+	restore := changedView(t, store, "stage_visits", "[arrayFirst(l -> l.stage = x.stage AND", "[arrayFirst(l -> 0 AND l.stage = x.stage AND")
 	if got := visits(); got == want {
 		t.Errorf("control: events.stage_visits that keeps a step run and its launch apart still gives %s", got)
 	} else if count := strings.Count(strings.TrimSpace(strings.SplitN(got, "--", 2)[0]), "\n") + 1; count != 4 {

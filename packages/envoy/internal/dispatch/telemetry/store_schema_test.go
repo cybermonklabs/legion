@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -263,21 +262,46 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // github_refused_hourly, github_quota and github_holds); each project's visibility; the sets of
 // public projects and private repositories those views read; githubUseEngine, which it reads
 // through github_use_hourly and github_refused_hourly; the deployment's repository list,
-// code_repositories, which can name private projects and repositories and has no view; and the
-// timeline's tables and views, each view of which it reads through its public view.
-// events.github_rate's malformed count, events.github_rate_malformed, names no project, and
-// legion_reader reads it.
+// code_repositories, which can name private projects and repositories and has no view; the
+// timeline's tables and views, each view of which it reads through its public view; and the views
+// of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
+// project deploys migration, each of which it reads through its public view; and the prerequisite
+// edges migration's records and waits, which it reads only as edges through
+// issue_blocked_by_edges_public. events.github_rate's malformed count, events.github_rate_malformed,
+// names no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "check_results", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "state_unknown_intervals"}, timelineViews)
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "state_unknown_intervals"}, timelineViews, versionsBlockersViews,
+	acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects)
 
-// timelineViews are the views of the timeline migration, 20261222030000_issue_timeline; each has
-// a public view, <name>_public, that legion_reader reads.
+// timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, and the
+// visit versions of 20261222063453_stage_visit_versions; each has a public view, <name>_public,
+// that legion_reader reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
-	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries"}
+	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries",
+	"stage_visit_versions"}
+
+// versionsBlockersViews are the views of the versions, prompts and blockers migration,
+// 20261222063651_versions_prompts_blockers; each has a public view, <name>_public, that
+// legion_reader reads.
+var versionsBlockersViews = []string{"document_versions", "document_versions_by_issue", "prompts", "prompts_by_session",
+	"session_releases", "release_windows", "issue_blocker_waits", "issue_blocker_waits_summary"}
+
+// acceptanceEdgesViews are the views of the acceptance and edges migration,
+// 20261222070702_acceptance_edges; each has a public view, <name>_public, that legion_reader reads.
+var acceptanceEdgesViews = []string{"issue_check_results", "issue_deploys", "issue_blocked_by_edges"}
+
+// projectDeploysViews are the views of the project deploys migration, 20261222073103_project_deploys;
+// each has a public view, <name>_public, that legion_reader reads.
+var projectDeploysViews = []string{"project_deploys"}
+
+// prerequisiteEdgesObjects are the table and view of the prerequisite edges migration,
+// 20261222075634_prerequisite_edges, that legion_reader does not read: they name repositories and
+// pull requests of projects not marked public.
+var prerequisiteEdgesObjects = []string{"pull_request_prerequisite_records", "pull_request_prerequisites"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE.
@@ -338,7 +362,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		made = append(made, lane.view)
 	}
 	made = append(made, repositoryViews...)
-	for _, view := range timelineViews {
+	for _, view := range slices.Concat(timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews) {
 		made = append(made, view+"_public")
 	}
 	for _, want := range made {
@@ -635,9 +659,10 @@ func dispatchEventBy(t *testing.T, id int64, project, issue, kind string, payloa
 	return telemetrytest.Publish{Route: "dispatch-outbox", Event: data}
 }
 
-// dispatchRecord is a step.recorded of project's issue as Dispatch publishes a record, the outbox's
-// envelope (outbox.Envelope) on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded alone,
-// written by the project's daemon (dispatchRecordBy names the writer).
+// dispatchRecord is a step.recorded of project's issue as Dispatch publishes a record: a
+// dispatch-outbox publish, which outbox.Envelope sends on
+// notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded alone, written by the project's
+// daemon (dispatchRecordBy names the writer).
 func dispatchRecord(t *testing.T, id int64, project, issue string) telemetrytest.Publish {
 	t.Helper()
 	return dispatchRecordBy(t, id, project, issue, model.Actor{Kind: "session", ID: "legion-daemon:" + project})
@@ -646,17 +671,7 @@ func dispatchRecord(t *testing.T, id int64, project, issue string) telemetrytest
 // dispatchRecordBy is dispatchRecord written by actor.
 func dispatchRecordBy(t *testing.T, id int64, project, issue string, actor model.Actor) telemetrytest.Publish {
 	t.Helper()
-	item, err := outbox.Envelope(model.Event{ID: id, IssueKey: &issue, Project: project, Type: "step.recorded",
-		Actor: actor, CreatedAt: time.Now().UTC(),
-		Payload: map[string]any{"issue": issue, "role": "tester", "step": 1}}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.Marshal(item)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return telemetrytest.Publish{Route: "stored", Subject: "notifications.dispatch.record." + project + "." + issue + ".step.recorded", Body: body}
+	return dispatchEventBy(t, id, project, issue, "step.recorded", map[string]any{"issue": issue, "role": "tester", "step": 1}, actor)
 }
 
 // privateRowsSeen counts what legion_reader reads of project PV and of the row of no project
@@ -1029,10 +1044,15 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 	t.Logf("control: ranked by (event_id, is_snapshot) alone, legion_reader reads %d rows of PT over 1, 2 and 4 threads", shown)
 }
 
-// recordUnder is publish sent on subject.
-func recordUnder(subject string, publish telemetrytest.Publish) telemetrytest.Publish {
-	publish.Subject = subject
-	return publish
+// recordUnder is publish, a dispatch-outbox publish, stored on subject: the outbox's envelope of
+// its event, on a subject the outbox would not choose.
+func recordUnder(t *testing.T, subject string, publish telemetrytest.Publish) telemetrytest.Publish {
+	t.Helper()
+	messages, err := publish.Messages()
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("the outbox's envelope of the publish to store on %s: %d messages, %v", subject, len(messages), err)
+	}
+	return telemetrytest.Publish{Route: "stored", Subject: subject, Body: messages[0].Data}
 }
 
 // A Dispatch row of no project carries its owner and parties as Dispatch's own rows of no project
@@ -1067,7 +1087,7 @@ func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
 			"dispatch_events", "owner= parties=", 9705, "a system actor", "nobody"},
 		{dispatchEventBy(t, 9706, "PB", "PB-1", "issue.updated", issue, model.Actor{Kind: "user", ID: "olga@example.com"}),
 			"dispatch_events", "owner= parties=", 9706, "a person, on a row of a project", "its project"},
-		{recordUnder("notifications.dispatch.record.NOPROJECT.LEGACY-6.step.recorded",
+		{recordUnder(t, "notifications.dispatch.record.NOPROJECT.LEGACY-6.step.recorded",
 			dispatchRecordBy(t, 9707, "", "LEGACY-6", model.Actor{Kind: "session", ID: "ses_record"})),
 			"dispatch_records", "owner=session:ses_record parties=session:ses_record", 9707, "a session's record of no project", "its id"},
 		{dispatchRecordBy(t, 9708, "PB", "PB-1", model.Actor{Kind: "session", ID: "ses_record"}),
