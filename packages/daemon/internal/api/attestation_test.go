@@ -91,6 +91,15 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 				return err
 			}
 		}
+		// The issue seed's default task goes with its run, so C is the plan's one task that no
+		// task needs, as intake requires (record.HoldPlanSinks). The store removes only a waiting
+		// or stopped task, so it is stopped first.
+		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, plan.DefaultTask), "the plan replaced it"); err != nil {
+			return err
+		}
+		if err := records.DeleteTasks(ctx, tx, key, 1, []string{plan.DefaultTask}); err != nil {
+			return err
+		}
 		started := time.Now()
 		start := func(id string, role claim.Role, token claim.Token, position int, entry string) (record.Run, error) {
 			return records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.RunStart{
@@ -127,7 +136,7 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	for _, bad := range [][]string{nil, {"c"}, {"a", "a"}} {
 		req.FailedTasks, req.GrantID = bad, tester.grant(t)
 		answer := h.complete(req)
-		if answer.Code != http.StatusConflict || !(strings.Contains(answer.Body.String(), "FAILED_TASKS_REQUIRED") || strings.Contains(answer.Body.String(), "FAILED_TASK_INVALID")) {
+		if answer.Code != http.StatusConflict || (!strings.Contains(answer.Body.String(), "FAILED_TASKS_REQUIRED") && !strings.Contains(answer.Body.String(), "FAILED_TASK_INVALID")) {
 			t.Fatalf("failed inputs %v = %d %s", bad, answer.Code, answer.Body)
 		}
 		if keys := completionKeys(t, h, key); len(keys) != 0 {

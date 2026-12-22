@@ -22,11 +22,12 @@
 -- has its own migration. The trigger's `SHARE ROW EXCLUSIVE` lock makes writes to its table wait;
 -- reads do not.
 --
--- On a copy of the production dump (11,497 comments, 3,882 asks, 14,289 messages) this
+-- On a copy of the 2026-10-12 production dump (11,497 comments, 3,882 asks, 14,289 messages) this
 -- migration ran in 0.11 s under the server's own runner and moved no row. It took `ROW EXCLUSIVE`
 -- only on `user_threads`.
 --
 -- replaces: 0099_user_threads_catch_up.up.sql sha256:374a3862223e133cb69e1cd0ff51256862ec6c060b7ae074644a8e590f6efa71
+-- replaces: 0099_user_threads_catch_up.up.sql sha256:beaa0b44740beefa7d62a59200f3b3bfe50858f4a40016ceabfb8fdc6a700579
 -- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 with recursive message_walk as (

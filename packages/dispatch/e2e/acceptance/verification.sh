@@ -651,9 +651,9 @@ hold_roles result "$root" "tester=$session"
 record result "record a pass for c1" "$root" --check c1 --verdict pass \
   --commit "$commit_one" --surface cli --run "bash e2e/acceptance/verification.sh" \
   --observed "every check passed" --negative-control "Deleted the check and the flag came back."
-grep -qF "Pull request body line:" "$work/out" ||
-  fail result "the record prints the pull-request body line" "$(<"$work/out")"
-pass result "the record prints the pull-request body line"
+grep -qF "Result line:" "$work/out" ||
+  fail result "the record prints the result line" "$(<"$work/out")"
+pass result "the record prints the result line"
 
 run result "read the results of $root" results --issue "$root"
 grep -qE "^  - pass by tester at ${commit_one}\. " "$work/out" ||
