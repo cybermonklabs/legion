@@ -851,9 +851,9 @@ func LockKept(ctx context.Context, tx pgx.Tx, set KeptSet) error {
 
 // KeptClaimTrees is every tree an issue of a kept row or readmitted approval that outbox row row
 // claims stands in now, read as a hand-over of those claims reads them (releasedTrees): the trees
-// whose catch-ups the hand-over composes (workflow.Engine.HandOverKept). Its caller holds every
-// fact (intake.SerializeFacts), so no issue moves tree between this read and the hand-over, and
-// locks those trees (LockKept) before its key.
+// whose catch-ups the hand-over composes (workflow.Engine.HandOverKept). Its caller holds the
+// project barrier exclusive (treelock.Ensure), so no issue moves tree between this read and the
+// hand-over, and locks those trees (LockKept) before its key.
 func KeptClaimTrees(ctx context.Context, tx pgx.Tx, row int64) ([]string, error) {
 	trees, err := releasedTrees(ctx, tx, `with released as (
 		select issue from parked_decisions where claimed_by = $1
