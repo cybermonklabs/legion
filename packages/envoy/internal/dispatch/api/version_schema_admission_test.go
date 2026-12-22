@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // declaredNewerElement is a typed block this build's manifest does not know
@@ -1048,15 +1049,35 @@ func declaredRewriteRecord(t *testing.T) {
 				t.Errorf("the record of the Rewrite (blockQuestion) over %s shows the block as %q, want the link's markdown %q in it %t, and else the ask row's wording %q",
 					v.name, read, declaredBlockLink, !v.newer, row)
 			}
+			state, reason := declaredRewriteEnd(t, rig.database, id)
 			if v.newer {
-				if reason := rig.waitRewrite(id, model.RewriteFailed); !strings.Contains(reason, "the decision block cannot be read in its document") {
-					t.Errorf("the Rewrite's keep check (keepOptionLines) over %s fails it with %q, want the reason that the decision block cannot be read in its document", v.name, reason)
+				if state != model.RewriteFailed || !strings.Contains(reason, "the decision block cannot be read in its document") {
+					t.Errorf("the Rewrite's keep check (keepOptionLines) over %s ends it %s with %q, want %s with the reason that the decision block cannot be read in its document",
+						v.name, state, reason, model.RewriteFailed)
 				}
 				return
 			}
-			rig.waitRewrite(id, model.RewriteRewritten)
+			if state != model.RewriteRewritten {
+				t.Errorf("the Rewrite over %s ends %s with %q, want %s", v.name, state, reason, model.RewriteRewritten)
+			}
 		})
 	}
+}
+
+// declaredRewriteEnd waits for ask id's Rewrite to leave rewriting, its one state that is not
+// final, and answers the state it ends in and its reason. waitAskRewrite waits for one final state,
+// so a Rewrite that ends in the other would hold the wait to the test binary's deadline; this one
+// lets the subtest's own comparison name the wrong end.
+func declaredRewriteEnd(t *testing.T, database *store.Store, id string) (state, reason string) {
+	t.Helper()
+	testwait.Until(t, "ask "+id+"'s rewrite to end", func() (string, bool) {
+		if err := database.Pool.QueryRow(context.Background(), `
+			select state, coalesce(reason, '') from ask_rewrites where ask_id = $1::uuid`, id).Scan(&state, &reason); err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%s (%q)", state, reason), state != model.RewriteRewriting
+	})
+	return state, reason
 }
 
 // decisionBlockText is the record's text a model request's text shows of a decision block
