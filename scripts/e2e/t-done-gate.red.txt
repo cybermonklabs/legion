@@ -1,0 +1,16 @@
+# The positive controls in close_checks_test.go (no merge, no verification, pass, reopen and
+# outage end) pass at base. The following regressions must fail with the base's accepted close.
+go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckHasNoPass$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckFailsOnAnIssueWithAMergedPullRequest$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseIsTakenOnceAnInapplicableCheckIsRemoved$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestEveryCloseRouteMeetsTheChecks$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunAnswersTheChecksRefusal$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestIncludeChildrenStopsAtTheChildWhoseChecksDoNotPass$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACICheckCannotBeRead$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseWithAnUnreadableAndAFailingCheckIsRefused409$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestTheChecksRefusalNamesEachCheckAndTheCommand$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAnAfterMergeCheckWithNoPassHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestTheCloseReadsEachCheckAtItsComparedHead$ packages/envoy/internal/dispatch/api/close_checks_test.go
+e2e scripts/e2e/check-states.sh done-reads-checks scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_done_reads_checks_test.go

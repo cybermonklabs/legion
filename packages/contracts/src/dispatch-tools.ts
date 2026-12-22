@@ -1662,6 +1662,14 @@ export const dispatchToolSpecs = [
       "with status done. Closing an issue withdraws every open ask " +
       "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
       "those asks back. " +
+      "A close of an issue with a merged pull request is refused with " +
+      "409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, " +
+      "does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
+      "could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
+      "Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
+      "and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
+      "longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
+      "closes as before. A status change's dry run answers the same refusal. " +
       "Dispatch puts the statuses in three groups: not started (triage, icebox, backlog), in work " +
       "(todo, in_progress, testing, needs_review, retro) and done. A closed issue has no open " +
       "issue below it. Where Dispatch keeps this rule for a project, it refuses with 409 " +

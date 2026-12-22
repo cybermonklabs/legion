@@ -457,6 +457,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
 			return issueWriteResult{}, err
 		}
+		if err := s.closeChecksRefusal(ctx, key); err != nil {
+			return issueWriteResult{}, err
+		}
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)

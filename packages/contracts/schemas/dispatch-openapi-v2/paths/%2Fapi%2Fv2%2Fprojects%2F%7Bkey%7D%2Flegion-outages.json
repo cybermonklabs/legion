@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Join or end the project's Legion outage. Only its own proven daemon may call this route. The server chooses the outage's assignee and issue; each effect is idempotent. A join while another item's outage is open, and an end of an item whose join has not opened its issue, are 503 OUTAGE_NOT_READY and write nothing: each lands when the same write is sent again, under its own key, once the other has.",
+    "description": "Join or end the project's Legion outage. Only its own proven daemon may call this route. The server chooses the outage's assignee and issue; each effect is idempotent. A join while another item's outage is open, and an end of an item whose join has not opened its issue, are 503 OUTAGE_NOT_READY and write nothing: each lands when the same write is sent again, under its own key, once the other has. A close of an issue with a merged pull request is refused with 409 ISSUE_CHECKS_NOT_PASSING while any check of its Verification document, including after_merge checks, does not pass at the head where dispatch results --issue \u003cKEY\u003e compares it. If every check that does not pass could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, and give the command that shows them all. Close the issue once every check passes, or remove checks that no longer apply from its Verification document. An issue with no merged pull request or no Verification document closes as before. A status change's dry run answers the same refusal.",
     "operationId": "postApiV2ProjectsByKeyLegionOutages",
     "parameters": [
       {
@@ -90,6 +90,8 @@
       "INVALID_PROJECT": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
+      "ISSUE_CHECKS_NOT_PASSING": 409,
+      "ISSUE_CHECKS_UNREADABLE": 503,
       "JSON_CONTENT_TYPE": 415,
       "KEY_COMMITTED": 409,
       "KEY_INVALID": 400,

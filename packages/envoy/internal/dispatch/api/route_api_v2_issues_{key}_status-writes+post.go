@@ -41,7 +41,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Closing the issue (status done) withdraws its open asks and " +
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
 			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
-			"route answers its router's 404 NO_ROUTE.",
+			"route answers its router's 404 NO_ROUTE." + issueCloseChecksText,
 		Handler:  s.createIssueStatusWrite,
 		Resource: "status-writes", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: issueStatusWriteInput{}},
@@ -57,6 +57,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, issueStatusInvalidRefusal,
 			parentStatusConflictRefusal,
+			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
+			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusWriteInputInvalid, Code: apicode.StatusWriteInput},
 			apicode.Refusal{Condition: apicode.WriteIDCarried, Code: apicode.WriteIDTaken},

@@ -216,6 +216,17 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		adviceRoute: routeName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
+	if err == nil && change.dryRun {
+		for _, step := range plan.steps {
+			if step.statusAfter == nil || *step.statusAfter != "done" || step.statusBefore == "done" {
+				continue
+			}
+			if err := s.closeChecksRefusal(ctx, step.key); err != nil {
+				s.writeStatusChangeRefusal(w, r, err, none)
+				return
+			}
+		}
+	}
 	// The plan's conflict is the rule's as the setting holds it, and, for a dry run, as it would
 	// hold in every project (planStatusChangeUnderLocks).
 	if err == nil && plan.conflict != nil {

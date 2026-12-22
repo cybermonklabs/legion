@@ -1,0 +1,482 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	closeCheckRepo       = "acme/widgets"
+	closeCheckNotPassing = "ISSUE_CHECKS_NOT_PASSING"
+	closeCheckUnreadable = "ISSUE_CHECKS_UNREADABLE"
+)
+
+func closeCheckDocument(t *testing.T, handler http.Handler, issue, text string) {
+	t.Helper()
+	requireTaken(t, "upload verification.md", uploadVerification(t, handler, issue, text), http.StatusCreated)
+}
+
+func closeCheckStoredMerge(t *testing.T, database *store.Store, issue string) string {
+	t.Helper()
+	writePullRequestHeads(t, database, pullRequestHead{
+		repo: closeCheckRepo, number: 12, state: "merged", issue: issue, mergedAt: &mergedHeadsAt,
+	})
+	return fmt.Sprintf("%040d", 12)
+}
+
+func closeCheckResult(t *testing.T, handler http.Handler, issue, check, verdict, commit string) {
+	t.Helper()
+	requireTaken(t, "record "+verdict+" of "+check, recordResult(t, handler, issue, resultBody(check, verdict, commit, nil)), http.StatusCreated)
+}
+
+func closeCheckPatch(t *testing.T, handler http.Handler, issue, status string) *httptest.ResponseRecorder {
+	t.Helper()
+	return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": status}, "alice")
+}
+
+func closeCheckRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string, names ...string) string {
+	t.Helper()
+	requireTaken(t, "close refusal", response, status)
+	answer := decodeBody[refusalAnswer](t, response)
+	if answer.Code != code {
+		t.Fatalf("close refusal code = %q, want %q (body: %s)", answer.Code, code, response.Body.String())
+	}
+	for _, name := range names {
+		if !strings.Contains(answer.Error, name) {
+			t.Errorf("close refusal %q does not name %q", answer.Error, name)
+		}
+	}
+	return answer.Error
+}
+
+func closeCheckNoChanges(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	changed, ok := decodeBody[map[string]any](t, response)["changed"].([]any)
+	if !ok || len(changed) != 0 {
+		t.Errorf("status change refusal = %s, want changed: []", response.Body.String())
+	}
+}
+
+func closeCheckStatus(t *testing.T, database *store.Store, issue, wantStatus string, wantClosed bool) {
+	t.Helper()
+	var status string
+	var closed bool
+	if err := database.Pool.QueryRow(t.Context(), `select status, closed_at is not null from issues where key = $1`, issue).Scan(&status, &closed); err != nil {
+		t.Fatalf("read %s status and closed_at: %v", issue, err)
+	}
+	if status != wantStatus || closed != wantClosed {
+		t.Errorf("%s: status = %q, closed_at set = %t; want %q, %t", issue, status, closed, wantStatus, wantClosed)
+	}
+}
+
+func TestACloseOfAnIssueWithNoMergedPullRequestIsTakenWhateverItsChecks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, state string }{
+		{"no pull request", ""},
+		{"open pull request", "open"},
+		{"closed unmerged pull request", "closed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true}, func(string, string) string { return "diverged" })
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, row.name).Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+			if row.state != "" {
+				writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: 12, state: row.state, issue: issue})
+			}
+			closeCheckResult(t, handler, issue, "k1", "fail", fmt.Sprintf("%040d", 12))
+
+			requireTaken(t, "close with no merged pull request", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+		})
+	}
+}
+
+func TestAnIssueWithNoMergedPullRequestReadsNoCheck(t *testing.T) {
+	t.Parallel()
+	github := &linkedGitHub{}
+	handler, database := linkedRepositoriesGitHub(t, github)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Open pull request with a CI check").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+	writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: 12, state: "open", issue: issue})
+
+	// The same GitHub log must see the check read when Dispatch is asked for results.
+	before := len(github.requests())
+	readResults(t, handler, issue)
+	requests := github.requests()
+	want := "GET /repos/" + closeCheckRepo + "/commits/" + fmt.Sprintf("%040d", 12) + "/check-runs"
+	if !slices.Contains(requests[before:], want) {
+		t.Fatalf("results asked GitHub for %v, want %s", requests[before:], want)
+	}
+
+	requireTaken(t, "close with only an open pull request", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	if got := github.requests()[len(requests):]; len(got) != 0 {
+		t.Errorf("close asked GitHub for %v, want no request", got)
+	}
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestACloseOfAMergedIssueWithNoVerificationDocumentIsTaken(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged without a Verification document").Key
+	closeCheckStoredMerge(t, database, issue)
+
+	requireTaken(t, "close without a Verification document", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestACloseIsRefusedWhileACheckHasNoPass(t *testing.T) {
+	t.Parallel()
+	github := &linkedGitHub{}
+	handler, database := linkedRepositoriesGitHub(t, github)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with no result").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckStoredMerge(t, database, issue)
+
+	before := len(github.requests())
+	answer := closeCheckPatch(t, handler, issue, "done")
+	if got := github.requests()[before:]; len(got) != 0 {
+		t.Errorf("close with no recorded result and no CI check asked GitHub for %v, want no request", got)
+	}
+	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestACloseIsRefusedWhileACheckFailsOnAnIssueWithAMergedPullRequest(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with a failing check").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	head := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "fail", head)
+
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k1 (no, fail)")
+	closeCheckStatus(t, database, issue, "triage", false)
+	if got := countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'issue.closed'`, issue); got != 0 {
+		t.Errorf("refusal appended %d issue.closed events on %s, want none", got, issue)
+	}
+}
+
+func TestACloseIsTakenOnceEveryCheckPasses(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with a passing check").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	head := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", head)
+
+	requireTaken(t, "close when the check passes at the final head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestACloseIsTakenOnceAnInapplicableCheckIsRemoved(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with a check that no longer applies").Key
+	kept := ciCheckBlock("k2", ciCheckOrdinary)
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary)+"\n"+kept)
+	head := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "fail", head)
+	closeCheckResult(t, handler, issue, "k2", "pass", head)
+
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k1 (no, fail)")
+	closeCheckDocument(t, handler, issue, kept)
+	requireTaken(t, "close after removing the failing check", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged in a linked repository").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	linkPullRequests(t, handler, issue, "https://github.com/acme/gadgets/pull/5")
+	writePullRequestHeads(t, database, pullRequestHead{repo: "acme/gadgets", number: 5, state: "merged", mergedAt: &mergedHeadsAt})
+
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	number := 11
+	for _, credential := range []string{legionBrowserSignIn, legionDaemonToken} {
+		t.Run(credential, func(t *testing.T) {
+			as := rig.credential(t, credential)
+			for _, route := range childStatusRoutes {
+				t.Run(route.name, func(t *testing.T) {
+					issue := rig.issue(t, nil, "", "in_progress")
+					closeCheckDocument(t, rig.handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+					// Store a separate merge for each route so an unexpected successful close cannot
+					// hide a missing gate on another route.
+					number++
+					writePullRequestHeads(t, rig.database, pullRequestHead{
+						repo: closeCheckRepo, number: number, state: "merged", issue: issue, mergedAt: &mergedHeadsAt,
+					})
+
+					answer := route.write(t, rig, as, issue, "done", false)
+					closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+					if route.cascade {
+						closeCheckNoChanges(t, answer)
+					}
+					closeCheckStatus(t, rig.database, issue, "in_progress", false)
+				})
+			}
+		})
+	}
+}
+
+func TestAStatusChangeDryRunAnswersTheChecksRefusal(t *testing.T) {
+	t.Parallel()
+	closeChecksOfChildren(t, true)
+}
+
+func TestIncludeChildrenStopsAtTheChildWhoseChecksDoNotPass(t *testing.T) {
+	t.Parallel()
+	closeChecksOfChildren(t, false)
+}
+
+func closeChecksOfChildren(t *testing.T, dryRun bool) {
+	t.Helper()
+	rig := newLegionStatusRig(t)
+	parent := rig.issue(t, nil, "", "in_progress")
+	child := rig.issue(t, nil, parent, "todo")
+	closeCheckDocument(t, rig.handler, child, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckStoredMerge(t, rig.database, child)
+	before := childStatusSnapshotOf(t, rig, parent, child)
+
+	answer := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
+		"status": "done", "include_children": true, "dry_run": dryRun,
+	})
+	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, child+" cannot be done", "k1 (no, no_result)")
+	closeCheckNoChanges(t, answer)
+	requireChildStatusUnchanged(t, rig, before, parent, child)
+}
+
+func TestAReopenIsNotJudgedByTheChecks(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Done before Dispatch learned the merge").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckResult(t, handler, issue, "k1", "fail", fmt.Sprintf("%040d", 12))
+	requireTaken(t, "close before Dispatch stores a merge", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStoredMerge(t, database, issue)
+
+	requireTaken(t, "reopen despite a failing check", closeCheckPatch(t, handler, issue, "backlog"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "backlog", false)
+}
+
+func TestTheOutageEndClosesAnIssueWithNoChecks(t *testing.T) {
+	t.Parallel()
+	rig := newOutageRig(t)
+	join := rig.send(t, "close-check-join", outageJoin(1, 11, "A/x", "launch refused: no pod"))
+	requireTaken(t, "join outage", join, http.StatusOK)
+	issue := decodeBody[legionOutageRecord](t, join).Issue
+	closeCheckStoredMerge(t, rig.database, issue)
+
+	end := rig.send(t, "close-check-end", map[string]any{"action": "end", "item": 1, "effect": 12})
+	requireTaken(t, "end outage", end, http.StatusOK)
+	if ended := decodeBody[legionOutageRecord](t, end); !ended.Ended || ended.Issue != issue {
+		t.Errorf("end outage = %+v, want ended on %s", ended, issue)
+	}
+	closeCheckStatus(t, rig.database, issue, "done", true)
+}
+
+func TestACloseIsRefusedWhileACICheckCannotBeRead(t *testing.T) {
+	t.Parallel()
+	handler, database, github := resultsGitHubCheckRuns(t)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with an unreadable CI check").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+	head := closeCheckStoredMerge(t, database, issue)
+	github.failWith(http.StatusBadGateway)
+
+	before := github.reads(head)
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusServiceUnavailable, closeCheckUnreadable,
+		"k1 (unknown, read_failed)", "Retry the close", "dispatch results --issue "+issue, "remove from its Verification document")
+	if github.reads(head) == before {
+		t.Errorf("close did not ask GitHub for check runs at %s", head)
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestACloseWithAnUnreadableAndAFailingCheckIsRefused409(t *testing.T) {
+	t.Parallel()
+	handler, database, github := resultsGitHubCheckRuns(t)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with unreadable and failing checks").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept)+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
+	head := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k2", "fail", head)
+	github.failWith(http.StatusBadGateway)
+
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing,
+		"k1 (unknown, read_failed)", "k2 (no, fail)")
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
+	t.Parallel()
+	unreadHead, otherHead := fmt.Sprintf("%040d", 13), fmt.Sprintf("%040d", 14)
+	for _, row := range []struct {
+		name, otherAnswer, otherReason, detail, code string
+		status                                       int
+	}{
+		{"both reads fail", "unknown", "read_failed", "k1 (unknown, read_failed)", closeCheckUnreadable, http.StatusServiceUnavailable},
+		{"one read fails and the other reports failure", "no", "fail", "k1 (no)", closeCheckNotPassing, http.StatusConflict},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			unread, other := newCheckRunsFake(), newCheckRunsFake()
+			unread.failWith(http.StatusBadGateway)
+			if row.otherReason == "read_failed" {
+				other.failWith(http.StatusBadGateway)
+			} else {
+				other.set(otherHead, completedRun(14, ciCheckRun, "failure"))
+			}
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" },
+				func(w http.ResponseWriter, r *http.Request) {
+					switch r.PathValue("sha") {
+					case unreadHead:
+						unread.serve(w, r)
+					case otherHead:
+						other.serve(w, r)
+					default:
+						http.NotFound(w, r)
+					}
+				})
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, row.name).Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+			closeCheckStoredMerge(t, database, issue)
+			writePullRequestHeads(t, database,
+				pullRequestHead{repo: closeCheckRepo, number: 13, state: "open", issue: issue},
+				pullRequestHead{repo: closeCheckRepo, number: 14, state: "open", issue: issue},
+			)
+
+			// Results gives each compared head a reason but no aggregate reason.
+			stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands
+			if stands.Answer != row.otherAnswer || stands.Reason != "" || len(stands.Subjects) != 2 {
+				t.Fatalf("k1 stands %+v, want %s with two subjects and no aggregate reason", stands, row.otherAnswer)
+			}
+			for _, want := range []struct{ head, answer, reason string }{
+				{unreadHead, "unknown", "read_failed"},
+				{otherHead, row.otherAnswer, row.otherReason},
+			} {
+				if !slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
+					return subject.Basis.Commit == want.head && subject.Answer == want.answer && subject.Reason == want.reason
+				}) {
+					t.Fatalf("k1's subjects %+v do not include %s (%s, %s)", stands.Subjects, want.head, want.answer, want.reason)
+				}
+			}
+
+			message := closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), row.status, row.code, row.detail)
+			if row.status == http.StatusConflict && strings.Contains(message, "k1 (no,") {
+				t.Errorf("close refusal %q gives k1 a reason its two subjects do not share", message)
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, attributes, code, state string
+		status                        int
+	}{
+		{"409", ciCheckOrdinary, closeCheckNotPassing, "no, no_result", http.StatusConflict},
+		{"503", ciCheckKept, closeCheckUnreadable, "unknown, read_failed", http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			handler, database, github := resultsGitHubCheckRuns(t)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with twelve unpassed checks").Key
+			var doc strings.Builder
+			// Neither lexical nor numeric order matches this document's order.
+			order := []string{"k4", "k12", "k2", "k5", "k1", "k7", "k8", "k10", "k3", "k6", "k9", "k11"}
+			for _, check := range order {
+				doc.WriteString(ciCheckBlock(check, row.attributes))
+				doc.WriteByte('\n')
+			}
+			closeCheckDocument(t, handler, issue, doc.String())
+			closeCheckStoredMerge(t, database, issue)
+			if row.status == http.StatusServiceUnavailable {
+				github.failWith(http.StatusBadGateway)
+			}
+
+			message := closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), row.status, row.code,
+				"12 of the 12 checks", "and 2 more", "dispatch results --issue "+issue, "remove from its Verification document")
+			if row.status == http.StatusServiceUnavailable && !strings.Contains(message, "Retry the close") {
+				t.Errorf("503 refusal %q omits the retry instruction", message)
+			}
+			previous := -1
+			for _, check := range order[:10] {
+				name := check + " (" + row.state + ")"
+				pos := strings.Index(message, name)
+				if pos <= previous {
+					t.Errorf("refusal %q does not name %s in document order", message, name)
+					continue
+				}
+				previous = pos
+			}
+			for _, check := range order[10:] {
+				if strings.Contains(message, check+" (") {
+					t.Errorf("refusal %q names %s beyond the ten-check limit", message, check)
+				}
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func TestAnAfterMergeCheckWithNoPassHoldsTheClose(t *testing.T) {
+	t.Parallel()
+	head := fmt.Sprintf("%040d", 12)
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true}, func(base, commit string) string {
+		if base == "main" && commit == head {
+			return "behind"
+		}
+		return "diverged"
+	})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with an after-merge check").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
+	// An after_merge check uses the branch the pull request merged into, not just its final head.
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, head, issue, "main", head)
+
+	stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands
+	if stands.Answer != "no" || stands.Reason != "no_result" || len(stands.Subjects) != 0 {
+		t.Fatalf("k9 stands %+v, want no for no_result and no subjects", stands)
+	}
+
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k9 (no, no_result)")
+	closeCheckResult(t, handler, issue, "k9", "pass", head)
+	requireTaken(t, "close after the after-merge pass", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged and open pull requests on distinct branches").Key
+	const partBranch = "legion/X-a"
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k6", `branches="`+partBranch+`"`)+"\n"+ciCheckBlock("k1", ciCheckOrdinary))
+	mergedHead := closeCheckStoredMerge(t, database, issue)
+	if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set head_ref = $1 where repo = $2 and number = 12`, partBranch, closeCheckRepo); err != nil {
+		t.Fatalf("set the merged pull request's source branch: %v", err)
+	}
+	writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: 13, state: "open", issue: issue})
+	closeCheckResult(t, handler, issue, "k6", "pass", mergedHead)
+
+	message := closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+	if strings.Contains(message, "k6 (") {
+		t.Errorf("close refusal %q names k6, which passes at the final head of the branch it names", message)
+	}
+	closeCheckResult(t, handler, issue, "k1", "pass", fmt.Sprintf("%040d", 13))
+	requireTaken(t, "close with each check passed at its compared head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}

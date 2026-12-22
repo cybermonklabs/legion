@@ -472,6 +472,14 @@ working on it; do not work it in parallel. Move the issue's status as the work m
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
 moves its status, and an agent never writes it.
 
+An issue with a merged pull request stays open until every check in its Verification document
+passes, including checks that run after the merge. Use `dispatch results --issue <KEY>` to see
+which checks do not pass. If Dispatch could not read the checks that do not pass and there is no
+other reason to refuse the close, retry it. Close the issue after all checks pass, or edit the
+Verification document to remove any check that no longer applies. An issue with no merged pull
+request closes as before. See [Statuses](/dispatch/issues-and-projects/#statuses) for the refusal
+codes.
+
 ## References
 
 Link everything you mention. Dispatch reads `dispatch://` references in every document, ask,
