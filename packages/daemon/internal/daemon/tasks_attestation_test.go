@@ -206,7 +206,7 @@ func TestAJoinedIntegrationReviewCanReportAfterReturningItsInput(t *testing.T) {
 	if submitted.Head != head {
 		t.Fatalf("review rejected %s, want %s", submitted.Head, head)
 	}
-	joinedReport(r, joinedRun{firstAgent, first}, "test", head, "pass", nil)
+	reportJoined(r, joinedMember{firstAgent, first}, "test", head, "pass", nil)
 	joinedNext(r, "a", phase.Implementing, "input returned by the review")
 
 	req := api.HandoffCompleteRequest{Summary: "Details for the input's implementer", Commit: head,

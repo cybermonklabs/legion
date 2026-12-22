@@ -20,7 +20,7 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 		joinedPlanAndImplement(r, stepplan.DefaultTask)
 		first := r.lasts[stepplan.DefaultTask]
 		tester, reviewer := joinedPair(r, stepplan.DefaultTask, first, "first round: tester and reviewer to start before either reports")
-		joinedReport(r, tester, "test", first, "fail", nil)
+		reportJoined(r, tester, "test", first, "fail", nil)
 		joinedReturns(r, stepplan.DefaultTask, 0, "first round: before the second report")
 		requestJoinedChanges(r, reviewer, first, "Review found a missing validation step.")
 
@@ -36,7 +36,7 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 			t.Fatalf("second implementation left the first round's head %s", first)
 		}
 		tester, reviewer = joinedPair(r, stepplan.DefaultTask, second, "second round: tester and reviewer to start before either reports")
-		joinedReport(r, tester, "test", second, "pass", nil)
+		reportJoined(r, tester, "test", second, "pass", nil)
 		joinedStarts(r, stepplan.DefaultTask, 5, 0, "acceptance started before the reviewer approved")
 		r.approveAt(reviewer.agent, r.openPullOf(reviewer.step.branch), second)
 		reviewer.agent.endTurn()
@@ -56,7 +56,7 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 		head := r.lasts["a"]
 		tester, reviewer := joinedPair(r, "a", head, "planner return round: tester and reviewer to start before either reports")
 		planner := 1
-		joinedReport(r, tester, "test", head, "fail", &planner)
+		reportJoined(r, tester, "test", head, "fail", &planner)
 		joinedReturns(r, "a", 0, "planner return: before the reviewer reports")
 		requestJoinedChanges(r, reviewer, head, "Review found a gap in the plan.")
 		returned := joinedNext(r, "a", phase.Planning, "return to the planner's step after both reports")
@@ -73,7 +73,7 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 		joinedPlanAndImplement(r, stepplan.DefaultTask)
 		head := r.lasts[stepplan.DefaultTask]
 		tester, reviewer := joinedPair(r, stepplan.DefaultTask, head, "tester-only failure")
-		joinedReport(r, tester, "test", head, "fail", nil)
+		reportJoined(r, tester, "test", head, "fail", nil)
 		r.approveAt(reviewer.agent, r.openPullOf(reviewer.step.branch), head)
 		reviewer.agent.endTurn()
 		joinedNext(r, stepplan.DefaultTask, phase.Implementing, "tester-only return")
@@ -91,7 +91,7 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 		tester := joinedNext(r, "a", phase.Testing, "key k's testing step")
 		joinedPromptHolds(t, tester.step, head)
 		joinedStarts(r, "a", 3, 0, "key k's review started while key k was still testing")
-		joinedReport(r, tester, "test", head, "pass", nil)
+		reportJoined(r, tester, "test", head, "pass", nil)
 		joinedReturns(r, "a", 0, "key k: before the reviewer reports")
 		reviewer := joinedNext(r, "a", phase.Reviewing, "key k's review after testing ended")
 		joinedPromptHolds(t, reviewer.step, head)
@@ -103,7 +103,7 @@ func TestJoinedTestAndReviewRunTogether(t *testing.T) {
 	})
 }
 
-type joinedRun struct {
+type joinedMember struct {
 	agent *stepClaimant
 	step  taskStep
 }
@@ -111,7 +111,7 @@ type joinedRun struct {
 func joinedPlanAndImplement(r *tasksRig, task string) {
 	r.t.Helper()
 	planner := joinedNext(r, task, phase.Planning, "the planner's step")
-	joinedReport(r, planner, "plan", "", "", nil)
+	reportJoined(r, planner, "plan", "", "", nil)
 	implementer := joinedNext(r, task, phase.Implementing, "the implementer's step")
 	if task == stepplan.DefaultTask {
 		joinedStarts(r, task, 3, 0, "tester started before the implementer passed")
@@ -120,7 +120,7 @@ func joinedPlanAndImplement(r *tasksRig, task string) {
 	r.implement(implementer.agent, implementer.step)
 }
 
-func joinedNext(r *tasksRig, task string, at phase.Phase, what string) joinedRun {
+func joinedNext(r *tasksRig, task string, at phase.Phase, what string) joinedMember {
 	r.t.Helper()
 	var held []takenPrompt
 	for {
@@ -136,21 +136,21 @@ func joinedNext(r *tasksRig, task string, at phase.Phase, what string) joinedRun
 		default:
 			r.queue = append(held, r.queue...)
 			r.take(agent, prompt, step)
-			return joinedRun{agent, step}
+			return joinedMember{agent, step}
 		}
 	}
 }
 
-func joinedPair(r *tasksRig, task, head, what string) (tester, reviewer joinedRun) {
+func joinedPair(r *tasksRig, task, head, what string) (tester, reviewer joinedMember) {
 	r.t.Helper()
 	for range 2 {
 		agent, step := r.nextStep(what)
 		joinedPromptHolds(r.t, step, head)
 		switch {
 		case step.task == task && step.phase == string(phase.Testing) && tester.agent == nil:
-			tester = joinedRun{agent, step}
+			tester = joinedMember{agent, step}
 		case step.task == task && step.phase == string(phase.Reviewing) && reviewer.agent == nil:
-			reviewer = joinedRun{agent, step}
+			reviewer = joinedMember{agent, step}
 		default:
 			r.t.Fatalf("%s: unexpected start of task %s at %s", what, step.task, step.phase)
 		}
@@ -167,7 +167,7 @@ func joinedPromptHolds(t *testing.T, step taskStep, want ...string) {
 	}
 }
 
-func joinedReport(r *tasksRig, run joinedRun, word, head, verdict string, returnTo *int) {
+func reportJoined(r *tasksRig, run joinedMember, word, head, verdict string, returnTo *int) {
 	r.t.Helper()
 	req := api.HandoffCompleteRequest{Summary: fmt.Sprintf("%s reported %s", run.agent.session, word),
 		Report: r.report(run.agent.session, word), Commit: head, Verdict: verdict, ReturnTo: returnTo}
@@ -177,7 +177,7 @@ func joinedReport(r *tasksRig, run joinedRun, word, head, verdict string, return
 	run.agent.endTurn()
 }
 
-func requestJoinedChanges(r *tasksRig, run joinedRun, head, body string) {
+func requestJoinedChanges(r *tasksRig, run joinedMember, head, body string) {
 	r.t.Helper()
 	number := r.openPullOf(run.step.branch)
 	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: run.agent.grant(), Event: record.ReviewRequestChanges,
