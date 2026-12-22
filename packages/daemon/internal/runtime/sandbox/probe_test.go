@@ -475,7 +475,7 @@ func TestProbeImageRefusesAProbePodThatDoesNotStart(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- g.probe(probe) }()
 
-	if phase := <-phases; phase != "startup" {
+	if phase := testwait.Receive(t, "the probe's first phase", phases); phase != "startup" {
 		t.Fatalf("first phase = %q, want startup", phase)
 	}
 	// The verdict is read from the runtime's store (unstarted), so the startup is released only once
@@ -485,7 +485,7 @@ func TestProbeImageRefusesAProbePodThatDoesNotStart(t *testing.T) {
 		return pod != nil && pod.Status.Phase == corev1.PodPending && probeWaiting(pod) != nil
 	})
 	close(releaseStartup)
-	wantContains(t, <-result, "did not start within 100ms", "phase Pending", "container probe waiting: ErrImagePull")
+	wantContains(t, testwait.Receive(t, "the probe", result), "did not start within 100ms", "phase Pending", "container probe waiting: ErrImagePull")
 }
 
 func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
@@ -501,7 +501,7 @@ func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- g.probe(probe) }()
 
-	if phase := <-phases; phase != "startup" {
+	if phase := testwait.Receive(t, "the probe's first phase", phases); phase != "startup" {
 		t.Fatalf("first phase = %q, want startup", phase)
 	}
 	g.eventually("the probe pod pending before startup completes", func() bool {
@@ -513,7 +513,7 @@ func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
 			Name: probeContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 		}}}
 	})
-	if phase := <-phases; phase != "command" {
+	if phase := testwait.Receive(t, "the probe's command phase", phases); phase != "command" {
 		t.Fatalf("second phase = %q, want command", phase)
 	}
 	g.update(g.pod(probeSandboxName), func(pod *corev1.Pod) {
@@ -521,7 +521,7 @@ func TestProbeImageCollectsAProbeDeadlineAfterStartup(t *testing.T) {
 			Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
 		}}}
 	})
-	wantContains(t, <-result, "capability eval-python is missing", "context deadline exceeded")
+	wantContains(t, testwait.Receive(t, "the probe", result), "capability eval-python is missing", "context deadline exceeded")
 }
 
 // A passing probe reports what its OK line said of the image: the model-fallback mark, as the
