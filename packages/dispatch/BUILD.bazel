@@ -524,8 +524,8 @@ bun_script_test(
 # source of web/src and packages/proof-editor/src, compiled against web/src/styles.css with the
 # install's Tailwind: a finding outside the pending list fails. Its data is what the run reads, so
 # a change elsewhere reuses its result.
-# resources:memory: its processes held 1,038 MB at once (run 50601219288's test-arm64 (12), its
-# leg's `ci-leg: machine` line at 08:27:26Z), with a tenth more (INFRA-6469).
+# The full TypeScript census peaked at 2,212,440 KiB (~2,266 MB) with the imported-props control
+# run at 082369fda5f6. Reserve that plus a tenth, rounded up.
 bun_script_test(
     name = "census_design",
     data = glob([
@@ -538,7 +538,7 @@ bun_script_test(
     ],
     git_index = True,
     script = "census:ui",
-    tags = ["resources:memory:1200"],
+    tags = ["resources:memory:2500"],
 )
 
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.

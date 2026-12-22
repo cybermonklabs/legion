@@ -389,7 +389,7 @@ export function Row(props: RowProps) {
   return (
     <div
       {...host}
-      className={`rounded-md data-selected:bg-surface-hover data-selected:shadow-[0_0_0_1px_var(--color-border),inset_3px_0_0_var(--color-text-muted)] ${sizing === "fill" ? "@container/row" : ""} ${className ?? ""}`}
+      className={`min-w-0 rounded-md data-selected:bg-surface-hover data-selected:shadow-[0_0_0_1px_var(--color-border),inset_3px_0_0_var(--color-text-muted)] ${sizing === "content" ? "w-fit max-w-full" : ""} ${className ?? ""}`}
       data-design-focus=""
       data-row-layout={layout}
       data-selected={selected ? "" : undefined}
@@ -404,7 +404,8 @@ export function Row(props: RowProps) {
     >
       {hasHeading && (
         <div
-          className="grid grid-cols-[auto_1rem_minmax(0,1fr)_11.25rem_auto_auto] items-start gap-x-2 @max-[900px]/row:grid-cols-[auto_1rem_minmax(0,1fr)_auto]"
+          className="grid min-w-0 grid-cols-[auto_1rem_minmax(0,1fr)_fit-content(40%)] items-start gap-x-2 max-[761px]:grid-cols-[auto_1rem_minmax(0,1fr)]"
+          data-row-heading=""
           style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}
         >
           <div
@@ -426,49 +427,52 @@ export function Row(props: RowProps) {
           >
             {mark !== undefined && <Mark mark={mark} />}
           </div>
-          <div
-            className={`${GENERAL_LINE} col-start-3 row-start-1 min-w-0 text-sm leading-prose @max-[900px]/row:col-span-2`}
-            data-row-part="words"
-          >
-            <span className="min-w-0 wrap-break-word">
-              {href === undefined ? title : <Link href={href}>{title}</Link>}
-            </span>
-          </div>
-          <div
-            className={`${GENERAL_LINE} col-start-4 row-start-1 min-w-0 gap-1 @max-[900px]/row:col-span-2 @max-[900px]/row:col-start-3 @max-[900px]/row:row-start-2`}
-            data-row-part="status"
-          >
-            {message !== undefined && <PlaceStatusMessage message={message} />}
-          </div>
-          <div
-            className={`${GENERAL_LINE} col-start-5 row-start-1 min-w-0 flex-wrap gap-2 @max-[900px]/row:col-start-3 @max-[900px]/row:row-start-3`}
-            data-row-part="attribution"
-          >
-            {kind !== undefined && <Kind value={kind} />}
-            {author !== undefined && <Person value={author} />}
-            {time !== undefined && <Time value={time} />}
-          </div>
-          {actions !== undefined && actions.length > 0 && (
+          <div className="col-start-3 row-start-1 min-w-0">
             <div
-              className={`${GENERAL_LINE} col-start-6 row-start-1 justify-self-end gap-2 @max-[900px]/row:col-start-4 @max-[900px]/row:row-start-3`}
-              data-row-part="actions"
+              className={`${GENERAL_LINE} min-w-0 text-sm leading-prose`}
+              data-row-part="words"
             >
-              <PlaceActions actions={actions} />
+              <span className="min-w-0 wrap-anywhere">
+                {href === undefined ? title : <Link href={href}>{title}</Link>}
+              </span>
             </div>
-          )}
-          {contextLines !== undefined && contextLines.length > 0 && (
+            {contextLines !== undefined && contextLines.length > 0 && (
+              <div className="min-w-0 text-xs wrap-anywhere text-text-muted" data-row-part="context">
+                {contextLines.map((line) => (
+                  <p data-row-context={line.id} key={line.id}>
+                    {line.label !== undefined && <span>{line.label} </span>}
+                    {line.text}
+                  </p>
+                ))}
+              </div>
+            )}
+            {actions !== undefined && actions.length > 0 && (
+              <div
+                className={`${GENERAL_LINE} min-w-0 flex-wrap gap-2 [&>button]:max-w-full [&>button]:wrap-anywhere [&>button]:whitespace-normal`}
+                data-row-part="actions"
+              >
+                <PlaceActions actions={actions} />
+              </div>
+            )}
+          </div>
+          {/* The issue outline's margin is right of the words, or under them on a phone. The
+              action line belongs to the words column, independently of the margin's status. */}
+          <div className="col-start-4 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-3 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
             <div
-              className="col-start-3 col-end-[-1] row-start-2 min-w-0 text-xs text-text-muted @max-[900px]/row:row-start-4"
-              data-row-part="context"
+              className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"
+              data-row-part="attribution"
             >
-              {contextLines.map((line) => (
-                <p data-row-context={line.id} key={line.id}>
-                  {line.label !== undefined && <span>{line.label} </span>}
-                  {line.text}
-                </p>
-              ))}
+              {kind !== undefined && <Kind value={kind} />}
+              {author !== undefined && <Person value={author} />}
+              {time !== undefined && <Time value={time} />}
             </div>
-          )}
+            <div
+              className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-1 min-[761px]:ms-auto min-[761px]:w-45 min-[761px]:max-w-full min-[761px]:justify-end"
+              data-row-part="status"
+            >
+              {message !== undefined && <PlaceStatusMessage message={message} />}
+            </div>
+          </div>
         </div>
       )}
       {children}
