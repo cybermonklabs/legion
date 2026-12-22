@@ -39,13 +39,14 @@ var backlogVersionTwo = tasksPlan{order: []string{"a", "b", "z"}, needs: map[str
 
 // The primary case. A root's gate opens and its task r starts. Its architect, the owner of the
 // tree, gives a child version 1 of its plan and releases it; the root then waits on its open child
-// (awaiting_children) while its architect stays live. The child's task a runs its implementer. A
-// person moves the child to Dispatch backlog. Its implementer's session ends and it gives its slot
-// back, while the root's architect runs on. The root's architect then gives the child version 2
-// through register_plan: Legion takes it and starts nothing of it while the child is in backlog. The
-// person's todo resumes a's implementer once and starts b's first step once, with one start row
-// that raises the role's next entry, one launch and one delivery, and the return queues the plan
-// node of version 2 once. A later Dispatch event of the child starts nothing more.
+// (awaiting_children) while its architect stays live. The child's first phase starts the child's
+// own architect and its task a's implementer. A person moves the child to Dispatch backlog. The
+// sessions of both end and the child gives its slot back, while the root's architect runs on. The
+// root's architect then gives the child version 2 through register_plan: Legion takes it and starts
+// nothing of it while the child is in backlog. The person's todo resumes the child's architect and
+// a's implementer once each and starts b's first step once, with one start row that raises the
+// role's next entry, one launch and one delivery, and the return queues the plan node of version 2
+// once. A later Dispatch event of the child starts nothing more.
 //
 // Controls (agents-b-red-plan-revision-*.patch beside the report of this test): without the
 // backlog return in workflow's afterVersion, version 2 starts b while the child is in backlog, and
@@ -107,10 +108,16 @@ func testABacklogVersionStartsOnceAtTodo(t *testing.T, ofChild bool) {
 			key, aStarts, key, slotHeld(t, r.st.Pool(), key), implementer.token)
 	}
 
-	// The claims whose sessions the backlog stop ends, each of which the todo brings back once.
-	ended := []claim.Token{implementer.token}
-	if !ofChild {
-		ended = append(ended, r.token(claim.RoleArchitect))
+	// The claims whose sessions the backlog stop ends, each of which the todo brings back once: the
+	// issue's own architect and a's implementer. The child's first phase starts the child's own
+	// architect (workflow's StartFirstPhase); the rig meets its launch here, before the stop, so its
+	// return is read as a launch again of an agent the stop ended, whichever moment the rig would
+	// otherwise first poll its launches at.
+	ended := []claim.Token{implementer.token, r.tokenOf(key, claim.RoleArchitect)}
+	if ofChild {
+		r.awaitLaunch(r.tokenOf(key, claim.RoleArchitect))
+		r.attach()
+	} else {
 		r.heldOutbox.hold(key, record.OutboxKindBacklogStop)
 	}
 	backlogged := len(r.rt.Calls())
