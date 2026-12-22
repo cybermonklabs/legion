@@ -355,21 +355,44 @@ func TestTheListenersRateLimitHoldsAnEarlierDispatchAfterARollback(t *testing.T)
 	}
 }
 
-// A deadline already past carries nothing, either way. The ledger holds the earlier sweep's
-// backoff and an App limit that each ended a minute ago; the bucket holds a hold of the listener's
-// that ended a minute ago, which no sweep has cleared yet. The handoff writes neither store.
+// A deadline already past holds nothing after a handoff, either way. The ledger holds the earlier
+// sweep's backoff and an App limit that each ended a minute ago: the backoff's run of strikes still
+// counts (ratelimit.StrikeReset, the hour the listener's hold.struck keeps a run for after its hold
+// ends), so the carry gives the bucket that ended hold, its until and strikes as they were, which
+// holds no sweep, and the App limit, which ended, adds nothing. A backoff that ended more than that
+// hour ago carries nothing. The bucket holds a hold of the listener's that ended a minute ago,
+// which no sweep has cleared yet, and the carry writes nothing of it into the ledger.
 func TestAHandoffCarriesNoDeadlineAlreadyPast(t *testing.T) {
 	t.Parallel()
 	t.Run("from the ledger", func(t *testing.T) {
 		t.Parallel()
 		h := newHandoff(t, "")
+		scope := ratelimit.RedeliveryScope("")
+		h.strike(scope, time.Minute)
+		h.limitApp(time.Minute)
+		h.age(scope, 2*time.Minute)
+		h.age(githubapp.AppScope, 2*time.Minute)
+		ended, _ := h.row(scope)
+		h.carryOnce()
+		held := h.bucketHold()
+		if !held.Until.Equal(ended.Until) || held.Strikes != ended.Strikes {
+			t.Fatalf("the handoff carried %+v into the bucket, want the ended backoff until %s with its %d strikes, as it was",
+				held, ended.Until.Format(time.RFC3339Nano), ended.Strikes)
+		}
+		if !held.Until.Before(time.Now()) {
+			t.Fatalf("the handoff carried a hold until %s, which has not passed, from limits that had ended", held.Until.Format(time.RFC3339Nano))
+		}
+	})
+	t.Run("from the ledger, a run that ended over an hour ago", func(t *testing.T) {
+		t.Parallel()
+		h := newHandoff(t, "")
 		h.strike(ratelimit.RedeliveryScope(""), time.Minute)
 		h.limitApp(time.Minute)
-		h.age(ratelimit.RedeliveryScope(""), 2*time.Minute)
-		h.age(githubapp.AppScope, 2*time.Minute)
+		h.age(ratelimit.RedeliveryScope(""), ratelimit.StrikeReset+2*time.Minute)
+		h.age(githubapp.AppScope, ratelimit.StrikeReset+2*time.Minute)
 		h.carryOnce()
 		if held := h.bucketHold(); !held.Until.IsZero() {
-			t.Fatalf("the handoff carried %+v into the bucket from limits that had ended", held)
+			t.Fatalf("the handoff carried %+v into the bucket from a run that ended more than an hour ago", held)
 		}
 	})
 	t.Run("from the bucket", func(t *testing.T) {
