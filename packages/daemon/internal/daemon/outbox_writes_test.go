@@ -8,19 +8,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// recordOutboxWrites makes pool's database keep the id, issue, kind and payload of every outbox
-// row a committed transaction writes, in a table of its own (outbox_written), which outboxWrites
-// counts and writtenNotices reads. The outbox keeps no such record: it deletes a row once the row
-// has run (record.Postgres.FinishOutbox), and a row with nothing left to do runs within
-// milliseconds of its write, so a count of the rows the outbox holds cannot show that a row was
-// written. pool must be a database of the test's own (isolatedOutboxPool, or a rig's
+// recordOutboxWrites makes pool's database keep the id, issue, kind, payload and due moment (next_at)
+// of every outbox row a committed transaction writes, in a table of its own (outbox_written), which
+// outboxWrites counts and writtenNotices reads. The outbox keeps no such record: it deletes a row
+// once the row has run (record.Postgres.FinishOutbox), and a row with nothing left to do runs
+// within milliseconds of its write, so a count of the rows the outbox holds cannot show that a row
+// was written. pool must be a database of the test's own (isolatedOutboxPool, or a rig's
 // testdb.Database once the daemon's boot has migrated it), since the trigger stays on it.
 func recordOutboxWrites(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	for _, statement := range []string{
-		`create table outbox_written (id bigint, issue text, kind text, payload jsonb)`,
+		`create table outbox_written (id bigint, issue text, kind text, payload jsonb, next_at timestamptz)`,
 		`create function record_outbox_write() returns trigger language plpgsql as $$
-			begin insert into outbox_written (id, issue, kind, payload) values (new.id, new.issue, new.kind, new.payload); return null; end $$`,
+			begin insert into outbox_written (id, issue, kind, payload, next_at) values (new.id, new.issue, new.kind, new.payload, new.next_at); return null; end $$`,
 		`create trigger record_outbox_write after insert on outbox for each row execute function record_outbox_write()`,
 	} {
 		if _, err := pool.Exec(context.Background(), statement); err != nil {
