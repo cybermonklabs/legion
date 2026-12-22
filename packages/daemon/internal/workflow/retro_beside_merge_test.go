@@ -238,7 +238,7 @@ func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *
 		t.Fatalf("the run's retro = %+v (found %t), want agent %s", row, found, want)
 	}
 	report := intake.RetroReport{Issue: key, Generation: 1, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
-		PlanRating: record.PlanRating{Rating: 4, Reason: "Each step had its own worker."}}
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "Each step had its own worker."}}
 	if result := r.apply("retro-own-claim", report); result.Refusal == nil || result.Refusal.Code != "RETRO_AGENT_MISMATCH" {
 		t.Fatalf("the role's own claim completed the numbered agent's retro: %+v", result)
 	}

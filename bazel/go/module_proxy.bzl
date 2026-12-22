@@ -15,9 +15,10 @@ The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a
 their paths in their own repository and runs module-proxy.sh over it, this repository's one Go
 module downloader, which dispatch_release_source (packages/envoy/scripts/defs.bzl) runs over a
 release commit's tree as well. It runs, with the SDK rules_go selects for go.work, `go mod download`
-in workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules
-a build of the workspace reads, and those a build of one module alone reads. go verifies every module
-zip and go.mod it downloads against the go.sum entries of those files, or against sum.golang.org
+in workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod (in a release
+commit's tree, each module go.work uses): the modules a build of the workspace reads, and those a
+build of one module alone reads. go verifies every module zip and go.mod it downloads against the
+go.sum entries of those files, or against sum.golang.org
 where they hold none; the downloader takes the sums as the tree held them before the download,
 fails where the download changed a go.mod, go.work or sums file, and fails where a module zip it
 kept has no `h1:` line of its module and version in them (go in module mode verifies such a zip

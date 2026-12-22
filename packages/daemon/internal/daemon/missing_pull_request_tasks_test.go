@@ -235,7 +235,7 @@ func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T
 		return github.count("/repos/acme/widgets/pulls/87")+github.count("/repos/acme/widgets/pulls") > 0
 	})
 	cancel()
-	<-stopped
+	testwait.Receive(t, "the handed-off reader to stop", stopped)
 	counts := github.counts()
 	if read, other, listed := counts["/repos/acme/widgets/pulls/87"], counts["/repos/acme/widgets/pulls/86"], counts["/repos/acme/widgets/pulls"]; read != 1 || other != 0 || listed != 0 {
 		t.Fatalf("the read after b's reviewer completed read #87 %d times, #86 %d times and listed the open pull requests of a branch %d times, want #87 once and nothing else: GitHub was read %v",

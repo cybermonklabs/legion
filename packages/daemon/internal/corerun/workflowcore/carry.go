@@ -864,6 +864,9 @@ func (c Core) branchEffectAt(ctx context.Context, tx pgx.Tx, subject, task strin
 	return issue.Generation, row.BranchAllocation, nil
 }
 
+// carriedRow is the phases row of issue that h, a report the core carried, came from, as far as the
+// engine reads a report (startReport, attestationReport): its role, record, version, session, body,
+// head, verdict and summary.
 func carriedRow(issue string, h workflow.Handoff) record.PhaseRow {
 	return record.PhaseRow{Issue: issue, Role: claim.Role(h.Role), HandoffCommit: h.Head, Verdict: h.Verdict, Summary: h.Summary,
 		HandoffRecord: h.Record, HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session}

@@ -48,7 +48,9 @@ const (
 // signOffTimeMigration, noRoundCountMigration, fixedTaskBranchesMigration and ownerPlanSelectionMigration.
 // The step-run fill reads pull_requests.merged_as_own, which the rekey adds, and writes
 // plan_branches.one_task, which the fixed-branch migration drops. Owner-plan selections read
-// generation and plan version from step_starts, which the step-run fill adds.
+// generation and plan version from step_starts, which the step-run fill adds. Skip the tree fence
+// too: it protects tables those migrations create. The daemon's boot applies the missing
+// migrations in version order.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -63,7 +65,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			fixedTaskBranchesMigration, ownerPlanSelectionMigration:
+			fixedTaskBranchesMigration, ownerPlanSelectionMigration, treeFenceMigration:
 			return true
 		}
 		return false
