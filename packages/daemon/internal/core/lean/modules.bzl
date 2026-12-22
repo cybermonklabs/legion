@@ -733,6 +733,7 @@ MODULES = {
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
         "Cores.Workflow.S6Judge",
+        "Cores.Workflow.SettleKeeps",
         "Cores.Workflow.SettleWaits",
         "Cores.Workflow.SignOffRest",
     ],
@@ -1937,6 +1938,7 @@ MODULES = {
     ],
     "Cores.Workflow.WaitsFrame": [
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
@@ -2011,12 +2013,19 @@ MODULES = {
         "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.Witnesses.SettleKept": [
+        "Cores.Workflow.C5Frames",
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Witnesses.SignOffReturnFallback": [
+        "Cores.Workflow.C5Frames",
     ],
     "Cores.Workflow.Witnesses.SignOffSettleUnfixed": [
         "Cores.Workflow.ProgressCloseLacking",
         "Cores.Workflow.ProgressStalls",
         "Cores.Workflow.SettleDetermined",
+    ],
+    "Cores.Workflow.Witnesses.SignOffStaleSibling": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
