@@ -1105,7 +1105,7 @@ test("Filter keeps the full accessible agent name beside its live link", async (
   );
 
   try {
-    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    await user.click(await screen.findByRole("button", { name: "Filter · 1" }));
     const panel = await screen.findByRole("dialog", { name: "Filter" });
     const remove = within(panel).getByRole("button", { name: `Remove Asks from ${title} filter` });
     const link = within(panel).getByRole("link", { name: `Open live conversation with ${title}` });
@@ -1128,7 +1128,7 @@ test("removing the agent narrowing in Filter leaves for the Inbox it narrowed as
   const narrowed = "/?agent=session-1&q=Planner&assignee=everyone&group=waiting-on&type=question";
   const { unmount } = renderInbox(["/agents", narrowed]);
   try {
-    await user.click(screen.getByRole("button", { name: "Filter · 3" }));
+    await user.click(await screen.findByRole("button", { name: "Filter · 3" }));
     const panel = await screen.findByRole("dialog", { name: "Filter" });
     const remove = within(panel).getByRole("button", { name: "Remove Asks from Planner filter" });
     expect(within(panel).getByRole("button", { name: "Filter by type" })).toBeInTheDocument();
@@ -1171,7 +1171,7 @@ test("under a host that owns the filter, removing the agent narrowing tells the 
     </MemoryRouter>
   );
   try {
-    await user.click(screen.getByRole("button", { name: "Filter · 2" }));
+    await user.click(await screen.findByRole("button", { name: "Filter · 2" }));
     const panel = await screen.findByRole("dialog", { name: "Filter" });
     await user.click(
       within(panel).getByRole("button", { name: "Remove Asks from Planner filter" })
@@ -4851,14 +4851,15 @@ async function handOnFromMenu(user: UserEvent, scope: HTMLElement, login: string
 /** The bar's one **Filter** button, which reveals the five fields it opens. The caller hands its
  *  own user: this file's rows read where the pointer rests, and a user of this helper's own would
  *  leave it somewhere the test does not know about. */
-async function openFilterFields(user: UserEvent): Promise<void> {
-  const filter = screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ });
+async function openFilterFields(user: UserEvent): Promise<HTMLElement> {
+  const filter = await screen.findByRole("button", { name: /^Filter(?: · \d+)?$/ });
   if (filter.getAttribute("aria-expanded") !== "true") await user.click(filter);
+  return screen.findByRole("dialog", { name: "Filter" });
 }
 
 async function filterTrigger(user: UserEvent): Promise<HTMLElement> {
-  await openFilterFields(user);
-  return screen.getByRole("button", { name: "Filter by assignee" });
+  const panel = await openFilterFields(user);
+  return within(panel).getByRole("button", { name: "Filter by assignee" });
 }
 
 /** Opens the assignee filter if it is shut and toggles one of its rows. The popover is portalled
@@ -5171,8 +5172,8 @@ test("text typed that hides a row leaves that row counted in the Filter panel", 
  *  name it is read out as (`optionNames`). Escape closes the list again, so the next read opens
  *  its own. */
 async function fieldOptionNames(user: UserEvent, label: string): Promise<string[]> {
-  await openFilterFields(user);
-  await user.click(screen.getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
+  const panel = await openFilterFields(user);
+  await user.click(within(panel).getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
   const names = optionNames(await screen.findByRole("listbox", { name: `${label} options` }));
   await user.keyboard("{Escape}");
   return names;
@@ -5385,10 +5386,12 @@ test("a failed people read says so and leaves the assignee filter working from t
     await openAssignee(user);
     await screen.findByText("Could not load the people list.");
     // What the address filters by is still there to see and to switch off.
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "✓carol@example.com0"]);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "carol@example.com0"]);
 
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
-    await user.click(within(listbox).getByRole("option", { name: /carol/ }));
+    await user.click(
+      within(listbox).getByRole("option", { name: "carol@example.com, 0 rows", selected: true })
+    );
     expect(screen.getByTestId("location").textContent).toBe("/?assignee=everyone");
     await user.click(within(listbox).getByRole("option", { name: /Unassigned/ }));
     expect(screen.getByTestId("location").textContent).toBe("/?assignee=unassigned");
@@ -5414,8 +5417,12 @@ test("a selected person the people list does not hold is still a row of the assi
       "Unassigned0",
       "aliceyou · 1",
       "bob1",
-      "✓carol@example.com0",
+      "carol@example.com0",
     ]);
+    const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
+    expect(
+      within(listbox).getByRole("option", { name: "carol@example.com, 0 rows", selected: true })
+    ).toBeInTheDocument();
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -6038,8 +6045,7 @@ test("a press on a card's More actions closes the open Filter panel, and another
   const menus = () => screen.queryAllByRole("menu", { name: "More actions" });
   try {
     await screen.findByText("Second question?");
-    await openFilterFields(user);
-    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
+    expect(await openFilterFields(user)).toBeTruthy();
     await user.click(moreActions("ask-a"));
     expect(
       screen.queryByRole("dialog", { name: "Filter" }),
@@ -6959,7 +6965,7 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
       const count = document.querySelectorAll("[data-inbox-row]").length;
       return new DOMRect(0, above() - window.scrollY, 200, count * LAID_ROW_PX);
     }
-    const row = this.matches('[data-inbox-row], input[type="checkbox"], [role="checkbox"]')
+    const row = this.matches(`[data-inbox-row], ${ROW_MARK_SELECTOR}`)
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -6973,9 +6979,14 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
   };
 }
 
+const ROW_MARK_SELECTOR =
+  '[data-row-part="selection"] button[role="checkbox"], input[type="checkbox"]:not([aria-hidden="true"])';
+
 /** The mark of the row `id` names, as the list draws it now. */
 function markOf(id: string): HTMLElement {
-  return within(shortRow(id)).getByRole("checkbox", { hidden: true });
+  const mark = shortRow(id).querySelector<HTMLElement>(ROW_MARK_SELECTOR);
+  if (mark === null) throw new Error(`No selection mark on Inbox row ${id}`);
+  return mark;
 }
 
 function markIsChecked(box: HTMLElement): boolean {
@@ -9411,6 +9422,7 @@ const childPriority = { ...inheritedP0, priority: null } as const;
 const ownP0 = { priority: 0, resolved_priority: 0, priority_from: null } as const;
 
 test("the Inbox ask and Reply tags show P0 and give the source in their name and tooltip", async () => {
+  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const rows = [
     inboxIssue("own-p0", "ACME-1", "Root question", ownP0),
@@ -9433,12 +9445,19 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
     expect(headings(), "Inbox priority band for the own P0, inherited ask and Reply").toContain(
       "P0 (3)"
     );
+    const name = "P0 · from ACME-1";
     for (const id of ["child", "reply:child-thread"]) {
-      const tag = within(shortRow(id)).getByTitle("P0, from ACME-1");
+      const tag = within(shortRow(id)).getByRole("img", { name });
       expect(tag, `Inbox ${id} priority tag text`).toHaveTextContent(/^P0$/);
-      expect(tag, `Inbox ${id} priority tag accessible name`).toHaveAccessibleName(
-        "P0, from ACME-1"
+      expect(tag, `Inbox ${id} priority tag accessible name`).toHaveAccessibleName(name);
+      await user.hover(tag);
+      const tooltip = await screen.findByRole("tooltip", { name });
+      expect(tag, `Inbox ${id} priority tag tooltip`).toHaveAttribute(
+        "aria-describedby",
+        tooltip.id
       );
+      await user.unhover(tag);
+      await waitFor(() => expect(tooltip).not.toBeInTheDocument());
     }
   } finally {
     unmount();
@@ -10808,7 +10827,7 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
 
     const trigger = screen.getByRole("button", { name: "View" });
     await user.click(trigger);
-    const menu = screen.getByRole("dialog", { name: "View" });
+    const menu = await screen.findByRole("dialog", { name: "View" });
     const field = within(menu).getByRole("button", { name: "Sort by" });
     act(() => field.focus());
     await user.keyboard("{Escape}");
@@ -13662,7 +13681,7 @@ function layRowsInBox(
     this: Element
   ) {
     if (this === list) return new DOMRect(0, 0, 600, height);
-    const row = this.matches('[data-inbox-row], input[type="checkbox"], [role="checkbox"]')
+    const row = this.matches(`[data-inbox-row], ${ROW_MARK_SELECTOR}`)
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -15538,7 +15557,7 @@ test("on a phone, Filter opened from Inbox options nests in its panel: a press i
       { name: "Filter" }
     );
     await user.click(filter);
-    const fields = screen.getByRole("dialog", { name: "Filter" });
+    const fields = await screen.findByRole("dialog", { name: "Filter" });
     const type = within(fields).getByRole("button", { name: pickNamed("Filter by type") });
     await user.click(type);
     const list = await screen.findByRole("listbox", { name: "Type options" });
@@ -15617,7 +15636,7 @@ function focusPlace(): string {
   const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
   const what = focused.matches("[data-inbox-row]")
     ? "the row"
-    : focused.matches('input[type="checkbox"], [role="checkbox"]')
+    : focused.matches(ROW_MARK_SELECTOR)
       ? "the mark"
       : (focused.getAttribute("aria-label") ?? focused.tagName);
   return row === undefined ? what : `${what} of ${row}`;

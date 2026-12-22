@@ -494,7 +494,7 @@ test("on a phone a narrowed Inbox counts its filters on Options and clears them 
     await expect(panel.getByText("3 filters applied")).toBeVisible();
     await expect(panel.getByRole("button", { name: "Filter by type" })).toContainText("Question");
     await expect(panel.getByRole("button", { name: "Filter by assignee" })).toContainText(
-      "Everyone"
+      "Assignee · everyone"
     );
     await expect(panel.getByRole("button", { name: /^Remove Asks from .* filter$/ })).toBeVisible();
     await panel.getByRole("button", { name: "Clear filters", exact: true }).click();

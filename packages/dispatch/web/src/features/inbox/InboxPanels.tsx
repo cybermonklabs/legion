@@ -260,12 +260,17 @@ function ViewField({
   readonly section: DisplayMenuSection;
 }): ReactNode {
   const container = useContext(InboxPanelContainer);
+  const trigger = useRef<HTMLButtonElement>(null);
   const selected = useRef<HTMLElement>(null);
   const current = section.options.find((option) => option.value === section.value);
   return (
     <Menu
       modal={false}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next, details) => {
+        if (!next && details.reason === "escape-key")
+          trigger.current?.focus({ preventScroll: true });
+        onOpenChange(next);
+      }}
       onOpenChangeComplete={(open) => {
         if (open) selected.current?.focus();
       }}
@@ -279,6 +284,7 @@ function ViewField({
         onKeyDown={(event) => {
           if (!active && opensField(event)) onOpenChange(true);
         }}
+        ref={trigger}
       >
         <span className="shrink-0">{label}</span>
         <span className="min-w-0 truncate text-xs text-text-muted">{current?.label}</span>
@@ -293,7 +299,13 @@ function ViewField({
         container={container}
         role="group"
       >
-        <MenuRadioGroup onValueChange={section.onChange} value={section.value}>
+        <MenuRadioGroup
+          onValueChange={(value) => {
+            trigger.current?.focus({ preventScroll: true });
+            section.onChange(value);
+          }}
+          value={section.value}
+        >
           {section.options.map((option) => {
             const checked = option.value === section.value;
             return (
