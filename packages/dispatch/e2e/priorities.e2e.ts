@@ -4006,7 +4006,12 @@ async function tableCell(page: Page, field: TableField, title: string): Promise<
     if (one !== undefined) one.answeredAt = Date.now();
   });
   await page.goto(`/priorities/${made.id}`);
-  await expect(page.getByText("second host").first()).toBeVisible();
+  // The page draws the description's words before its editor is built, in the editor's place,
+  // and the editor's build hands the thread back on page timers, which a cell's paused clock
+  // holds still; so the cell starts once the editor itself holds the text.
+  await expect(page.getByRole("textbox", { exact: true, name: "Description" })).toContainText(
+    "second host"
+  );
   return cell;
 }
 
