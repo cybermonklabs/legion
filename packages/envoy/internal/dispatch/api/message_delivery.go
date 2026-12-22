@@ -931,11 +931,17 @@ func (s *server) deliverMessageResuming(
 	replyThread *messageReplyThread,
 	resumeAttempt int,
 ) (model.MessageDelivery, error) {
+	// The first registry read is the first try, so the take-over's window and each later try's
+	// logged start count from it (takeoverRetry); the read a stale resolution redoes is not.
+	var takeover takeoverRetry
 	pending, err := resolveThenLock(ctx,
 		func(ctx context.Context) (ResolvedMention, error) {
 			route, err := s.messageDeliveryRoute(ctx, message, resumeAttempt)
 			if err != nil {
 				return ResolvedMention{}, err
+			}
+			if takeover.first.IsZero() {
+				takeover = s.newTakeoverRetry(messageTarget(message.Target))
 			}
 			return s.resolveMentionTarget(ctx, route, delivery, 0), nil
 		},
@@ -964,7 +970,6 @@ func (s *server) deliverMessageResuming(
 	// A direct message is written to the session it names and invites its answer; nothing about
 	// one says a reply is unwanted. A copy Dispatch queues for its session says the same.
 	wanted := contracts.ExpectsReplyOptional
-	takeover := s.newTakeoverRetry(messageTarget(message.Target))
 	var outcome sendOutcome
 	// held is whether this sender still holds the attempt's claim when its tries end. A renew that
 	// found the attempt answered or taken meanwhile ends them holding nothing, and then nothing is

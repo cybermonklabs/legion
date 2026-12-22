@@ -395,7 +395,8 @@ func retryableDeliveryFailure(failure string) bool {
 // its first try. A comment mention's first try is its resolution before the comment's transaction
 // (resolveThroughTakeover), so its window spans that resolution and the sender's tries after the
 // commit together, unless the send waits on a held lane first, which starts a window of its own at
-// its delivery (mentionSend.takeover).
+// its delivery (mentionSend.takeover). A direct message's first try is its first registry read,
+// before its claim (deliverMessageResuming).
 type takeoverRetry struct {
 	// clock is the server's: the moment the first try was made, the span since it and the wait
 	// between two tries are all read from it, so a test that drives a fake decides when the
@@ -507,8 +508,11 @@ func (s *server) commentLookupBound(target string) time.Duration {
 // attempt held.
 //
 // Each wait it makes is logged once it ends, with the route tried, how many waits the sender has
-// made and the moment the schedule put the try that follows, from the first try: an operator reads
-// a take-over's tries from the log, and a test reads which planned try a listener answered.
+// made, the moment the schedule put the try that follows and the moment that try starts, both from
+// the first try on the server's clock: the schedule sleeps each backoff after a try ends, so slow
+// tries, their renewals included, start the next one past its plan. An operator reads a take-over's
+// tries from the log, and a test reads which try a listener answered, when it was planned and when
+// it started.
 func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
 	if !retryableDeliveryFailure(failure) || r.clock.Now().Sub(r.first)+r.backoff > r.window {
 		return false
@@ -519,7 +523,7 @@ func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
 	r.waits++
 	r.planned += r.backoff
 	r.log().Info("dispatch: a sender tries again through a listener take-over",
-		"target", r.target, "try", r.waits, "planned", r.planned)
+		"target", r.target, "try", r.waits, "planned", r.planned, "started", r.clock.Now().Sub(r.first))
 	r.backoff = takeoverBackoff.Next(r.backoff)
 	return true
 }

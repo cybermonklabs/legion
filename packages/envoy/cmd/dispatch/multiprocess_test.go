@@ -8298,16 +8298,18 @@ func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener 
 }
 
 // requireAcceptedWithin requires the send the listener accepted under each delivery's key to come
-// from a try its sender planned within the given span of its first try, on Dispatch's own
-// schedule, and after at least one wait. A sender logs a line after each wait through a take-over
-// (takeoverRetryLines), numbering its waits from 1 and naming the moment, from its first try, the
-// schedule put the try that follows; it tries no more once a send is accepted, so its last line is
-// the accepted try's. A delivery whose sender logged no line, or whose lines skip a number, fails
-// the row, and so does an accepted try planned past within, or later than its claim on Postgres's
+// from a try its sender planned and started within the given span of its first try, on Dispatch's
+// own schedule and clock, and after at least one wait. A sender logs a line after each wait through
+// a take-over (takeoverRetryLines), numbering its waits from 1 and naming the moments, from its
+// first try, the schedule put the try that follows and that try started; it tries no more once a
+// send is accepted, so its last line is the accepted try's. A delivery whose sender logged no line,
+// or whose lines skip a number, fails the row, and so does an accepted try planned past within,
+// one started past within - the schedule sleeps each backoff after a try ends, so the tries before
+// it, their renewals included, took that long - or one planned later than its claim on Postgres's
 // clock, from firstTries: a try never starts before its plan, and its sender claims the attempt
-// again just before it. Each delivery has a session of its own (mentionSession), so a route's
-// lines are its sender's alone. A delivery the listener holds other than one accept for is left to
-// the check of the sends (requireDeliveredOnce).
+// again just before it. A stall after the accept moves neither moment. Each delivery has a session
+// of its own (mentionSession), so a route's lines are its sender's alone. A delivery the listener
+// holds other than one accept for is left to the check of the sends (requireDeliveredOnce).
 func requireAcceptedWithin(t *testing.T, pair *dispatchPair, listener *fakeListener, firstTries time.Time, within time.Duration, deliveries ...deliveryUnderTest) {
 	t.Helper()
 	for _, delivery := range deliveries {
@@ -8341,27 +8343,32 @@ func requireAcceptedWithin(t *testing.T, pair *dispatchPair, listener *fakeListe
 		case last.planned > within:
 			t.Errorf("%s: the listener accepted the send of the try its sender planned %v after its first, past %v: try %d of %s",
 				delivery.what, last.planned, within, last.try, route)
+		case last.started > within:
+			t.Errorf("%s: the listener accepted the send of the try its sender started %v after its first on Dispatch's clock, past %v, though the schedule planned it %v after: the tries before it, their renewals included, took the rest: try %d of %s",
+				delivery.what, last.started, within, last.planned, last.try, route)
 		case last.planned > claimed:
 			t.Errorf("%s: the try whose send the listener accepted was planned %v after its sender's first, later than its claim, %v after the row's reading before the first tries on Postgres's clock: try %d of %s",
 				delivery.what, last.planned, claimed.Round(time.Millisecond), last.try, route)
 		default:
-			t.Logf("%s: the listener accepted the send of the try its sender planned %v after its first, %v inside %v (try %d of %s); on Postgres's clock that try's claim came %v and the accept %v after the row's reading before the first tries",
-				delivery.what, last.planned, within-last.planned, within, last.try, route,
+			t.Logf("%s: the listener accepted the send of the try its sender planned %v and started %v after its first, %v inside %v (try %d of %s); on Postgres's clock that try's claim came %v and the accept %v after the row's reading before the first tries",
+				delivery.what, last.planned, last.started.Round(time.Millisecond), (within - last.started).Round(time.Millisecond), within, last.try, route,
 				claimed.Round(time.Millisecond), accepted.Round(time.Millisecond))
 		}
 	}
 }
 
 // takeoverRetryMessage is the line a sender logs after each wait through a listener take-over,
-// with the route it tries (target), how many waits it has made (try) and the moment, from its
-// first try, the schedule put the try that follows (planned).
+// with the route it tries (target), how many waits it has made (try) and the moments, from its
+// first try, the schedule put the try that follows (planned) and that try started on Dispatch's
+// clock (started).
 const takeoverRetryMessage = "dispatch: a sender tries again through a listener take-over"
 
 // takeoverRetryLine is one takeoverRetryMessage line: the try it comes before, when that try was
-// planned, and the line as logged.
+// planned and when it started, and the line as logged.
 type takeoverRetryLine struct {
 	try     int
 	planned time.Duration
+	started time.Duration
 	text    string
 }
 
@@ -8389,7 +8396,11 @@ func (p *dispatchPair) takeoverRetryLines(t *testing.T, target string) []takeove
 			if err != nil {
 				t.Fatalf("read the planned moment of the line %q: %v", text, err)
 			}
-			lines = append(lines, takeoverRetryLine{try: try, planned: planned, text: text})
+			started, err := time.ParseDuration(attributes["started"])
+			if err != nil {
+				t.Fatalf("read the moment the try started of the line %q: %v", text, err)
+			}
+			lines = append(lines, takeoverRetryLine{try: try, planned: planned, started: started, text: text})
 		}
 	}
 	return lines
@@ -8442,14 +8453,15 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		// 2 s meets it, at most two seconds and a try after its last; the listener then holds no
 		// session for 1.5 s from the later of 4.5 s and the gate's opening, and a sender's next try
 		// lands at most two seconds and a try after that: the try a sender plans 7.75 s after its
-		// first, where the gate opened by about 6 s, against the row's 10 s. The row reads that try
-		// and its planned moment from the line each sender logs after each wait
-		// (requireAcceptedWithin): the direct message goes to resumeSession and the mention to
-		// mentionSession, so each route's lines are one sender's. The row reads Postgres's clock
-		// before it makes either request, which the claims the listener reads at the accepts are
-		// held against. The sent write that follows the listener's answer is held to the order of
-		// events (requireDeliveredOnce), under a give-up that decides no pass
-		// (takeOverSettleGiveUp).
+		// first, where the gate opened by about 6 s, against the row's 10 s. The row reads that try,
+		// its planned moment and the moment it started on Dispatch's clock from the line each sender
+		// logs after each wait, and holds both within 10 s (requireAcceptedWithin), so tries slow
+		// enough to start the landing one past 10 s fail it. The direct message goes to
+		// resumeSession and the mention to mentionSession, so each route's lines are one sender's.
+		// The row reads Postgres's clock before it makes either request, which the claims the
+		// listener reads at the accepts are held against. The sent write that follows the
+		// listener's answer is held to the order of events (requireDeliveredOnce), under a give-up
+		// that decides no pass (takeOverSettleGiveUp).
 		listener.holdStartingGate()
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		var firstTries time.Time

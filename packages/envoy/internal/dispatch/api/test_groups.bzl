@@ -91,6 +91,7 @@ NO_DATABASE = [
     "TestAServerCancelStillAnswers500WithItsErrorLine",
     "TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive",
     "TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable",
+    "TestATakeOverWaitAfterSlowTriesLogsTheNextTryStartingPastItsPlan",
     "TestAV1OnlyRowOutsideTheFrozenListFails",
     "TestAWindowThatMovedAloneSendsNothing",
     "TestAWrittenIDIsFoundWhereASearchOfTheTextFindsIt",

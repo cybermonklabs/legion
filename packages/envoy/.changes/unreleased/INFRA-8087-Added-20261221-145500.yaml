@@ -2,9 +2,12 @@ kind: Added
 body: |-
   Dispatch logs `dispatch: a sender tries again through a listener take-over` at Info after each
   wait a delivery's sender makes while the listener is being replaced, with `target` (the route it
-  tries), `try` (the waits it has made so far) and `planned` (the moment, from its first try, at
-  which the schedule put the try that follows). A sender logs one such line per wait, at most
-  eight in the 12-second take-over window, and none outside a take-over.
+  tries), `try` (the waits it has made so far), `planned` (the moment, from its first try, at
+  which the schedule put the try that follows) and `started` (the moment, from its first try, at
+  which that try starts on the server's clock, so slow tries before it show as `started` past
+  `planned`). A sender logs one such line per wait, at most eight in the 12-second take-over
+  window, and none outside a take-over. A direct message's first try is its first registry read,
+  as a mention's is its resolution before its comment is stored.
 time: 2026-12-21T14:55:00Z
 custom:
   Issue: INFRA-8087
