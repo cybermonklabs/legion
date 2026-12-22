@@ -179,18 +179,24 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	return nil
 }
 
-// waitBoots waits for the record to hold count boots' own facts as applied (intake.DaemonBooted):
-// each is a boot's resume by rule and its admission pass.
+// waitBoots waits for the record to hold count boots' own facts as applied (bootsApplied): each is
+// a boot's resume by rule and its admission pass.
 func (r *ownerStepsRig) waitBoots(count int) {
 	r.t.Helper()
-	var applied int
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%d boots of the daemon to apply their facts", count), func() bool {
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
-			"boot:"+r.cfg.Project+":%").Scan(&applied); err != nil {
-			r.t.Fatalf("count the boots applied: %v", err)
-		}
-		return applied >= count
+		return r.bootsApplied() >= count
 	})
+}
+
+// bootsApplied is how many boots' own facts (intake.DaemonBooted) the record holds as applied.
+func (r *ownerStepsRig) bootsApplied() int {
+	r.t.Helper()
+	var applied int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
+		"boot:"+r.cfg.Project+":%").Scan(&applied); err != nil {
+		r.t.Fatalf("count the boots applied: %v", err)
+	}
+	return applied
 }
 
 // The real boot: a parent held before its retro for the child beneath it. The daemon stops and a
