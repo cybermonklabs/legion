@@ -787,9 +787,8 @@ func readInJoinedTransaction(ctx context.Context, st *store.Store, mode pgx.TxAc
 // the test's transaction until the bound ends; every other call takes milliseconds.
 const readBound = 3 * time.Second
 
-var projectReadAllowed = map[string]string{
-	"internal/corerun/workflowcore initializeComposition": "one indexed spent-point high-water lookup under the subject's verified tree (dispatch://INFRA-9065/artifact/c3-first-use-decisions-md)",
-}
+// The issue-table split no longer needs the legacy spent-point read waiver.
+var projectReadAllowed = map[string]string{}
 
 // A waiver skips both the read fence and its trace. The observed references must match the
 // allowlist, and the scan must see the ordinary guards so an empty walk cannot pass.
