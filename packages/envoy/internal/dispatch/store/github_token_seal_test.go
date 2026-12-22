@@ -10,7 +10,7 @@ import (
 )
 
 // These rows hold the seal of the GitHub tokens a linked account keeps (githubTokenSeal), written
-// ahead of it. It follows the sign-in pool's refresh-token seal (refresh_token_seal.go): AES-256-GCM
+// ahead of it. It follows the sign-in pool's refresh-token seal (peoplestore/refresh_token_seal.go): AES-256-GCM
 // under a key HKDF derives from the session signing keys, sealing under the current key and opening
 // under any key of the set. It differs in three ways these rows hold. Its key has a purpose of its
 // own, so neither seal opens the other's values. Its additional data binds the owner, the linked

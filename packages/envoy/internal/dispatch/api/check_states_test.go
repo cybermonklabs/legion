@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // checkStatesBlock is check block id carrying attributes, with words as its text.
@@ -64,12 +65,12 @@ var checkStatesTwoChecks = checkStatesBlock("k1", ciCheckOrdinary, "The server r
 var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 	checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server at the head.")
 
-// checkStatesTestSchedule is the production schedule with a short gap and a short poll, so a loop
-// a test runs is quick to answer; the retry and its ceiling are production's, which the test of a
-// failed read reads back.
+// checkStatesTestSchedule is the production schedule with a short gap, so a loop a test runs is
+// quick to answer; the retry and its ceiling are production's, which the test of a failed read
+// reads back.
 var checkStatesTestSchedule = checkStatesSchedule{
-	minGap: 50 * time.Millisecond, sweep: time.Minute, retry: 30 * time.Second, retryMax: 10 * time.Minute,
-	fenceWait: 30 * time.Second, fencePoll: 20 * time.Millisecond, batch: 20, rounds: 5,
+	minGap: 50 * time.Millisecond, retry: 30 * time.Second, retryMax: 10 * time.Minute,
+	batch: 20, rounds: 5,
 }
 
 // gitHubTrap is a stand-in for GitHub's API that serves every path, answers each request 500 and
@@ -144,13 +145,12 @@ type checkStatesRig struct {
 }
 
 // checkStatesRigOptions are what a rig is built with beyond its Verification document: whether
-// the settler's process runs no CI reconcile pass; and the CI bucket's MaxAge, an hour where it is
-// zero; and whether the listener's store asks Dispatch to verify a settlement (cistore.WithVerify).
-// noSummaryLoop is the settlement rig's (newCISettlementRigWith): the listener runs no summary
-// loop, so a test makes the listener's claims and settlements itself.
+// the settler's process runs no CI reconcile pass; and whether the listener's store asks Dispatch
+// to verify a settlement (cistore.WithVerify). The CI bucket keeps an hour's MaxAge in every rig
+// (newCIRecordRigOf). noSummaryLoop is the settlement rig's (newCISettlementRigWith): the listener
+// runs no summary loop, so a test makes the listener's claims and settlements itself.
 type checkStatesRigOptions struct {
 	currentHeadExpiry bool
-	ciTTL             time.Duration
 	ciVerify          bool
 	noSummaryLoop     bool
 }
@@ -163,7 +163,7 @@ func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 // newCheckStatesRigWith is newCheckStatesRig with options.
 func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
 	t.Helper()
-	ci := newCIRecordRigOf(t, cmp.Or(options.ciTTL, time.Hour), options.ciVerify)
+	ci := newCIRecordRigOf(t, options.ciVerify)
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	// The settler's reader of the record reads each head under every case spelling of its
 	// repository's name, as the process's own does (cmd/dispatch, cistore.WithSettlerLookup).
@@ -400,7 +400,7 @@ func settleOwed(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 // settleOwedBy is settleOwed with settler's passes, on database.
 func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	after := lastEventID(t, database)
 	for pass := 0; dueCheckStateMarks(t, database) > 0; pass++ {
 		if pass == 20 {
@@ -417,7 +417,7 @@ func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettl
 func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
 	after := lastEventID(t, rig.database)
-	ran, failed, owed := settler.settle(store.WithTransactionTracking(t.Context()), rig.issue)
+	ran, failed, owed := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.issue, ran, failed, owed)
 	}
@@ -552,7 +552,7 @@ func publishedHeads(t *testing.T, database *store.Store, issue string) []string 
 // and false where the compute holds none there.
 func computedState(t *testing.T, settler *checkStatesSettler, issue, repo, head, check string) (checkStateAt, bool) {
 	t.Helper()
-	computed, err := settler.compute(store.WithTransactionTracking(t.Context()), issue)
+	computed, err := settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}
@@ -702,28 +702,6 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	})
 	testcleanup.Add(t, stop)
 	return stop
-}
-
-// awaitEvents polls for up to within until the check.state_changed events above after hold one
-// that matches, and answers them; a read begun at or past within fails the test with what it read.
-// Each read runs on the test's own context, not on one that within ends: a read that within's end
-// cut short would fail the test with the read's error in place of this one.
-func awaitEvents(t *testing.T, database *store.Store, after int64, within time.Duration, matches func([]checkStatesEvent) bool) []checkStatesEvent {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		late := !time.Now().Before(deadline)
-		events := checkStateEventsAfterOn(t, testwait.Context(t), database, after)
-		if late {
-			t.Fatalf("no matching state event arrived within %s: %v", within, eventLines(events))
-		}
-		if matches(events) {
-			return events
-		}
-		<-tick.C
-	}
 }
 
 // revision is the revision of the key of pull request number of owner/repo at sha in the CI

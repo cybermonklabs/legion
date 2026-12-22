@@ -13,7 +13,8 @@ import (
 func file(sql string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(sql)} }
 
 // The runners apply what Load returns in the order it returns it, so the order is the versions'
-// even where the file names sort otherwise, and a rollback script is never among them.
+// even where the file names sort otherwise, and a rollback script is never among them: it is read
+// onto its forward migration.
 func TestLoadReturnsForwardMigrationsInVersionOrder(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{
@@ -27,7 +28,7 @@ func TestLoadReturnsForwardMigrationsInVersionOrder(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	want := []Migration{
-		{Version: 2, Name: "0002_second.up.sql", SQL: "select 2", Checksum: sha256Hex("select 2")},
+		{Version: 2, Name: "0002_second.up.sql", SQL: "select 2", Checksum: sha256Hex("select 2"), Down: "select -2", DownName: "0002_second.down.sql"},
 		{Version: 9, Name: "9_ninth.up.sql", SQL: "select 9", Checksum: sha256Hex("select 9")},
 		{Version: 10, Name: "0010_tenth.up.sql", SQL: "select 10", Checksum: sha256Hex("select 10")},
 	}
@@ -173,6 +174,17 @@ func TestLoadRefusesASetARunnerWouldApplyOtherThanAsWritten(t *testing.T) {
 				name: "migrations/0002_broken.up.sql",
 			},
 			want: []string{"read migration 0002_broken.up.sql: input/output error"},
+		},
+		{
+			name: "a rollback script that cannot be read",
+			set: unreadable{
+				MapFS: fstest.MapFS{
+					"migrations/0001_first.up.sql":   file("select 1"),
+					"migrations/0001_first.down.sql": file("select -1"),
+				},
+				name: "migrations/0001_first.down.sql",
+			},
+			want: []string{"read rollback script 0001_first.down.sql: input/output error"},
 		},
 		{
 			name: "every problem at once",

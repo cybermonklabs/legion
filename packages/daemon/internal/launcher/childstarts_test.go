@@ -1,8 +1,8 @@
 // The walk loads the launcher and every package it imports from source and builds a call graph
 // over the whole program, twice: without the race detector the test took 24 s at a 1.95 GB peak on
 // a development host and 66 s at 2.34 GB in a pod, and the detector multiplies both. So the race
-// build leaves this file out, and daemon-go's plain part for what the race build cannot run runs
-// its test by name.
+// build leaves this file out, and //packages/daemon/internal/launcher:launcher_norace_test, a build
+// without the race detector, runs its test by name.
 
 //go:build !race
 
@@ -37,7 +37,7 @@ type heldStart struct {
 // direction, so a dependency that adds a start to a function already here, or a function here that
 // no longer starts anything, is read again rather than let through on the old reason.
 var heldStarts = map[string]heldStart{
-	"(*" + launcherPackage + ".pidGuard).start -> (*os/exec.Cmd).Start":    {1, "the guard itself: it records the child's pid under the lock every reap holds"},
+	"(*" + launcherPackage + ".pidGuard).record -> (*os/exec.Cmd).Start":   {1, "the guard itself: it records the child's pid under the lock every reap holds"},
 	"(*" + launcherPackage + ".roleProcess).start -> (*os/exec.Cmd).Start": {1, "a generation: its manager records the pid under its own lock as it starts it, and the orphan reaper skips every manager's child"},
 	launcherPackage + ".runRoleShim -> (*os/exec.Cmd).Start":               {1, "role-init's shim, in role-init's own process: role-init's reaper skips its pid"},
 	// A review role's role-init fills the launch commits the shared object store lacks

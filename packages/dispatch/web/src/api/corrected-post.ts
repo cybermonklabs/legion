@@ -306,11 +306,22 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "issues advances": "the issues advancing a priority",
   "issues pinned": "the reader's pinned issues",
   "issues project": "a project's issue list",
+  "kept-edits":
+    "the prefix every query of the edits this browser keeps and cannot send sits under, which a Discard reads again",
+  "kept-edits answer":
+    "what the reader's read of a kept edit's document answered: live with its count of deletes, removed, deleted, or nothing",
+  "kept-edits documents":
+    "the documents this browser keeps edits of for the reader, each with its id, rows and name",
+  "kept-edits name": "the name Dispatch gives a document a kept edit belongs to",
+  "kept-edits rows":
+    "the rows of edits this browser keeps of one document: Yjs updates the reader typed, never stored in Dispatch",
+  "kept-edits transport": "the editor's transport module, which reads a kept row's text",
   "known-session": "whether Dispatch holds any record of a session, and its title: no post",
   "legion-daemon": "a project's Legion daemon setting",
   "legion-issue":
     "an issue's Legion state: its phase, its roles' claims and the daemon's last read",
   "machine-logins": "the reader's machine logins",
+  "me agreements": "the reader's Agree marks: ask ids, answer event ids and times",
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
   "new-issue-settings": "the label and session a new issue from the bar takes",
@@ -1317,7 +1328,7 @@ function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
   if (mark.kind === "edited") {
     return { ...row, edited_at: editedAfter(row.edited_at, mark.at) };
   }
-  const { deleted_by: _by, title_tree: _tree, ...kept } = row;
+  const { deleted_by: _by, title_piece: _piece, title_tree: _tree, ...kept } = row;
   return { ...kept, ...deletionMarks(mark.deletion), title: "" };
 }
 

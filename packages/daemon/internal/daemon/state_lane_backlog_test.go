@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -141,7 +141,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 			return ctx.Err()
 		}
 		publishedAtProducerStart = publishedCount()
-		workerCtx := store.ForConcurrentWorker(ctx)
+		workerCtx := pg.Worker(ctx, pg.ClassSupervise)
 		for i := backlogTransactions; i < len(transactions); i++ {
 			want := &transactions[i]
 			ids, err := r.commitIDs(workerCtx, r.records, writeTransaction(want))
@@ -175,7 +175,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	started := time.Now()
 	producerFinished := false
 	for {
-		drained, _ := r.runner.drain(store.ForConcurrentWorker(ctx), "LEGION", stateKinds)
+		drained, _ := r.runner.drain(pg.Worker(ctx, pg.ClassSupervise), "LEGION", stateKinds)
 		if !drained || ctx.Err() != nil {
 			t.Fatalf("the state lane did not drain (%v); log:\n%s", ctx.Err(), r.logged.String())
 		}
@@ -234,10 +234,10 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 					txIndex, part, messageIndex, len(state.events), message.FirstSeq, message.Seq, count, previousSeq+1, previousSeq+int64(count))
 			}
 			if message.Project != "LEGION" || message.Run != stateTestRun || message.StateID != stateID ||
-				state.key != record.OutboxKey(want.ids[offset]) || message.At != published[firstMessage].message.At {
+				state.key != r.key(t, want.ids[offset]) || message.At != published[firstMessage].message.At {
 				t.Fatalf("transaction %d part %d: project=%q run=%q stateId=%q key=%q at=%q, want LEGION / %s / %s / %s / %s",
 					txIndex, part, message.Project, message.Run, message.StateID, state.key, message.At,
-					stateTestRun, stateID, record.OutboxKey(want.ids[offset]), published[firstMessage].message.At)
+					stateTestRun, stateID, r.key(t, want.ids[offset]), published[firstMessage].message.At)
 			}
 			requireMoreAndBound(t, wire[messageIndex].payload, part == parts-1, fmt.Sprintf("transaction %d part %d", txIndex, part))
 			for i, event := range state.events {

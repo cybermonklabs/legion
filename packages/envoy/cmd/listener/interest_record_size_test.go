@@ -60,13 +60,14 @@ func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 	return client, url
 }
 
-// openRouteTestRegistries opens real interest and session registries and waits for their caches.
-// The record size and body limit tests use them to serve requests. The sender stamp, socket
-// read error, and publish refusal tests use them to set up cache hits and misses.
-func openRouteTestRegistries(t *testing.T, client *bus.Client, options ...store.OpenOption) (*store.Registry, *session.SessionRegistry) {
+// openRouteTestRegistries opens real interest and session registries, with stores and
+// sessionOptions on their opens, and waits for their caches. The record size and body limit tests
+// use them to serve requests. The sender stamp, socket read error, and publish refusal tests use
+// them to set up cache hits and misses.
+func openRouteTestRegistries(t *testing.T, client *bus.Client, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, options...)
+	registry, err := store.Open(ctx, client.Conn, stores...)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -74,7 +75,7 @@ func openRouteTestRegistries(t *testing.T, client *bus.Client, options ...store.
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the interest and role claim caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn)
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, sessionOptions...)
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -89,7 +90,9 @@ func recordSizeRegistration(t *testing.T, maxValue int32) (*listenerDeps, *clock
 	t.Helper()
 	client, url := recordSizeBus(t, maxValue)
 	fake := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	registry, sessions := openRouteTestRegistries(t, client, store.WithClock(fake.Now))
+	// Both registries run on the fake, as a listener runs both on the wall clock: a renewal is
+	// stamped with the registration time the session registry stamps.
+	registry, sessions := openRouteTestRegistries(t, client, []store.OpenOption{store.WithClock(fake.Now)}, session.WithSessionClock(fake.Now))
 	// Match the claim renewal rig's consumer and kept-role drain setup, on the
 	// server with the lower payload limit.
 	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, logging.NewWithWriter("test", io.Discard))
@@ -177,7 +180,7 @@ func requireWideRegistrationRenews(t *testing.T, sessionID string, tokenBytes in
 		t.Fatalf("seed %s's unrenewed claim: %v", role, err)
 	}
 	ctx := testwait.Context(t)
-	if _, err := deps.registry.UpsertWithin(ctx, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
+	if _, err := deps.registry.UpsertWithin(ctx, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 		t.Fatalf("register %s's interest in %s's lane: %v", sessionID, role, err)
 	}
 	testwait.Until(t, role+" to reach the role claim view", func() ([]string, bool) {
@@ -283,7 +286,7 @@ func TestARegistrationWhoseConsumerFilterIsPastTheMaxPayloadIsAnsweredTooLarge(t
 	if retry := recorder.Header().Get("Retry-After"); retry != "" {
 		t.Fatalf("the 413 carries Retry-After %q, want none: the same create is refused at every retry", retry)
 	}
-	var refusal deliveryRefusal
+	var refusal listenerwire.DeliveryRefusal
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal: %v", err)
 	}

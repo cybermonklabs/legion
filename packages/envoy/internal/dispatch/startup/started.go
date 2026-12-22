@@ -13,6 +13,10 @@
 // announces into the table and leaves the publish to the first process whose bus answers. It
 // goes directly through the bus client rather than the outbox: it is no issue's, document's or
 // project's event, and the outbox publishes only those.
+//
+// The pass that finds the fleet agreeing on its own commit is also where a change that must wait
+// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's delivery-rank
+// cutover, which commits with that agreement in the same transaction.
 package startup
 
 import (
@@ -109,6 +113,16 @@ type Deps struct {
 	// tuples too; a build of the release before this one inserts no list, and its announcement
 	// lists none.
 	TupleKinds func() []string
+	// Agreed, when set, runs in the announcing transaction of every pass that holds announceLock
+	// and finds every live process serving one stamped commit that is Commit (announce), before
+	// the announcement such a pass inserts, and whether or not it inserts one: at the moment the
+	// fleet first agrees on this build, and again at each later pass while it still does. What it
+	// writes in tx commits with the agreement the pass read, or not at all: an error rolls the
+	// whole transaction back, the announcement with it, and the next pass tries again. It answers
+	// what to run once the transaction has committed (nil for nothing), such as handing the events
+	// it appended to the broker. cmd/dispatch sets it to the delivery-rank cutover
+	// (api.DeliveryRankCutover), so this package imports no part of the API server.
+	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 }
 
 // Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
@@ -176,9 +190,12 @@ func (a *Announcer) pass(ctx context.Context) {
 // writes as tuples: a process whose heartbeat lapsed is no live process, so the fleet can agree
 // on a commit it does not serve, and its row would name that commit with another build's kinds.
 // A rollback to a build announced before is a change too, and is announced again under a new
-// seq. Without the lock it only reads, since the holder decides. FleetCommit is updated once the
-// transaction has committed. It reports whether an announcement awaits publishing: one this pass
-// inserted, or one its read found unpublished, which a pass that missed the lock learns as well.
+// seq. Without the lock it only reads, since the holder decides. A pass that holds the lock and
+// finds the fleet agreeing on this process's own commit runs Deps.Agreed in the same transaction
+// first, whether or not the latest announcement names that commit, and runs what it answers once
+// the transaction has committed. FleetCommit is updated once the transaction has committed. It
+// reports whether an announcement awaits publishing: one this pass inserted, or one its read found
+// unpublished, which a pass that missed the lock learns as well.
 func (a *Announcer) announce(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
@@ -196,23 +213,34 @@ func (a *Announcer) announce(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	var committed func()
 	if locked {
 		live, err := processes.Live(ctx, tx)
 		if err != nil {
 			return false, err
 		}
-		if commit, agreed := servedByEvery(live); agreed && commit == a.deps.Commit && (latest == nil || *latest != commit) {
-			var seq int64
-			if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2) returning seq`,
-				commit, a.deps.TupleKinds()).Scan(&seq); err != nil {
-				return false, fmt.Errorf("insert the announcement of %s: %w", commit, err)
+		if commit, agreed := servedByEvery(live); agreed && commit == a.deps.Commit {
+			if a.deps.Agreed != nil {
+				if committed, err = a.deps.Agreed(ctx, tx); err != nil {
+					return false, fmt.Errorf("act on every live server process serving %s: %w", commit, err)
+				}
 			}
-			slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
-			latest, unpublished = &commit, true
+			if latest == nil || *latest != commit {
+				var seq int64
+				if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2) returning seq`,
+					commit, a.deps.TupleKinds()).Scan(&seq); err != nil {
+					return false, fmt.Errorf("insert the announcement of %s: %w", commit, err)
+				}
+				slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
+				latest, unpublished = &commit, true
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
+	}
+	if committed != nil {
+		committed()
 	}
 	a.fleet.Store(latest)
 	return unpublished, nil

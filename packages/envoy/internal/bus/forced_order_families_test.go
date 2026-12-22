@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/forcedorder"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The forced-order rows of the plan's families 2 to 6 and 8 for the session family, on the hooked
@@ -41,18 +42,28 @@ type pendingSession struct {
 	id, agent string
 	seqs      []uint64
 	start     SessionConsumerStart
+	// pulledAt is read right before the pull that takes the session's messages, so it is at or
+	// before every pending timestamp the server then stamps (deliveredAfter).
+	pulledAt time.Time
 }
 
+// pendingSession registers id and leaves it pending, every call made under the shared wait's
+// context (testwait.Context) and made again once the connection is back where it sent nothing
+// (madeAgainOnceBack, forcedPull).
 func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	s := &pendingSession{id: id, agent: contracts.LegacyAgentSubject(id)}
 	s.seqs = r.publish(t, s.agent, forcedMessages)
-	start, err := r.consumers.Ensure(ctx, id, []string{s.agent}, s.seqs[0])
-	if err != nil {
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = r.consumers.Ensure(ctx, id, []string{s.agent}, s.seqs[0])
+		return err
+	}); err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
 	s.start = start
+	s.pulledAt = time.Now()
 	pull, err := forcedPull(t, ctx, r.consumers, start, id)
 	if err != nil {
 		t.Fatalf("pull %s: %v", id, err)
@@ -80,10 +91,12 @@ func consumerInfoWithin(ctx context.Context, js natsgo.JetStreamContext, reads *
 	})
 }
 
-// streamConsumerNames is every consumer name of the stream.
+// streamConsumerNames is every consumer name of the stream, listed on a JetStream context that
+// takes testnats.MaxWait just before the listing, so the listing waits the span left to the end of
+// a wait on the server's own fact, not nats.go's five seconds.
 func (r *forcedRig) streamConsumerNames(t *testing.T) []string {
 	t.Helper()
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,16 +158,21 @@ func (r *forcedRig) spy(t *testing.T) (*forcedSpy, *natsgo.Conn) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	return spy, conn
 }
 
-// settled is what the spy heard once the server answered a request sent after every one it saw.
+// settled is what the spy heard once the server answered a request sent after every one it saw,
+// and a span of 50 ms after. The rig's servers can be a cluster, where a request another
+// connection sends reaches the spy's member over a route, which no flush of the spy's own
+// connection orders, so the span is the window in which a create or an update sent before the
+// call must reach the spy: each caller reads it for an absence (no name created twice, no stream
+// update), which no later action on the spy's connection proves.
 func (s *forcedSpy) settled(t *testing.T, conn *natsgo.Conn) ([]string, int) {
 	t.Helper()
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -186,6 +204,7 @@ func TestForcedOrderARestartKilledBeforeItsCreateDeliversEveryMessageAfterRecove
 
 func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
+	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_killed_restart")
 	killed := errors.New("the process was killed before its create")
 	var fired atomic.Int32
@@ -193,7 +212,10 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 		fired.Add(1)
 		return killed
 	})
-	if _, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent}); !errors.Is(err, killed) {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		return err
+	}); !errors.Is(err, killed) {
 		t.Fatalf("the restart = %v, want the kill", err)
 	}
 	// Control: the kill reached the create.
@@ -202,13 +224,14 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 	}
 	r.consumers.Close()
 	other := forcedProcess(t, r.urls)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	recovered, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
-	if err != nil {
+	var recovered SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		recovered, err = other.Ensure(ctx, s.id, []string{s.agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("the other process's registration: %v", err)
 	}
-	got := delivered(t, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, recovered, s.id) })
+	got := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, recovered, s.id) })
 	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer the other process recovered")
 }
 
@@ -224,6 +247,7 @@ func TestForcedOrderAPausedCreatorThatFinishesAfterAnotherProcessRegisteredCreat
 
 func aPausedCreator(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
+	ctx := testwait.Context(t)
 	spy, spyConn := r.spy(t)
 	id := "ses_forced_paused_creator"
 	agent := contracts.LegacyAgentSubject(id)
@@ -236,30 +260,25 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 	})
 	first := make(chan error, 1)
 	go func() {
-		_, err := r.consumers.Ensure(context.Background(), id, []string{agent}, seqs[0])
-		first <- err
+		first <- madeAgainOnceBack(ctx, func() error {
+			_, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+			return err
+		})
 	}()
 	// Control: the first creator is inside its create.
-	select {
-	case name := <-reached:
-		t.Logf("the first creator is paused in its create of %s", name)
-	case <-time.After(30 * time.Second):
-		t.Fatal("control: the first creator never reached its create")
-	}
+	name := testwait.Receive(t, "control: the first creator to reach its create", reached)
+	t.Logf("the first creator is paused in its create of %s", name)
 	other := forcedProcess(t, r.urls)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	registered, err := other.Ensure(ctx, id, []string{agent}, seqs[0])
-	if err != nil {
+	var registered SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		registered, err = other.Ensure(ctx, id, []string{agent}, seqs[0])
+		return err
+	}); err != nil {
 		t.Fatalf("the other process's registration: %v", err)
 	}
 	close(release)
-	select {
-	case err := <-first:
-		t.Logf("the paused creator answered %v once released", err)
-	case <-time.After(30 * time.Second):
-		t.Fatal("the paused creator did not answer within 30 s of its release")
-	}
+	err := testwait.Receive(t, "the paused creator to answer once released", first)
+	t.Logf("the paused creator answered %v once released", err)
 	forcedCleanup(t, other, id)
 	creates, _ := spy.settled(t, spyConn)
 	if twice := createdTwice(creates); twice != "" {
@@ -283,18 +302,25 @@ func TestForcedOrderAReplacementLostRightAfterItsPublishStartsAtTheSavedStart(t 
 
 func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
+	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_lost_after_publish")
-	restarted, err := r.consumers.RestartAtFloor(context.Background(), s.id, []string{s.agent})
-	if err != nil {
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		return err
+	}); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id))
 	other := forcedProcess(t, r.urls)
-	again, err := other.Ensure(context.Background(), s.id, []string{s.agent}, 0)
-	if err != nil {
+	var again SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		again, err = other.Ensure(ctx, s.id, []string{s.agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("the other process's registration: %v", err)
 	}
-	got := delivered(t, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, again, s.id) })
+	got := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, again, s.id) })
 	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer created again after the loss")
 }
 
@@ -315,10 +341,13 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	// (Hooks.Hold at MetaApply).
 	skipOnARefusedServer(t)
 	r := newForcedRig(t, forcedorder.Topologies[2])
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_answered_unled")
-	restarted, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-	if err != nil {
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		return err
+	}); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id))
@@ -334,14 +363,21 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 		aRegistrationWhoseHeldCandidateReadsAbsent(t, r, other, s, holds)
 		return
 	}
-	again, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
-	if err != nil {
+	var again SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		again, err = other.Ensure(ctx, s.id, []string{s.agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("the other process's registration: %v", err)
 	}
 	for _, hold := range holds {
 		t.Logf("held %s", hold.Reached(t))
 	}
-	if info, err := other.Info(ctx, s.id); err != nil || consumerLed(other.client.Connection(), info) {
+	var info *jetstream.ConsumerInfo
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		info, err = other.Info(ctx, s.id)
+		return err
+	}); err != nil || consumerLed(other.client.Connection(), info) {
 		t.Fatalf("control: %s when the registration answered = %+v, %v; want its info, with no leader", forcedName(again, s.id), info, err)
 	}
 	released := time.AfterFunc(forcedWindow+time.Second, func() {
@@ -350,12 +386,12 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 		}
 	})
 	t.Cleanup(func() { released.Stop() })
-	got := delivered(t, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, again, s.id) })
+	got := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, again, s.id) })
 	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer the registration answered before it was led")
 }
 
 // aRegistrationWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
-// consumer no member has applied "not found" (nats-server v2.15.3): the held candidate's create
+// consumer no member has applied "not found" (nats-server v2.15.4): the held candidate's create
 // ends at its bound, its info answers not found, and the registration retires it and reserves a
 // fresh candidate. The holds are released once that reservation is written, so the held candidate
 // is applied after all, beside the fresh one. The registration answers the fresh candidate; the
@@ -363,17 +399,25 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 // deletes it and drops it from the record, after which the stream holds no consumer of the
 // session that the record does not name; and the fresh one delivers every message after the
 // saved start. The control: the server answers the held candidate's info "not found" when the
-// fresh one is reserved, so the retirement followed that answer.
+// fresh one is reserved, so the retirement followed that answer. Each wait for the registration,
+// its record and the held candidate's apply is a wait for that fact through the shared wait
+// (testwait.Until, testwait.Receive), made under the shared wait's context (testwait.Context); the
+// create's own bound is the product's (consumernames' CreateBound), which the row holds the
+// candidate past.
 func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, other *SessionConsumers, s *pendingSession, holds []*testnats.Hold) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	type answer struct {
 		start SessionConsumerStart
 		err   error
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		start, err := other.Ensure(ctx, s.id, []string{s.agent}, 0)
+		var start SessionConsumerStart
+		err := madeAgainOnceBack(ctx, func() (err error) {
+			start, err = other.Ensure(ctx, s.id, []string{s.agent}, 0)
+			return err
+		})
 		answered <- answer{start, err}
 	}()
 	held := ""
@@ -385,18 +429,18 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 		}
 		held = event.Consumer
 	}
-	fresh := ""
-	for deadline := time.Now().Add(forcedLed); fresh == ""; time.Sleep(20 * time.Millisecond) {
-		_, candidate, retired := forcedSelection(t, r.conn, s.id)
-		if candidate != "" && candidate != held && slices.Contains(retired, held) {
-			fresh = candidate
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the registration did not retire %s and reserve a fresh candidate within %s (candidate %q, retired %v)", held, forcedLed, candidate, retired)
-		}
+	// selection is what the row reads of the session's record while it waits for the fresh
+	// candidate.
+	type selection struct {
+		Candidate string
+		Retired   []string
 	}
-	js, err := r.conn.JetStream()
+	reserved := testwait.Until(t, fmt.Sprintf("the registration to retire %s and reserve a fresh candidate", held), func() (selection, bool) {
+		_, candidate, retired := forcedSelection(t, r.conn, s.id)
+		return selection{Candidate: candidate, Retired: retired}, candidate != "" && candidate != held && slices.Contains(retired, held)
+	})
+	fresh := reserved.Candidate
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,29 +450,18 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 	for _, hold := range holds {
 		hold.Release()
 	}
-	var got answer
-	select {
-	case got = <-answered:
-	case <-time.After(forcedLed):
-		t.Fatalf("the other process's registration did not answer within %s of the release", forcedLed)
-	}
+	got := testwait.Receive(t, "the other process's registration to answer once the holds were released", answered)
 	if got.err != nil {
 		t.Fatalf("the other process's registration: %v", got.err)
 	}
 	if got.start.Name != fresh {
 		t.Fatalf("the registration answered %s, want the fresh candidate %s", got.start.Name, fresh)
 	}
-	applied, cancelApplied := context.WithTimeout(context.Background(), forcedLed)
-	defer cancelApplied()
 	reads := testnats.NewReadLimit()
-	for ; ; time.Sleep(20 * time.Millisecond) {
-		if _, err = consumerInfoWithin(applied, js, reads, held); err == nil {
-			break
-		}
-		if applied.Err() != nil {
-			t.Fatalf("the held candidate %s was not applied within %s of the release: %v", held, forcedLed, err)
-		}
-	}
+	testwait.Until(t, fmt.Sprintf("the held candidate %s to be applied once the holds were released", held), func() (string, bool) {
+		_, err := consumerInfoWithin(ctx, js, reads, held)
+		return fmt.Sprintf("its info answered %v", err), err == nil
+	})
 	if current, _, retired := forcedSelection(t, r.conn, s.id); current != fresh || !slices.Contains(retired, held) {
 		t.Fatalf("the record names current %s and retired %v while the server holds %s; want current %s and %s retired", current, retired, held, fresh, held)
 	}
@@ -439,7 +472,7 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 	if names := forcedSessionNames(t, other, s.id); !slices.Equal(names, []string{fresh}) {
 		t.Fatalf("after the cleanup the stream holds %v for %s, want only the current %s", names, s.id, fresh)
 	}
-	delivery := delivered(t, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, got.start, s.id) })
+	delivery := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, got.start, s.id) })
 	requireDeliveredFrom(t, delivery, s.seqs[forcedAcked:], s.seqs, "the fresh candidate the registration answered after it retired the held one")
 }
 
@@ -467,16 +500,24 @@ func TestForcedOrderADeleteOfAConsumerAlreadyGoneKeepsEveryUnacknowledgedMessage
 
 func aDeleteOfAConsumerAlreadyGone(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
+	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_delete_absent")
 	r.RemoveFromOutside(t, r.conn, Stream, forcedName(s.start, s.id))
-	floor, err := r.consumers.Delete(context.Background(), s.id, nil)
+	var floor uint64
+	err := madeAgainOnceBack(ctx, func() (err error) {
+		floor, err = r.consumers.Delete(ctx, s.id, nil)
+		return err
+	})
 	t.Logf("the delete of the absent consumer answered floor %d, %v", floor, err)
 	other := forcedProcess(t, r.urls)
-	again, err := other.Ensure(context.Background(), s.id, []string{s.agent}, 0)
-	if err != nil {
+	var again SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		again, err = other.Ensure(ctx, s.id, []string{s.agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("the next registration: %v", err)
 	}
-	got := delivered(t, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, again, s.id) })
+	got := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, other, again, s.id) })
 	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer registered after the delete")
 }
 
@@ -494,47 +535,55 @@ func TestForcedOrderLostSelectionStateRefusesToCreate(t *testing.T) {
 func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 	for name, lose := range map[string]func(t *testing.T, kv jetstream.JetStream, sessionID string){
 		"the bucket deleted": func(t *testing.T, js jetstream.JetStream, _ string) {
-			if err := js.DeleteKeyValue(context.Background(), selectionBucket); err != nil {
+			if err := js.DeleteKeyValue(testwait.Context(t), selectionBucket); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"the key deleted": func(t *testing.T, js jetstream.JetStream, sessionID string) {
-			kv, err := js.KeyValue(context.Background(), selectionBucket)
+			ctx := testwait.Context(t)
+			kv, err := js.KeyValue(ctx, selectionBucket)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := kv.Delete(context.Background(), sessionID); err != nil {
+			if err := kv.Delete(ctx, sessionID); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"the bucket recreated empty with no sentinel": func(t *testing.T, js jetstream.JetStream, _ string) {
-			if err := js.DeleteKeyValue(context.Background(), selectionBucket); err != nil {
+			ctx := testwait.Context(t)
+			if err := js.DeleteKeyValue(ctx, selectionBucket); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := js.CreateKeyValue(context.Background(), jetstream.KeyValueConfig{Bucket: selectionBucket, History: 1, Storage: jetstream.FileStorage}); err != nil {
+			if _, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: selectionBucket, History: 1, Storage: jetstream.FileStorage}); err != nil {
 				t.Fatal(err)
 			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newForcedRig(t, topo)
-			ctx := context.Background()
+			ctx := testwait.Context(t)
 			id := "ses_forced_lost_state"
 			agent := contracts.LegacyAgentSubject(id)
 			seqs := r.publish(t, agent, 3)
 			// Control: with the state intact the registration creates the session's consumer.
-			start, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
-			if err != nil {
+			var start SessionConsumerStart
+			if err := madeAgainOnceBack(ctx, func() (err error) {
+				start, err = r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+				return err
+			}); err != nil {
 				t.Fatalf("control: the registration before the loss: %v", err)
 			}
-			js, err := jetstream.New(r.conn)
+			js, err := jetstream.New(r.conn, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			lose(t, js, id)
 			r.RemoveFromOutside(t, r.conn, Stream, forcedName(start, id))
 			other := forcedProcess(t, r.urls)
-			_, err = other.Ensure(ctx, id, []string{agent}, 0)
+			err = madeAgainOnceBack(ctx, func() error {
+				_, err := other.Ensure(ctx, id, []string{agent}, 0)
+				return err
+			})
 			if err == nil || !forcedLostState(err) {
 				t.Fatalf("the registration after the loss = %v, want a refusal for lost selection state", err)
 			}
@@ -559,9 +608,9 @@ func TestForcedOrderAFullCapServesEverySessionCallWithNoCapUpdate(t *testing.T) 
 func aFullCap(t *testing.T, topo forcedTopology) {
 	// The keeper's period is an hour, so the cap lowered below stays lowered for the row.
 	r := newForcedRig(t, topo, WithKeepInterval(time.Hour))
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_full_cap")
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -590,27 +639,47 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	}
 	spy, spyConn := r.spy(t)
 
-	restarted, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-	if err != nil {
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		return err
+	}); err != nil {
 		t.Fatalf("the restart at a full cap: %v", err)
 	}
-	got := delivered(t, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) {
+	got := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) {
 		return forcedPull(t, ctx, r.consumers, restarted, s.id)
 	})
 	requireDelivered(t, got, s.seqs[forcedAcked:], "the consumer restarted at a full cap")
+	// The deregistration records the consumer's ack floor as the server reports it, and the
+	// registration after it starts at the sequence after that floor (Delete, Ensure). The read
+	// above acks each message without waiting for the server (deliveredAfter), and on a cluster the
+	// server can answer the delete's read of the floor before it has applied those acks: the
+	// registration then starts below them and hands them over again, which a session's
+	// at-least-once delivery allows and the exact check below does not. An R1 cluster did that in
+	// #9300's merge group (run 50194000659), handing 25 to 30 over again. So the row deregisters
+	// once the server holds nothing awaiting an ack, as pendingSession waits for its own acks.
+	waitForAckPending(t, r.consumers, s.id, 0)
 
-	if _, err := r.consumers.Delete(ctx, s.id, nil); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := r.consumers.Delete(ctx, s.id, nil)
+		return err
+	}); err != nil {
 		t.Fatalf("the deregistration at a full cap: %v", err)
 	}
 	later := r.publish(t, s.agent, 3)
-	again, err := r.consumers.Ensure(ctx, s.id, []string{s.agent}, 0)
-	if err != nil {
+	var again SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		again, err = r.consumers.Ensure(ctx, s.id, []string{s.agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("the registration right after the deregistration at a full cap: %v", err)
 	}
 	got = delivered(t, later, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
 	requireDelivered(t, got, later, "the consumer registered again at a full cap")
 
-	if err := r.consumers.UpdateFilter(ctx, s.id, []string{s.agent, "notifications.team.forced-full-cap"}); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		return r.consumers.UpdateFilter(ctx, s.id, []string{s.agent, "notifications.team.forced-full-cap"})
+	}); err != nil {
 		t.Fatalf("the filter change at a full cap: %v", err)
 	}
 	if _, updates := spy.settled(t, spyConn); updates != 0 {
@@ -629,12 +698,15 @@ func TestForcedOrderOutOfOrderAcksKeepTheEarlierPendingMessage(t *testing.T) {
 
 func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	id := "ses_forced_out_of_order"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, 3)
-	start, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
-	if err != nil {
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	pull, err := forcedPull(t, ctx, r.consumers, start, id)
@@ -650,8 +722,11 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	pull.Stop()
 	// Control: the first message is still awaiting its ack.
 	waitForAckPending(t, r.consumers, id, 1)
-	restarted, err := r.consumers.RestartAtFloor(ctx, id, []string{agent})
-	if err != nil {
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = r.consumers.RestartAtFloor(ctx, id, []string{agent})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	got := delivered(t, seqs, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, restarted, id) })
@@ -669,21 +744,27 @@ func TestForcedOrderASavedStartRetentionPassedStartsAtTheStreamsFirstSequence(t 
 
 func aSavedStartRetentionPassed(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	id := "ses_forced_retention"
 	agent := contracts.LegacyAgentSubject(id)
 	first := r.publish(t, agent, 3)
-	start, err := r.consumers.Ensure(ctx, id, []string{agent}, first[0])
-	if err != nil {
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = r.consumers.Ensure(ctx, id, []string{agent}, first[0])
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	got := delivered(t, first, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, start, id) })
 	requireDelivered(t, got, first, "the first consumer")
-	if _, err := r.consumers.Delete(ctx, id, nil); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := r.consumers.Delete(ctx, id, nil)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	later := r.publish(t, agent, 4)
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,8 +775,11 @@ func aSavedStartRetentionPassed(t *testing.T, topo forcedTopology) {
 	if info, err := js.StreamInfo(Stream); err != nil || info.State.FirstSeq != later[2] {
 		t.Fatalf("control: the stream's first sequence after the purge is %v (%v), want %d", info, err, later[2])
 	}
-	again, err := r.consumers.Ensure(ctx, id, []string{agent}, 0)
-	if err != nil {
+	var again SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		again, err = r.consumers.Ensure(ctx, id, []string{agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	got = delivered(t, later[2:], func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, id) })
@@ -713,9 +797,12 @@ func TestForcedOrderLongSessionIDsAreKeptApartAndRefusedAsToday(t *testing.T) {
 
 func longSessionIDs(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	long := strings.Repeat("a", 254)
-	if _, err := r.consumers.Ensure(ctx, long, []string{contracts.LegacyAgentSubject(long)}, 0); err == nil || !strings.Contains(err.Error(), "consumer name is too long, maximum allowed is 255") {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := r.consumers.Ensure(ctx, long, []string{contracts.LegacyAgentSubject(long)}, 0)
+		return err
+	}); err == nil || !strings.Contains(err.Error(), "consumer name is too long, maximum allowed is 255") {
 		t.Fatalf("a 254-byte id: %v, want the server's 10102 answer", err)
 	}
 	ids := []string{strings.Repeat("a", 250) + "bbb", strings.Repeat("a", 250) + "ccc"}
@@ -723,8 +810,11 @@ func longSessionIDs(t *testing.T, topo forcedTopology) {
 	for _, id := range ids {
 		agent := contracts.LegacyAgentSubject(id)
 		seqs := r.publish(t, agent, 2)
-		start, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
-		if err != nil {
+		var start SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			start, err = r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+			return err
+		}); err != nil {
 			t.Fatalf("a 253-byte id: %v", err)
 		}
 		names[forcedName(start, id)] = true

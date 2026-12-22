@@ -40,7 +40,7 @@ func (c *stateCell) replyAlreadyQueued(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe responder: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush responder subscription: %v", err)
 	}
 
@@ -79,10 +79,10 @@ func (c *stateCell) replyAlreadyQueued(t *testing.T) {
 
 	// The server delivers the responder's reply before answering the client's flush,
 	// so the reply bytes are queued in the request's inbox once both flushes pass.
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush responder reply: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush client connection: %v", err)
 	}
 

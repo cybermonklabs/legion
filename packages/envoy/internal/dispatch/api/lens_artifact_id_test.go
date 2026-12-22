@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestALensMovedOntoADocumentRecordsThatDocumentsRow: every write that puts a lens on a document
@@ -32,13 +33,11 @@ import (
 // assertion as its stated tuples and graphstore.QueueNodes, then graphstore.Caused under an event
 // the test appends (QueueCaused, planPointerCheck). LM and LF then read live, answer their on in
 // GET /api/v1/lenses?on= naming C and record C's row; LX reads live on F and records no row.
-// Alice's delete of A, which keeps A's row, leaves LM, LF and LX live, each answering its on in GET
-// /api/v1/lenses?on= naming the parent it was moved to. C is then removed as the release before
-// this one removes it (removeAsTheReleaseBefore), which deletes its row, and the block-index
-// tick's sweep runs (sweepAsTheTick): the row LM and LF recorded no longer stands at C's address,
-// so the sweep takes them gone, each answering GET /api/v1/lenses?on= and GET
-// /api/v1/references?to= by its own address what the same read of a lens nobody wrote answers, 404
-// NOT_FOUND byte for byte once the id is substituted, and LX stays live on F.
+// Alice's removal of A leaves LM, LF and LX live, each answering its on in GET /api/v1/lenses?on=
+// naming the parent it was moved to; her removal of C takes LM and LF gone, each answering GET
+// /api/v1/lenses?on= and GET /api/v1/references?to= by its own address what the same read of a
+// lens nobody wrote answers, 404 NOT_FOUND byte for byte once the id is substituted, and leaves LX
+// live on F.
 func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -88,10 +87,10 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 	}
 
 	// requireAfterRemoval fails, naming the lens, unless each of lenses on parent reads want after
-	// the delete or the removal of the document at removed: a lens that reads live answers GET
-	// /api/v1/lenses?on= its address 200 with its on naming parent, and one that reads gone answers
-	// alice's GET /api/v1/lenses?on= and GET /api/v1/references?to= of its address what the same
-	// read of a lens nobody wrote answers (requireReadsAsALensNobodyWrote).
+	// the removal of the document at removed: a lens that reads live answers GET /api/v1/lenses?on=
+	// its address 200 with its on naming parent, and one that reads gone answers alice's GET
+	// /api/v1/lenses?on= and GET /api/v1/references?to= of its address what the same read of a lens
+	// nobody wrote answers (requireReadsAsALensNobodyWrote).
 	requireAfterRemoval := func(removed, parent, want string, lenses ...lensInvoked) {
 		t.Helper()
 		for _, lens := range lenses {
@@ -116,8 +115,7 @@ func TestALensMovedOntoADocumentRecordsThatDocumentsRow(t *testing.T) {
 	removedDocument(t, rig.handler, a.ID)
 	requireAfterRemoval(aAddress, cAddress, graphstore.StateLive, lm, lf)
 	requireAfterRemoval(aAddress, f.Address, graphstore.StateLive, lx)
-	removeAsTheReleaseBefore(t, rig.database, c)
-	sweepAsTheTick(t, rig.database)
+	removedDocument(t, rig.handler, c.ID)
 	requireAfterRemoval(cAddress, cAddress, graphstore.StateGone, lm, lf)
 	requireAfterRemoval(cAddress, f.Address, graphstore.StateLive, lx)
 }
@@ -246,12 +244,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	if err := owner.Tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the removal of %s: %v", d.RefKey, err)
 	}
-	var response *httptest.ResponseRecorder
-	select {
-	case response = <-answered:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the lens write on %s did not answer within 30s of the removal", dAddress)
-	}
+	response := testwait.Receive(t, "the lens write on "+dAddress+" to answer after the removal", answered)
 	want := nodeGone(graphstore.KindArtifact, d.RefKey).(*apiError)
 	refusal := decodeBody[refusalAnswer](t, response)
 	if response.Code != want.code.V1Status() || refusal.Code != want.code.V1Name() || refusal.Error != want.message {

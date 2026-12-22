@@ -217,9 +217,11 @@ const actor = InboundActorSchema;
  *  `postFileRoundTrip`, parse and render the text and answer it, and call no store), the
  *  related-item check (`related`, `POST /api/v1/projects/{key}/related`: its
  *  handler's `answerRelated` runs `relatedCheck` with `record` unset, so no related_checks record
- *  is written), and a result's dry run (`dryRunResult`, a validation-only preview,
+ *  is written), a result's dry run (`dryRunResult`, a validation-only preview,
  *  `POST /api/v1/issues/{key}/results/dry-run`: its handler, `dryRunCheckResult`, records nothing
- *  and appends no event). */
+ *  and appends no event), and a status change's dry run (`dryRunStatusChange`,
+ *  `POST /api/v1/issues/{key}/status-change` with `dry_run`: `changeIssueStatusFrom` answers it
+ *  from the plan its planning transaction made, which it rolls back, and runs no step). */
 const STORE_NOTHING = new WeakSet<z.ZodType>();
 
 /** `row`, marked as the row of a route that stores nothing (`rowStores`). */
@@ -324,6 +326,9 @@ export const WRITE_ROWS = {
       external_links: z.array(externalLink).nullish(),
     }),
   }),
+  /** `checkStatusChange` reads nothing of a dry run's answer but that it is no refusal: any object
+   *  Dispatch answers is the row. */
+  dryRunStatusChange: storesNothing(z.looseObject({})),
   ask: askWrite,
   artifactAsk: askWrite,
   editAsk: writeObject({ ...ask, question: askFields.question }),

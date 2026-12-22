@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # packages/envoy/cmd/spec-check/spec-files.sh
 #
-# envoy-go-build's two steps over this repository's spec files
-# (.github/workflows/ci-job-envoy-go-build.yaml), as one test
-# (//packages/envoy/cmd/spec-check:spec_files): "Check this repository's spec files with the
-# composite action", which is .github/actions/spec-check's check.sh in its run mode with the command
-# given as its binary, over the action's default path, .dispatch/spec, with allow-empty (main holds
-# no spec file yet, so a missing directory reads as the empty tree); then "Read the statement count
-# the spec-file action hands to the job", which refuses a count that is not a whole number.
+# This repository's spec-file check, as one test (//packages/envoy/cmd/spec-check:spec_files):
+# .github/actions/spec-check's check.sh in its run mode with the command given as its binary, over
+# the action's default path, .dispatch/spec, with allow-empty (main holds no spec file yet, so a
+# missing directory reads as the empty tree); then a read of the statement count the action hands
+# on, which refuses a count that is not a whole number.
 #
 # Usage, from the root of a tree that holds the action and the spec files:
 #   spec-files.sh <spec-check binary>

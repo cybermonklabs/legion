@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -132,7 +133,7 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 	}
 
 	errRolledBack := errors.New("the caller's transaction fails after the decline")
-	err = Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-b", at.Add(2*time.Hour), PodReleaseLeftPodClose))
 		if err != nil || !told {
 			return fmt.Errorf("the read of pod-b in the caller's transaction = %t, %w", told, err)

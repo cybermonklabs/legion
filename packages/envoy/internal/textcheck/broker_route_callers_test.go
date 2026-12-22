@@ -33,8 +33,9 @@ const brokerRoutesTable = "../cipher/api/routes_table.go"
 
 // keySetRouteWrappers are the adapters of the route table whose caller presents an identity token
 // the broker checks against an issuer's key set: a row whose handler is a call of one of them,
-// bare or inside bounded(bound, h), is a route of the class.
-var keySetRouteWrappers = []string{"accountAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
+// bare or inside bounded(bound, h), is a route of the class. introspectorAuth is of accountAuth's
+// class (authAccount), handing its handler the caller's account in place of its name.
+var keySetRouteWrappers = []string{"accountAuth", "accountScopedAuth", "introspectorAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
 
 // otherRouteAdapters are the route table's other adapters, whose caller presents no identity token
 // the broker checks against a key set: public takes no credential, launcherAuth and
@@ -56,7 +57,7 @@ var bodyTokenRoutes = []string{"/v1/launcher-credentials/token", "/v1/enrollment
 // fixtures and support, dependencies, the end-to-end tests and the check and development scripts.
 // A directory named dev-* under a cmd directory is a development command and passed over too, and
 // so is any hidden directory.
-var passedOverDirs = []string{"node_modules", "__tests__", "test", "testdata", "e2e", "scripts", "ciphertest", "ciphertokentest", "holdrecordtest"}
+var passedOverDirs = []string{"node_modules", "__tests__", "test", "testdata", "e2e", "scripts", "ciphertest", "ciphertokentest", "holdrecordtest", "accountsessiontest"}
 
 // brokerServer is the broker's own server, from the repository's root: its packages answer the
 // routes, and a path they name is a route they serve or a link they write, not a call.
@@ -148,6 +149,11 @@ var routeCallers = []callerRow{
 		why:   "client: Dispatch's broker client, which relays a person's pages and decisions",
 	},
 	{
+		files: []string{"packages/envoy/cipherappops/cipherappops.go"},
+		tests: []namedTest{goTest("packages/envoy/cipherappops", "TestABrokerOutageKeepsItsRetryAfter")},
+		why:   "client: the GitHub App operations Dispatch and the daemons ask the broker to make (Path)",
+	},
+	{
 		files: []string{"packages/envoy/cmd/listener/edge_repositories.go"},
 		tests: []namedTest{
 			goTest("packages/envoy/cmd/listener", "TestAnEdgeRegistrationRelaysTheBrokersRetryAfter"),
@@ -174,12 +180,20 @@ var routeCallers = []callerRow{
 		why:   "reader of the NATS writer hold's answers; nothing in production imports it",
 	},
 	{
+		files: []string{"packages/envoy/internal/cipherclient/accountsession.go"},
+		why:   "not a client of these routes: it enrols a session (kind session) under a launcher proof with no token in the body, renews it under the renewal proof, and asks for and releases its grants under the session's proof; its token exchange goes through brokerclient.go",
+	},
+	{
 		files: []string{"packages/envoy/cmd/cipher/login.go"},
 		why:   "not a client: it enrols a person's session (kind session) under a launcher proof, with no token in the body",
 	},
 	{
 		files: []string{"packages/envoy/cmd/cipher/chain.go"},
 		why:   "not a client: GET /v1/enrollments/self, a proof route",
+	},
+	{
+		files: []string{"packages/cipher-client/src/signin-pass-over.ts"},
+		why:   "not a client: GET /v1/enrollments/self, a proof route (chain.go's check, in the TypeScript client)",
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/helper/broker.go"},

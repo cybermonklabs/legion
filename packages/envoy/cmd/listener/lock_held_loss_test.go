@@ -319,10 +319,12 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 //
 // The sweep reads the head of each lane of a role under the role's guard. The proxy holds back the
 // read of the default lane's head, so the sweep holds the guard with that read in flight, which the
-// row reads as a guard it cannot take (the control); the cut then loses that read, and the sweep
-// reads the head of the role's 30-minute lane with the connection down, which answers the loss at
-// once, and lets the guard go. The sweep's next pass, on the connection that came back, reads both
-// lanes again and hands them over.
+// row reads as a guard it cannot take (the control); the cut then loses that read after it was
+// sent, and the pass leaves that lane to its next pass. The sweep then reads the head of the role's
+// 30-minute lane with the connection down, which sends nothing and answers the loss at once: the
+// sweep lets the guard go while it waits for the connection, and once the connection is back takes
+// the guard again and reads that lane again, so the same pass hands its copy over. The sweep's next
+// pass reads the default lane again and hands it over.
 //
 // The negative control of each subtest is its mark taken out (bus.WithLockHeld in
 // sweptRoleHandover, and the head reads' in sweepKeptRoleLanes): the call made with the connection
@@ -383,7 +385,7 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 		passed := make(chan struct{})
 		go func() {
 			defer close(passed)
-			sweepKeptRoleLanes(ctx, rig.cfg, sweep)
+			sweepPassEnded(ctx, rig.cfg, sweep)
 		}()
 		testwait.Receive(t, "the proxy to hold back the sweep's read of the default lane's head", head.Held())
 		if release, free := rig.cfg.roleKeepDrains.tryHold(rig.role); free {
@@ -394,7 +396,8 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 		head.Release()
 		rig.takeGuardWhileDown(t, "the sweep")()
 		rig.hold.Restore()
-		testwait.Receive(t, "the sweep's pass to end once the connection was back", passed)
+		testwait.Receive(t, "the sweep's pass, with the handover it started, to end once the connection was back", passed)
+		rig.requireHanded(t, second.DedupeKey)
 		sweepPassEnded(ctx, rig.cfg, sweep)
 		rig.requireHanded(t, first.DedupeKey, second.DedupeKey)
 	})
@@ -500,7 +503,22 @@ func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(
 		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
 		answers <- answer{recorder.Code, recorder.Body.String()}
 	}()
-	testwait.Receive(t, "the hold to withhold the answer to the registration's write of its interest row", held.Withheld())
+	// A registration that answered before the hold withheld its row's write - refused, say, at its
+	// budget before it reached the write on a loaded machine - never sends that write, so the wait
+	// ends at its answer, naming it, rather than at the give-up.
+	early := testwait.Until(t, "the hold to withhold the answer to the registration's write of its interest row, or the registration to answer first", func() (*answer, bool) {
+		select {
+		case <-held.Withheld():
+			return nil, true
+		case got := <-answers:
+			return &got, true
+		default:
+			return nil, false
+		}
+	})
+	if early != nil {
+		t.Fatalf("the registration answered %d %s before the hold withheld its interest row's write, so the write never met the dropped connection this row makes", early.status, early.body)
+	}
 	hold.Drop()
 	got := testwait.Receive(t, "the registration's answer", answers)
 	if got.status != http.StatusOK {

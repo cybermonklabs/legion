@@ -94,11 +94,11 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 // connection, and takes it again once the connection is back (keptRoleGuard.awaitReconnect); a
 // discovery waits so within its own window (keptRoleLanes), a read made while the connection was
 // down is made again at once, and every other call goes on as after any failed call
-// (keptLaneHandover.pass). A handover that cannot take the guard again ends with the loss. The role
-// forward is the bounded
-// exception: it is made on no context of the handover's (cfg.forwardAndWait), so a drop between
-// the cursor claim and the forward can make it wait for reconnect under the guard, but only within
-// roleForwardBound (roleForwardTimeout, 2 s in production). Once sent, the forward's answer wait
+// (keptLaneHandover.pass). A handover that cannot take the guard again ends with the loss. A
+// walk's forward carries the mark too (cfg.forwardAndWait, startRoleForward), so a forward made
+// while the connection is down sends nothing and ends the walk with the loss, which the pass waits
+// out with the guard let go, and a report of a walk's that publishes runs off the guard
+// (keptRoleGuard.owe), waited for only with the guard let go. Once sent, the forward's answer wait
 // ends at the drop (bus.PendingForward.Wait), not at the handover's window.
 func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) error {
 	ctx = bus.WithLockHeld(ctx)
@@ -346,15 +346,19 @@ func (e *keptRoleDrainError) Unwrap() []error {
 // connection (bus.ErrRequestLostWithConnection) lets guard go while the pass waits for the
 // connection, and takes it again once the connection is back (keptRoleGuard.awaitReconnect): the
 // pass then goes on as after any other failure of that call, a read to retry, a walk to wait out,
-// and a walk whose cursor write that wait settled as stored no longer stands. A cursor write of
-// the walk's that the bus refused unsent, its release of its claim or its confirm, is sent again
-// there as soon as the connection is back, before the guard is taken again, so the claim holds the
-// lane no longer than the outage, whoever holds the guard by then; a confirm that then lands no
-// longer stands either, while a walk that released its claim still failed. A wait that ends with
-// the connection still down - ctx ended, the client stopped or its dial of a replacement failed -
-// leaves that write unsent, and the claim then holds the lane until it is older than
-// bus.KeptRoleClaimWindow. A pass that could not take the guard again ends with the loss, and so
-// does the handover (handOverKeptLanes).
+// and a walk whose cursor write that wait settled as stored no longer stands. A lane read or a
+// resolution that sent nothing, the connection reading down when it was made (bus.RequestUnsent),
+// is made again at once instead: the bus reads the connection down when a read of its state does
+// not answer within bus.ConnLockWait, which a loaded machine causes with the connection up, and a
+// resolution that did not answer leaves a role no record names with no wake report from this pass
+// (retry, sweptRoleHandover). A cursor write of the walk's that the bus refused unsent, its release
+// of its claim or its confirm, is sent again there as soon as the connection is back, before the
+// guard is taken again, so the claim holds the lane no longer than the outage, whoever holds the
+// guard by then; a confirm that then lands no longer stands either, while a walk that released its
+// claim still failed. A wait that ends with the connection still down - ctx ended, the client
+// stopped or its dial of a replacement failed - leaves that write unsent, and the claim then holds
+// the lane until it is older than bus.KeptRoleClaimWindow. A pass that could not take the guard
+// again ends with the loss, and so does the handover (handOverKeptLanes).
 //
 // now is the clock a copy's age is measured against, the listener's own (cfg.now, which main.go
 // sets to time.Now) wherever the claim route, a registration, a keep or the sweep starts the
@@ -516,12 +520,25 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	if !head.left {
 		return true
 	}
-	holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
-	resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
-	cancelHolder()
-	if !s.outlasts(ctx, holderErr) {
-		s.readErr, s.read = holderErr, unresolved
-		return true
+	resolve := func() (roles.Resolution, error) {
+		holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
+		defer cancelHolder()
+		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
+	}
+	resolved, holderErr := resolve()
+	// A resolution made while the connection read down sent nothing, as a read of the lane above:
+	// once the connection is back it is made again at once. One whose reply the loss took goes on
+	// as any resolution that did not answer.
+	for lostConnection(holderErr) != nil {
+		back := s.guard.awaitReconnect(ctx, *cfg, holderErr)
+		if !s.guard.held {
+			s.readErr, s.read = holderErr, unresolved
+			return true
+		}
+		if !back || !bus.RequestUnsent(holderErr) {
+			break
+		}
+		resolved, holderErr = resolve()
 	}
 	// The walk forwards to a live holder alone, and walks with no holder for every other
 	// resolution, one that did not answer included.
@@ -535,7 +552,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			holder, entry = resolved.Holder, resolved.Entry
 		}
 	}
-	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now)
+	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
 	failure := walkFailure(err)
 	s.err, s.unconfirmed = failure, result.unconfirmed
 	s.outcome.waiting = result.waiting

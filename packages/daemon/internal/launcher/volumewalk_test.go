@@ -246,7 +246,7 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(cleanupBeforeDeadline(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Errorf("the walk did not return after the case cancelled it, by the teardown's bound")
 		}
 	})
@@ -254,20 +254,20 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 	case <-reached:
 	case result := <-results:
 		t.Fatalf("the walk ended before it reached its third directory: %+v", result)
-	case <-time.After(beforeDeadline(t)):
+	case <-time.After(waitBound(t)):
 		t.Fatal("the walk did not reach its third directory")
 	}
 
 	if period := ticks.periodOf(0); period != volumeWalkBudget {
 		t.Errorf("the walk asked for a budget of %s, want the %s the rule names", period, volumeWalkBudget)
 	}
-	if !ticks.offer(t, 0, beforeDeadline(t)) {
+	if !ticks.offer(t, 0, waitBound(t)) {
 		t.Fatal("the walk is not waiting on its budget: nothing took the tick")
 	}
 	var result walkResult
 	select {
 	case result = <-results:
-	case <-time.After(beforeDeadline(t)):
+	case <-time.After(waitBound(t)):
 		t.Fatal("the walk did not end when its budget ran out")
 	}
 

@@ -308,9 +308,10 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 			return QuestionMapMeta{}, nil
 		}
 	}
-	// Each statement is built before the call that sends it, as scopeOf's are. The three arrays of
-	// block asks are ordered alike, by block id, which is unique on a document, so their entries
-	// line up; the two arrays of copied_from tuples are ordered alike too, by block id and ask id.
+	// Each placeholder and predicate is rendered before the call that sends the statement, as
+	// scopeOf's are, and the statement is written at the call. The three arrays of block asks are
+	// ordered alike, by block id, which is unique on a document, so their entries line up; the two
+	// arrays of copied_from tuples are ordered alike too, by block id and ask id.
 	var args queryArgs
 	key := args.param(doc)
 	var (
@@ -358,33 +359,6 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	}
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	askVisible := args.andVisible(who, "ask", `k.id::text`)
-	query := `
-		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
-		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
-		       ` + documentRevisionSQL(`d.id`) + `,
-		       ` + ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`) + `,
-		       ` + projectRevisionSQL(`a.project_key`) + `,
-		       ` + latestSelect + `,
-		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}'),
-		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
-		from (values (` + key + `::uuid)) d (id)
-		left join artifacts a on a.id = d.id
-		left join artifact_deletions a_deletion on a_deletion.artifact_id = a.id
-		cross join lateral (select ` + docVisible + ` as visible) dv` + latestJoin + `
-		cross join lateral (
-			select array_agg(k.block_id order by k.block_id) as block_ids,
-			       array_agg(k.id::text order by k.block_id) as ids,
-			       array_agg(k.issue_key order by k.block_id) as issue_keys
-			from asks k
-			where k.block_artifact_id = d.id and k.block_id is not null` + askVisible + `
-		) b
-		cross join lateral (
-			select array_agg(db.block_id order by db.block_id, c.to_id) as block_ids,
-			       array_agg(c.to_id order by db.block_id, c.to_id) as ask_ids
-			from document_blocks db
-			` + copiedFromTupleJoin("db") + `
-			where db.artifact_id = d.id and db.node_address is not null and c.asserted
-		) cp`
 	var (
 		visible, stored              bool
 		project, docIssueKey         *string
@@ -400,7 +374,33 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		issueKeys                    []*string
 		copiedBlockIDs, copiedAskIDs []string
 	)
-	if err := q.QueryRow(ctx, query, args.values...).Scan(
+	if err := q.QueryRow(ctx, `
+		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
+		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
+		       `+documentRevisionSQL(`d.id`)+`,
+		       `+ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`)+`,
+		       `+projectRevisionSQL(`a.project_key`)+`,
+		       `+latestSelect+`,
+		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}'),
+		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
+		from (values (`+key+`::uuid)) d (id)
+		left join artifacts a on a.id = d.id
+		left join artifact_deletions a_deletion on a_deletion.artifact_id = a.id
+		cross join lateral (select `+docVisible+` as visible) dv`+latestJoin+`
+		cross join lateral (
+			select array_agg(k.block_id order by k.block_id) as block_ids,
+			       array_agg(k.id::text order by k.block_id) as ids,
+			       array_agg(k.issue_key order by k.block_id) as issue_keys
+			from asks k
+			where k.block_artifact_id = d.id and k.block_id is not null`+askVisible+`
+		) b
+		cross join lateral (
+			select array_agg(db.block_id order by db.block_id, c.to_id) as block_ids,
+			       array_agg(c.to_id order by db.block_id, c.to_id) as ask_ids
+			from document_blocks db
+			`+copiedFromTupleJoin("db")+`
+			where db.artifact_id = d.id and db.node_address is not null and c.asserted
+		) cp`, args.values...).Scan(
 		&visible, &stored, &project, &slug, &docIssueKey, &name, &deletedAt, &deletedBy,
 		&docRev, &ownerRev, &projectRev,
 		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
@@ -528,21 +528,24 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 	for index, copied := range meta.pendingCopies {
 		sources[index] = copied.ask
 	}
-	// Built before the call that sends it, as documentQuestions' statement is.
+	// The predicates and the placeholder are rendered before the call that sends the statement, in
+	// the order it reads them, as documentQuestions' are.
 	var args queryArgs
-	query := `
+	askVisible := args.visible(who, "ask", `k.id::text`)
+	docVisible := args.visible(who, "artifact", `a.ref_key`)
+	sourceIDs := args.param(sources)
+	copied, copyDocs, found, unbacked, err := scanCopiedQuestions(q.Query(ctx, `
 		select k.id::text,
 		       k.issue_key,
 		       a.id::text,
 		       a.project_key,
 		       coalesce(a.slug, ''),
-		       ` + documentRevisionSQL(`a.id`) + `,
-		       ` + args.visible(who, "ask", `k.id::text`) + `,
-		       ` + args.visible(who, "artifact", `a.ref_key`) + `
+		       `+documentRevisionSQL(`a.id`)+`,
+		       `+askVisible+`,
+		       `+docVisible+`
 		from asks k
-		left join artifacts a on a.id = ` + copySourceDocument + `
-		where k.id = any(` + args.param(sources) + `::uuid[])`
-	copied, copyDocs, found, unbacked, err := scanCopiedQuestions(q.Query(ctx, query, args.values...))
+		left join artifacts a on a.id = `+copySourceDocument+`
+		where k.id = any(`+sourceIDs+`::uuid[])`, args.values...))
 	if err != nil {
 		return QuestionMapMeta{}, fmt.Errorf("read the copied questions of document %s: %w", meta.document, err)
 	}

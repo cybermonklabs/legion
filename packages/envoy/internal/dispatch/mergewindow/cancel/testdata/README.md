@@ -20,5 +20,5 @@ What the answers' headers held, which the fake writes back:
 - Every answer carries `X-RateLimit-Limit: 15000`, `X-RateLimit-Remaining`, `X-RateLimit-Used`, `X-RateLimit-Reset` and `X-RateLimit-Resource: core`.
 
 Both captured compares answered `status: behind` with `ahead_by: 0`: `main` was behind the group's head, which `main` did not contain.
-The base contains a head when the compare of that head with the base's tip answers `identical` or `ahead`, as CI's removal act reads it, so the fake answers `ahead` for a merged head and GitHub's documented `diverged`, with `ahead_by` above zero, for an unmerged one, in this shape.
+The base contains a head when the compare of that head with the base's tip answers `identical` or `ahead`, so the fake answers `ahead` for a merged head and GitHub's documented `diverged`, with `ahead_by` above zero, for an unmerged one, in this shape.
 A 202 to a force-cancel has no body, and the 409 GitHub answers for a completed run is `{"message":"Cannot cancel a workflow run that is completed."}`.

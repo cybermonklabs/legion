@@ -1,7 +1,7 @@
 # A Dispatch unit test runs in random order
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`.
-Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the weekly repeated run.
+Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them CI's `//packages/dispatch:bun_test` and `//packages/dispatch:bun_test_harness_cached` targets and the weekly repeated run.
 It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
 Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 

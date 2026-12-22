@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -239,8 +240,8 @@ func TestATasksBranchThatOriginLacksMakesNoWorkingCopy(t *testing.T) {
 // The wait for the clone's lock ends with its caller's context: a provision of a task's working
 // copy while another holder keeps the clone's lock (CloneLock) is refused once its context ends,
 // naming the lock it waited for and the context's reason, and makes nothing; the holder keeps the
-// lock. The answer is waited for with no span of its own (testwait.Receive), so a wait that never
-// reads its context fails the row by name at the test binary's deadline.
+// lock. The answer is waited for with testwait.Receive, so a wait that never reads its context
+// fails the row by name before the test binary's deadline.
 func TestTheWaitForTheClonesLockEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -827,9 +828,8 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 // ends, naming the working copy, the lock's file and the context's reason; it runs no git and no
 // jj, which the runner records, and makes nothing. It holds no other lock after: the clone's lock is
 // free, and a provision of another task's working copy of the clone then runs to its end, while the
-// holder keeps the lock of the first. The answer is waited for with no span of its own
-// (testwait.Receive), so a wait that never reads its context fails the row by name at the test
-// binary's deadline.
+// holder keeps the lock of the first. The answer is waited for with testwait.Receive, so a wait
+// that never reads its context fails the row by name before the test binary's deadline.
 func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -1224,4 +1224,90 @@ func waitForLog(t *testing.T, log, what string, done func(lines []string) bool) 
 		lines := OutputLines(string(written))
 		return lines, done(lines)
 	})
+}
+
+// The clone's lock is free once its holder unlocks it, even while a child forked during the hold
+// still holds a copy of the descriptor its flock was taken through: a fork copies every descriptor,
+// the child keeps them until its exec closes them, and the flock belongs to the file description
+// they share. A close-on-exec duplicate of the holder's descriptor stands for the child's copy.
+// An Unlock that only closed its descriptor left the lock held until the child's exec, so the next
+// TryLock found the clone locked by no holder.
+func TestTheClonesLockIsFreeAfterUnlockWhileAForkedChildHoldsItsDescriptor(t *testing.T) {
+	t.Parallel()
+	clone := t.TempDir()
+	if err := os.Mkdir(filepath.Join(clone, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	holder := CloneLock(clone)
+	holder.Lock()
+	if holder.fd < 0 {
+		holder.Unlock()
+		t.Fatal("the clone's lock was taken through no descriptor")
+	}
+	child, err := unix.FcntlInt(uintptr(holder.fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		holder.Unlock()
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(child) }()
+	holder.Unlock()
+	other := CloneLock(clone)
+	if !other.TryLock() {
+		t.Fatal("the clone's lock was held after its holder unlocked it, while a forked child holds a copy of its descriptor; want it free")
+	}
+	other.Unlock()
+}
+
+// The lock of a task's working copy is free once its holder lets it go, even while a child forked
+// during the hold still holds a copy of its descriptor, as the clone's lock is
+// (TestTheClonesLockIsFreeAfterUnlockWhileAForkedChildHoldsItsDescriptor). A release that only
+// closed its file left the lock held until the child's exec, so a snapshot refused the working
+// copy as locked by another holder.
+func TestATaskCopysLockIsFreeAfterItsReleaseWhileAForkedChildHoldsItsDescriptor(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "task")
+	release, err := lockTaskCopy(context.Background(), dir, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := dupOpenDescriptor(t, dir+taskCopyLockSuffix)
+	defer func() { _ = unix.Close(child) }()
+	release()
+	again, err := tryLockTaskCopy(dir)
+	if err != nil {
+		t.Fatalf("the working copy's lock after its release, while a forked child holds a copy of its descriptor: %v; want it free", err)
+	}
+	again()
+}
+
+// dupOpenDescriptor answers a close-on-exec duplicate of the one descriptor of this process open on
+// path, read from /proc/self/fd.
+func dupOpenDescriptor(t *testing.T, path string) int {
+	t.Helper()
+	want, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var open []string
+	for _, entry := range entries {
+		if target, err := os.Readlink(filepath.Join("/proc/self/fd", entry.Name())); err == nil && target == want {
+			open = append(open, entry.Name())
+		}
+	}
+	if len(open) != 1 {
+		t.Fatalf("this process holds %d descriptors open on %s (%s), want 1", len(open), want, strings.Join(open, ", "))
+	}
+	fd, err := strconv.Atoi(open[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dup
 }

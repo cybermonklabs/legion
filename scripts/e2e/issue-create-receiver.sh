@@ -26,6 +26,8 @@ esac
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
 . "$root/scripts/e2e/lib/print-log.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -81,24 +83,24 @@ absolute_binary() {
 }
 stage=build
 if [ -z "$base_bin" ]; then
-  git -C "$root" cat-file -e "$base_commit^{commit}" 2>/dev/null ||
-    git -C "$root" fetch --depth=1 origin "$base_commit" ||
-    fail 'cannot fetch the compatible pre-migration producer'
+  # A fetch with a depth only into a shallow checkout (lib/merge-base.sh): one into a developer's
+  # whole clone would make it, and every worktree that shares it, shallow.
+  fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the compatible pre-migration producer'
   mkdir "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
   base_bin=$work/bin/dispatch-base
-  go -C "$work/base/packages/envoy" build -buildvcs=false -o "$base_bin" ./cmd/dispatch
+  go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch
 else base_bin=$(absolute_binary "$base_bin"); fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
-  go -C "$root/packages/envoy" build -buildvcs=false -o "$dispatch_bin" ./cmd/dispatch
+  go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch
 else dispatch_bin=$(absolute_binary "$dispatch_bin"); fi
 if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
 # Compile the driver once. Controls replace only the real Dispatch binary it boots.
-go -C "$root/packages/envoy" test -c -tags e2e -o "$work/bin/receiver.test" ./cmd/dispatch
+go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
 
 run_case() {
   local label=$1 binary=$2
@@ -138,7 +140,7 @@ for control in v1-only owner unknown-off no-person backfill; do
   fixture=$root/scripts/e2e/testdata/issue-create-receiver-$control.patch
   patch --batch --fuzz=0 -p1 -d "$work/source" <"$fixture" || fail 'control patch did not apply'
   binary=$work/bin/dispatch-$control
-  go -C "$work/source/packages/envoy" build -buildvcs=false -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
+  go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
   patch --batch --fuzz=0 -R -p1 -d "$work/source" <"$fixture" || fail 'control source restore failed'
   status=0
   run_case "$control" "$binary" || status=$?

@@ -5,13 +5,31 @@ import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { socketUrl } from "../harness-postgres";
 import { databaseAddress, splitDatabaseUrl, withDatabase, withTcpAddress } from "../pg-url";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-const scratch = temporaryDirectories("pg-url");
+/** The directory the libpq socket row's sink listens in, under the row's own: its space and `+`
+ *  are what `socketUrl` must encode and libpq must decode back to the path. */
+const socketDirectory = "socket +dir";
+/** The sink's socket file in it, the one libpq dials for the URL's port. */
+const sinkSocket = ".s.PGSQL.5432";
+/** The rows' directories go under TMPDIR when the sink's socket path fits there and under /tmp
+ *  otherwise, which says so (`socketRoot`): `socketUrl` refuses a path past the 107 bytes a socket
+ *  path holds on Linux, as libpq does (`socketPathRefusal`), and a directory holding a comma, and a
+ *  TMPDIR can be long or hold one. The maker names a directory <prefix>-XXXXXX; the socket goes
+ *  under one made with no suffix. */
+const prefix = "pg-url";
+const scratch = temporaryDirectories(prefix, {
+  root: socketRoot("pg-url.test.ts's libpq sink", (root) =>
+    root.includes(",")
+      ? `${root} holds a comma, which socketUrl refuses`
+      : socketPathRefusal(join(root, `${prefix}-XXXXXX`, socketDirectory, sinkSocket))
+  ),
+});
 const psql = hostTool("psql");
 const noPsql = psql === null;
 if (noPsql) {
@@ -198,10 +216,10 @@ for (const transport of ["socket", "tcp"] as const) {
   test.skipIf(noPsql)(
     `libpq reaches the ${transport} destination with the changed database and encoded names`,
     async () => {
-      const directory = join(scratch(), "socket +dir");
+      const directory = join(scratch(), socketDirectory);
       mkdirSync(directory);
       const sink = await startupSink(
-        transport === "socket" ? join(directory, ".s.PGSQL.5432") : undefined
+        transport === "socket" ? join(directory, sinkSocket) : undefined
       );
       try {
         const url =

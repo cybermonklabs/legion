@@ -26,5 +26,4 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",  # keep
     ],
     embed = [":genviews_lib"],
-    tags = ["native-envoy-go"],
 )

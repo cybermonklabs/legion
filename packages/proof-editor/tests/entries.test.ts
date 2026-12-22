@@ -48,6 +48,9 @@ const REQUIRED_ENTRIES = [
   "./sync-wire",
   "./testing",
   "./transport",
+  "./textarea-history",
+  "./pending-store",
+  "./indexed-db",
 ];
 
 /** The collaboration stack the display entry must not load: a package name, or a scope. */
@@ -209,6 +212,14 @@ test("display entry runtime module graph holds no collaboration module", async (
   const modules = Object.keys(inputs).length;
   console.log(`@legion/proof-editor/display: ${modules} modules in its runtime graph`);
   expect(modules).toBeGreaterThanOrEqual(1);
+  expect(collaborationModules(inputs)).toEqual([]);
+});
+
+// The Inbox reads the store of unsent edits on every load, so the entry it reads it through loads
+// none of the collaboration stack.
+test("pending-store entry runtime module graph holds no collaboration module", async () => {
+  const inputs = await moduleGraph("@legion/proof-editor/pending-store");
+  expect(Object.keys(inputs).length).toBeGreaterThanOrEqual(1);
   expect(collaborationModules(inputs)).toEqual([]);
 });
 

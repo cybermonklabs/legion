@@ -189,6 +189,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	rt := fake.NewRuntime()
 	rt.InPod = true
 	g := &boundDaemonGate{serial: map[string]chan struct{}{}, started: make(chan string, 100), bulkRelease: make(chan struct{}), order: map[string][]int64{}}
+	defer g.openBulk()
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerTicks = make(chan time.Time)
@@ -198,7 +199,6 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	o.storeTracer = trace
 	d := startDaemon(t, cfg, o)
 	t.Cleanup(func() {
-		g.openBulk()
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		for _, release := range g.serial {
@@ -209,7 +209,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 			}
 		}
 	})
-	if status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false); status != http.StatusOK {
+	if status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true); status != http.StatusOK {
 		t.Fatalf("daemon state = %d %s", status, body)
 	}
 
@@ -325,6 +325,19 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		defer postsMu.Unlock()
 		return len(posts[retryIssue]) == 1
 	})
+	if got := g.laneMaximum.Load(); got != 1 {
+		t.Fatalf("the one-permit phase ran %d lanes at once, want one", got)
+	}
+
+	// FIFO wake order and retry need exactly one permit. The bulk phase checks the bound
+	// and per-lane order over 1,000 issues, so use four permits for those independent lanes.
+	const bulkPoolSize, bulkBound = 8, 4
+	d.stop()
+	params.Set("pool_max_conns", fmt.Sprint(bulkPoolSize))
+	dsn.RawQuery = params.Encode()
+	cfg.PostgresDSN = dsn.String()
+	rebindHeldPorts(t, &cfg)
+	startDaemon(t, cfg, o)
 
 	// Seed two rows on each of three lanes per issue, deliberately inserting the later
 	// row first. The per-lane expected order is independent of insertion order.
@@ -364,14 +377,18 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "a bulk lane reached its gate", func() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.active >= 1 })
+	testwait.Eventually(t, "four bulk lanes reached their gates", func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.active >= bulkBound
+	})
 	select {
 	case <-time.After(2 * time.Second):
 	case <-ctx.Done():
 		t.Fatal("bulk gate observation ended")
 	}
 	g.mu.Lock()
-	unbounded := g.active > int(pool.Config().MaxConns)/2
+	unbounded := g.active > bulkBound
 	g.mu.Unlock()
 	if unbounded {
 		testwait.Eventually(t, "1,000 unbounded lanes reached their gates", func() bool {
@@ -390,11 +407,11 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	if g.laneSamples.Load() == 0 || g.laneMaximum.Load() == 0 {
 		t.Errorf("the daemon observed %d permit changes and a maximum of %d running lanes", g.laneSamples.Load(), g.laneMaximum.Load())
 	}
-	if g.laneMaximum.Load() > int64(pool.Config().MaxConns)/2 {
-		t.Errorf("%d lanes held permits concurrently, bound %d", g.laneMaximum.Load(), pool.Config().MaxConns/2)
+	if g.laneMaximum.Load() > bulkBound {
+		t.Errorf("%d lanes held permits concurrently, bound %d", g.laneMaximum.Load(), bulkBound)
 	}
-	if g.maximum > int(pool.Config().MaxConns)/2 {
-		t.Errorf("%d row effects reached the gate concurrently, bound %d", g.maximum, pool.Config().MaxConns/2)
+	if g.maximum > bulkBound {
+		t.Errorf("%d row effects reached the gate concurrently, bound %d", g.maximum, bulkBound)
 	}
 	for key, want := range expected {
 		if got := g.order[key]; !reflect.DeepEqual(got, want) {

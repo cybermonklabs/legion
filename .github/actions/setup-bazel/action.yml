@@ -42,6 +42,11 @@ description: >-
   target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
   value enters a test's action key.
 
+  Where `host-go` is 'true', after the repository cache's restore, it makes the Go SDK Bazel uses
+  the job's host `go`, as actions/setup-go would and in its place: the go.dev archive of the
+  version go.work names, which Bazel fetches from that cache (host-go.sh says how, and
+  .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk why).
+
   In a job that builds or tests, it allows unprivileged user namespaces, fails where the job gets
   none, a container job's included, and otherwise adds the option lines of its `sandbox.bazelrc`
   to ~/.bazelrc, so the sandboxed actions of those commands run under linux-sandbox, with a digest
@@ -49,14 +54,17 @@ description: >-
   commit read them too, harmlessly: they are plain options that a Bazel over any tree accepts, and
   `info`, `query` and `mod` run no sandboxed action.
 
+  In a job whose `test-docker` input is 'true' (a job that runs requires-docker tests), it also
+  starts the Docker those tests get, with the network around it closed
+  (.github/actions/setup-bazel/test-docker.sh), and exports LEGION_TEST_DOCKER_HOST and
+  LEGION_TEST_NET_CGROUP.
+
   In a job that builds or tests (`restore-cache` is not 'false'), it reads and writes the remote
-  cache when the run is not from a fork: in R2 when its four R2 inputs (`cache-r2-endpoint`,
-  `cache-r2-bucket`, `cache-r2-access-key-id` and `cache-r2-secret-access-key`) are all set,
-  else in S3 when its three S3 inputs (`cache-bucket`, `cache-region` and `cache-role`) are set.
-  For S3 it signs in with the job's OIDC token and exports neither the region nor the session's
-  credentials to the job's environment; R2 takes its key from the inputs. It then starts
-  bazel-remote, which Bazel reads and writes on 127.0.0.1:9092 and which reads and writes the
-  bucket straight over HTTPS, keeping CAS blobs zstd-compressed in R2 and uncompressed in S3.
+  cache in R2 when the run is not from a fork and its four R2 inputs (`cache-r2-endpoint`,
+  `cache-r2-bucket`, `cache-r2-access-key-id` and `cache-r2-secret-access-key`) are all set; no
+  other bucket stands in for R2. It then starts bazel-remote, which Bazel reads and writes on
+  127.0.0.1:9092 and which reads and writes the bucket straight over HTTPS, keeping CAS blobs
+  zstd-compressed.
   Bazel uploads what each action it runs makes; bazel-remote queues it and sends it to the bucket
   in the background. Bazel keeps up to 64 actions in flight, so it can look up many cached results
   and prefetch inputs for waiting actions at once, outside the local CPU budget. Each blob read
@@ -66,38 +74,17 @@ description: >-
   fail, a post step waits a bounded time for that queue and prints the job's remote cache hits and
   the bytes it downloaded from the bucket
   (.github/actions/remote-cache-drain). A fork or a missing input starts no cache and fails
-  nothing: the job runs its requested targets uncached. A sign-in that fails fails setup. The S3
-  session's credentials reach only the start step and bazel-remote; the R2 key reaches the cache
-  decision, the start step and bazel-remote. A cache lookup that misses or fails runs the action
-  on the runner; an output of a cache hit that a later action needs and cannot download is
-  recovered by action rewinding where configured. An unrecoverable loss fails the command
+  nothing: the job runs its requested targets uncached. The R2 key reaches the cache decision, the
+  start step and bazel-remote. A cache lookup that misses or fails runs the action on the runner;
+  an output of a cache hit that a later action needs and cannot download is recovered by action
+  rewinding where configured. An unrecoverable loss fails the command
   (.github/ci-notes/ci-caches.md#the-remote-cache).
 inputs:
-  cache-bucket:
-    description: >-
-      The S3 cache bucket's name, the secret LEGION_CACHE_BUCKET. With cache-region and cache-role
-      set, and no R2 inputs, a job that builds or tests reads and writes the S3 cache; empty, it
-      uses none. Only the cache decision and the cache's start receive it.
-    required: false
-    default: ""
-  cache-region:
-    description: >-
-      The S3 bucket's AWS region, the secret LEGION_CACHE_REGION. Only the cache decision, the
-      role sign-in and the cache's start receive it.
-    required: false
-    default: ""
-  cache-role:
-    description: >-
-      The role the job assumes to read and write the S3 bucket, the secret
-      LEGION_CACHE_WRITER_ROLE. Only the cache decision and the role sign-in receive it.
-    required: false
-    default: ""
   cache-r2-endpoint:
     description: >-
       The R2 bucket's S3 API host, <account id>.r2.cloudflarestorage.com with no scheme, the secret
       LEGION_CACHE_R2_ENDPOINT. With the other three R2 inputs set, a job that builds or tests
-      reads and writes the R2 cache, whatever the S3 inputs. Only the cache decision and the
-      cache's start receive it.
+      reads and writes the R2 cache. Only the cache decision and the cache's start receive it.
     required: false
     default: ""
   cache-r2-bucket:
@@ -126,7 +113,22 @@ inputs:
   export-go-env:
     description: >-
       'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
-      for Bazel no-sandbox tests that invoke the host go command.
+      for Bazel no-sandbox tests that invoke the host go command: the go `host-go` puts on PATH,
+      or else the one an earlier step installed.
+    required: false
+    default: "false"
+  host-go:
+    description: >-
+      'true' to put the go of Bazel's Go SDK (the version go.work names) first on PATH for the
+      job's later steps, with GOTOOLCHAIN=local, as actions/setup-go does, and to
+      register setup-go's go problem matcher; a job that sets this runs no actions/setup-go.
+    required: false
+    default: "false"
+  test-docker:
+    description: >-
+      'true' in a job that runs requires-docker tests (bazel/sh/defs.bzl): start the Docker of
+      their own, which cannot pull, and close the network around it and them
+      (test-docker.sh). Other jobs start no second daemon.
     required: false
     default: "false"
   restore-cache:
@@ -145,10 +147,9 @@ runs:
     - name: Record the run identity
       shell: bash
       run: env | grep -E '^(GITHUB_(RUN_ID|RUN_ATTEMPT|JOB|SHA)|RUNNER_NAME)=' > "$RUNNER_TEMP/run-identity.env"
-    # The cache needs all four R2 inputs, or all three S3 inputs, and a run that is not from a
-    # fork. A fork or an empty input starts no cache and fails no step for that absence. This step
-    # and the start step below are the only ones that receive the buckets and the R2 key; the S3
-    # region reaches the sign-in between them as well.
+    # The cache needs all four R2 inputs and a run that is not from a fork. A fork or an empty
+    # input starts no cache and fails no step for that absence. This step and the start step below
+    # are the only ones that receive the bucket and the R2 key.
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
     - id: remote-cache
       name: Decide whether this job uses the remote cache
@@ -157,9 +158,6 @@ runs:
         BUILDS: ${{ inputs.restore-cache != 'false' }}
         HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         REPOSITORY: ${{ github.repository }}
-        LEGION_CACHE_BUCKET: ${{ inputs.cache-bucket }}
-        LEGION_CACHE_REGION: ${{ inputs.cache-region }}
-        LEGION_CACHE_ROLE: ${{ inputs.cache-role }}
         LEGION_CACHE_R2_ENDPOINT: ${{ inputs.cache-r2-endpoint }}
         LEGION_CACHE_R2_BUCKET: ${{ inputs.cache-r2-bucket }}
         LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ inputs.cache-r2-access-key-id }}
@@ -182,7 +180,6 @@ runs:
       shell: bash
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
-        EXPORT_GO_ENV: ${{ inputs.export-go-env }}
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -238,13 +235,6 @@ runs:
           echo "BAZELISK_HOME=$home"
           echo "BAZELISK_VERIFY_SHA256=$digest"
         } >> "$GITHUB_ENV"
-        if [ "$EXPORT_GO_ENV" = true ]; then
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
-        fi
         if [ "$WITH_BAZEL_DIFF" = true ]; then
           ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
           chmod +x "$bin/bazel-diff"
@@ -255,6 +245,43 @@ runs:
         # why: .github/ci-notes/ci-caches.md#the-downloader-config
         downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
+
+    # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
+    # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch
+    # filled by `only: bazel`), the key hits directly; on every other commit the restore-keys prefix
+    # takes main's latest save for this platform. Any external repository the shared entry lacks is
+    # still downloaded.
+    - if: inputs.restore-cache != 'false'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/repository-cache
+        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+
+    # After the repository cache's restore, so the SDK comes from it, and before the sandbox step,
+    # which reads the exported GOCACHE and GOMODCACHE, and the identity step, which hashes the go
+    # and gofmt on PATH. Its Bazel commands pass no startup option, so the server they start is the
+    # one every later Bazel command of the job uses. The matcher is setup-go's own, so a go error
+    # line keeps its annotation.
+    # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+    - if: inputs.host-go == 'true'
+      id: host-go
+      name: Make the Go SDK Bazel uses the job's host go
+      shell: bash
+      run: |
+        bash "$GITHUB_ACTION_PATH/host-go.sh"
+        echo "::add-matcher::$GITHUB_ACTION_PATH/go-matcher.json"
+
+    - if: inputs.export-go-env == 'true'
+      name: Export the host go's caches and root for Bazel's no-sandbox tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        {
+          echo "GOCACHE=$(go env GOCACHE)"
+          echo "GOMODCACHE=$(go env GOMODCACHE)"
+          echo "GOROOT=$(go env GOROOT)"
+        } >> "$GITHUB_ENV"
 
     # sandbox.bazelrc runs every sandboxed action under linux-sandbox and makes Bazel refuse to start
     # where linux-sandbox is not registered (.github/ci-notes/ci-caches.md#the-sandbox). Bazel
@@ -267,6 +294,8 @@ runs:
     - if: inputs.restore-cache != 'false'
       name: Allow linux-sandbox's user namespaces
       shell: bash
+      env:
+        TEST_DOCKER: ${{ inputs.test-docker }}
       run: |
         set -euo pipefail
         sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -286,53 +315,33 @@ runs:
           fi
         done
         echo "setup-bazel: user namespaces allowed for linux-sandbox"
-
-    # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
-    # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch
-    # filled by `only: bazel`), the key hits directly; on every other commit the restore-keys prefix
-    # takes main's latest save for this platform. Any external repository the shared entry lacks is
-    # still downloaded.
-    - if: inputs.restore-cache != 'false'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/repository-cache
-        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+        # The Docker a requires-docker test gets, and the cgroup whose network the rules close
+        # (test-docker.sh says what each of them stops), in a job that runs such tests. A runner
+        # without dockerd gets neither and runs no such test. The cgroup is a writable path of the
+        # sandbox, since the test joins it from inside (bazel/tools/with-tools.sh); the two
+        # settings, which the test inherits, are in its key, and its images are its declared inputs.
+        if [ "$TEST_DOCKER" = true ]; then
+          settings=$(bash "$GITHUB_ACTION_PATH/test-docker.sh" start)
+          if [ -n "$settings" ]; then
+            printf '%s\n' "$settings" >> "$GITHUB_ENV"
+            cgroup=$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=//p')
+            echo "build --sandbox_writable_path=/sys/fs/cgroup$cgroup" >> "$HOME/.bazelrc"
+            printf 'setup-bazel: the test Docker answers on %s; %s\n' \
+              "$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_DOCKER_HOST=//p')" \
+              "$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=/a requires-docker test joins the cgroup /p')"
+          fi
+        fi
 
     # GitHub runs a JavaScript action's post: at the end of the job, after its other steps, and
     # does so for one that a composite action uses as a step; this composite action has no post:
     # of its own. So the drain of every job that uses the remote cache runs from here, registered
-    # before the sign-in so that it runs whatever the steps after this one do.
+    # before the start so that it runs whatever the steps after this one do.
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
     - if: steps.remote-cache.outputs.use == 'true'
       name: Wait for queued remote cache uploads at the job's end
       uses: ./.github/actions/remote-cache-drain
 
-    # The pinned action exports neither the region nor the session's credentials to the job's
-    # environment, where every later step, each Bazel command among them, would read them: the
-    # start step below takes the credentials from its outputs, and no other step reads them.
-    # A sign-in that fails fails setup. A job that uses the R2 cache signs in to nothing.
-    - if: steps.remote-cache.outputs.backend == 'aws'
-      id: aws
-      name: Assume the cache role with the job's OIDC token
-      uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-      with:
-        role-to-assume: ${{ inputs.cache-role }}
-        aws-region: ${{ inputs.cache-region }}
-        role-duration-seconds: 3600
-        mask-aws-account-id: true
-        output-env-credentials: false
-        output-credentials: true
-
-    - if: always() && steps.remote-cache.outputs.backend == 'aws'
-      id: signed-in
-      name: Record the actual cache sign-in outcome
-      shell: bash
-      env:
-        SIGN_IN_OUTCOME: ${{ steps.aws.outcome }}
-      run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" signed-in
-
-    - if: steps.remote-cache.outputs.backend == 'r2' || steps.signed-in.outputs.use == 'true'
+    - if: steps.remote-cache.outputs.use == 'true'
       id: cache
       name: Start bazel-remote for the bucket
       shell: bash
@@ -340,12 +349,6 @@ runs:
         BAZEL_REMOTE_GRPC_ADDRESS: 127.0.0.1:9092
         BAZEL_REMOTE_HTTP_ADDRESS: 127.0.0.1:9093
         BAZEL_REMOTE_WAIT_SECONDS: "30"
-        LEGION_CACHE_BACKEND: ${{ steps.remote-cache.outputs.backend }}
-        LEGION_CACHE_BUCKET: ${{ inputs.cache-bucket }}
-        LEGION_CACHE_REGION: ${{ inputs.cache-region }}
-        AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
-        AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
-        AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
         LEGION_CACHE_R2_ENDPOINT: ${{ inputs.cache-r2-endpoint }}
         LEGION_CACHE_R2_BUCKET: ${{ inputs.cache-r2-bucket }}
         LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ inputs.cache-r2-access-key-id }}

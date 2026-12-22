@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -73,12 +74,11 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 		}
 	}
 	last := rig.lastStreamSeq()
-	rig.waitFor(30*time.Second, func() bool {
+	testwait.Until(t, fmt.Sprintf("the slow projects' messages to reach the intake: every message through stream sequence %d delivered, one of each slow project's gone back to the stream (%d in all) and %d held of the window (the last read is the lines sent back and the consumer)",
+		last, slow, window), func() (string, bool) {
 		info := rig.consumerInfo()
-		return info.Delivered.Stream >= last && len(rig.logRecords(heldLine)) == slow && info.NumAckPending == window
-	}, func() string {
-		return fmt.Sprintf("the slow projects' messages did not reach the intake: want every message through stream sequence %d delivered, one of each slow project's gone back to the stream (%d in all, %d logged) and %d held of the window: %+v",
-			last, slow, len(rig.logRecords(heldLine)), window, rig.consumerInfo())
+		holds := len(rig.logRecords(heldLine))
+		return fmt.Sprintf("%d sent back, %+v", holds, info), info.Delivered.Stream >= last && holds == slow && info.NumAckPending == window
 	})
 
 	published := time.Now()
@@ -91,13 +91,11 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 	}
 	// The intake acknowledges QUICK's message after applyMessage commits QUICK's cursor (deliver), so
 	// the window can still count that message when the cursor reads 11: the test waits for the count.
-	held := 0
-	if !testwait.Holds(usual, 25*time.Millisecond, func() bool {
-		held = rig.consumerInfo().NumAckPending
-		return held == window
-	}) {
-		t.Errorf("the slow projects hold %d messages of the window, want %d: %d waiting on each runner and one held each", held, window, stateMaxWaiting)
-	}
+	testwait.Until(t, fmt.Sprintf("the slow projects to hold %d messages of the window, %d waiting on each runner and one held each (the last read is the count held)",
+		window, stateMaxWaiting), func() (int, bool) {
+		held := rig.consumerInfo().NumAckPending
+		return held, held == window
+	})
 	// The window counts a held message from its delivery, and the intake logs heldLine only once
 	// its hand-back is made (deliver): the count can be in place a moment before the line is.
 	if holds := rig.awaitLogRecords(heldLine, slow); len(holds) != slow {
@@ -322,13 +320,12 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 	}
 	last := rig.lastStreamSeq()
 	// JetStream can deliver the messages before Dispatch commits the hold and handles the drops.
-	rig.waitFor(20*time.Second, func() bool {
+	testwait.Until(t, fmt.Sprintf("INFRA to have every message through stream sequence %d delivered, %d messages waiting on its runner and one held, with a message gone back and a drop past the cap logged (the last read is the consumer, the lines sent back and the drops)",
+		last, stateMaxWaiting), func() (string, bool) {
 		info := rig.consumerInfo()
-		return info.Delivered.Stream >= last && info.NumAckPending == stateMaxWaiting+1 &&
-			len(rig.logRecords(heldLine)) >= 1 && len(rig.logRecords(crowdedLine)) >= 1
-	}, func() string {
-		return fmt.Sprintf("INFRA holds %+v, %d messages went back and %d drops past the cap were logged, want every message through stream sequence %d delivered, %d messages waiting on its runner and one held",
-			rig.consumerInfo(), len(rig.logRecords(heldLine)), len(rig.logRecords(crowdedLine)), last, stateMaxWaiting)
+		holds, drops := len(rig.logRecords(heldLine)), len(rig.logRecords(crowdedLine))
+		return fmt.Sprintf("%+v, %d sent back, %d drops", info, holds, drops),
+			info.Delivered.Stream >= last && info.NumAckPending == stateMaxWaiting+1 && holds >= 1 && drops >= 1
 	})
 	if served := daemon.served(); served != 1 {
 		t.Errorf("INFRA's daemon served %d reads while its starting read was held, want that read alone: a message past the cap made a read beside the runner", served)
@@ -795,16 +792,21 @@ func oweTheReadForRetry(t *testing.T, rig *intakeRig) *fakeDaemon {
 
 // holdTwoMessages publishes two messages of INFRA in the rig's store, at 11 and 12, each behind
 // work it queues on INFRA's runner that holds the runner (holdRunner), and waits for the first to
-// wait on the runner (awaitWaiting) before it queues the second's hold: the second waits on the
-// runner before any call the first queues behind itself once let go. It answers the releases of
-// the two holds, in that order.
+// be queued on the runner before it queues the second's hold: the second waits on the runner before
+// any call the first queues behind itself once let go. The count of messages waiting on a runner
+// does not say a message is queued there: messageKey counts it before the subscription's callback
+// queues it, so a hold queued at that count can go before it. A message of a project with no setting
+// published after it does (keyedThrough), since the callback queues each message before it takes the
+// next. It answers the releases of the two holds, in that order.
 func holdTwoMessages(t *testing.T, rig *intakeRig) (letFirst, letSecond func()) {
 	t.Helper()
 	letFirst = rig.holdRunner("INFRA")
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "merging")))
+	keyedThrough(t, rig, "AFTER11")
 	awaitWaiting(t, rig, "INFRA", 1)
 	letSecond = rig.holdRunner("INFRA")
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
+	keyedThrough(t, rig, "AFTER12")
 	awaitWaiting(t, rig, "INFRA", 2)
 	return letFirst, letSecond
 }
@@ -976,6 +978,15 @@ func TestAReplacedConnectionKeepsTheCountsAndTheCallOfTheSubscriptionItBindsAgai
 		return fmt.Sprintf("the client's subscription delivers on %q (ok %t), the durable is bound %t to %q, want %q",
 			rig.client.SubSubject(), rig.client.SubOK(), info.PushBound, info.Config.DeliverSubject, rig.subject), bound
 	})
+	// The wait above can pass before the server has read the new connection's SUB: the server keeps
+	// the replaced connection's subscription until its read loop meets the closed socket (nats-server
+	// v2.15.1, server/client.go:1566-1569), and the durable reads as bound while it does. A message
+	// published then goes into the closed socket alone and comes back only after the ack wait, so 32,
+	// not 31, would be the first message past the cap. A round trip on the new connection returns
+	// once the server has read its SUB.
+	if err := rig.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the intake's new connection: %v", err)
+	}
 	if taken := takeOvers.Load(); taken != 1 {
 		t.Fatalf("control: the intake was taken over %d times, want its first take-over alone: the connection replaced is no take-over", taken)
 	}

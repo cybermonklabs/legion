@@ -156,7 +156,7 @@
 # needs none. APPROVED_VERSION_NEWS_MODEL names part two's model (default claude-opus-5-5, at the
 # xhigh thinking level, the fleet's own: a cheaper model measures itself rather than the prompts).
 # Part one's broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one the
-# lib installs with `go install`; part two's driver runs natsd beside it, since the listener is
+# lib builds; part two's driver runs natsd beside it, since the listener is
 # built and tested against the checkout's nats-server. APPROVED_VERSION_NEWS_EVIDENCE_DIR (default a
 # fresh directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps this script's
 # transcript and, in fresh part-one.* and part-two.* directories of their own, the lib's: its

@@ -1,5 +1,6 @@
 /**
- * Checks the web build in `web/dist` (`bun run check:asset-sizes`, which CI's dispatch-ui job runs):
+ * Checks the web build in `web/dist` (`bun run check:asset-sizes`, the last check of
+ * //packages/dispatch:build, scripts/build-checks.sh):
  *
  * 1. Every file the server keeps (`web/dist/assets` and `web/dist/source-maps`) is at most
  *    `MAX_ASSET_BYTES`. Every server process publishes its build's assets and source maps to

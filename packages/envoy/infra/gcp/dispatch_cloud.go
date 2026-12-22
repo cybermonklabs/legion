@@ -33,13 +33,18 @@ type dispatchNetwork struct {
 	// region the component's own cluster takes its nodes' and pods' addresses from.
 	// With regionalNetwork false the network half registers no subnetwork and subnetwork is nil:
 	// the resolvers allow that only beside existingCluster, where the component makes no cluster.
+	// With existingNetwork the network half registers nothing and both are nil: the network is the
+	// other program's, the resolvers allow it only beside existingCluster and
+	// existingDatabaseInstance, and the lookup compares the cluster's network with it.
 	network    *compute.Network
 	subnetwork *compute.Subnetwork
 	// connection is the private services peering the component's own Cloud SQL instance takes its
 	// private IP through. It registers beside existingDatabaseInstance too, unchanged, so naming an
 	// instance the component does not make removes no peering. clusterOnly builds no database, so
 	// it registers no peering and connection is nil, and so is it with
-	// callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program owns the peering.
+	// callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program owns the peering,
+	// and with existingNetwork, where a peering of the component's would replace the peering
+	// ranges that network's own holds.
 	connection *servicenetworking.Connection
 	// project is the project whose number and id name the principal and the issuer, and whose id
 	// names the Workload Identity pool of the component's own cluster.
@@ -117,10 +122,11 @@ type dispatchDatabase struct {
 	// callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program grants it.
 	seedAccessor         *secretmanager.SecretIamMember
 	listenerSeedAccessor *secretmanager.SecretIamMember
-	// azureKeyAccessor is set only with azureEmbedKeySecret, and chatTokenAccessor only with
-	// chatTokenSecret: each is the per-secret grant that one feature's mounted secret needs.
-	azureKeyAccessor  *secretmanager.SecretIamMember
-	chatTokenAccessor *secretmanager.SecretIamMember
+	// azureKeyAccessor is set only with azureEmbedKeySecret: the per-secret grant that the embedder's
+	// mounted key needs. legionStateTokenAccessors are the grants of legionStateTokens' secrets, one
+	// each, in its order.
+	azureKeyAccessor          *secretmanager.SecretIamMember
+	legionStateTokenAccessors []*secretmanager.SecretIamMember
 }
 
 func providerFor(ctx context.Context, pkg string, opts ...pulumi.ResourceOption) (pulumi.ProviderResource, error) {
@@ -148,7 +154,8 @@ func providerFor(ctx context.Context, pkg string, opts ...pulumi.ResourceOption)
 // <hostname>-services, through which the component's own Cloud SQL instance takes its private IP.
 // callerOwnsNetworkAdmissionAndSeedIam leaves out the Router, the RouterNat and the Connection,
 // which the consumer's other program owns, and registers the rest of this half as it does without
-// it.
+// it. existingNetwork leaves out every one of them, the network being the other program's, so this
+// half then registers nothing and only looks the project up.
 // Each registers identically whether the component makes its cluster and its instance or runs on
 // the ones existingCluster and existingDatabaseInstance name, and the Network, the GlobalAddress
 // and the Connection whatever regionalNetwork says too, so turning it false deletes the regional
@@ -158,6 +165,9 @@ func providerFor(ctx context.Context, pkg string, opts ...pulumi.ResourceOption)
 func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings, gcpProvider pulumi.ProviderResource) (*dispatchNetwork, error) {
 	child := pulumi.Parent(comp)
 	project := organizations.LookupProjectOutput(ctx, organizations.LookupProjectOutputArgs{}, pulumi.Provider(gcpProvider))
+	if s.existingNetwork != "" {
+		return &dispatchNetwork{project: project}, nil
+	}
 	network, err := compute.NewNetwork(ctx, s.hostname+"-network", &compute.NetworkArgs{AutoCreateSubnetworks: pulumi.Bool(false)}, child)
 	if err != nil {
 		return nil, err
@@ -298,9 +308,13 @@ const advancedDatapath = "ADVANCED_DATAPATH"
 // the NATS seed without natsAudience, as it always did, whatever else the list holds, and with
 // natsAudience each input the list holds, in its order; and one that enforces no NetworkPolicy
 // (neither Dataplane V2 nor network policy on), since the component's NetworkPolicies are its only
-// fence. NewDispatch calls it after the providers checks and before it registers anything, so a
-// refused cluster leaves nothing registered. Whether the cluster runs on the component's network
-// can be judged only once that network's name resolves, so newDispatchExistingCluster judges it.
+// fence. With existingNetwork it also refuses one on another network than that one, since the
+// Cloud SQL proxy reaches the instance's private address there: a name is compared with the last
+// element of the cluster's network, and a relative path with the whole of it, less
+// computeAPIPrefix. NewDispatch calls it after the providers checks and before it registers
+// anything, so a refused cluster leaves nothing registered. Without existingNetwork, whether the
+// cluster runs on the component's own network can be judged only once that Network's name
+// resolves, so newDispatchExistingCluster judges it.
 func lookupDispatchCluster(ctx *pulumi.Context, s dispatchSettings, gcpProvider pulumi.ProviderResource) (*dispatchLookedUpCluster, error) {
 	existing := s.existingCluster
 	cluster, err := container.LookupCluster(ctx, &container.LookupClusterArgs{Name: existing.Name, Location: pulumi.StringRef(existing.Location)}, pulumi.Provider(gcpProvider))
@@ -341,6 +355,18 @@ func lookupDispatchCluster(ctx *pulumi.Context, s dispatchSettings, gcpProvider 
 		return nil, refuse(fmt.Sprintf("enforces no NetworkPolicy: its datapathProvider is %q, not %s, and its network policy is off; the component's NetworkPolicies are its only fence",
 			cluster.DatapathProvider, advancedDatapath))
 	}
+	networkPath := strings.TrimPrefix(cluster.Network, computeAPIPrefix)
+	network := networkPath[strings.LastIndex(networkPath, "/")+1:]
+	if s.existingNetwork != "" {
+		runsOn := network
+		if strings.Contains(s.existingNetwork, "/") {
+			runsOn = networkPath
+		}
+		if runsOn != s.existingNetwork {
+			return nil, refuse(fmt.Sprintf("runs on network %s, not on the network existingNetwork names, %s: the Cloud SQL proxy reaches the instance's private address on that network",
+				runsOn, s.existingNetwork))
+		}
+	}
 	location := existing.Location
 	if cluster.Location != nil && *cluster.Location != "" {
 		location = *cluster.Location
@@ -348,30 +374,35 @@ func lookupDispatchCluster(ctx *pulumi.Context, s dispatchSettings, gcpProvider 
 	return &dispatchLookedUpCluster{
 		name: existing.Name, location: location,
 		endpoint: cluster.Endpoint, caCertificate: cluster.MasterAuths[0].ClusterCaCertificate,
-		pool: cluster.WorkloadIdentityConfigs[0].WorkloadPool, network: cluster.Network[strings.LastIndex(cluster.Network, "/")+1:],
+		pool: cluster.WorkloadIdentityConfigs[0].WorkloadPool, network: network,
 	}, nil
 }
 
 // newDispatchExistingCluster is the cluster half for the cluster existingCluster names, which
 // NewDispatch looked up (lookupDispatchCluster) and the component does not make: it registers
 // nothing, and gives the rest of the component what newDispatchCluster gives for the component's
-// own cluster, from the lookup's plain values. The name is the input's. The kubeconfig waits on the
-// component's own Network's name alone, and refuses, as a core.InputError naming existingCluster,
-// a cluster on another network, since the Cloud SQL proxy reaches the instance's private address
-// on the component's network. The issuer is gkeIssuer's, from the project's id and the looked-up
+// own cluster, from the lookup's plain values. The name is the input's. Without existingNetwork the
+// kubeconfig waits on the component's own Network's name alone, and refuses, as a core.InputError
+// naming existingCluster, a cluster on another network, since the Cloud SQL proxy reaches the
+// instance's private address on the component's network; with it the component registers no
+// Network, the lookup has compared the cluster's network with the input's, and the kubeconfig is
+// known at once. The issuer is gkeIssuer's, from the project's id and the looked-up
 // location and name, and the Workload Identity pool is the cluster's. No child waits on anything
 // of this half, since the cluster exists before the component runs, and the issuer is the
 // Kubernetes provider's clusterIdentifier, which only this half sets.
 func newDispatchExistingCluster(name string, vpc *dispatchNetwork, cluster *dispatchLookedUpCluster) *dispatchCluster {
 	dispatch := dispatchType + " " + name
-	kubeconfig := vpc.network.Name.ApplyT(func(network string) (string, error) {
-		if cluster.network != network {
-			return "", fmt.Errorf("%s: %w", dispatch, core.InputErrorf("existingCluster",
-				"existingCluster: cluster %s in %s runs on network %s, not on the component's own network %s: the Cloud SQL proxy reaches the instance's private address on the component's network",
-				cluster.name, cluster.location, cluster.network, network))
-		}
-		return renderKubeconfig(cluster.endpoint, cluster.caCertificate, cluster.name), nil
-	}).(pulumi.StringOutput)
+	kubeconfig := pulumi.String(renderKubeconfig(cluster.endpoint, cluster.caCertificate, cluster.name)).ToStringOutput()
+	if vpc.network != nil {
+		kubeconfig = vpc.network.Name.ApplyT(func(network string) (string, error) {
+			if cluster.network != network {
+				return "", fmt.Errorf("%s: %w", dispatch, core.InputErrorf("existingCluster",
+					"existingCluster: cluster %s in %s runs on network %s, not on the component's own network %s: the Cloud SQL proxy reaches the instance's private address on the component's network",
+					cluster.name, cluster.location, cluster.network, network))
+			}
+			return renderKubeconfig(cluster.endpoint, cluster.caCertificate, cluster.name), nil
+		}).(pulumi.StringOutput)
+	}
 	issuer := vpc.project.ProjectId().ApplyT(func(id *string) (string, error) {
 		parts, err := outputStrings(dispatch, []any{id}, "the project's id")
 		if err != nil {
@@ -418,10 +449,11 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 	}
 	// The instance the proxy connects to: the one existingDatabaseInstance names, for which the
 	// component registers no DatabaseInstance, Database or User, since that instance holds the
-	// database dispatch and the login dispatch already, as a promoted replica of the component's
-	// own instance does, and which nothing waits for, since it exists before the component runs
-	// and the component never restarts it; or else the component's own, DatabaseInstance
-	// <hostname>, with its database and its login (newDispatchOwnInstance).
+	// database databaseName and the login databaseUser already, made by the program that owns it
+	// or a promoted replica of the component's own instance, and which nothing waits for, since it
+	// exists before the component runs and the component never restarts it; or else the
+	// component's own, DatabaseInstance <hostname>, with its database and its login
+	// (newDispatchOwnInstance).
 	var (
 		connectionName pulumi.StringOutput
 		waitFor        []pulumi.Resource
@@ -513,20 +545,21 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 			return nil, err
 		}
 	}
-	var chatTokenAccessor *secretmanager.SecretIamMember
-	if s.answerer.place == dispatchAnswererEndpoint {
-		// The endpoint answerer's bearer token is read by the app on every call through the CSI
-		// driver, so the pods' principal needs the same per-secret accessor grant.
-		chatTokenAccessor, err = secretmanager.NewSecretIamMember(ctx, s.hostname+"-chat-token-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.ChatTokenSecret, dispatch, "chatTokenSecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
+	// Each Legion state reader token is read by the app at each whole read through the CSI driver,
+	// so the pods' principal needs a per-secret accessor grant on each, named by its project key.
+	var legionStateTokenAccessors []*secretmanager.SecretIamMember
+	for i, key := range s.legionStateTokens {
+		accessor, err := secretmanager.NewSecretIamMember(ctx, s.hostname+"-legion-state-token-"+strings.ToLower(key)+"-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.LegionStateTokens[i].Secret, dispatch, "legionStateTokens"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
 		if err != nil {
 			return nil, err
 		}
+		legionStateTokenAccessors = append(legionStateTokenAccessors, accessor)
 	}
 	return &dispatchDatabase{
 		connectionName: connectionName, waitFor: waitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
-		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor,
+		azureKeyAccessor: azureKeyAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
 	}, nil
 }
 
@@ -577,7 +610,8 @@ func newDispatchSeedGrantByUID(ctx *pulumi.Context, comp *Dispatch, name string,
 // newDispatchOwnInstance registers the component's own Cloud SQL instance, which
 // existingDatabaseInstance replaces: DatabaseInstance <hostname> in region, which takes its
 // private IP on network through connection, the private services peering, and on it Database and
-// User <hostname>, the database dispatch and the login dispatch with password. connection is nil
+// User <hostname>, the database dispatch and the login dispatch with password, which hold
+// Dispatch's tables and so never take another name (dispatchOwnInstanceRefusals). connection is nil
 // with callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program owns the peering
 // and the instance waits for nothing of it. It answers with the instance's connection name and the
 // resources that must come before anything that waits out its in-place restart
@@ -634,11 +668,11 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	if s.deletionProtection {
 		databasePolicy = "PREVENT"
 	}
-	_, err = sql.NewDatabase(ctx, s.hostname, &sql.DatabaseArgs{Instance: instance.Name, Name: pulumi.String("dispatch"), DeletionPolicy: pulumi.String(databasePolicy)}, child)
+	_, err = sql.NewDatabase(ctx, s.hostname, &sql.DatabaseArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), DeletionPolicy: pulumi.String(databasePolicy)}, child)
 	if err != nil {
 		return pulumi.StringOutput{}, nil, err
 	}
-	_, err = sql.NewUser(ctx, s.hostname, &sql.UserArgs{Instance: instance.Name, Name: pulumi.String("dispatch"), Password: password.Result}, child)
+	_, err = sql.NewUser(ctx, s.hostname, &sql.UserArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), Password: password.Result}, child)
 	if err != nil {
 		return pulumi.StringOutput{}, nil, err
 	}

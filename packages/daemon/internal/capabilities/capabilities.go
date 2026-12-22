@@ -187,10 +187,11 @@ type Row struct {
 	// OK is whether the session's check of the row passed.
 	OK bool `json:"ok"`
 	// Detail is the fact the check found, passed or not, cleaned (cleanDetail): it reaches the daemon
-	// log, the store, the unauthenticated state route and the controller's daily report with nothing
-	// delimiting it. A row that is not OK always has one — "no detail reported" when the session
-	// sent none — since the state's `open[].detail` is a non-empty string; an OK row's may be empty,
-	// a passing check with nothing to add.
+	// log, the store, the state route, which every registered role of the project reads with its own
+	// secret, and the controller's daily report with nothing delimiting it. A row that is not OK
+	// always has one — "no detail reported" when the session sent none — since the state's
+	// `open[].detail` is a non-empty string; an OK row's may be empty, a passing check with nothing
+	// to add.
 	Detail string `json:"detail"`
 }
 

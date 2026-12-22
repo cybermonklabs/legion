@@ -590,7 +590,7 @@ test("ProofDocument reports connection status and pending edits through the tool
       pending({
         count: 2,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       });
       status("offline");
@@ -599,7 +599,7 @@ test("ProofDocument reports connection status and pending edits through the tool
       expect(toolbar.current?.pending).toEqual({
         count: 2,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -633,7 +633,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 0,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -648,7 +648,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 1,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -659,7 +659,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 0,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -673,7 +673,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 1,
         readOnly: true,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );

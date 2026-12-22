@@ -9,12 +9,14 @@
 # root from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture
 # root, and imports the module from the .github/scripts under it.
 #
-# No case runs the gate over this repository's own tree: ci.yaml's lint job does
-# (.github/workflows/ci-job-lint.yaml, "Check every Bun install reads .bun-version"), on every
-# change, so a case here would only run that same check a second time in the same CI run.
+# No case runs the gate over this repository's own tree: the target
+# //.github/scripts:check_bun_version does ("Check every Bun install reads .bun-version"), in a
+# test leg of ci.yaml, on every change to a file it reads (its data is those files of //:tree,
+# families/tree_checks.bzl), so a case here would only run that same check a second time in the
+# same CI run.
 #
 # Run from anywhere: .github/scripts/check-bun-version.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_bun_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -328,6 +330,20 @@ printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f
 run_check "$root"
 check "the row whose upstream is the pinned Bun, suffix and all, passes" "$(is "$status" 0)"
 
+echo "case: a base built from a repository recipe"
+root=$(fixture mirror-built)
+cat > "$root/.github/ci-images.yaml" <<'YAML'
+registry: ghcr.io/cybermonklabs/legion/ci
+images:
+  - built: .github/tar-build/tar-build.Dockerfile
+    tag: tar-build
+    digest: sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
+YAML
+printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS builder\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a digest held by a built row passes" "$(is "$status" 0)"
+
 root=$(fixture mirror-bun-drift)
 mirror_row "$root" docker.io/oven/bun:1.4.2-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
@@ -335,8 +351,21 @@ printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f
 run_check "$root"
 check "a row copying another Bun release fails" "$(is "$status" 1)"
 check "names the release that row copies" "$(contains "$out" 'is the copy of docker.io/oven/bun:1.4.2-slim')"
-check "and says which file to raise, to what" "$(contains "$out" 'to oven/bun:1.3.14 and name its digest here')"
+check "and says to add the pinned row and keep the old one" \
+  "$(contains "$out" 'add a row for oven/bun:1.3.14 to .github/ci-images.yaml and name its digest here, and keep the row this FROM names')"
 
+# An upstream whose registry host is named `built` reads like the prefix of no other row kind:
+# the row's key, `upstream:` or `built:`, is what says which kind it is.
+root=$(fixture mirror-bun-drift-built-host)
+mirror_row "$root" built:5000/oven/bun:1.4.2-slim
+printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a copy of another Bun release from a host named built fails" "$(is "$status" 1)"
+check "names the release that row copies" "$(contains "$out" 'is the copy of built:5000/oven/bun:1.4.2-slim')"
+
+# A digest no row holds says no Bun release, so it is refused: the row is the one place that says
+# which Bun a base image carries, and a Bun raise keeps the oven/bun row it leaves for that reason.
 root=$(fixture mirror-digest-unknown)
 mirror_row "$root" docker.io/oven/bun:1.3.14-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021 AS plugin\n' \

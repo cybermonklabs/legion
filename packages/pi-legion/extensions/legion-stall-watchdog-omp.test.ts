@@ -68,12 +68,11 @@ import {
 //     `python3` on the pane's PATH that sleeps two seconds before running the real one — the
 //     first step's outcome became "ended 3 processes of the call" (the shim, the interpreter and
 //     the child), the host answered the cell with "Kernel died", and the ladder took no further
-//     step, because a call that ends closes its own record. That is what CI's `pi-legion` lane
-//     reports as "ended 2 processes of the call" on a machine of its own speed. Every case whose
-//     kernel must outlive the call it wedges therefore warms the kernel with a cell of its own
-//     first (`warmedWedge`): a kernel started by a turn that has already ended is older than the
-//     call being judged by the whole of that turn — 1.4 s here — and the slower the host, the
-//     older it is.
+//     step, because a call that ends closes its own record. That is what CI reported as "ended 2
+//     processes of the call" on a machine of its own speed. Every case whose kernel must outlive
+//     the call it wedges therefore warms the kernel with a cell of its own first (`warmedWedge`):
+//     a kernel started by a turn that has already ended is older than the call being judged by
+//     the whole of that turn — 1.4 s here — and the slower the host, the older it is.
 //  3. **`ctx.abort()` ends every wedged call this file could build, and resolves only once that
 //     call has ended.** Five shapes were tried against the pin: an `eval` cell looping in
 //     `time.sleep`; one ignoring SIGINT; one ignoring SIGINT, SIGTERM and SIGHUP, which the host

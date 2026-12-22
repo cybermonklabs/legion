@@ -1,4 +1,4 @@
-"""Expose the existing pinned Bun install as a single runfile, preserving its links."""
+"""Repositories for the declared test tools and the existing pinned Bun install."""
 
 def _bun_checkout_impl(rctx):
     # @bun_deps already performs the frozen, script-free install. Its package.json
@@ -10,6 +10,7 @@ def _bun_checkout_impl(rctx):
     for workspace in workspaces:
         if root.get_child(workspace + "/node_modules").exists:
             members.append(workspace + "/node_modules")
+
     # An archive is a runfile of the actual install bytes, not a glob that follows
     # node_modules' workspace links recursively. bun-checkout.sh writes it in the one canonical
     # form that its publisher also verifies an existing install in.

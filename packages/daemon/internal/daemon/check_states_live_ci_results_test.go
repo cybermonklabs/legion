@@ -80,7 +80,7 @@ The unit tests pass at the head.
 const statesWait = 90 * time.Second
 
 // statesHold is how long late-terminal watches for a yes that must not come before the terminal
-// event: well past the settler's sweep (a second) and the listener's debounce (five seconds).
+// event: well past the listener's debounce (five seconds).
 const statesHold = 10 * time.Second
 
 // statesBackdated is how old GitHub's updated_at is in each pull_request delivery of former-head

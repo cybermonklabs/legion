@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -261,9 +262,9 @@ func TestTokenModeMintsTheOwnersEntryAndRefreshes(t *testing.T) {
 // A daemon on the implement App's token_command of docs/deployment.md reads the release of the
 // profile it names as the role's tokens, one for each account: the release of every account the
 // profile holds when it asks for no owner (InstalledOwners, AppLogin), the owner's entry of the
-// write profile for a Token and of the read profile for a ReadToken, each narrowed with --target.
-// An account outside the profile, which the broker refuses as a target, is an App not installed
-// there, once a release of every account has said which accounts the App's profile holds.
+// write profile for a Token and of the read profile for a ReadToken, each targeted
+// to its owner. An account outside the profile, which the broker refuses as a target,
+// is an App not installed there once a release of every account has named the accounts.
 func TestTokenModeReadsAProfileReleaseForEachAccount(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	calls := stubAgentSecrets(t, []string{"acme", "example-user"}, now.Add(time.Hour))
@@ -361,6 +362,39 @@ func TestTokenModeAnOwnerWithoutAnInstallationIsNotInstalled(t *testing.T) {
 	_, err := tokens.Token(context.Background(), Implement, "sjawhar")
 	if err == nil || errors.Is(err, ErrNotInstalled) || !strings.Contains(err.Error(), "github_apps.implement.token_command failed (exit 3): broker: refused") {
 		t.Fatalf("Token with a failing command = %v, want the command's failure with its stderr", err)
+	}
+}
+
+// Under github_apps.one_app_for_both_roles a switched file may leave review out, so a review
+// role's failure in token mode names the key the file holds, the implement App's token_command,
+// which the review role runs; with two Apps it names the review App's own.
+func TestTokenModeNamesTheTokenCommandTheFileHolds(t *testing.T) {
+	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
+	broker := newFakeBroker(t, []string{"sjawhar"}, now.Add(time.Hour))
+	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
+	t.Setenv("FAKE_BROKER_FAIL", "1")
+	for _, tc := range []struct {
+		oneApp bool
+		want   string
+	}{
+		{oneApp: true, want: "github_apps.implement.token_command failed (exit 3)"},
+		{want: "github_apps.review.token_command failed (exit 3)"},
+	} {
+		t.Run(fmt.Sprintf("one_app_for_both_roles %t", tc.oneApp), func(t *testing.T) {
+			implement := config.GitHubApp{AppID: "12345", TokenCommand: broker.command}
+			review := config.GitHubApp{AppID: "67890", TokenCommand: broker.command + " review"}
+			if tc.oneApp {
+				review = implement
+			}
+			var stderr bytes.Buffer
+			server := github.serve(t)
+			tokens := New(config.GitHubApps{Implement: implement, Review: review, OneAppForBothRoles: tc.oneApp},
+				Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }, Stderr: &stderr})
+			defer tokens.Close()
+			if _, err := tokens.Token(context.Background(), Review, "sjawhar"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the review role's Token with a failing command = %v, want an error naming %q", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -488,27 +522,28 @@ func TestTokenModeReadTokenForAMissingOwnerReleasesNothingWider(t *testing.T) {
 	}
 }
 
-// A repository the installation does not list is not installed, and the installation's own list
-// is the whole of that answer now: a release names no repository (INFRA-2543), so the broker
-// refuses none and InstalledOn reads GET /installation/repositories under the owner's read
-// lease. The lease is cached between the two reads, so the command runs once.
+// InstalledOn checks the installation's list for each repository. Both installed
+// repositories and one outside the list share the owner's installation-wide read lease.
 func TestTokenModeARepositoryOutsideTheInstallationsListIsNotInstalled(t *testing.T) {
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
-	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345", repos: []string{"acme/widgets"}}
+	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345", repos: []string{"acme/widgets", "acme/gadgets"}}
 	var stderr bytes.Buffer
 	tokens := tokenModeManager(github.serve(t), broker, &now, &stderr)
 
 	if got, err := tokens.InstalledOn(context.Background(), Implement, ghrepo.MustParse("acme/widgets")); err != nil || !got {
 		t.Fatalf("InstalledOn(acme/widgets) = %v, %v; want installed", got, err)
 	}
-	got, err := tokens.InstalledOn(context.Background(), Implement, ghrepo.MustParse("acme/gadgets"))
+	if got, err := tokens.InstalledOn(context.Background(), Implement, ghrepo.MustParse("acme/gadgets")); err != nil || !got {
+		t.Fatalf("InstalledOn(acme/gadgets) = %v, %v; want installed using the same owner's lease", got, err)
+	}
+	got, err := tokens.InstalledOn(context.Background(), Implement, ghrepo.MustParse("acme/outside"))
 	if err != nil || got {
-		t.Fatalf("InstalledOn(acme/gadgets) = %v, %v; want not installed and no error", got, err)
+		t.Fatalf("InstalledOn(acme/outside) = %v, %v; want not installed and no error", got, err)
 	}
 	want := []string{"acme|1"}
 	if runs := broker.runs(t); !slices.Equal(runs, want) {
-		t.Fatalf("command runs = %q, want %q: the owner's one read lease answers both reads", runs, want)
+		t.Fatalf("command runs = %q, want %q: one shared read lease for the owner", runs, want)
 	}
 }
 
@@ -551,8 +586,7 @@ func TestTheInstallationReadAsksPastARememberedNarrowingRefusal(t *testing.T) {
 // "not installed": the two are different facts, and a daemon that reads a refusal as an absent
 // installation would record an issue's repository as one the App does not reach while the App is
 // installed on it, and would say so on the issue. So listInstallation tests ErrNotInstalled
-// alone; the clause that read a narrowing refusal the same way is gone with the narrowing itself
-// (INFRA-2543), and this row fails if it comes back.
+// alone, and this row fails if a clause reading a narrowing refusal the same way comes back.
 func TestTheInstallationReadOfARefusedNarrowingIsAnErrorAndNotNotInstalled(t *testing.T) {
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
@@ -625,6 +659,40 @@ esac`, now.Add(time.Hour).Format(time.RFC3339))
 	}
 	if _, err := tokens.Token(context.Background(), Review, "delta"); err == nil || errors.As(err, &transient) || Pending(err) {
 		t.Fatalf("Token(delta), REQUEST_PENDING's text from a command that exited 3 = %v, want the configuration's answer, not a transient error", err)
+	}
+}
+
+// A broker can still refuse an owner target outside its configured profile scope.
+// That refusal leaves the non-default owner's directory out while serving the default.
+func TestTokenModeATargetTheBrokerRefusesLeavesOneDirectoryOut(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	acme := fmt.Sprintf(`"acme":{"installation_id":1,"token":"ghs_acme","expires_at":"%s"}`, now.Add(time.Hour).Format(time.RFC3339))
+	other := fmt.Sprintf(`"other":{"installation_id":2,"token":"ghs_other","expires_at":"%s"}`, now.Add(time.Hour).Format(time.RFC3339))
+	command := fmt.Sprintf(`case "$LEGION_GITHUB_OWNER" in
+  "") printf '{"installations":{%%s,%%s}}' '%s' '%s' ;;
+  acme) printf '{"installations":{%%s}}' '%s' ;;
+  other) echo "agent-secrets: the owner $LEGION_GITHUB_OWNER is outside the profile's scope (TARGET_REFUSED)" >&2; exit 1 ;;
+esac`, acme, other, acme)
+	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
+	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: command}},
+		Options{BaseURL: github.serve(t).URL, Now: func() time.Time { return now }, Stderr: &bytes.Buffer{}})
+	defer tokens.Close()
+
+	if _, err := tokens.Token(context.Background(), Implement, "other"); !errors.Is(err, ErrNarrowingRefused) || !strings.Contains(err.Error(), "TARGET_REFUSED") {
+		t.Fatalf("Token(other) refused TARGET_REFUSED = %v, want ErrNarrowingRefused carrying the refusal", err)
+	}
+	left := NewLeftOut()
+	served := func(ghrepo.Repository) bool { return true }
+	bundle, err := GitHubCredential(tokens, served, ghrepo.Renames{}, NewInstalled(), left, RoleApps{}, quietBundleLog())(
+		context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("acme/widgets"))
+	if err != nil {
+		t.Fatalf("the bundle with a refused owner target = %v, want the other directories served", err)
+	}
+	if want := []string{"acme"}; !slices.Equal(bundle.DirNames(), want) || bundle.Default != "acme" {
+		t.Errorf("the bundle holds %q with default %q, want %q: other's directory left out", bundle.DirNames(), bundle.Default, want)
+	}
+	if !left.left("other", []AppRole{Implement}) {
+		t.Error("other's directory is not recorded as left out, which the drift check reads")
 	}
 }
 
@@ -757,9 +825,9 @@ func TestTokenModeAnInstalledOwnersCallerBackAfterTheRunFinishedGetsItsRelease(t
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the token_command's run to end", run.done)
-	// The caller comes back under no deadline but the test binary's: a deadline of its own that
-	// passed while a loaded machine held the caller before it asked would meet the run's end in
-	// one select, which may answer either.
+	// The caller comes back under testwait.Remaining: a short deadline of its own that passed while
+	// a loaded machine held the caller before it asked would meet the run's end in one select, which
+	// may answer either.
 	later, cancelLater := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancelLater()
 	owners, err := tokens.InstalledOwners(later, Implement)
@@ -979,10 +1047,8 @@ func TestTokenModeInstalledOnReadsTheInstallationsRepositories(t *testing.T) {
 	}
 }
 
-// The command sees the daemon's environment less the NATS seeds, with the two variables the
-// daemon sets replacing any it inherited. The daemon names an owner to the command and no
-// repository at all, since the owner's installation is the whole of a token's reach
-// (INFRA-2543). A command cut off by its context is transient.
+// The command sees the daemon's environment without NATS seeds or an inherited
+// repository selector. A command cut off by its context is transient.
 func TestTokenModeCommandEnvironmentAndDeadline(t *testing.T) {
 	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
@@ -992,13 +1058,14 @@ func TestTokenModeCommandEnvironmentAndDeadline(t *testing.T) {
 	t.Setenv("NATS_NKEY_SEED", seed)
 	t.Setenv(TokenCommandOwner, inherited)
 	t.Setenv(TokenCommandReadOnly, inherited)
+	t.Setenv("LEGION_GITHUB_REPOSITORY", inherited)
 	command := fmt.Sprintf(`env >%q; printf '{"installations":{"acme":{"installation_id":1,"token":"ghs_x","expires_at":"%s"}}}'`, seen, now.Add(time.Hour).Format(time.RFC3339))
 	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "1", TokenCommand: command}}, Options{Now: func() time.Time { return now }})
 	if _, err := tokens.runTokenCommand(context.Background(), tokens.apps.Implement, mintRequest{role: Implement, owner: "acme"}); err != nil {
 		t.Fatal(err)
 	}
 	env, _ := os.ReadFile(seen)
-	// Each variable is read whole (envlisting): the daemon's own two can be the listing's first
+	// Each variable is read whole (envlisting): the daemon's own three can be the listing's first
 	// line, and a variable the test does not set, such as PWD, can contain any word.
 	vars := envlisting.Vars(string(env))
 	if name, leaked := envlisting.Carrying(vars, seed, inherited); leaked {
@@ -1006,6 +1073,9 @@ func TestTokenModeCommandEnvironmentAndDeadline(t *testing.T) {
 	}
 	if readOnly, set := vars[TokenCommandReadOnly]; vars[TokenCommandOwner] != "acme" || !set || readOnly != "" {
 		t.Fatalf("the command's environment: want %s=acme and %s set and empty:\n%s", TokenCommandOwner, TokenCommandReadOnly, env)
+	}
+	if _, set := vars["LEGION_GITHUB_REPOSITORY"]; set {
+		t.Fatalf("the command's environment includes LEGION_GITHUB_REPOSITORY:\n%s", env)
 	}
 
 	slow := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "1", TokenCommand: "sleep 30"}}, Options{})
@@ -1017,20 +1087,18 @@ func TestTokenModeCommandEnvironmentAndDeadline(t *testing.T) {
 	}
 }
 
-// A token command is given the daemon's own environment but no variable of the LEGION_GITHUB_
-// namespace the daemon inherited. The daemon sets LEGION_GITHUB_OWNER and LEGION_GITHUB_READ_ONLY
-// for every run — a write mint's, a read mint's and the release of every installation AppLogin
-// reads — and those two are the only names of the namespace the command sees, so a variable of
-// it that the daemon does not set, inherited from whatever started the daemon, reaches no
-// command and narrows no release.
-func TestTokenModeACommandSeesNoLegionGitHubVariableButTheTwoItIsTold(t *testing.T) {
+// A command sees only the owner, read-only flag and role in the LEGION_GITHUB_
+// namespace, even when the daemon inherited a repository selector or other names.
+// The same owner's repeated write request uses its cached installation-wide lease.
+func TestTokenModeACommandSeesOnlyTheThreeGitHubVariablesItIsTold(t *testing.T) {
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
 	seen := filepath.Join(t.TempDir(), "env")
-	// What the daemon inherited: both names it sets, and one more of their namespace that it
-	// sets not at all.
+	// The three names the daemon sets, plus two inherited names it must drop.
 	t.Setenv("LEGION_GITHUB_OWNER", "inherited-owner")
 	t.Setenv("LEGION_GITHUB_READ_ONLY", "inherited-flag")
+	t.Setenv("LEGION_GITHUB_REPOSITORY", "inherited/repository")
+	t.Setenv("LEGION_GITHUB_ROLE", "inherited-role")
 	t.Setenv("LEGION_GITHUB_INHERITED", "inherited-value")
 	// Each run writes a line that opens it and then its whole environment, and answers as the
 	// broker does.
@@ -1041,7 +1109,8 @@ func TestTokenModeACommandSeesNoLegionGitHubVariableButTheTwoItIsTold(t *testing
 	tokens := tokenModeManager(github.serve(t), broker, &now, &stderr)
 	t.Cleanup(tokens.Close)
 
-	if _, err := tokens.Token(context.Background(), Implement, "acme"); err != nil {
+	first, err := tokens.Token(context.Background(), Implement, "acme")
+	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
 	if _, err := tokens.ReadToken(context.Background(), Implement, "acme"); err != nil {
@@ -1049,6 +1118,9 @@ func TestTokenModeACommandSeesNoLegionGitHubVariableButTheTwoItIsTold(t *testing
 	}
 	if _, err := tokens.AppLogin(context.Background(), Implement); err != nil {
 		t.Fatalf("AppLogin: %v", err)
+	}
+	if again, err := tokens.Token(context.Background(), Implement, "acme"); err != nil || again.Token != first.Token {
+		t.Fatalf("cached Token = %+v, %v; want the first owner's lease", again, err)
 	}
 
 	data, err := os.ReadFile(seen)
@@ -1068,9 +1140,9 @@ func TestTokenModeACommandSeesNoLegionGitHubVariableButTheTwoItIsTold(t *testing
 		run  string
 		seen []string
 	}{
-		{"the write mint's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY="}},
-		{"the read mint's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY=1"}},
-		{"the release of every installation's", []string{"LEGION_GITHUB_OWNER=", "LEGION_GITHUB_READ_ONLY="}},
+		{"the write mint's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY=", "LEGION_GITHUB_ROLE="}},
+		{"the read mint's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY=1", "LEGION_GITHUB_ROLE="}},
+		{"the release of every installation's", []string{"LEGION_GITHUB_OWNER=", "LEGION_GITHUB_READ_ONLY=", "LEGION_GITHUB_ROLE="}},
 	} {
 		if i >= len(runs) {
 			t.Fatalf("the command ran %d times, want a run for the write mint, the read mint and AppLogin", len(runs))
@@ -1178,29 +1250,6 @@ func TestTokenModeCloseEndsARunningCommand(t *testing.T) {
 	}
 	if _, err := tokens.Token(context.Background(), Implement, "acme"); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("Token after Close = %v, want a refusal", err)
-	}
-}
-
-// The command is told the owner whose installation token the daemon wants and whether it wants
-// a read-only one, and nothing else: an operator's command maps those onto --target and the read
-// profile's name. It is told no repository, since the token reaches every repository the
-// installation holds.
-func TestTokenModeTellsTheCommandTheOwnerAndTheReadOnlyFlag(t *testing.T) {
-	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
-	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
-	var stderr bytes.Buffer
-	tokens := tokenModeManager(github.serve(t), broker, &now, &stderr)
-
-	if _, err := tokens.Token(context.Background(), Implement, "acme"); err != nil {
-		t.Fatalf("Token: %v", err)
-	}
-	if _, err := tokens.ReadToken(context.Background(), Implement, "acme"); err != nil {
-		t.Fatalf("ReadToken: %v", err)
-	}
-	want := []string{"acme|", "acme|1"}
-	if got := broker.runs(t); !slices.Equal(got, want) {
-		t.Fatalf("command runs = %q, want %q", got, want)
 	}
 }
 

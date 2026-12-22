@@ -5,6 +5,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { precedes } from "../../__tests__/document-order";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import {
+  answerStoppedRolePicker,
+  KEPT_ROLE_ROW,
+  stoppedReviewerRow,
+} from "../../__tests__/stopped-role-picker";
 import type { DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -362,6 +367,39 @@ test("a write the reader stopped draws the words the tab drew on main", async ()
     );
   } finally {
     view.unmount();
+  }
+});
+
+// The Change is a comment of the decision's issue (`change-anchor.ts`'s `createCommentRequest`),
+// so its mention of the issue's own role nobody holds is kept for the role's next session
+// (`keptForIssueRole` in the Go API): the picker's row says so, as every box that writes a comment
+// of the issue does.
+test("the Change box says a mention of the issue's stopped role waits for its next session", async () => {
+  const restore = answerStoppedRolePicker();
+  const user = userEvent.setup();
+  const view = render(
+    <MemoryRouter>
+      <DecisionCard
+        authorLine={false}
+        change={CHANGE}
+        decision={WHOLE}
+        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        issueKey={KEY}
+        keep={KEEP}
+        paths={PATHS}
+        renderText={renderText}
+      />
+    </MemoryRouter>
+  );
+  try {
+    await user.click(view.getByRole("button", { name: DECISION_ACT_WORDS.change }));
+    const field = view.getByLabelText(DECISION_ACT_WORDS.your_change) as HTMLTextAreaElement;
+    const row = await stoppedReviewerRow(user, field);
+    expect(row).toContain(KEPT_ROLE_ROW);
+    expect(row).not.toContain("not told");
+  } finally {
+    view.unmount();
+    restore();
   }
 });
 

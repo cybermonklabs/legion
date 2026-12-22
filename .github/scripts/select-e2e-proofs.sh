@@ -17,7 +17,6 @@
 # would fail. release.yaml builds main's head only when its paths call it, so a nightly cannot
 # rely on the tag existing yet. A run that selects a row carrying `"head_worker_image": true`
 # writes head_worker_image=true, and every other run writes head_worker_image=false.
-# why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
 # Every refusal names the file, the row and the remedy, and no input reaches a traceback. The
 # script prints one `::error::` line per problem and exits 1 on:
@@ -40,7 +39,8 @@
 #      header says it needs, or a `workflow_dispatch` for a name in neither list.
 #
 # Run from anywhere: .github/scripts/select-e2e-proofs.sh
-# e2e.yaml's select job runs it, and its tests run in ci.yaml's test job.
+# e2e.yaml's select job runs it, and its tests run as //.github/scripts:select_e2e_proofs_test, in
+# a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

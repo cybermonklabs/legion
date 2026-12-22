@@ -516,22 +516,21 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 // reaches the resident room at its publish (publishLiveWrite), so the anchor is visible to
 // everyone in it.
 //
-// So is the write to a room whose instance has dropped an update the gate refused
-// (roomCursor.refusalDropped), for the document's delete or its closed issue: the room holds that
-// update and the store never will, and it closes over the refusal. A warm fork would render the
-// write from that update, and the gate refuses every append of that instance
-// (errRoomDroppedRefusal), so the write would fail where the store can serve it. So is the write
-// to a room whose instance was loaded before a delete the document has had since
-// (roomCursor.outlivedDelete), which this read finds by the count of deletes it reads with the
-// head, under the same lock (headUnderDocumentLock), and marks as one that dropped an update
-// (Service.dropOutlivedInstance): the room may hold what its browsers typed while the document
-// was deleted, which the gate refuses (ErrDocumentDeleted) whether the restore has cleared the
-// mark or not. The restore's own write of the document's ask blocks meets such a room on the
-// process that held it open across the delete (WriteDocumentAskStates), while the row it reads
-// still reads deleted: a warm fork would flush the room's queue ahead of the write, and the
-// gate would refuse that flush. The write reads the store, stores nothing of the room, and its
-// update reaches the room at its publish as the comment's anchor does. This read chooses what the
-// write is rendered from; what is stored is the gate's to judge, whatever this reads.
+// So is the write to a room whose instance holds an update the store never will
+// (roomCursor.refusalDropped): the gate refused it, for the document's delete or its closed issue,
+// and the room closes over the refusal, or ygo logged it unobserved, and the room fails over it
+// (classifyDrained). A warm fork would render the write from that update, and the gate refuses
+// every append of that instance (errRoomDroppedRefusal), so the write would fail where the store
+// can serve it. So is the write to a room whose instance was loaded before a delete the document
+// has had since (roomCursor.outlivedDelete), which this read finds by the count of deletes it
+// reads with the head, under the same lock (headUnderDocumentLock), and marks as one that dropped
+// an update (Service.dropOutlivedInstance): the room may hold what its browsers typed while the
+// document was deleted, which the gate refuses (ErrDocumentDeleted) whether an earlier build's
+// restore has cleared the mark or not; no route of this build marks or restores a document. A
+// warm fork would flush the room's queue ahead of the write, and the gate would refuse that flush,
+// so the write reads the store, stores nothing of the room, and its update reaches the room at its
+// publish as the comment's anchor does. This read chooses what the write is rendered from; what is
+// stored is the gate's to judge, whatever this reads.
 func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	tx, _ := txFromContext(ctx)
 	// What the room's Apply checks before it serves an injection: the document is not shutting
@@ -557,8 +556,8 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 // write's document, or nil where the write forks from the store: the room is asked for through
 // the one door (residentRoomAt), so a stale instance is absent here, and closed. An instance
 // loaded before a delete the document has had since, which deletes - the count the write read
-// under the document's lock (headUnderDocumentLock) - tells, or one that dropped an update the
-// gate refused, is stale: a room whose load read the count before the delete and was published
+// under the document's lock (headUnderDocumentLock) - tells, or one that holds an update the store
+// never will, is stale: a room whose load read the count before the delete and was published
 // after the first lookup is dropped by the second as the one published before it is dropped by
 // the first, since a warm fork of it would flush its queue or append its own update, which the
 // gate refuses for the count (gateAppend), and the write would fail where the store can serve
@@ -667,7 +666,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 }
 
 // coldFork returns the fork of a write to a document no room holds, whose room stands behind head,
-// or whose room's instance dropped an update the gate refused (readFork): the stored document,
+// or whose room's instance holds an update the store never will (readFork): the stored document,
 // which is all of it the write may build on then. It loads no room, which would hold a second copy
 // of the document for as long as the write runs, and the write's publish loads none either, which
 // would hold the document with no reader in it (publishLiveWrite, audit finding 11): the publish
@@ -682,10 +681,10 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 // A comment's anchor on a closed issue keeps the store's copy whatever room it finds
 // (closedIssueCommentMark), as readFork sent it here for: a warm fork would make it store the
 // room's own updates, which the gate refuses on a closed issue. So does a write to a room whose
-// instance dropped a refused update (roomCursor.refusalDropped), whose appends the gate refuses,
-// and one whose instance was loaded before a delete the document has had since, which deletes,
-// the count readFork read under the document's lock, tells: the lookup that finds it drops it
-// (roomToForkFrom), whichever of the two lookups that is.
+// instance holds an update the store never will (roomCursor.refusalDropped), whose appends the
+// gate refuses, and one whose instance was loaded before a delete the document has had since,
+// which deletes, the count readFork read under the document's lock, tells: the lookup that finds
+// it drops it (roomToForkFrom), whichever of the two lookups that is.
 //
 // What an upload's version takes out (uploadCapture) is what this read held: the stored updates
 // through the head it loaded (forkHold), and no in-flight credit (forkSeq 0), since a credit no

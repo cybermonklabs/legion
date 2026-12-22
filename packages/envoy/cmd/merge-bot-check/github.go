@@ -5,27 +5,48 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const inputLimit = 64 << 20
 
+// statusError is a GitHub answer outside 2xx, with the message GitHub sent with it.
+type statusError struct {
+	method, path, message string
+	status                int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("GitHub %s %s: HTTP %d", e.method, e.path, e.status)
+}
+
 type apiClient struct {
 	http                                         *http.Client
 	github, githubToken, dispatch, dispatchToken string
+	// budget, when set, holds each GitHub core read while the shared core budget is at its floor,
+	// and each search while the shared search budget is spent, until the budget's reset (goal).
+	budget *goalBudget
+	// tokenCommand, when set, is goal's --github-token-command: it gives githubToken, and gives it
+	// again at tokenRenewAt, after a hold for a rate-limit reset and on a 401 (renewToken).
+	tokenCommand string
+	tokenRenewAt time.Time
 }
 
-func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
+// newRequest makes a GitHub request of method to path, a path under c.github or a whole URL, with
+// body as JSON when it is not nil.
+func (c *apiClient) newRequest(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		reader = bytes.NewReader(b)
 	}
@@ -35,7 +56,7 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, reader)
 	if err != nil {
-		return nil, nil, fmt.Errorf("GitHub request URL is invalid")
+		return nil, fmt.Errorf("GitHub request URL is invalid")
 	}
 	if c.githubToken != "" {
 		req.Header.Set("Authorization", "Bearer "+c.githubToken)
@@ -45,19 +66,16 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, nil, fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
+	return req, nil
+}
+
+// requestFailed is the error of a request that got no answer, named by method and path. A write
+// redirect that the client refused stays errWriteRedirect.
+func requestFailed(method, path string, err error) error {
+	if errors.Is(err, errWriteRedirect) {
+		return fmt.Errorf("GitHub %s %s: %w", method, path, errWriteRedirect)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("GitHub %s %s: HTTP %d", method, req.URL.Path, resp.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
-		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", req.URL.Path, inputLimit)
-	}
-	return b, resp.Header, nil
+	return fmt.Errorf("GitHub %s %s: request failed", method, path)
 }
 
 func (c *apiClient) get(ctx context.Context, path string, dst any) error {
@@ -130,6 +148,26 @@ func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json
 	}
 }
 
+// nextLink is the rel="next" target of a GitHub Link header, "" where there is none. A target on
+// another host than base, the GitHub API the reading was given, is refused: the token goes only
+// there.
+func nextLink(header, base string) (string, error) {
+	for part := range strings.SplitSeq(header, ",") {
+		target, params, found := strings.Cut(strings.TrimSpace(part), ";")
+		if !found || !strings.Contains(params, `rel="next"`) {
+			continue
+		}
+		link := strings.Trim(strings.TrimSpace(target), "<>")
+		next, err := url.Parse(link)
+		api, apiErr := url.Parse(base)
+		if err != nil || apiErr != nil || next.Scheme != api.Scheme || next.Host != api.Host {
+			return "", fmt.Errorf("GitHub's next page link %s leaves %s", link, base)
+		}
+		return link, nil
+	}
+	return "", nil
+}
+
 // pageList decodes every row of a paginated listing, under key when GitHub wraps the page.
 func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, error) {
 	var list []T
@@ -144,15 +182,50 @@ func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, 
 	return list, err
 }
 
+// searchPRs checks GitHub's search cap, since a truncated population cannot pass. Each page carries
+// total_count, so no separate count request spends GitHub's search budget, 30 calls a minute.
+func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {
+	query := "repo:" + repo + " is:pr " + qualifiers
+	path := "/search/issues?q=" + url.QueryEscape(query)
+	var prs []pullRequest
+	for page := 1; ; page++ {
+		var result struct {
+			Total      int           `json:"total_count"`
+			Incomplete bool          `json:"incomplete_results"`
+			Items      []pullRequest `json:"items"`
+		}
+		if err := c.get(ctx, fmt.Sprintf("%s&per_page=100&page=%d", path, page), &result); err != nil {
+			return nil, err
+		}
+		if result.Incomplete || result.Total > 1000 {
+			return nil, fmt.Errorf("pull-request search is incomplete (%d results)", result.Total)
+		}
+		if result.Items == nil {
+			return nil, fmt.Errorf("pull-request search page %d has no items", page)
+		}
+		prs = append(prs, result.Items...)
+		if len(prs) >= result.Total || len(result.Items) == 0 {
+			if len(prs) != result.Total {
+				return nil, fmt.Errorf("pull-request search enumerated %d of %d", len(prs), result.Total)
+			}
+			return prs, nil
+		}
+	}
+}
+
 func (c *apiClient) jobs(ctx context.Context, repo string, run int64) ([]job, error) {
 	return pageList[job](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1/jobs", repo, run), "jobs")
 }
 
 type artifact struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Expired   bool   `json:"expired"`
-	CreatedAt string `json:"created_at"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Expired     bool   `json:"expired"`
+	CreatedAt   string `json:"created_at"`
+	WorkflowRun struct {
+		ID      int64  `json:"id"`
+		HeadSHA string `json:"head_sha"`
+	} `json:"workflow_run"`
 }
 
 func (c *apiClient) artifacts(ctx context.Context, repo string, run int64) ([]artifact, error) {
@@ -170,8 +243,9 @@ func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, n
 	if err != nil {
 		return nil, fmt.Errorf("artifact %s: invalid zip", a.Name)
 	}
-	if name == "main-record.json" && len(z.File) != 1 {
-		return nil, fmt.Errorf("main-record archive must contain only main-record.json")
+	// The bot reads either archive only when it holds that one file (delivery.ReadArtifactFile).
+	if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {
+		return nil, fmt.Errorf("%s archive must contain only %s", a.Name, name)
 	}
 	var found *zip.File
 	for _, f := range z.File {

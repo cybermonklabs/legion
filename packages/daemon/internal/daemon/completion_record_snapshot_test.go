@@ -93,12 +93,11 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	held := &completionHeldSource{StateSource: r.src, read: make(chan struct{}), release: make(chan struct{}, 1)}
 	t.Cleanup(func() { close(held.release) })
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		Project: "legion", State: held, StateTransactions: r.claims.Pool(), Record: r.scoped, Log: quietLogger(),
+		Project: "legion", State: held, StateTransactions: r.claims.Pool(), Record: r.scoped, OperatorToken: testOperatorToken, Log: quietLogger(),
 	}).Handler
 	request := func() *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
-			"/legion/v1/issues/"+key+"/record?claim="+string(token), nil))
+		handler.ServeHTTP(response, operatorStateRequest("/legion/v1/issues/"+key+"/record?claim="+string(token)))
 		return response
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)

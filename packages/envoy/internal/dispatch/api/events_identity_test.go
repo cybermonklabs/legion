@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -237,14 +238,16 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 
 // documentSocketRig is the server main serves a person signed in through a sign-in pool: cookie
 // identity confirming membership with the pool, and the API and document socket Register mounts.
-// logins is the API's Identity, which the document socket's heartbeat asks (signInStillReadsRoom);
-// the document service keeps the bare one, so only the heartbeat's lookups and the API's own
-// requests are counted.
+// logins is the API's Identity, which the api package asks of a socket the sign-in opens at its
+// upgrade (refuseDocumentSocketCredential) and at each of its heartbeats
+// (documentSocketStillResolves, signInStillReadsRoom), so the upgrade's lookup is counted too; the
+// mounted socket never asks the document service's own identity, which keeps the bare one. The
+// API's own requests are counted as well.
 type documentSocketRig struct {
 	database   *store.Store
 	pool       *oidctest.Issuer
-	people     *store.PgPeopleStore
-	sessions   *store.PgSessionStore
+	people     *peoplestore.PgPeopleStore
+	sessions   *peoplestore.PgSessionStore
 	documents  *docs.Service
 	logins     *countedLogins
 	server     *httptest.Server
@@ -306,8 +309,8 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 
 	database := storetest.Open(t)
 	rig.database = database
-	rig.people = store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	rig.sessions = store.NewPgSessionStore(database.Pool)
+	rig.people = peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	rig.sessions = peoplestore.NewPgSessionStore(database.Pool)
 	if err := rig.people.SignIn(ctx, rig.email, signIn.RefreshToken, signIn.Claims.Name); err != nil {
 		t.Fatalf("record the sign-in: %v", err)
 	}

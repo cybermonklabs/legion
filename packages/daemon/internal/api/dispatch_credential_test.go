@@ -59,7 +59,7 @@ func TestTheStateServesTheDaemonsDispatchCredential(t *testing.T) {
 // A plugin below dispatchCredentialContract is served no `dispatchCredential`: one built before
 // sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body for a
 // key it does not name, and one built after strips the key, so the strip is what keeps the object
-// from a caller that did not ask for it. The route authenticates nobody, so it knows that plugin by
+// from a caller that did not ask for it. A credential shapes no answer, so it knows that plugin by
 // the contract the request states, which every plugin from shapedAnswersContract on does, or else
 // by the pod the request came from, whose claims are read only below shapedAnswersContract
 // (podContracts). The daemon's log says what was dropped, named here as a literal rather than read
