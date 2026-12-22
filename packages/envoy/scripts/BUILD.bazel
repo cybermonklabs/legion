@@ -30,6 +30,18 @@ filegroup(
     ),
 )
 
+filegroup(
+    name = "airlock_stack",
+    srcs = [
+        "dev-airlock.sh",
+        "dev-broker.sh",
+        "lib/ca-policy.jq",
+        "lib/pg-url.sh",
+        "lib/rig-banner.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # Job test-x86_64: the required-input and result test for airlock-check.sh (no stack or network).
 # Its two control edits copy this tree's airlock.go and anthropicfederation.go.
 harness_test(

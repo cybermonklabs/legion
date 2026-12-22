@@ -5,10 +5,8 @@
 # rests on. It starts packages/envoy/scripts/dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, so
 # two brokers sit behind one API front and one proxy front and the stand-in GitHub answers
 # github.com, api.github.com and uploads.github.com on 127.0.0.7:443, with each installation token
-# lasting 5m30s (DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME). It then points those three names at that
-# address for the whole machine (/etc/hosts), so a direct call and a call through the brokers reach
-# one stand and nothing leaves the machine, and trusts the stands' authority in the system store,
-# as a pod trusts GitHub's.
+# lasting 5m30s. Only the processes inside the test's namespaces see GitHub's names point at
+# the stand and trust its authority. The PostgreSQL service stays outside.
 #
 # Each check prints `== <name>`, then what it observed, then `ok <name>` or `FAIL <name>: <why>`:
 #
@@ -25,39 +23,23 @@
 #       within about a minute of its first: a token lasts 5m30s, and a broker serves a scope's
 #       token only while 5 minutes of it remain.
 #
-# It needs sudo, and restores each change in its exit trap: it lets an unprivileged user bind
-# port 443 (net.ipv4.ip_unprivileged_port_start), since every stand a kind binds listens there; it
-# appends the three names to /etc/hosts; and it adds the stands' authority to the system store
-# (update-ca-certificates). It installs gh 2.98.0, the worker image's ARG GH_TOOL, from cli/cli's
-# release archive held to its sha256, before GitHub's names point at the stand.
-#
-# It runs on a GitHub-hosted runner alone, where GITHUB_ACTIONS=true and
-# RUNNER_ENVIRONMENT=github-hosted, and exits 2 anywhere else before it changes anything:
-#   gh workflow run e2e.yaml --ref <branch> -f script=pod-airlock
-# The runner has bash, go, git, curl, jq, psql, setsid and sudo. DEV_BROKER_POSTGRES_URL, when set,
-# wins over LEGION_TEST_PG_DSN. POD_AIRLOCK_EVIDENCE (default a fresh directory under TMPDIR,
+# Run `bazel test //scripts:pod_airlock_test` on Linux with unprivileged user namespaces.
+# Bazel supplies the six broker programs, gh and PostgreSQL. POD_AIRLOCK_EVIDENCE (under TMPDIR,
 # printed) keeps the transcript, each check's observations, the brokers' logs and the stand's
 # calls. No file there holds a token: the stand's calls (/calls/github) name each credential by its
 # SHA-256 and the brokers mask every placeholder. The stand-in service under the stand keeps each
 # request's headers whole, Authorization among them, at GET <records URL>/records/<stand> on
 # loopback, and the proof copies none of that into the evidence.
 #
-# It exits 0 when every check passed, 1 when one failed, 2 when it is not on a GitHub-hosted
-# runner, and 3 (UNKNOWN) when the stack never came up or a step every check rests on could not be
-# taken. A cold hosted runner spends about ten minutes on the stack's six Go builds and about three
-# on the checks; timeout_minutes is 30.
+# It exits 0 when every check passed, 1 when one failed and 3 when the stack could not start.
 set -euo pipefail
 
-# For the run, every process on the machine that calls GitHub reaches the stand, under an
-# authority the machine trusts, and the stand-in service keeps the token it sends. A hosted runner
-# is a fresh machine with no credential but the job's, thrown away after it; another machine can
-# hold a process whose token that would take.
-if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
-  echo "pod-airlock: refusing to run: it points GitHub's names at a stand-in for the whole" \
-    "machine, so it runs only on a GitHub-hosted runner" \
-    "(GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted); here" \
-    "GITHUB_ACTIONS=${GITHUB_ACTIONS:-unset} and RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset}" >&2
-  exit 2
+if [ -z "${TEST_SRCDIR:-}" ]; then
+  cd "$(dirname "$0")/../.."
+  exec bazel test //scripts:pod_airlock_test
+fi
+if [ -z "${POD_AIRLOCK_CA_FILE:-}" ]; then
+  exec python3 "$(dirname "$0")/pod-airlock-net.py" "$0"
 fi
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -73,15 +55,9 @@ transcript_to "$evidence/transcript.log"
 . "$root/packages/envoy/scripts/lib/rig-banner.sh"
 echo "pod-airlock: evidence $evidence, work $work"
 
-readonly GH_VERSION=2.98.0
-readonly GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
-readonly GITHUB_NAMES="github.com api.github.com uploads.github.com"
 readonly OWNER=acme REPOSITORY=widget
 stack_log=$work/stack.log
 stack_pid=""
-hosts_saved=""
-ca_installed=""
-port_start_saved=""
 
 cleanup() {
   local status=$?
@@ -89,17 +65,6 @@ cleanup() {
     kill -TERM -- "-$stack_pid" 2>/dev/null || kill -TERM "$stack_pid" 2>/dev/null || true
     for _ in $(seq 1 100); do kill -0 "$stack_pid" 2>/dev/null || break; sleep 0.1; done
     kill -KILL -- "-$stack_pid" 2>/dev/null || true
-  fi
-  if [ -n "$hosts_saved" ]; then
-    sudo cp "$hosts_saved" /etc/hosts && echo "pod-airlock: /etc/hosts restored"
-  fi
-  if [ -n "$ca_installed" ]; then
-    sudo rm -f "$ca_installed" && sudo update-ca-certificates --fresh >/dev/null 2>&1 &&
-      echo "pod-airlock: the stands' authority left the system store"
-  fi
-  if [ -n "$port_start_saved" ]; then
-    sudo sysctl -q -w "net.ipv4.ip_unprivileged_port_start=$port_start_saved" &&
-      echo "pod-airlock: net.ipv4.ip_unprivileged_port_start restored to $port_start_saved"
   fi
   if [ -n "${AIRLOCK_DIR:-}" ]; then
     cp "$AIRLOCK_DIR"/broker*.log "$evidence/" 2>/dev/null || true
@@ -129,28 +94,21 @@ observe() {
   printf '%s\n' "$2" >>"$evidence/$1.txt"
 }
 
-for tool in sudo go git curl jq psql setsid sha256sum; do
+for tool in gh git curl jq psql setsid; do
   command -v "$tool" >/dev/null 2>&1 || unknown "$tool is not on PATH"
 done
-sudo -n true 2>/dev/null || unknown "sudo asks for a password, and this proof edits /etc/hosts, the system store and a sysctl"
 export DEV_BROKER_POSTGRES_URL="${DEV_BROKER_POSTGRES_URL:-${LEGION_TEST_PG_DSN:-}}"
 [ -n "$DEV_BROKER_POSTGRES_URL" ] || unknown "neither DEV_BROKER_POSTGRES_URL nor LEGION_TEST_PG_DSN names a PostgreSQL server"
 
-# --- gh, before GitHub's names point at the stand. ---
-gh_archive=$work/gh.tar.gz
-curl -fsSL --retry 3 -o "$gh_archive" \
-  "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" ||
-  unknown "gh ${GH_VERSION}'s release archive could not be downloaded"
-echo "$GH_SHA256  $gh_archive" | sha256sum -c --quiet - || unknown "gh ${GH_VERSION}'s archive is not the one its sha256 names"
-mkdir -p "$work/gh"
-tar -xzf "$gh_archive" -C "$work/gh" --strip-components=1 "gh_${GH_VERSION}_linux_amd64/bin/gh"
-rm "$gh_archive"
-export PATH="$work/gh/bin:$PATH"
+export DEV_BROKER_BINARIES=$work/bin
+mkdir -p "$DEV_BROKER_BINARIES"
+read -ra commands <<<"${AIRLOCK_COMMANDS:?}"
+for command in "${commands[@]}"; do
+  ln -s "$TEST_SRCDIR/$command" "$DEV_BROKER_BINARIES/${command##*/}"
+done
 gh --version | sed -n 1p
 
 # --- The stack. Every stand a kind binds listens on port 443 of a loopback address. ---
-port_start_saved=$(sysctl -n net.ipv4.ip_unprivileged_port_start)
-sudo sysctl -q -w net.ipv4.ip_unprivileged_port_start=443
 echo "pod-airlock: starting dev-airlock.sh (two brokers, GitHub's names on 127.0.0.7:443, tokens of 5m30s)..." >&2
 DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s \
   setsid bash "$envoy_scripts/dev-airlock.sh" >"$stack_log" 2>&1 &
@@ -168,13 +126,8 @@ brokers=("$AIRLOCK_DIR"/broker1.log "$AIRLOCK_DIR"/broker2.log)
 for log in "${brokers[@]}"; do [ -f "$log" ] || unknown "the stack wrote no broker log at $log"; done
 echo "pod-airlock: the stack is up (API $AGENT_SECRETS_URL, proxy $AIRLOCK_PROXY_URL)"
 
-# --- GitHub's names, for the whole machine, and the stands' authority in its store. ---
-sudo cp /etc/hosts "$work/hosts.orig" || unknown "/etc/hosts could not be saved, so it was left as it is"
-hosts_saved=$work/hosts.orig
-echo "$AIRLOCK_GITHUB_PROXIED_ADDRESS $GITHUB_NAMES" | sudo tee -a /etc/hosts >/dev/null
-ca_installed=/usr/local/share/ca-certificates/pod-airlock-stands.crt
-sudo cp "$PROXY_STANDS_CA_CERT_FILE" "$ca_installed"
-sudo update-ca-certificates >/dev/null 2>&1 || unknown "the system store would not take the stands' authority"
+# The namespace owns this copy of the trust store, including for direct calls in c3.
+cat "$PROXY_STANDS_CA_CERT_FILE" >>"$POD_AIRLOCK_CA_FILE"
 export GH_CONFIG_DIR=$work/gh-config GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 mkdir -p "$GH_CONFIG_DIR"
 

@@ -27,6 +27,33 @@ tool_harness_test(
     ],
 )
 
+# keep
+_AIRLOCK_COMMANDS = [
+    "//packages/envoy/cmd/cipher",
+    "//packages/envoy/cmd/cipher-devrelay",
+    "//packages/envoy/cmd/cipher-helper",
+    "//packages/envoy/cmd/cipherd",
+    "//packages/envoy/cmd/dev-oidc-issuer",
+    "//packages/envoy/cmd/dev-proxy-stands",
+]
+
+# keep
+tool_harness_test(
+    name = "pod_airlock_test",
+    size = "large",
+    src = "e2e/pod-airlock.sh",
+    data = _AIRLOCK_COMMANDS + [
+        "e2e/pod-airlock-net.py",
+        "//packages/envoy/scripts:airlock_stack",
+        "//scripts/e2e/lib:transcript.sh",
+    ],
+    deadline = 840,
+    env = {"AIRLOCK_COMMANDS": " ".join(["$(rlocationpath %s)" % command for command in _AIRLOCK_COMMANDS])},
+    services = ["postgres"],
+    tags = ["x86_64"],
+    tools = ["gh", "jq", "postgresql"],
+)
+
 # Job test-arm64: the daemon contract order script's test. Its cases read scratch git repositories
 # and run a copy of bazel/go/contract-order-status.sh beside the order script.
 harness_test(
