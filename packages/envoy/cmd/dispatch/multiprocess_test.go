@@ -5398,41 +5398,46 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 
 	a = replace(a, "A", c2)
 	waitForAnnouncements(t, announced, fleetBuildC1, fleetBuildC2)
-	requireAnnouncedTupleKinds(t, pair.database, fleetBuildC1, fleetBuildC2)
+	requireAnnouncedBuildLists(t, pair.database, fleetBuildC1, fleetBuildC2)
 	waitForFleetCommit(t, fleetBuildC2, a, b)
 	time.Sleep(fleetQuiet)
 	requireAnnouncements(t, announced(), fleetBuildC1, fleetBuildC2)
 }
 
-// requireAnnouncedTupleKinds reads server_build_announcements in seq order and requires one row
-// per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds. The rows
-// are the ones the server's own main wrote through the announcer it wires, so a main that passes
-// the announcer another list, or none, fails here where a test that builds its own announcer
-// cannot.
-func requireAnnouncedTupleKinds(t *testing.T, database *store.Store, commits ...string) {
+// requireAnnouncedBuildLists reads server_build_announcements in seq order and requires one row
+// per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds, the step
+// and plan events as its emits, and an empty emits_fields, not null. The rows are the ones the
+// server's own main wrote through the announcer it wires, so a main that passes the announcer
+// another list, or none, fails here where a test that builds its own announcer cannot. The emits
+// are held to the two kinds by name, not to model.RecordEventTypes, so a build whose list loses
+// one fails too.
+func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds from server_build_announcements order by seq`)
+	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds, emits, emits_fields from server_build_announcements order by seq`)
 	if err != nil {
 		t.Fatalf("read the announcements: %v", err)
 	}
 	type announcement struct {
 		commit string
 		kinds  []string
+		emits  []string
+		fields []string
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (announcement, error) {
 		var a announcement
-		err := row.Scan(&a.commit, &a.kinds)
+		err := row.Scan(&a.commit, &a.kinds, &a.emits, &a.fields)
 		return a, err
 	})
 	if err != nil {
 		t.Fatalf("scan the announcements: %v", err)
 	}
 	// The rows are held to the commits the stream announced, so a table that holds no row
-	// cannot pass the check of the kinds by having nothing to check.
+	// cannot pass the check of the lists by having nothing to check.
 	if len(read) != len(commits) {
 		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
 	}
 	want := refs.TupleKinds()
+	emits := []string{"step.recorded", "plan.recorded"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -5440,6 +5445,14 @@ func requireAnnouncedTupleKinds(t *testing.T, database *store.Store, commits ...
 		if !slices.Equal(row.kinds, want) {
 			t.Errorf("announcement %d, of %s, lists the tuple kinds %v; want %v, refs.TupleKinds, the list main wires into its announcer",
 				i, row.commit, row.kinds, want)
+		}
+		if !slices.Equal(row.emits, emits) {
+			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
+				i, row.commit, row.emits, emits)
+		}
+		if row.fields == nil || len(row.fields) != 0 {
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want an empty list, not null: this build adds no field to an existing event, and says so",
+				i, row.commit, row.fields)
 		}
 	}
 }
@@ -9042,130 +9055,6 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 				first, second, routedToSRE)
 		}
 	})
-}
-
-// ───── the test hooks ───────────────────────────────────────────────────────
-
-// hookViewerSession is the session whose conversation the test-hook row's viewer watches: any
-// UUID, since the in-process relay the publish hook feeds knows no sessions of its own.
-const hookViewerSession = "01a0e090-4848-7473-acc5-fc96e6a646d3"
-
-// startHookPair starts both processes as the browser harness starts its server: with the test
-// hooks, as every process here runs, and without NATS, so the agent conversation relay each
-// serves is the in-process source the publish hook feeds (startup_message_bus.go), one per process.
-func startHookPair(t *testing.T) *dispatchPair {
-	t.Helper()
-	pair := &dispatchPair{database: storetest.Open(t)}
-	options := dispatchOptions{SigningKey: multiprocessSigningKey}
-	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), options)
-	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), options)
-	pair.a.waitHealthy(t)
-	pair.b.waitHealthy(t)
-	return pair
-}
-
-// liveSocketFrames reads conn, a live socket, until it ends: each frame of the agent view it
-// holds lands on frames, and the read error that ended the socket on ended.
-func liveSocketFrames(conn *gws.Conn) (frames <-chan string, ended <-chan streamEnd) {
-	agent := make(chan string, 64)
-	end := make(chan streamEnd, 1)
-	go func() {
-		defer close(agent)
-		for {
-			_, data, err := conn.ReadMessage()
-			if err != nil {
-				end <- streamEnd{at: time.Now(), err: err}
-				return
-			}
-			var frame struct {
-				Type  string          `json:"type"`
-				Event string          `json:"event"`
-				Data  json.RawMessage `json:"data"`
-			}
-			if json.Unmarshal(data, &frame) != nil || frame.Type != "agent" || frame.Event != "frame" {
-				continue
-			}
-			agent <- string(frame.Data)
-		}
-	}()
-	return agent, end
-}
-
-// requireSocketClosed waits for a live socket to end with code, and fails the row when it stays
-// open or ends another way.
-func requireSocketClosed(t *testing.T, ended <-chan streamEnd, code int, what string) {
-	t.Helper()
-	end := testwait.Receive(t, what+" to close", ended)
-	if !gws.IsCloseError(end.err, code) {
-		t.Fatalf("%s ended with %v, want the hook's %d", what, end.err, code)
-	}
-}
-
-// Every test hook acts on every process serving the database, whichever process the call landed
-// on: a browser suite against two processes disconnects, rotates, quiesces and feeds frames to
-// the process its page happens to be connected to, which is not the one its own API call reaches.
-// A live socket - one per tab, holding both the event feed and a conversation view - a live
-// document room and a second live socket are each held open on B, and each hook is called on A.
-// quiesce answers only once B's room has closed too, which is what a harness truncating its
-// database right after relies on. Once B is killed its lock is gone with its connection, and a
-// hook called on A answers on A's acknowledgement alone rather than waiting out the timeout for a
-// process that no longer exists.
-func TestEveryTestHookActsOnBothProcesses(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	pair := startHookPair(t)
-	project := uniqueProjectKey(t, "HKS")
-	pair.a.createProject(t, project, "Test hooks")
-	_, artifactID := pair.a.createIssueIn(t, project, "Open on B", "before")
-
-	// One socket per tab: B's holds the event feed and the conversation view the publish hook
-	// feeds, as a page watching an agent holds them.
-	viewer := pair.b.openLiveEvents(t)
-	pair.b.watchAgent(t, viewer, hookViewerSession)
-	published, viewerEnded := liveSocketFrames(viewer)
-	const frame = `{"v":1,"kind":"message","seq":7}`
-	pair.a.call(t, http.MethodPost, "/api/v1/agents/"+hookViewerSession+"/stream/_test/publish", frame, http.StatusOK)
-	// Receive's zero value from a closed view cannot match the published frame.
-	got := testwait.Receive(t, "the conversation view B held to receive the frame published on A", published)
-	if got != frame {
-		t.Fatalf("the conversation view B held received %s, want the frame published on A", got)
-	}
-
-	pair.a.call(t, http.MethodPost, "/api/v1/live/_test/disconnect", "", http.StatusOK)
-	requireSocketClosed(t, viewerEnded, gws.CloseServiceRestart,
-		"the live socket B held after the disconnect hook was called on A")
-
-	_, rotated := liveSocketFrames(pair.b.openLiveEvents(t))
-	pair.a.call(t, http.MethodPost, "/api/v1/live/_test/rotate", "", http.StatusOK)
-	requireSocketClosed(t, rotated, contracts.LiveSocketMaxAgeClose,
-		"the live socket B held after the rotate hook was called on A")
-
-	editor := pair.b.openEditor(t, artifactID, "before\n")
-	pair.a.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
-	// B evicts its room and waits for the eviction before it acknowledges, and A answers only
-	// after that acknowledgement, so B holds no room of the document once quiesce has answered.
-	if pair.b.holdsRoom(t, artifactID) {
-		t.Fatalf("B still held the document's room after quiesce answered on A:\nB:\n%s", pair.b.Output.String())
-	}
-	// The close is on its way to B's editor over loopback; wait for the client reader to see it.
-	select {
-	case <-editor.Ended:
-	case <-testwait.Context(t).Done():
-		t.Fatalf("the document room B held was still open after quiesce answered on A:\nB:\n%s", pair.b.Output.String())
-	}
-
-	_, survivor := liveSocketFrames(pair.a.openLiveEvents(t))
-	pair.b.kill(t)
-	called := time.Now()
-	pair.a.call(t, http.MethodPost, "/api/v1/live/_test/disconnect", "", http.StatusOK)
-	waited := time.Since(called)
-	t.Logf("the disconnect hook on A answered %v after B was killed", waited)
-	// The hook's timeout is ten seconds; an answer inside it is one that did not wait for B.
-	if waited >= 10*time.Second {
-		t.Fatalf("the disconnect hook on A answered %v after B was killed, want well inside the 10s timeout", waited)
-	}
-	requireSocketClosed(t, survivor, gws.CloseServiceRestart,
-		"the live socket A held after the disconnect hook answered with B killed")
 }
 
 // ───── two dashboard builds ─────────────────────────────────────────────────

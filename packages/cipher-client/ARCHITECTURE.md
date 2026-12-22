@@ -47,7 +47,6 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - The token client trades again once half a token's life has passed, as the Go client does, and `testdata/renewal.json` holds both to that rule.
   On a machine whose name lookups stall for minutes, half a life leaves the retry loop the other half to renew in, where the renewal at five minutes before the expiry left it five minutes.
   While that token is live, the loop's waits are at most half of what is left of it and at least a second, unless a 503's `Retry-After` asks for longer: after a failed trade, the next lands before the token lapses where that wait and a trade the broker answers both fit in what the token has left (`#retried`).
-  The client opens each trade's connections ahead of it.
 
 - The retry loop's trade sends its form as a stream of the form's bytes, framed by their length, because Bun reads a stream body only once the connection is open and the request's headers are written.
   The stream pulls only when read, so a trade that runs out of time says whether the runtime began reading its body, and names an answer that never came back only where it did.
