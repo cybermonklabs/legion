@@ -113,6 +113,11 @@ func compareInPlace(lean leanlink.Module, core goCore, start workflow.State, eve
 	return nil, nil
 }
 
+// seedsPerBatch is how many seeds the seed loop compares in one leanlink.Batch: enough that the
+// hand-off to the Lean thread costs little beside the comparisons, few enough that another test's
+// Lean call waits on one batch for a fraction of a second.
+const seedsPerBatch = 32
+
 func differ(goBytes, leanBytes []byte) (disagreement, error) {
 	goState, goEffects, err := leancopy.DecodeStep(goBytes)
 	if err != nil {
@@ -5703,10 +5708,10 @@ func TestStepAgreesWithLean(t *testing.T) {
 			witness(before, e, after, effects)
 		}
 		began := time.Now()
-		for seed := plan.base; ; seed++ {
-			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count {
-				break
-			}
+		stop := func() bool {
+			return plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count
+		}
+		compareSeed := func(seed uint64) {
 			core := goWorkflow
 			if plan.plant && seeds == 0 {
 				core = plantedCore()
@@ -5725,7 +5730,16 @@ func TestStepAgreesWithLean(t *testing.T) {
 					t.Errorf("LEANCOPY_FAILURES: %v", err)
 				}
 			}
-			seeds++
+		}
+		for seed := plan.base; !stop(); {
+			// seedsPerBatch seeds share one hand-off to the Lean thread (leanlink.Batch).
+			leanlink.Batch("seed comparisons", func() {
+				for i := 0; i < seedsPerBatch && !stop(); i++ {
+					compareSeed(seed)
+					seed++
+					seeds++
+				}
+			})
 		}
 		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
 		// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
