@@ -13,9 +13,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ReadForward queues the commit-graph read needed by a pass at from, when the task's open
-// pull request stands at to. The core asks again at settle until a result decides the pair.
-// An earlier observation that no task waited on does not satisfy a Carry read.
+// ReadForward queues the read a pass of task waits for (the workflow core's read_forward): of the
+// task's own open pull request at head to, whether only merges of main lead from from to it
+// (record.ForwardMergeRead.Carry), unless the pull request already holds an observation of that
+// pair whose answer Dispatch read and decided (dispatch.ForwardMergeAnswer.Carries), or a Carry
+// read still pending whose outbox row has not finished (record.Store.ForwardMergeReadQueued). The
+// core asks it at each settle until a decided answer names the pair. A Carry read whose row
+// finished with no answer, as when the fence dropped it while the pull request was closed, a
+// pending merging observation (which the fence drops once the issue leaves merging, queued or
+// not), and one Dispatch could not read or whose answer decides nothing, are asked again as a
+// Carry read.
 func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error {
 	own, err := e.store.PullRequestRowOfTask(ctx, tx, task)
 	if err != nil || own == nil || own.State != record.PullRequestOpen || own.HeadSHA != to || from == "" || own.Base == "" {

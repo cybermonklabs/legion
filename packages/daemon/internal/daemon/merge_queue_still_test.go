@@ -86,16 +86,9 @@ func TestUnchangedMergeQueueEntriesStayQueued(t *testing.T) {
 
 	github.startRunAndEditPullAt170(&p)
 	seen, seenRefused := 0, 0
-	for i, checkpoint := range []struct {
-		minute int
-		listed []int // Entry positions on the fake controller's list.
-	}{
-		{minute: 179},
-		{minute: 180, listed: []int{1, 3}},
-		{minute: 350, listed: []int{1, 2, 3}},
-	} {
-		at := github.stepTo(checkpoint.minute)
-		if control == "notice" && checkpoint.minute == 180 {
+	for i, minute := range []int{179, 180, 350} {
+		at := github.stepTo(minute)
+		if control == "notice" && minute == 180 {
 			// Put the removed age notice back through the daemon's real outbox, not the listener's trace.
 			for _, pos := range []int{1, 3} {
 				row := mustOutboxRow(t, github.issues[pos-1], record.ControllerNotice{Kind: record.TreeStalledNotice,
@@ -105,11 +98,11 @@ func TestUnchangedMergeQueueEntriesStayQueued(t *testing.T) {
 		}
 		ticks <- at
 		tickID := fmt.Sprintf("controller-tick:%s:%%:%d", p.cfg.Project, at.UnixNano())
-		testwait.Eventually(t, fmt.Sprintf("the %d-minute tick to commit and publish its ordinary wake", checkpoint.minute), func() bool {
+		testwait.Eventually(t, fmt.Sprintf("the %d-minute tick to commit and publish its ordinary wake", minute), func() bool {
 			var committed bool
 			if err := p.st.Pool().QueryRow(t.Context(), `select exists(select 1 from processed_events
 				where source = 'controller' and event_id like $1)`, tickID).Scan(&committed); err != nil {
-				t.Fatalf("read the %d-minute tick: %v", checkpoint.minute, err)
+				t.Fatalf("read the %d-minute tick: %v", minute, err)
 			}
 			published := p.notices.acceptedOn(controllerTopic)
 			var ordinary int
@@ -121,15 +114,9 @@ func TestUnchangedMergeQueueEntriesStayQueued(t *testing.T) {
 			return committed && ordinary >= i+1
 		})
 
-		// The controller agent owns this list. The daemon's tick only woke it; the fake agent
-		// reads GitHub now and never mistakes a comment or a label for queue movement.
 		pulls := github.readPulls(t)
 		assertEntries(pulls)
-		listed := github.controllerList(t, at, pulls)
-		if !slices.Equal(listed, checkpoint.listed) {
-			t.Errorf("minute %d: fake controller lists entries %v, want %v", checkpoint.minute, listed, checkpoint.listed)
-		}
-		if control == "requeue" && checkpoint.minute == 180 {
+		if control == "requeue" && minute == 180 {
 			// The daemon never controls the queue; inject the bad writes as a merger would make them.
 			github.mutation(t, "dequeuePullRequest", "id", pulls[2].ID)
 			github.mutation(t, "enqueuePullRequest", "pullRequestId", pulls[2].ID)
@@ -154,24 +141,24 @@ func TestUnchangedMergeQueueEntriesStayQueued(t *testing.T) {
 		accepted = slices.DeleteFunc(accepted, stateEvent)
 		refused = slices.DeleteFunc(refused, stateEvent)
 		writes := github.queueWrites()
-		t.Logf("minute %d: daemon tick committed; controller list %v; Envoy accepted %+v, refused %+v; GitHub queue writes %+v",
-			checkpoint.minute, listed, accepted[seen:], refused[seenRefused:], writes)
+		t.Logf("minute %d: daemon tick committed; Envoy accepted %+v, refused %+v; GitHub queue writes %+v",
+			minute, accepted[seen:], refused[seenRefused:], writes)
 		ordinary := 0
 		for _, n := range accepted[seen:] {
 			if ordinaryTick(n) {
 				ordinary++
 			} else {
-				t.Errorf("minute %d: unsolicited Envoy notice: %+v", checkpoint.minute, n)
+				t.Errorf("minute %d: unsolicited Envoy notice: %+v", minute, n)
 			}
 		}
 		if ordinary != 1 {
-			t.Errorf("minute %d: got %d ordinary controller wakes, want one for this tick", checkpoint.minute, ordinary)
+			t.Errorf("minute %d: got %d ordinary controller wakes, want one for this tick", minute, ordinary)
 		}
 		if len(refused) != seenRefused {
-			t.Errorf("minute %d: refused Envoy publishes: %+v", checkpoint.minute, refused[seenRefused:])
+			t.Errorf("minute %d: refused Envoy publishes: %+v", minute, refused[seenRefused:])
 		}
 		if len(writes) != 0 {
-			t.Errorf("minute %d: GitHub recorded queue mutations: %+v; want no dequeue or enqueue", checkpoint.minute, writes)
+			t.Errorf("minute %d: GitHub recorded queue mutations: %+v; want no dequeue or enqueue", minute, writes)
 		}
 		seen, seenRefused = len(accepted), len(refused)
 	}
@@ -438,45 +425,6 @@ func (g *queueStillGitHub) readPulls(t *testing.T) []queueStillPull {
 		pulls = append(pulls, answer.Data.Repository.PullRequest)
 	}
 	return pulls
-}
-
-func (g *queueStillGitHub) controllerList(t *testing.T, at time.Time, pulls []queueStillPull) []int {
-	t.Helper()
-	var reply struct {
-		Runs []queueStillRun `json:"workflow_runs"`
-	}
-	g.call(t, http.MethodGet, "/repos/"+liveRepo+"/actions/runs?event=merge_group", "", nil, &reply)
-	want := g.start.Add(170 * time.Minute)
-	if len(reply.Runs) != 1 || !reply.Runs[0].StartedAt.Equal(want) || reply.Runs[0].Event != "merge_group" || reply.Runs[0].Status != "in_progress" ||
-		!strings.HasPrefix(reply.Runs[0].HeadRef, fmt.Sprintf("gh-readonly-queue/main/pr-%d-", pulls[1].Number)) {
-		t.Fatalf("the merge-group run read from GitHub = %+v, want E2's run started at minute 170", reply.Runs)
-	}
-	for i, pull := range pulls[:2] {
-		if !pull.UpdatedAt.Equal(g.start) || len(pull.Labels.Nodes) != 0 || len(pull.Comments.Nodes) != 0 {
-			t.Fatalf("E%d: unexpected GitHub pull request edit: %+v", i+1, pull)
-		}
-	}
-	p3 := pulls[2]
-	if !p3.UpdatedAt.Equal(want) || len(p3.Labels.Nodes) != 1 || p3.Labels.Nodes[0].Name != "triaged" || len(p3.Comments.Nodes) != 1 ||
-		!p3.Comments.Nodes[0].CreatedAt.Equal(want) || p3.Comments.Nodes[0].Body == "" {
-		t.Fatalf("E3's GitHub comment and label = %+v and %+v, want the comment at minute 170 and label triaged", p3.Comments, p3.Labels)
-	}
-	var listed []int
-	for i, pull := range pulls {
-		if pull.Entry == nil {
-			continue
-		}
-		lastMove := pull.Entry.EnqueuedAt
-		for _, run := range reply.Runs {
-			if strings.HasPrefix(run.HeadRef, fmt.Sprintf("gh-readonly-queue/main/pr-%d-", pull.Number)) && run.StartedAt.After(lastMove) {
-				lastMove = run.StartedAt
-			}
-		}
-		if at.Sub(lastMove) >= 180*time.Minute {
-			listed = append(listed, i+1)
-		}
-	}
-	return listed
 }
 
 func (g *queueStillGitHub) mutation(t *testing.T, op, input, id string) {

@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,7 +20,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -226,6 +223,10 @@ func (w *rankWindow) origin() {
 	w.git.Run(w.work, "git", "push", "--quiet", "origin", w.base+":refs/heads/main")
 }
 
+func (w *rankWindow) startWorker() string {
+	return startFixtureConflictWorker(w.t, w.server)
+}
+
 // commit commits files, each path with its content, on parent ("" for the first commit) in the
 // step's clone, pushes it to the origin under refs/fixture/<sha>, and answers its SHA.
 func (w *rankWindow) commit(parent, message string, files map[string]string) string {
@@ -246,53 +247,6 @@ func (w *rankWindow) commit(parent, message string, files map[string]string) str
 	sha := w.git.Run(w.work, "git", "rev-parse", "HEAD")
 	w.git.Run(w.work, "git", "push", "--quiet", "origin", sha+":refs/fixture/"+sha)
 	return sha
-}
-
-// startWorker starts the conflict worker the branch builds (cmd/merge-window) over the step's
-// origin, and answers its URL once it serves.
-func (w *rankWindow) startWorker() string {
-	t := w.t
-	binary := testbuild.EnvoyBinary(t, "./cmd/merge-window")
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	listener.Close()
-	cmd := exec.Command(binary)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MERGE_WINDOW_LISTEN=" + address,
-		"MERGE_WINDOW_GIT_DIR=" + t.TempDir(), "MERGE_WINDOW_ORIGIN=file://" + w.server, "MERGE_WINDOW_PARALLEL=2"}
-	logs := &syncBuffer{}
-	cmd.Stdout, cmd.Stderr = logs, logs
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(exited) }()
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		select {
-		case <-exited:
-		case <-time.After(15 * time.Second):
-			_ = cmd.Process.Kill()
-			<-exited
-		}
-		if t.Failed() {
-			t.Logf("conflict worker log:\n%s", logs.String())
-		}
-	})
-	url := "http://" + address
-	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
-		resp, err := pollClient.Get(url + "/livez")
-		if err != nil {
-			return false
-		}
-		resp.Body.Close()
-		return resp.StatusCode == http.StatusOK
-	}) {
-		t.Fatalf("the conflict worker did not serve %s:\n%s", url, logs.String())
-	}
-	return url
 }
 
 // rankCIRecords is the listener's CI record bucket on the proof's broker, made where no step made

@@ -242,7 +242,7 @@ A red-check message names each check and its conclusion to the owning architect 
 Before `merging`, it also tells the task's implementation-step agent, the implementer in the default steps.
 GitHub enforces the base branch's required checks at the merge.
 
-A merge of the default branch keeps the owner's acceptance, even if the merge resolves a conflict or includes extra edits.
+When Dispatch finds that a new head only merges the base branch, the owner's acceptance still counts, even if the merge resolves a conflict or includes extra edits. A two-parent commit that brings in nothing from the base and edits the task is new work.
 If the head takes new work instead, the task stays at its merge. The merger waits for the stale checks and the owner's new acceptance.
 
 ### The plan of an issue

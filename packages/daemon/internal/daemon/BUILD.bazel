@@ -122,6 +122,7 @@ _ENVOY_BINARIES = [
     "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
+    "//packages/envoy/cmd/merge-window",
     "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
@@ -134,6 +135,7 @@ _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
     "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+    "LEGION_TEST_BUILD_MERGE_WINDOW": "$(rlocationpath //packages/envoy/cmd/merge-window)",
     "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
 }

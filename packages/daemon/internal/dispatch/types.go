@@ -24,6 +24,8 @@ type Client interface {
 	// DeliveryRank reads Dispatch's decision for exactly the given line, slot holders and keys of
 	// the line that wait for a slot.
 	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
+	// ForwardMerges reads one pair of commits through Dispatch's conflict worker, which resolves base.
+	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.

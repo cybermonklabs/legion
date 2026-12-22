@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,11 +23,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -111,6 +114,56 @@ func TestConflictCarryGraphLive(t *testing.T) {
 	}
 }
 
+func TestDispatchRejectsARepeatMergeOfMainThatEditsTheTask(t *testing.T) {
+	r := newConflictCarryGraph(t)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer tester reviewer acceptance:owner"}})
+	r.openGate(phase.Implementing)
+	worker, a := r.takeStep("a", phase.Implementing)
+	r.writeFile(r.local(r.key, a.dir), "a.go", "task A\n")
+	r.implement(worker, a)
+	passed := r.lasts["a"]
+	number, merger, _ := r.acceptA(a.branch, passed)
+	base := r.repo.Head(t, "main")
+	if base == passed || !r.ancestor(base, passed) {
+		t.Fatalf("the accepted head %s must already contain main %s", passed, base)
+	}
+
+	// Use commit-tree because an ordinary merge would report that the branch is up to date.
+	bare := r.repo.Dir()
+	tree := r.repo.Commit(t, "edit-tree", map[string]string{"a.go": "unreviewed work\n"}, "Make the tree of the repeat merge")
+	head := r.git.Run(bare, "git", "commit-tree", tree+"^{tree}", "-p", passed, "-p", base, "-m", "Repeat merge with an edit")
+	r.git.Run(bare, "git", "update-ref", "refs/heads/"+a.branch, head, passed)
+	if diff := r.git.Run(bare, "git", "diff", "--name-only", passed, head); diff != "a.go" {
+		t.Fatalf("the repeat merge changed %q, want the unreviewed edit to a.go", diff)
+	}
+
+	var answer dispatch.ForwardMergeAnswer
+	r.person(http.MethodGet, fmt.Sprintf("/api/v2/repositories/%s/forward-merge?base=main&from=%s&to=%s", liveRepo, passed, head),
+		nil, http.StatusOK, &answer)
+	if carries, decided := answer.Carries(); !decided || carries || answer.From != passed || answer.To != head {
+		t.Fatalf("Dispatch answered %+v, want a decided no-carry answer for the repeat merge", answer)
+	}
+
+	r.publishPull(number, "synchronize", a.branch, passed, head, "")
+	r.passRequiredCheck(number, head, 2)
+	if decision := r.awaitMergeDecision(number, head); decision != "hold@"+head {
+		t.Errorf("daemon decision at %s = %q, want hold after Dispatch refused carry", head, decision)
+	}
+	pr := r.approvalCommitPull(number)
+	if pr.ForwardRead == nil || pr.ForwardRead.Answer == nil {
+		t.Fatal("the daemon did not record the carry answer")
+	}
+	saved := pr.ForwardRead.Answer
+	if carries, decided := saved.Carries(); !decided || carries || saved.From != passed || saved.To != head {
+		t.Errorf("daemon recorded %+v, want Dispatch's decided no-carry answer", saved)
+	}
+	r.requireTaskAtMerge(2, 3, 4)
+	if code, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "ready to merge", Commit: head}); code != http.StatusConflict ||
+		!strings.Contains(body, "STALE_STEPS_PENDING") {
+		t.Fatalf("merger preflight = %d %s, want STALE_STEPS_PENDING", code, body)
+	}
+}
+
 type conflictCarryGraph struct {
 	*tasksRig
 	checks  sync.Map // head SHA of each passing run of the required check
@@ -126,13 +179,100 @@ func newConflictCarryGraph(t *testing.T) *conflictCarryGraph {
 	r := &conflictCarryGraph{tasksRig: newTasksPodRig(t, &proof, false)}
 	r.repo.Commit(t, "main", map[string]string{"a.go": "base\n", "b.go": "unchanged\n", "c.go": "old main\n"}, "starting tree")
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serve})
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, r.startCarryDispatch(), 1, config.Project{}, nil)
 	r.boot()
 	r.registerArchitects()
 	owner := r.worker(claim.RoleArchitect)
 	r.notices.holds(string(owner.token), owner.session)
 	r.keepSessionFile(r.key, owner.session)
 	return r
+}
+
+func (r *conflictCarryGraph) startCarryDispatch() *scratchDispatch {
+	t := r.t
+	t.Helper()
+	bare := r.repo.Dir()
+	r.git.Run(bare, "git", "config", "uploadpack.allowFilter", "true")
+	r.git.Run(bare, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
+	origin := t.TempDir()
+	link := filepath.Join(origin, liveRepo+".git")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bare, link); err != nil {
+		t.Fatal(err)
+	}
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		repo := map[string]any{"id": 1, "full_name": liveRepo, "default_branch": "main"}
+		switch req.Method + " " + req.URL.Path {
+		case "GET /app":
+			fmt.Fprint(w, `{"id":1,"slug":"dispatch-carry"}`)
+		case "GET /app/installations":
+			fmt.Fprint(w, `[]`)
+		case "GET /repos/" + liveRepo + "/installation", "GET /app/installations/1":
+			fmt.Fprint(w, `{"id":1,"permissions":{"contents":"read","metadata":"read"}}`)
+		case "GET /repos/" + liveRepo:
+			_ = json.NewEncoder(w).Encode(repo)
+		case "POST /app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token": "installation-token", "expires_at": time.Now().Add(time.Hour),
+				"permissions":  map[string]string{"contents": "read", "metadata": "read"},
+				"repositories": []any{repo},
+			})
+		default:
+			if !r.repo.Handler(w, req) {
+				http.NotFound(w, req)
+			}
+		}
+	}})
+	return startScratchDispatchOn(t, scratchDispatchOptions{github: github,
+		env: []string{"DISPATCH_MERGE_WINDOW_WORKER_URL=" + startFixtureConflictWorker(t, origin)}})
+}
+
+func startFixtureConflictWorker(t *testing.T, origin string) string {
+	t.Helper()
+	binary := testbuild.EnvoyBinary(t, "./cmd/merge-window")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	listener.Close()
+	cmd := exec.Command(binary)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MERGE_WINDOW_LISTEN=" + address,
+		"MERGE_WINDOW_GIT_DIR=" + t.TempDir(), "MERGE_WINDOW_ORIGIN=file://" + origin, "MERGE_WINDOW_PARALLEL=2"}
+	logs := &syncBuffer{}
+	cmd.Stdout, cmd.Stderr = logs, logs
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		select {
+		case <-exited:
+		case <-time.After(15 * time.Second):
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+		if t.Failed() {
+			t.Logf("conflict worker log:\n%s", logs.String())
+		}
+	})
+	url := "http://" + address
+	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+		resp, err := pollClient.Get(url + "/livez")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}) {
+		t.Fatalf("the conflict worker did not serve %s:\n%s", url, logs.String())
+	}
+	return url
 }
 
 func (r *conflictCarryGraph) takeStep(task string, at phase.Phase) (*stepClaimant, taskStep) {
