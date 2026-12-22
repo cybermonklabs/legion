@@ -480,7 +480,7 @@ func TestTheSlotCountLeavesTheReservesAndOtherClientsOut(t *testing.T) {
 		want                                        int
 	}{
 		{"a CI job's Postgres service, and a Bazel target's own server", 1255, 3, 0, 62},
-		{"legion-testpg", 1071, 3, 0, 53},
+		{"legion-testpg", 1087, 3, 0, 54},
 		{"//bazel/postgres:server_pg_stat", 200, 3, 0, 9},
 		{"two slots, three without OtherClients or the superuser reserve", 63, 3, 0, 2},
 		{"the most connections that give two slots", 64, 3, 0, 2},

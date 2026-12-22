@@ -679,6 +679,8 @@ POST /definitions
 POST /delivery-rank # a read in one read-only transaction; it writes no row
 POST /deploys
 POST /going-requests
+POST /going-runs # going_runs, going_run_grants and the run's graph interaction node
+PUT /going-runs/{id}/state # going_runs and going_run_events
 PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
 PUT /issues/{key}/claim
 DELETE /issues/{key}/claim

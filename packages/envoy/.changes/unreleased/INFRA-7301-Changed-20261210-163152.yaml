@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Each Dispatch server process now opens up to 131 Postgres connections, 4 more than before: two each for the search upkeep hold and the embedding queue hold.
-  On the default database tier (500 connections, 497 usable) that still admits three app pods holding connections at once (393), as 127 per pod did (381), and refuses four (524).
+  Each Dispatch server process now opens up to 133 Postgres connections, 4 more than before: two each for the search upkeep hold and the embedding queue hold.
+  On the default database tier (500 connections, 497 usable) that still admits three app pods holding connections at once (399), as 129 per pod did (387), and refuses four (532).
 time: 2026-12-10T16:31:52Z
 custom:
     Issue: INFRA-7301

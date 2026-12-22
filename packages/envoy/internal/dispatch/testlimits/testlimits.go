@@ -24,7 +24,7 @@ import (
 // since FewestProcesses is this number.
 //
 // The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1079 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
+// reserved = 1095 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
 // of 1255 every CI Postgres service allows (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and

@@ -147,6 +147,7 @@ type startupLeases struct {
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases
+	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
 	upkeep                  *pgxpool.Pool
 	embeddingQueue          *pgxpool.Pool
@@ -165,5 +166,6 @@ type startupWakes struct {
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	upkeep                                            <-chan struct{}
+	privateProjects                                   <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

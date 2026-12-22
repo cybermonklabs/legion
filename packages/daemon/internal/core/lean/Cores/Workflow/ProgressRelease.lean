@@ -163,14 +163,14 @@ theorem readInputs_view {a b : State} {t u : Task} (hv : a.tasks.map SettleAttes
   have hJ : joinInputs a.tasks t = joinInputs b.tasks u := by
     rw [OwnHeadRead.joinInputs_needs hn, SettleAttest.joinInputs_view hv]
   have hI : implementationInputs a.tasks t = implementationInputs b.tasks u := by
-    rw [OwnHeadRead.implementationInputs_needs hn, SettleAttest.implementationInputs_view hv]
+    rw [implementationInputs_congr_needs hn, SettleAttest.implementationInputs_view hv]
   have hR : ∀ x y, reads a.tasks x y = reads b.tasks x y := OwnHeadRead.reads_view hv
   have hok : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 := fun id => (SettleAttest.taskOf_view hv id).1
   have hph : ∀ id, (taskOf a.tasks id).1.passedHead = (taskOf b.tasks id).1.passedHead := fun id =>
     (SettleAttest.view_eq (SettleAttest.taskOf_view hv id).2).2.2.2.1
   have hN : neededAttestationHeads a t = neededAttestationHeads b u := by
     unfold neededAttestationHeads
-    simp only [Id.run, hI, hR, hok, hph, he, hid]
+    simp only [Id.run, hI, hR, hok, hph, he, hid, SettleAttest.attestationNamed_view hv]
   unfold readInputs
   rw [hJ, hN]
 

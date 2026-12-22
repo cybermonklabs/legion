@@ -74,7 +74,7 @@ theorem no_double_start : NoDoubleStart step := by
   rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti', step', hT', hF', hO', h⟩ |
     ⟨ti', step', since, hT', hb', h⟩ <;> rw [h]
   · simp [startsOf]
-  · refine Nat.le_trans (Rows.starts_enterReady_le _ _ _ _ _ _ _ _ _ _ _) ?_
+  · refine Nat.le_trans (Rows.starts_enterReady_le _ _ _ _ _ _ _ _ _ _ _ _) ?_
     simp only [Rows.starts, Rows.count, Rows.one]
     split <;> simp
   · exact held_starts_le _ s e.«at» e.agentStart ti' step' since

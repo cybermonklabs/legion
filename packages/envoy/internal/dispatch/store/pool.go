@@ -384,10 +384,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the two delivery intakes' and the Legion state intake's), the keyword fill's hold,
-// search upkeep's hold and the embedding queue's hold are taken on. The keyword fill and search
-// upkeep also run their batches on it; the embedding queue runs its batches on the shared pool.
-// The pool has one connection for each caller that can use one at the same time.
+// (duty.Hold: the two delivery intakes', the Legion state intake's and the CI intake's), the
+// keyword fill's hold, search upkeep's hold and the embedding queue's hold are taken on. The
+// keyword fill and search upkeep also run their batches on it; the embedding queue runs its
+// batches on the shared pool. The pool has one connection for each caller that can use one at
+// the same time.
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
@@ -454,12 +455,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // of the process's hub that settles a mark whose notification no process received among them, so
 // one connection serves it.
 //
-// Each of the three intakes also holds its durable's hold, whose every statement is one statement
-// on a connection of this pool for that statement alone. Two can be in flight per intake at once:
-// the hold's renewal goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval),
-// and the intake's own goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time),
-// whose SetToken runs inside the take-over and so needs a connection beside the one its lease is
-// held on. That is six more callers.
+// Each of the three take-over intakes holds its durable's hold, every statement of which runs alone
+// on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
+// goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval), and the intake's own
+// goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time), whose SetToken runs
+// inside the take-over beside its lease's connection. That is six more callers, and the CI intake's
+// hold two more: its renewal and its goroutine, with no take-over (delivery.ReserveCIIntakeLeases).
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
@@ -486,13 +487,14 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold, search upkeep's hold and the embedding queue's hold two each, the CI verify loop one
 // more, the reference forms drain one more, the per-issue Legion facts one more, the merge window
 // reconcile one more, the merge window's evaluator one more, the search items fill one more, the
-// meaning vector fill one more, the check states settler one more and the HNSW freeze one more.
-// The startup parent status repair uses issue owner locks instead of a lease. HNSW freeze also
-// opens one direct work connection (HNSWFreezeConnections), so a serving process opens at most 131
-// connections (ConnectionsPerProcess). With three reserved slots, a tier with max_connections=500
-// admits three processes, not four (524 of 497); a tier with 800 admits six (786 of 797), not
-// seven. Count serving, surge and terminating pods and other clients together, and read SHOW
-// max_connections before changing replica or roll limits.
+// meaning vector fill one more, the check states settler one more, the HNSW freeze one more and
+// the CI intake's hold two more. The startup parent status repair uses issue owner locks instead
+// of a lease. HNSW freeze also opens one direct work connection (HNSWFreezeConnections), so a
+// serving process opens at most 133 connections (ConnectionsPerProcess). With three reserved
+// slots, a tier with max_connections=500 admits three processes, not four (532 of 497); a tier
+// with 800 admits five (665 of 797), not six (798 of 797). Count serving, surge and terminating
+// pods and other clients together, and read SHOW max_connections before changing replica or roll
+// limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -506,7 +508,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 39
+const LeasePoolSize = 41
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -763,7 +765,7 @@ var productionPoolSizes = PoolSizes{
 //     takes a second (LeasePoolSize), and the three intakes - the two delivery intakes and the
 //     Legion state intake, which runs with or without the GitHub App - take their durables over
 //     independently, so three connections can be held while all three take-overs wait for a
-//     fourth. Every other caller holds one at a time.
+//     fourth. Every other caller, the CI intake's hold among them, holds one at a time.
 //   - Outbox, 1: the scan and the hold's renewal take turns. Production's second connection is
 //     what keeps a renewal from waiting behind a batch's statement (outboxPoolSize).
 //   - Compaction, 1: one serves one compaction (compactionPoolSize).
