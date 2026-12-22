@@ -52,17 +52,22 @@ func (w personCredentialWrite) failure(err error) error {
 // widening action. Refresh and introspection can call back into Dispatch, so they
 // must finish before the person row is locked. Local writers retain that lock until
 // commit; relays release it before contacting the broker, which checks hold on receipt.
-func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, required string, scopes []string, target string, relay bool) (personCredentialWrite, error) {
+func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, outgoingScopes []string, target string, relay bool) (personCredentialWrite, error) {
 	person := model.CanonicalLogin(actor.ID)
 	presented, token := s.credentialOf(r)
 	ctx := r.Context()
-	pre, err := s.preparePersonCredential(r, presented, person)
-	if err != nil {
-		return personCredentialWrite{}, err
+	write := personCredentialWrite{ctx: ctx}
+	if presented == credentialBrokerToken {
+		// The broker reads liveness before sending its answer. That exchange
+		// must spend the same budget as the lock, commit and decision relay.
+		ctx, write.cancel = context.WithTimeout(ctx, brokerCredentialWriteBudget)
+		write.ctx = ctx
 	}
-	var cancel context.CancelFunc
-	if !pre.brokerReadAt.IsZero() {
-		ctx, cancel = context.WithDeadline(ctx, pre.brokerReadAt.Add(brokerCredentialWriteBudget))
+	pre, err := s.preparePersonCredential(ctx, r, presented, person)
+	if err != nil {
+		err = write.failure(err)
+		write.stop()
+		return personCredentialWrite{}, err
 	}
 
 	// The relay's check commits no local action and must not complete a keyed write.
@@ -70,7 +75,7 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 		ctx = store.WithoutBeforeCommit(ctx)
 	}
 	tx, err := s.begin(ctx)
-	write := personCredentialWrite{ctx: ctx, tx: tx, cancel: cancel}
+	write.ctx, write.tx = ctx, tx
 	if err != nil {
 		err = write.failure(err)
 		write.stop()
@@ -81,7 +86,7 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 		write.close()
 		return personCredentialWrite{}, err
 	}
-	if cancel != nil {
+	if write.cancel != nil {
 		deadline, _ := ctx.Deadline()
 		left := time.Until(deadline).Milliseconds()
 		if left <= 0 {
@@ -129,12 +134,12 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 		if err != nil {
 			return refuse(err)
 		}
-		if !slices.Contains(current, required) {
-			return refuse(errorf(apicode.OAuthScopeRequired, "the presenting token no longer holds the %s scope", required))
+		if err := recheckCredentialRouteScopes(r, current); err != nil {
+			return refuse(err)
 		}
-		for _, scope := range scopes {
+		for _, scope := range outgoingScopes {
 			if scope != model.ScopeRead && !slices.Contains(current, scope) {
-				return refuse(errorf(apicode.OAuthScopeRequired, "the presenting token no longer holds the %s scope", scope))
+				return refuse(missingCredentialWriteScope(scope))
 			}
 		}
 	}
@@ -159,19 +164,65 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 	return write, nil
 }
 
+type missingCredentialWriteScope string
+
+func (scope missingCredentialWriteScope) Error() string {
+	return fmt.Sprintf("the presenting token no longer holds the %s scope", string(scope))
+}
+
+func (s *server) writeCredentialGuardError(w http.ResponseWriter, r *http.Request, err error) {
+	var missing missingCredentialWriteScope
+	if errors.As(err, &missing) {
+		refuseMissingScope(w, r, string(missing), missing.Error())
+		return
+	}
+	s.writeAuthenticationError(w, r, err)
+}
+
+// Reuse the mounted declaration and the same decoded request that admission used.
+// In particular a v2 credential decision requires the scopes for its state, not
+// the scopes that suffice to enter the state route or to dismiss a request.
+func recheckCredentialRouteScopes(r *http.Request, current []string) error {
+	route, mounted := mountedRoute(r.Context())
+	if !mounted {
+		return errors.New("no mounted route for the personal token's credential write")
+	}
+	for _, scope := range route.OAuthScopes {
+		if !slices.Contains(current, scope) {
+			return missingCredentialWriteScope(scope)
+		}
+	}
+	if len(route.Authorities) == 0 {
+		return nil
+	}
+	decoded, ok := decodedV2(r)
+	if !ok {
+		return errors.New("no decoded request for the personal token's credential authority")
+	}
+	for _, rule := range route.Authorities {
+		if !rule.holdsFor(decoded) {
+			continue
+		}
+		for _, scope := range rule.Scopes {
+			if !slices.Contains(current, scope) {
+				return missingCredentialWriteScope(scope)
+			}
+		}
+	}
+	return nil
+}
+
 type personCredentialPrecheck struct {
 	observed       identity.Standing
 	observationErr error
 	browser        auth.Session
 	signedBrowser  bool
 	brokerHeld     bool
-	brokerReadAt   time.Time
 }
 
 // Refresh and broker introspection run before opening a local transaction.
-func (s *server) preparePersonCredential(r *http.Request, presented credentialKind, person string) (personCredentialPrecheck, error) {
+func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, presented credentialKind, person string) (personCredentialPrecheck, error) {
 	var pre personCredentialPrecheck
-	ctx := r.Context()
 	switch presented {
 	case credentialBrokerToken:
 		if s.deps.BrokerTokens == nil {
@@ -181,7 +232,6 @@ func (s *server) preparePersonCredential(r *http.Request, presented credentialKi
 		if err != nil {
 			return pre, s.brokerTokenRefusal(err)
 		}
-		pre.brokerReadAt = time.Now()
 		if model.CanonicalLogin(caller.Person) != person {
 			return pre, errorf(apicode.Unauthorized, "the broker token no longer names this person")
 		}
