@@ -54,7 +54,7 @@ func newAnalyzer(sites []string) *analysis.Analyzer {
 // sorted. Each has a row of ownDismissInventory (internal/dispatch/api/own_dismiss_test.go), which
 // holds this list to its rows.
 var Sites = []string{
-	"api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
+	"api/ask_rewrite_side_question.go#sendRewriteSideQuestion createStoredMessage",
 	"api/ask_transitions.go#answerTransition asks.Answered",
 	"api/ask_transitions.go#closeAsk closeAskTx",
 	"api/asks.go#openAsk insert asks",

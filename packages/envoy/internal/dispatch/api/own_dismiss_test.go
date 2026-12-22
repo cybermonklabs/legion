@@ -327,7 +327,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "system message", site: systemMessageSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
-		{name: "rewrite's side question", site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
+		{name: "rewrite's side question", site: "api/ask_rewrite_side_question.go#sendRewriteSideQuestion createStoredMessage",
 			route:  "POST /api/v1/asks/{id}/rewrites and POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
 			reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{name: "ask catch-up", site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",

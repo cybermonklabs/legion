@@ -296,6 +296,9 @@ func keptRewrite(t *testing.T) string {
 		option("Ship it", "Release it today, with the failing test."), option("Do not file", "Wait until the test passes."))
 }
 
+// failingReply is the stand-in's refusal of a model request, which fails the run's model call.
+var failingReply = modeltest.Reply{Status: http.StatusBadRequest, Text: "the stand-in refuses this request"}
+
 // rewriteRigOptions are what a rig is built with beside its defaults: the server's clock (nil is
 // clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
 // model group's deployment, its model id ("" is standInModel's reviewer), the share of the
@@ -836,7 +839,7 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 	if frames := rig.listener.frames(); len(frames) != 0 {
 		t.Fatalf("the listener was sent %+v, want no side question", frames)
 	}
-	if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 0 {
+	if asked := rig.sideQuestionMessages(); asked != 0 {
 		t.Fatalf("%d side question messages, want none", asked)
 	}
 	if edited := rig.rewriteEdit(id); edited.Rewrite == nil || edited.Rewrite.AgentAnswer {
@@ -913,7 +916,7 @@ func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	if frames := rig.listener.frames(); len(frames) != 0 {
 		t.Fatalf("the listener was sent %+v, want no side question", frames)
 	}
-	if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 0 {
+	if asked := rig.sideQuestionMessages(); asked != 0 {
 		t.Fatalf("%d side question messages, want none", asked)
 	}
 	if requests := len(rig.rewriteRequests()); requests != 1 {
@@ -1051,7 +1054,7 @@ func TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn(t *testing.T) {
 	if frames := rig.listener.frames(); len(frames) != 1 || frames[0].id != question {
 		t.Fatalf("the writer session got %d side question frames, want only the first run's, %s", len(frames), question)
 	}
-	if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 1 {
+	if asked := rig.sideQuestionMessages(); asked != 1 {
 		t.Fatalf("%d side question messages, want the first run's alone", asked)
 	}
 	if row := rig.runRow(id); row.run != thirdRun || deref(row.questionMessage) != question {
@@ -1096,6 +1099,832 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 		t.Fatalf("release word_questions: %v", err)
 	}
 	rig.waitRewrite(id, model.RewriteRewritten)
+}
+
+// sideQuestionWaitLine is the line a Rewrite run logs when it must wait for its side question to
+// settle before it writes its outcome.
+const sideQuestionWaitLine = `msg="dispatch: a rewrite waits for its side question before it writes its outcome"`
+
+// sideQuestionInsert is the first words of the statement that stores a side question's message
+// (createStoredMessage).
+const sideQuestionInsert = "insert into messages (id, issue_key, author, body, target, in_reply_to"
+
+// A Rewrite run writes its outcome, its rewrite or its failure, only once its side question has
+// settled: stored, with the run's row naming it, or none going out. Until then the row reads
+// rewriting, so a second press finds the run going and starts nothing: the asking session is asked
+// one side question, and the first run's row names it. In each held case the test holds the
+// question's insert behind a lock on messages and presses again once the first run's row has left
+// rewriting or the run has logged that it waits; a run that wrote its outcome first, whether its
+// rewrite was applied, its model call failed or its rewrite was refused, would let that press start
+// a run that finds no question stored and asks one of its own. With nothing held the second press
+// races the run as a person's would. A run of an ask no session opened knows without a call that
+// no side question goes, so it settles before its model call and logs no wait line.
+func TestARewriteWritesItsOutcomeOnlyOnceItsSideQuestionIsSettled(t *testing.T) {
+	t.Parallel()
+	failing := modeltest.Rule{Contains: rewriteMarker, Reply: failingReply}
+	// One option where the ask has two breaks what a rewrite keeps (reviewer.Preserve).
+	refused := modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteJSON(t, rewriteBody, false, option("Ship it", "Release it today."))}}
+	for _, c := range []struct {
+		name   string
+		rules  []modeltest.Rule
+		ends   string
+		reason string
+	}{
+		{name: "its insert held", ends: model.RewriteRewritten},
+		{name: "its insert held and the model failing", rules: []modeltest.Rule{failing}, ends: model.RewriteFailed, reason: "the model gave no rewrite"},
+		{name: "its insert held and the rewrite refused", rules: []modeltest.Rule{refused}, ends: model.RewriteFailed, reason: "the rewrite has 1 option"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := serverLog()
+			rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: c.rules})
+			id := rig.ask(rewriteQuestion)
+			hold := holdSideQuestionInserts(t, rig.database)
+			rig.rewrite(id)
+			first := rig.runRow(id).run
+			// A count of the backends behind the lock would take any statement queued there for the
+			// side question's insert.
+			waitForStatementBehind(t, rig.database, hold.tx, sideQuestionInsert)
+			rig.awaitRunEndOrWait(logged, id, first)
+			second := rig.rewrite(id)
+			runs := countRows(t, rig.database, `select count(*) from events where type = 'ask.rewriting' and payload->>'id' = $1`, id)
+			hold.release()
+			// The lock kept every side question unstored until both presses had answered, so no run
+			// could join an earlier run's question: each run started asks one of its own.
+			asked := testwait.Until(t, fmt.Sprintf("the side questions of the %d runs started to be stored", runs), func() (int64, bool) {
+				asked := rig.sideQuestionMessages()
+				return asked, asked >= runs
+			})
+			if asked != 1 {
+				t.Fatalf("the writer session was asked %d side questions of ask %s, want one", asked, id)
+			}
+			if second.Started {
+				t.Fatalf("the press while run %s waited for its side question answered %+v, want that run's state", first, second)
+			}
+			row, question := rig.endedNamingQuestion(id, c.ends), rig.sideQuestionOf(id)
+			if row.run != first || deref(row.questionMessage) != question || !strings.HasPrefix(deref(row.reason), c.reason) {
+				t.Fatalf("the ask's row is run %s naming the side question %q with reason %q, want the first run %s naming %s with a reason starting %q",
+					row.run, deref(row.questionMessage), deref(row.reason), first, question, c.reason)
+			}
+		})
+	}
+	t.Run("nothing held", func(t *testing.T) {
+		t.Parallel()
+		logged, logger := serverLog()
+		rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger})
+		id := rig.ask(rewriteQuestion)
+		rig.rewrite(id)
+		rig.awaitRunEndOrWait(logged, id, rig.runRow(id).run)
+		rig.rewrite(id)
+		row := rig.endedNamingQuestion(id, model.RewriteRewritten)
+		if asked := rig.sideQuestionMessages(); asked != 1 {
+			t.Fatalf("the writer session was asked %d side questions of ask %s, want one", asked, id)
+		}
+		if question := rig.sideQuestionOf(id); deref(row.questionMessage) != question {
+			t.Fatalf("the ask's row names the side question %q, want %s", deref(row.questionMessage), question)
+		}
+	})
+	t.Run("no side question", func(t *testing.T) {
+		t.Parallel()
+		logged, logger := serverLog()
+		rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger})
+		// A person's own ask has no asking session to send a side question to.
+		opened := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+			"question": rewriteQuestion, "options": []map[string]string{
+				{"label": "Ship it", "description": "Release it today."}, {"label": "Do not file", "description": "Wait."},
+			},
+		}, "alice")
+		if opened.Code != http.StatusCreated {
+			t.Fatalf("alice's ask: %d %s", opened.Code, opened.Body.String())
+		}
+		id := decodeBody[struct {
+			ID string `json:"id"`
+		}](t, opened).ID
+		rig.rewrite(id)
+		run := rig.runRow(id).run
+		rig.waitRewrite(id, model.RewriteRewritten)
+		if lines := logged.Lines(sideQuestionWaitLine); lines != "" {
+			t.Fatalf("run %s, of an ask with no side question, logged %q, want no wait", run, lines)
+		}
+		if asked := rig.sideQuestionMessages(); asked != 0 {
+			t.Fatalf("%d side question messages, want none", asked)
+		}
+	})
+}
+
+// holdSideQuestionInserts locks the messages table in share mode in a transaction the test holds
+// (beginGateHold): each insert into messages, a side question's among them, queues behind it,
+// while a press can still read the table for a question that waits.
+func holdSideQuestionInserts(t *testing.T, database *store.Store) gateHold {
+	t.Helper()
+	hold := beginGateHold(t, database, "the messages table, in share mode")
+	if _, err := hold.tx.Exec(context.Background(), `lock table messages in share mode`); err != nil {
+		t.Fatalf("lock the messages table in share mode: %v", err)
+	}
+	return hold
+}
+
+// rewriteExpiredLine is the line logged once a run past askRewriteBound has been ended as failed.
+const rewriteExpiredLine = `msg="dispatch: a rewrite run outlived its bound and is recorded failed"`
+
+// sideQuestionNotStoredLine is the line a run's side question logs when its message rolled back
+// because its run no longer held the ask's row rewriting.
+const sideQuestionNotStoredLine = `msg="dispatch: a rewrite's side question was not stored: its run had ended"`
+
+// ownerBusyLine is the line the maintenance pass logs for a run past its bound that it leaves to
+// its next pass, since another transaction holds the run's ask's owner.
+const ownerBusyLine = `msg="dispatch: a rewrite run past its bound is left to the next pass: its ask's owner is busy"`
+
+// ageRun moves the start of the ask id's run back so that its bound ends now by the database's
+// clock. It runs under the test's deadline, so a write that holds the run's row while the test
+// holds that write back fails here by name.
+func (rig *rewriteRig) ageRun(id string) {
+	rig.t.Helper()
+	if _, err := rig.database.Pool.Exec(testwait.Context(rig.t), `update ask_rewrites set started_at = clock_timestamp() - $2::interval where ask_id = $1`,
+		id, intervalOf(askRewriteBound())); err != nil {
+		rig.t.Fatalf("move ask %s's run's start back so its bound ends now: %v", id, err)
+	}
+}
+
+// rewriteFailures is how many ask.rewrite_failed events the ask id has, only those with reason
+// where reason is not "".
+func (rig *rewriteRig) rewriteFailures(id, reason string) int64 {
+	rig.t.Helper()
+	return countRows(rig.t, rig.database, `
+		select count(*) from events where type = 'ask.rewrite_failed' and payload->>'id' = $1
+			and ($2 = '' or payload->'rewrite'->>'reason' = $2)`, id, reason)
+}
+
+// runPass runs one maintenance pass, with the server's delivery sweep, as RunMaintenanceSweep runs
+// it at each tick.
+func (rig *rewriteRig) runPass() {
+	rig.t.Helper()
+	maintenancePass(context.Background(), rig.database.Pool, rig.served.resumeOwedDeliveries)
+}
+
+// requireStopped requires the ask id's row to be failed with askRewriteStopped, with one
+// ask.rewrite_failed of that reason, and alice's read of the ask to report it so.
+func (rig *rewriteRig) requireStopped(id string) {
+	rig.t.Helper()
+	if row := rig.runRow(id); row.state != model.RewriteFailed || deref(row.reason) != askRewriteStopped {
+		rig.t.Fatalf("the ask's row is run %s, %s with reason %q, want failed with %q", row.run, row.state, deref(row.reason), askRewriteStopped)
+	}
+	if ended := rig.rewriteFailures(id, askRewriteStopped); ended != 1 {
+		rig.t.Fatalf("the ask has %d ask.rewrite_failed events with the reason %q, want one", ended, askRewriteStopped)
+	}
+	if read := rewriteOf(rig.t, rig.handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.State != model.RewriteFailed || read.Reason != askRewriteStopped {
+		rig.t.Fatalf("alice reads the ask's rewrite as %+v, want it failed with %q", read, askRewriteStopped)
+	}
+}
+
+// stopRun makes the ask id's run one a stopped process left, its bound ended, lets the maintenance
+// pass end it, and requires it stopped (requireStopped).
+func (rig *rewriteRig) stopRun(id string) {
+	rig.t.Helper()
+	rig.ageRun(id)
+	rig.runPass()
+	rig.requireStopped(id)
+}
+
+// A run's own end at its bound waits for the database's clock. The test holds the run's side
+// question's insert (holdSideQuestionInserts), so the run waits for it throughout. Once the
+// server's clock has passed the run's bound while the database's has not, nothing is written, the
+// row stays rewriting, and the end is armed again for what the database reports remains. Once the
+// database's clock has passed the bound too and the server's reaches that arm, the run is ended:
+// failed, "the rewrite did not finish", one ask.rewrite_failed and its warning. Let go, the
+// insert finds the row no longer rewriting and rolls back, so no session is asked.
+func TestARewriteEndsAtItsBoundOnceTheDatabaseHasPassedIt(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	fake := clocktest.Held()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, clock: fake})
+	id := rig.ask(rewriteQuestion)
+	hold := holdSideQuestionInserts(t, rig.database)
+	rig.rewrite(id)
+	started := rig.runRow(id)
+	waitForStatementBehind(t, rig.database, hold.tx, sideQuestionInsert)
+	rig.awaitRunEndOrWait(logged, id, started.run)
+	fake.Advance(askRewriteBound())
+	// The arm again is for the database's moment of the bound, read once the server's clock stood
+	// a bound ahead of it: about the run's start plus two bounds on the server's clock.
+	want := started.startedAt.Add(2 * askRewriteBound())
+	armed := fake.AwaitArmedWhere(t, "the run's end armed again for what remains of its bound", func(armed []time.Time) bool {
+		return slices.ContainsFunc(armed, func(at time.Time) bool { return at.Sub(want).Abs() < time.Minute })
+	})
+	if row := rig.runRow(id); row.state != model.RewriteRewriting {
+		t.Fatalf("with the database short of the bound, the ask's row is %s, want rewriting", row.state)
+	}
+	if failed := rig.rewriteFailures(id, ""); failed != 0 {
+		t.Fatalf("with the database short of the bound, the ask has %d ask.rewrite_failed events, want none", failed)
+	}
+	rig.ageRun(id)
+	fake.Set(armed[slices.IndexFunc(armed, func(at time.Time) bool { return at.Sub(want).Abs() < time.Minute })])
+	rig.waitRewrite(id, model.RewriteFailed)
+	rig.requireStopped(id)
+	if record := awaitRunRecord(t, logged, started.run); record["outcome"] != "failed" {
+		t.Fatalf("run %s's record is %v, want failed", started.run, record)
+	}
+	if lines := logged.Lines(rewriteExpiredLine); !strings.Contains(lines, "run="+started.run) || !strings.Contains(lines, "by=timer") {
+		t.Fatalf("the log holds %q, want the expiry of run %s by its timer", lines, started.run)
+	}
+	hold.release()
+	testwait.Until(t, "run "+started.run+"'s side question to roll back", func() (string, bool) {
+		lines := logged.Lines(sideQuestionNotStoredLine)
+		return lines, strings.Contains(lines, "run="+started.run)
+	})
+	if asked := rig.sideQuestionMessages(); asked != 0 {
+		t.Fatalf("%d side question messages, want none", asked)
+	}
+}
+
+// The maintenance pass ends a run whose process stopped: its row names a run no process runs, past
+// its bound, and the pass ends it failed, "the rewrite did not finish", with one
+// ask.rewrite_failed. A run inside its bound on another ask stays rewriting, with no event. Until
+// the pass, a read reports the dead run's row as it stands, rewriting. The stand-in holds both
+// runs' model answers to the test's end, and the model's calls end after an hour, so no held call
+// gives up and fails the fresh run while the test reads it.
+func TestTheMaintenancePassEndsARunWhoseProcessStopped(t *testing.T) {
+	t.Parallel()
+	hold, _ := heldReply(t)
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{timeout: time.Hour,
+		rules: []modeltest.Rule{{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}}}})
+	dead, fresh := rig.ask(rewriteQuestion), rig.ask(rewriteQuestion+" The store holds it.")
+	rig.rewrite(dead)
+	rig.rewrite(fresh)
+	testwait.Until(t, "both runs' model calls (the stand-in's rewrite requests)", func() (int, bool) {
+		made := len(rig.rewriteRequests())
+		return made, made == 2
+	})
+	// The live run's own timer and its apply match the row by its run, so neither ends it.
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		update ask_rewrites set run = gen_random_uuid(), started_at = clock_timestamp() - $2::interval where ask_id = $1`,
+		dead, intervalOf(askRewriteBound())); err != nil {
+		t.Fatalf("leave ask %s a run no process runs, past its bound: %v", dead, err)
+	}
+	for _, id := range []string{dead, fresh} {
+		if read := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.State != model.RewriteRewriting {
+			t.Fatalf("before the pass, alice reads ask %s's rewrite as %+v, want rewriting", id, read)
+		}
+	}
+	rig.runPass()
+	rig.requireStopped(dead)
+	if row := rig.runRow(fresh); row.state != model.RewriteRewriting {
+		t.Fatalf("the fresh run's row is %s, want rewriting", row.state)
+	}
+	if failed := rig.rewriteFailures(fresh, ""); failed != 0 {
+		t.Fatalf("the fresh run's ask has %d ask.rewrite_failed events, want none", failed)
+	}
+}
+
+// The maintenance pass's step that ends Rewrite runs past their bound waits for no ask's owner: a
+// run past its bound whose ask's owner another transaction holds is left to the next pass, so that
+// write never holds back the sends after the step. The test holds the owner's lock and runs a
+// pass, which returns without queueing on that lock, logs that it left the run, and leaves its row
+// rewriting with no event. Let go, the next pass ends the run.
+func TestTheMaintenancePassLeavesARunWhoseOwnerIsBusyToTheNextPass(t *testing.T) {
+	t.Parallel()
+	w := newRewriteWindow(t, false, false)
+	run := w.press()
+	w.endBound()
+	hold := w.holdOwner()
+	passed, pass := make(chan struct{}), w.served.resumeOwedDeliveries
+	go func() {
+		defer close(passed)
+		maintenancePass(context.Background(), w.database.Pool, pass)
+	}()
+	holder := int32(hold.tx.Conn().PgConn().PID())
+	waited := testwait.Until(t, "the pass to return, or a session to queue on the owner's lock behind the test's hold", func() (string, bool) {
+		select {
+		case <-passed:
+			return "", true
+		default:
+		}
+		seen, queued := queuedBehind(t, w.database, holder, ownerLockWaitStatement)
+		if len(queued) == 0 {
+			return fmt.Sprintf("the pass runs; queued behind the hold: %v", seen), false
+		}
+		return fmt.Sprintf("%v", seen), true
+	})
+	if waited != "" {
+		hold.release()
+		testwait.Receive(t, "the pass, once the owner's lock is let go", passed)
+		t.Fatalf("the pass queued on the ask's owner's lock that the test holds (%s), want it to leave the run to the next pass", waited)
+	}
+	w.requireRun(run, model.RewriteRewriting, "", 0)
+	if lines := w.logged.Lines(ownerBusyLine); !strings.Contains(lines, "run="+run) {
+		t.Fatalf("the log holds %q, want run %s left to the next pass", lines, run)
+	}
+	hold.release()
+	w.runPass()
+	w.requireStopped(w.id)
+}
+
+// A press that finds a run past its bound ends it before it takes the row. The press waits on the
+// ask's owner's lock, which the test holds, while the bound ends; a read meanwhile reports the run
+// rewriting. Let go, the press ends the old run, with one ask.rewrite_failed, and takes the row:
+// it starts a run of its own.
+func TestAPressEndsARunPastItsBoundBeforeItTakesTheRow(t *testing.T) {
+	t.Parallel()
+	w := newRewriteWindow(t, false, false)
+	first := w.press()
+	hold := w.holdOwner()
+	request, pressed := newDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+w.id+"/rewrites", nil, "alice"), make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		w.handler.ServeHTTP(response, request)
+		pressed <- response
+	}()
+	waitForStatementBehind(t, w.database, hold.tx, ownerLockWaitStatement)
+	w.endBound()
+	w.requireReads("while the press waits on the owner's lock past the run's bound", model.RewriteRewriting, "")
+	hold.release()
+	response := testwait.Receive(t, "the press's answer", pressed)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("alice's press: %d %s", response.Code, response.Body.String())
+	}
+	if answer := decodeBody[askRewriteAnswer](t, response); !answer.Started {
+		t.Fatalf("the press past the run's bound answered %+v, want a run started", answer)
+	}
+	if row := w.runRow(w.id); row.run == first || row.state != model.RewriteRewriting {
+		t.Fatalf("the ask's row is run %s, %s, want a new run, rewriting", row.run, row.state)
+	}
+	if failed := w.rewriteFailures(w.id, ""); failed != 1 {
+		t.Fatalf("the ask has %d ask.rewrite_failed events, want the old run's one", failed)
+	}
+	if lines := w.logged.Lines(rewriteExpiredLine); !strings.Contains(lines, "run="+first) || !strings.Contains(lines, "by=press") {
+		t.Fatalf("the log holds %q, want the expiry of run %s by the press", lines, first)
+	}
+}
+
+// No read reports a run failed while its row is rewriting, however old the run: the single-ask
+// read, the issue read and the Inbox report a run past its bound rewriting until a write ends it.
+// Define's own read of an ask's rewrite takes only its original. The stand-in holds the run's
+// model answer to the test's end, and the model's calls end after an hour, so no held call gives
+// up and fails the run before the reads.
+func TestNoReadReportsARunFailedWhileItsRowIsRewriting(t *testing.T) {
+	t.Parallel()
+	hold, _ := heldReply(t)
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{timeout: time.Hour,
+		rules: []modeltest.Rule{{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}}}})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.ageRun(id)
+	for _, target := range []string{"/api/v1/asks/" + id, "/api/v1/issues/" + rig.issue, "/api/v1/inbox"} {
+		if read := rewriteOf(t, rig.handler, target, "alice", id); read == nil || read.State != model.RewriteRewriting {
+			t.Errorf("%s carries the ask's rewrite %+v past the run's bound, want rewriting", target, read)
+		}
+	}
+}
+
+// A press that replaces a run past its bound while that run's side question is still being stored
+// leaves the asking session one question. The test holds the side questions' inserts: the old
+// run's queues, the bound ends, and the press ends the old run and starts its own, which sends
+// its own question. Let go, the old run's message finds the row no longer its run's and rolls
+// back, and the new run's is stored.
+func TestAPressThatReplacesARunPastItsBoundLeavesOneSideQuestion(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger})
+	id := rig.ask(rewriteQuestion)
+	hold := holdSideQuestionInserts(t, rig.database)
+	rig.rewrite(id)
+	first := rig.runRow(id).run
+	waitForStatementBehind(t, rig.database, hold.tx, sideQuestionInsert)
+	rig.awaitRunEndOrWait(logged, id, first)
+	rig.ageRun(id)
+	if again := rig.rewrite(id); !again.Started {
+		t.Fatalf("the press past the run's bound answered %+v, want a run started", again)
+	}
+	hold.release()
+	// The old run's message either rolls back, which it logs, or is stored beside the new run's.
+	testwait.Until(t, "run "+first+"'s side question to roll back or be stored", func() (string, bool) {
+		lines, asked := logged.Lines(sideQuestionNotStoredLine), rig.sideQuestionMessages()
+		return fmt.Sprintf("%d side questions stored; lines %q", asked, lines), strings.Contains(lines, "run="+first) || asked >= 2
+	})
+	row := rig.endedNamingQuestion(id, model.RewriteRewritten)
+	if row.run == first {
+		t.Fatalf("the ask's row is still run %s, want the press's", first)
+	}
+	if asked := rig.sideQuestionMessages(); asked != 1 {
+		t.Fatalf("the writer session was asked %d side questions of ask %s, want one", asked, id)
+	}
+}
+
+// A run that a press replaced past its bound while the run waited for its side question stops
+// waiting at its bound. The test holds the side questions' inserts, as the takeover's case does:
+// the old run's queues and the run waits for it, its bound ends, and a press ends it and starts a
+// run of its own, whose question queues too. Once the server's clock reaches the old run's bound,
+// the old run's timer finds the row no longer the run's, the run's wait ends, and the run logs its
+// record while its question is still held. Let go, the old run's message rolls back, and the
+// session is asked one question.
+func TestARunAPressReplacedStopsWaitingForItsSideQuestionAtItsBound(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	fake := clocktest.Held()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, clock: fake})
+	id := rig.ask(rewriteQuestion)
+	hold := holdSideQuestionInserts(t, rig.database)
+	rig.rewrite(id)
+	first := rig.runRow(id).run
+	waitForStatementBehind(t, rig.database, hold.tx, sideQuestionInsert)
+	rig.awaitRunEndOrWait(logged, id, first)
+	rig.ageRun(id)
+	if again := rig.rewrite(id); !again.Started {
+		t.Fatalf("the press past the run's bound answered %+v, want a run started", again)
+	}
+	second := rig.runRow(id).run
+	// The press's run has had its model's answer, so the move below cuts short no model call.
+	rig.awaitRunEndOrWait(logged, id, second)
+	// The press's run's side question insert queues behind the hold beside the old run's, so its
+	// listener lookup, whose window runs on the server's clock, has answered before that clock moves.
+	holder := int32(hold.tx.Conn().PgConn().PID())
+	testwait.Until(t, "the press's run's side question insert to queue behind the hold beside the old run's (the sessions queued behind it, last read)", func() ([]string, bool) {
+		seen, inserts := queuedBehind(t, rig.database, holder, sideQuestionInsert)
+		return seen, len(inserts) == 2
+	})
+	fake.Advance(askRewriteBound())
+	if record := awaitRunRecord(t, logged, first); record["outcome"] != "failed" {
+		t.Fatalf("run %s's record is %v, want failed", first, record)
+	}
+	hold.release()
+	testwait.Until(t, "run "+first+"'s side question to roll back or be stored", func() (string, bool) {
+		lines, asked := logged.Lines(sideQuestionNotStoredLine), rig.sideQuestionMessages()
+		return fmt.Sprintf("%d side questions stored; lines %q", asked, lines), strings.Contains(lines, "run="+first) || asked >= 2
+	})
+	if row := rig.endedNamingQuestion(id, model.RewriteRewritten); row.run != second {
+		t.Fatalf("the ask's row is run %s, want the press's run %s", row.run, second)
+	}
+	if asked := rig.sideQuestionMessages(); asked != 1 {
+		t.Fatalf("the writer session was asked %d side questions of ask %s, want one", asked, id)
+	}
+}
+
+// ownerLockWaitStatement is the first words of the statement a write that waits on an owner's lock
+// runs (store.LockOwner, store.LockOwnerAndRead).
+const ownerLockWaitStatement = "select locked_key from public.owner_lock('exclusive'"
+
+// rewriteWindow is a rig on a held clock (clocktest.Held) with alice's own ask, whose Rewrite's
+// model answer the stand-in holds until the test calls answer (heldReply). A person's ask has no
+// asking session, so no side question goes, and the run's outcome write follows the model's answer
+// at once. owner is the ask's owner, whose lock every decider of the run's end takes, and reads are
+// the reads that carry the ask's rewrite: the single-ask read, and the issue read for an ask on the
+// issue. Its documents settle after an hour and its model calls end after an hour, so no
+// settlement queues on the owner's lock beside the run's writes when the clock moves by the run's
+// bound, and no model call gives up while the test holds its answer.
+type rewriteWindow struct {
+	*rewriteRig
+	logged *logBuffer
+	clock  *clocktest.Fake
+	owner  store.Owner
+	id     string
+	reads  []string
+	answer func()
+}
+
+// newRewriteWindow builds the window's rig and alice's ask on its issue, or on a project document
+// where onDocument says so. failing makes the held answer the stand-in's refusal.
+func newRewriteWindow(t *testing.T, failing, onDocument bool) *rewriteWindow {
+	t.Helper()
+	w := &rewriteWindow{clock: clocktest.Held()}
+	held, answer := heldReply(t)
+	w.answer = answer
+	reply := modeltest.Reply{Text: keptRewrite(t)}
+	if failing {
+		reply = failingReply
+	}
+	reply.Hold = held
+	var logger *slog.Logger
+	w.logged, logger = serverLog()
+	w.rewriteRig = newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, clock: w.clock,
+		settle: time.Hour, timeout: time.Hour, rules: []modeltest.Rule{{Contains: rewriteMarker, Reply: reply}}})
+	target, lists := "/api/v1/issues/"+w.issue+"/asks", []string{"/api/v1/issues/" + w.issue}
+	w.owner = store.IssueOwner(w.issue)
+	if onDocument {
+		document := createProjectDocument(t, w.handler, "RWD", "Runbook", "# Runbook\n\nStep one.\n")
+		target, lists, w.owner = "/api/v1/artifacts/"+document.ID+"/asks", nil, store.ArtifactOwner(document.ID)
+	}
+	opened := dispatchRequest(t, w.handler, http.MethodPost, target, map[string]any{
+		"question": rewriteQuestion, "options": []map[string]string{
+			{"label": "Ship it", "description": "Release it today."}, {"label": "Do not file", "description": "Wait."},
+		},
+	}, "alice")
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("alice's ask: %d %s", opened.Code, opened.Body.String())
+	}
+	w.id = decodeBody[struct {
+		ID string `json:"id"`
+	}](t, opened).ID
+	w.reads = append([]string{"/api/v1/asks/" + w.id}, lists...)
+	return w
+}
+
+// press is alice's Rewrite of the ask, once its run has made its model call, and answers the run.
+// The run arms its bound's timer before that call, so a move of the clock after it reaches that
+// timer.
+func (w *rewriteWindow) press() string {
+	w.t.Helper()
+	w.rewrite(w.id)
+	run := w.runRow(w.id).run
+	testwait.Until(w.t, "run "+run+"'s model call (the stand-in's rewrite requests)", func() (int, bool) {
+		made := len(w.rewriteRequests())
+		return made, made > 0
+	})
+	return run
+}
+
+// holdOwner takes the ask's owner's lock in a transaction of the test's own (beginGateHold).
+func (w *rewriteWindow) holdOwner() gateHold {
+	w.t.Helper()
+	hold := beginGateHold(w.t, w.database, "the ask's owner's lock")
+	if err := store.LockOwner(context.Background(), hold.tx, w.owner); err != nil {
+		w.t.Fatalf("take the owner lock of %s %s: %v", w.owner.Kind, w.owner.Key, err)
+	}
+	return hold
+}
+
+// endBound moves the run's start back so that its bound ends now by the database's clock
+// (ageRun): a transaction that began before this statement began with the run inside its bound.
+func (w *rewriteWindow) endBound() {
+	w.t.Helper()
+	w.ageRun(w.id)
+}
+
+// passBound starts moving the server's clock past the run's bound, off the test's goroutine
+// (clocktest.Fake.StartMove), since the expiry the move fires waits on a lock the test holds; the
+// answer waits for the move to return once the test has let that lock go.
+func (w *rewriteWindow) passBound() (join func(testing.TB)) {
+	return w.clock.StartMove("the server's clock past the run's bound", w.clock.Now().Add(askRewriteBound()))
+}
+
+// requireReads requires each of the window's reads, as alice reads it, to report the ask's rewrite
+// in state with a reason that starts with reason.
+func (w *rewriteWindow) requireReads(when, state, reason string) {
+	w.t.Helper()
+	for _, target := range w.reads {
+		if read := rewriteOf(w.t, w.handler, target, "alice", w.id); read == nil || read.State != state || !strings.HasPrefix(read.Reason, reason) {
+			w.t.Fatalf("%s, alice's read %s reports the ask's rewrite as %+v, want %s with a reason starting %q", when, target, read, state, reason)
+		}
+	}
+}
+
+// requireRun requires the ask's row to be run's, in state with a reason that starts with reason
+// ("" for none), with failures ask.rewrite_failed events and the ask rewritten exactly when state
+// is rewritten.
+func (w *rewriteWindow) requireRun(run, state, reason string, failures int64) {
+	w.t.Helper()
+	row := w.runRow(w.id)
+	if row.run != run || row.state != state || (reason == "") != (row.reason == nil) || !strings.HasPrefix(deref(row.reason), reason) {
+		w.t.Fatalf("the ask's row is run %s, %s with reason %q, want run %s, %s with a reason starting %q", row.run, row.state, deref(row.reason), run, state, reason)
+	}
+	edits, question := len(w.edits(w.id)), w.question(w.id)
+	if state == model.RewriteRewritten {
+		if edits != 1 || question != rewriteBody {
+			w.t.Fatalf("the ask has %d ask.edited events and reads %q, want one and the rewrite %q", edits, question, rewriteBody)
+		}
+	} else if edits != 0 || question != rewriteQuestion {
+		w.t.Fatalf("the ask has %d ask.edited events and reads %q, want none and its wording %q", edits, question, rewriteQuestion)
+	}
+	if failed := w.rewriteFailures(w.id, ""); failed != failures {
+		w.t.Fatalf("the ask has %d ask.rewrite_failed events, want %d", failed, failures)
+	}
+}
+
+// A Rewrite run's end is decided by whichever of its decisions takes the ask's owner's lock first:
+// the expiry that ends a run past askRewriteBound, or the run's outcome write, its apply or its
+// failure. Each case holds that lock across the bound, so a read meanwhile finds the row as last
+// committed, rewriting, and never reports the run failed before a write under the lock does.
+//
+// The expiry first: the bound ends, the server's clock passes it, and the run's timer queues its
+// expiry behind the test's lock before the model answers; the outcome write then queues behind it.
+// The expiry ends the run failed, "the rewrite did not finish", with one ask.rewrite_failed, and
+// the outcome write finds the row failed and writes nothing, the ask's wording unchanged. On a
+// project document the lock is the document's.
+//
+// The outcome write first: the model answers and the outcome write queues behind the test's lock,
+// its transaction begun inside the bound; the bound ends during that wait. The apply, which tests
+// the run's age under the lock, writes nothing, and the run's failure, which tests no age, is
+// written with the model's reason. Once the run has returned, the server's clock passes the run's
+// bound: after the refused apply its timer, still armed, expires the run the apply left
+// rewriting; after the failure, which the run committed itself, no timer is left for the bound.
+func TestARewriteWritesNoOutcomeOnceTheBoundEndsWhileItsWriteWaits(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name                string
+		failing, onDocument bool
+	}{
+		{name: "its rewrite made"},
+		{name: "its model failing", failing: true},
+		{name: "its rewrite made on a project document", onDocument: true},
+	} {
+		t.Run("the expiry first, "+c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newRewriteWindow(t, c.failing, c.onDocument)
+			run := w.press()
+			hold := w.holdOwner()
+			w.endBound()
+			w.requireReads("while the owner's lock is held past the run's bound", model.RewriteRewriting, "")
+			moved := w.passBound()
+			expiry := waitForStatementBehind(t, w.database, hold.tx, ownerLockWaitStatement)
+			w.answer()
+			// The outcome write queues behind the expiry, the waiter ahead of it, which
+			// pg_blocking_pids names beside the test's hold.
+			waitForStatementBlockedBy(t, w.database, expiry, ownerLockWaitStatement)
+			hold.release()
+			moved(t)
+			awaitRunRecord(t, w.logged, run)
+			w.requireRun(run, model.RewriteFailed, askRewriteStopped, 1)
+			w.requireReads("once the expiry committed", model.RewriteFailed, askRewriteStopped)
+		})
+	}
+	for _, c := range []struct {
+		name    string
+		failing bool
+		ends    string
+		reason  string
+	}{
+		{name: "its rewrite made", ends: model.RewriteRewriting},
+		{name: "its model failing", failing: true, ends: model.RewriteFailed, reason: "the model gave no rewrite"},
+	} {
+		t.Run("the outcome write first, "+c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newRewriteWindow(t, c.failing, false)
+			run := w.press()
+			// The run arms its end at the bound for its start plus the bound on the server's clock,
+			// which the window's clock reads as the wall's: within a minute of its row's start plus
+			// the bound.
+			boundAt := w.runRow(w.id).startedAt.Add(askRewriteBound())
+			hold := w.holdOwner()
+			w.answer()
+			waitForStatementBehind(t, w.database, hold.tx, ownerLockWaitStatement)
+			w.endBound()
+			w.requireReads("while the outcome write waits past the run's bound", model.RewriteRewriting, "")
+			hold.release()
+			awaitRunRecord(t, w.logged, run)
+			failures := int64(0)
+			if c.ends == model.RewriteFailed {
+				failures = 1
+			}
+			w.requireRun(run, c.ends, c.reason, failures)
+			w.requireReads("once the run has returned", c.ends, c.reason)
+			if c.ends == model.RewriteFailed {
+				w.clock.AwaitArmedWhere(t, "run "+run+"'s end at its bound to be stopped once its failure committed", func(armed []time.Time) bool {
+					return !slices.ContainsFunc(armed, func(at time.Time) bool { return at.Sub(boundAt).Abs() < time.Minute })
+				})
+				w.passBound()(t)
+				w.requireRun(run, model.RewriteFailed, c.reason, 1)
+				w.requireReads("once the server's clock passed the run's bound", model.RewriteFailed, c.reason)
+				return
+			}
+			// The expiry takes the owner's lock before it tests the row, whatever it then finds, so
+			// it is watched through a hold of that lock, and the checks below come after its
+			// transaction.
+			hold = w.holdOwner()
+			moved := w.passBound()
+			expiry := waitForStatementBehind(t, w.database, hold.tx, ownerLockWaitStatement)
+			hold.release()
+			moved(t)
+			awaitTransactionEnd(t, w.database, expiry, "the run's expiry")
+			w.requireRun(run, model.RewriteFailed, askRewriteStopped, 1)
+			w.requireReads("once the expiry committed", model.RewriteFailed, askRewriteStopped)
+		})
+	}
+}
+
+// A Rewrite applied inside its bound stands, whatever the expiry decides after it. The apply takes
+// the ask's owner's lock while the run is fresh and passes its test, then waits in its write phase
+// on the ask's row, which the test holds (writeAskEdit's update of asks). Meanwhile the bound ends,
+// a read reports the row rewriting, and the server's clock passes the run's bound, so the run's
+// expiry queues behind the apply's owner lock. Once the row is let go, the apply commits, and the
+// expiry, which runs after it, matches no row: the ask is rewritten, with no ask.rewrite_failed.
+func TestARewriteAppliedInsideItsBoundStandsOverItsExpiry(t *testing.T) {
+	t.Parallel()
+	w := newRewriteWindow(t, false, false)
+	run := w.press()
+	hold := holdGateRow(t, w.database, "the ask's row", `select 1 from asks where id = $1 for no key update`, w.id)
+	w.answer()
+	apply := waitForStatementBehind(t, w.database, hold.tx, "update asks")
+	w.endBound()
+	w.requireReads("while the apply waits on the ask's row past the run's bound", model.RewriteRewriting, "")
+	moved := w.passBound()
+	expiry := waitForStatementBlockedBy(t, w.database, apply, ownerLockWaitStatement)
+	hold.release()
+	moved(t)
+	awaitRunRecord(t, w.logged, run)
+	awaitTransactionEnd(t, w.database, expiry, "the run's expiry")
+	w.requireRun(run, model.RewriteRewritten, "", 0)
+	w.requireReads("once the apply committed and the expiry ran", model.RewriteRewritten, "")
+}
+
+// awaitTransactionEnd waits until the backend pid has no transaction open: what, the transaction
+// it ran, has committed or rolled back. The pool may hand the poll that very backend once its
+// holder has released it, and a connection the pool hands out has ended its last transaction, so a
+// read made from pid itself answers ended.
+func awaitTransactionEnd(t *testing.T, database *store.Store, pid int32, what string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s, on backend %d, to end (the backend's state, last read)", what, pid), func() (string, bool) {
+		var (
+			state string
+			ended bool
+		)
+		err := database.Pool.QueryRow(context.Background(), `select coalesce(state, ''), pid = pg_backend_pid() or xact_start is null from pg_stat_activity where pid = $1`, pid).Scan(&state, &ended)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "gone", true
+		}
+		if err != nil {
+			t.Fatalf("read backend %d: %v", pid, err)
+		}
+		return fmt.Sprintf("%s, its transaction ended: %v", state, ended), ended
+	})
+}
+
+// awaitRunEndOrWait waits until the Rewrite run run of the ask id has written its outcome, its row
+// out of rewriting, or has logged in logged that it waits for its side question.
+func (rig *rewriteRig) awaitRunEndOrWait(logged *logBuffer, id, run string) {
+	rig.t.Helper()
+	testwait.Until(rig.t, "run "+run+" to end or log that it waits for its side question", func() (string, bool) {
+		state := rig.runRow(id).state
+		waits := strings.Contains(logged.Lines(sideQuestionWaitLine), "run="+run)
+		return fmt.Sprintf("its row is %s and its wait line logged is %v", state, waits), state != model.RewriteRewriting || waits
+	})
+}
+
+// endedNamingQuestion waits for the ask id's last run to end in state with its row naming a side
+// question, and answers the row.
+func (rig *rewriteRig) endedNamingQuestion(id, state string) rewriteRun {
+	rig.t.Helper()
+	return testwait.Until(rig.t, "the ask's last run to end "+state+" and name a side question", func() (rewriteRun, bool) {
+		row := rig.runRow(id)
+		return row, row.state == state && row.questionMessage != nil
+	})
+}
+
+// sideQuestionMessages is how many messages Dispatch has written, every one of them in the rig a
+// side question to the writer session.
+func (rig *rewriteRig) sideQuestionMessages() int64 {
+	rig.t.Helper()
+	return countRows(rig.t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`)
+}
+
+// waitForStatementBehind waits until a session of database whose statement starts with prefix
+// waits on a lock that holder's backend holds (waitForStatementBlockedBy), and answers that
+// session's backend. storetest.WaitForStatementBehind matches a whole statement instead, which the
+// test cannot name here: the side question's insert is a literal in createStoredMessage, and the
+// threadwrites lint reads a write's literal in its enclosing function (lint/threadwrites), so the
+// statement cannot move to a name both share.
+func waitForStatementBehind(t *testing.T, database *store.Store, holder pgx.Tx, prefix string) int32 {
+	t.Helper()
+	return waitForStatementBlockedBy(t, database, int32(holder.Conn().PgConn().PID()), prefix)
+}
+
+// waitForStatementBlockedBy waits until a session of database whose statement starts with prefix
+// waits on a lock that the backend blocker holds (queuedBehind), and answers that session's
+// backend. It fails naming each session it last saw queued behind blocker and that session's
+// statement.
+func waitForStatementBlockedBy(t *testing.T, database *store.Store, blocker int32, prefix string) int32 {
+	t.Helper()
+	type reading struct {
+		Seen   []string
+		Queued []int32
+	}
+	return testwait.Until(t, fmt.Sprintf("a session whose statement starts %q to queue behind backend %d (the sessions queued behind it, last read)", collapsedSpace(prefix), blocker), func() (reading, bool) {
+		var read reading
+		read.Seen, read.Queued = queuedBehind(t, database, blocker, prefix)
+		return read, len(read.Queued) != 0
+	}).Queued[0]
+}
+
+// queuedBehind reads once, through the pool and so from a fresh view, each session of database
+// that waits on a lock the backend blocker holds (pg_blocking_pids), with its statement, and
+// answers them and the backends of those whose statement starts with prefix, in backend order.
+// Each statement is read with its white space collapsed (collapsedSpace), since a statement's
+// literal spans lines and indents.
+func queuedBehind(t *testing.T, database *store.Store, blocker int32, prefix string) ([]string, []int32) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select pid, coalesce(query, '') from pg_stat_activity
+		where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))
+		order by pid`, blocker)
+	if err != nil {
+		t.Fatalf("read the sessions queued behind backend %d: %v", blocker, err)
+	}
+	var (
+		want   = collapsedSpace(prefix)
+		seen   []string
+		queued []int32
+		pid    int32
+		query  string
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&pid, &query}, func() error {
+		statement := collapsedSpace(query)
+		seen = append(seen, fmt.Sprintf("backend %d: %s", pid, statement))
+		if strings.HasPrefix(statement, want) {
+			queued = append(queued, pid)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the sessions queued behind backend %d: %v", blocker, err)
+	}
+	return seen, queued
 }
 
 // A refine writes nothing once the ask changed after the run's rewrite, and records no failure:
@@ -1316,7 +2145,7 @@ func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, buildCommit: "3482759d", rules: []modeltest.Rule{
 		refineRule(t),
 		{Contains: "Finding to refuse", Reply: modeltest.Reply{Text: rewriteJSON(t, refused, false, option("Ship it", "Release it today."))}},
-		{Contains: "Finding to break", Reply: modeltest.Reply{Status: http.StatusBadRequest, Text: "the stand-in refuses this request"}},
+		{Contains: "Finding to break", Reply: failingReply},
 	}})
 
 	refinedAsk := rig.ask(rewriteQuestion)
@@ -1562,7 +2391,7 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 	}
 }
 
-// A run a stopped process left reads as failed once it is older than askRewriteBound, with the
+// A run a stopped process left is ended as failed once it is older than askRewriteBound, with the
 // reason "the rewrite did not finish", and the next press starts a new run in its place.
 func TestARewriteThatNeverEndedReadsAsFailedAndANewPressReplacesIt(t *testing.T) {
 	t.Parallel()
@@ -1577,16 +2406,8 @@ func TestARewriteThatNeverEndedReadsAsFailedAndANewPressReplacesIt(t *testing.T)
 	}
 	// The first run's call holds the stand-in's one slow reply before the second press can.
 	pollUntil(t, 20*time.Second, "the first run's model call", func() bool { return len(rig.rewriteRequests()) == 1 })
-	var stopped string
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid returning run::text`,
-		id, intervalOf(askRewriteBound()+time.Minute)).Scan(&stopped); err != nil {
-		t.Fatalf("date the run back: %v", err)
-	}
-	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
-		rewrite.State != model.RewriteFailed || rewrite.Reason != askRewriteStopped {
-		t.Fatalf("the ask's read of a run past its bound carries %+v, want failed with %q", rewrite, askRewriteStopped)
-	}
+	stopped := rig.runRow(id).run
+	rig.stopRun(id)
 	again := rig.rewrite(id)
 	if !again.Started || again.Rewrite.State != model.RewriteRewriting {
 		t.Fatalf("the press after the run stopped answered %+v, want a new run started", again)
@@ -2257,15 +3078,7 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	if kept := rig.runRow(id).calls; kept != "[]" {
 		t.Fatalf("the second run, waiting for its model call, reads calls %s, want [] and not the first run's", kept)
 	}
-	if _, err := rig.database.Pool.Exec(context.Background(), `
-		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid`,
-		id, intervalOf(askRewriteBound()+time.Minute)); err != nil {
-		t.Fatalf("date the run back: %v", err)
-	}
-	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
-		rewrite.State != model.RewriteFailed || rewrite.Reason != askRewriteStopped {
-		t.Fatalf("the ask's read of the stopped run carries %+v, want failed with %q", rewrite, askRewriteStopped)
-	}
+	rig.stopRun(id)
 	if kept := rig.runRow(id).calls; kept != "[]" {
 		t.Fatalf("the stopped run reads calls %s, want []", kept)
 	}
