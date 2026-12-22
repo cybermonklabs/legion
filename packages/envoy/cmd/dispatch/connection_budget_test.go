@@ -131,7 +131,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	// key holds: every start's lookup finds the binary built here.
 	dispatchSlots.reserve(t, testlimits.MaxProcessesAtOnce)
 	phase = time.Now()
-	cmdtest.Build(t, "envoy-dispatch")
+	cmdtest.Build(t, "envoy-dispatch", serverTag)
 	t.Logf("shared envoy-dispatch binary resolved in %v", time.Since(phase).Round(time.Millisecond))
 	start := func(i int, extra map[string]string) *dispatchProcess {
 		started := time.Now()
