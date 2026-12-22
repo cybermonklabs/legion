@@ -34,12 +34,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// routeRunnerTables are the workflow core runner's own rows that every apply moves, a refusal's
-// included: a subject's clock and minted effect id (core_subjects) and its issue's obligation table
-// with its clock (core_issue_tables). So refusedUnspent reports their changes field by field rather
-// than as a fact recorded. The project's outage row (core_obligation_tables) is none of them: only
-// an outage step writes it, so a refusal that changes it is a fact recorded.
-var routeRunnerTables = []string{`"public"."core_subjects"`, `"public"."core_issue_tables"`}
+// routeRunnerTables are the workflow core runner's own rows, which an apply moves, a refusal's
+// included: a subject's clock and minted effect id (core_subjects), its issue's obligation table
+// and its clock (core_issue_tables), and the project's outage row (core_obligation_tables), which
+// the first apply of a project creates. So refusedUnspent reports their changes field by field
+// (obligations) rather than as a fact recorded.
+var routeRunnerTables = []string{`"public"."core_subjects"`, `"public"."core_issue_tables"`, `"public"."core_obligation_tables"`}
 
 type routeStep struct{ role, agent string }
 
@@ -408,10 +408,10 @@ func routeDiff(before, after map[string]string, keys []string) string {
 	return strings.Join(out, "; ")
 }
 
-// routeRecord splits the digested tables a send wrote into the two rows of the workflow core
-// runner, whose clock and effect counter a refused apply legitimately moves (routeRunnerTables),
-// and every other table, which a refusal leaves alone. The obligations the issue's table holds, and
-// the project's outage row, are read field by field beside this, by obligations().
+// routeRecord splits the digested tables a send wrote into the workflow core runner's own rows,
+// whose clocks and effect counters a refused apply legitimately moves (routeRunnerTables), and every
+// other table, which a refusal leaves alone. The obligations the issue's table holds, and the
+// project's outage row, are read field by field beside this, by obligations().
 func routeRecord(changed []string) (others []string, clockMoved bool) {
 	for _, c := range changed {
 		if slices.Contains(routeRunnerTables, c) {
