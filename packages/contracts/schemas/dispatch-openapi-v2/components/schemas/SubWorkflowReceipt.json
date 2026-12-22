@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "child": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "view": {
+      "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "child",
+    "revision",
+    "view"
+  ],
+  "type": "object"
+}

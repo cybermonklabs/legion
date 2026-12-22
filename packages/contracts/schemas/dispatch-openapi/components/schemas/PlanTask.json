@@ -15,6 +15,9 @@
     "id": {
       "type": "string"
     },
+    "issue": {
+      "type": "string"
+    },
     "needs": {
       "items": {
         "type": "string"
@@ -24,6 +27,12 @@
         "array"
       ]
     },
+    "owner": {
+      "type": "string"
+    },
+    "part_of": {
+      "type": "string"
+    },
     "steps": {
       "items": {
         "type": "string"
@@ -32,6 +41,9 @@
         "array",
         "null"
       ]
+    },
+    "view": {
+      "type": "string"
     }
   },
   "required": [

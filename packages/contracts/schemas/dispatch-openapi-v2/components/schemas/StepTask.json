@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "children": {
+      "items": {
+        "$ref": "#/components/schemas/StepTask"
+      },
+      "type": "array"
+    },
     "document": {
       "anyOf": [
         {
@@ -11,6 +17,9 @@
         }
       ]
     },
+    "issue": {
+      "type": "string"
+    },
     "needs": {
       "items": {
         "type": "string"
@@ -19,6 +28,12 @@
         "null",
         "array"
       ]
+    },
+    "owner": {
+      "type": "string"
+    },
+    "part_of": {
+      "type": "string"
     },
     "planned": {
       "items": {
@@ -37,6 +52,15 @@
     },
     "task": {
       "type": "string"
+    },
+    "verification_pending": {
+      "type": "boolean"
+    },
+    "view": {
+      "type": "string"
+    },
+    "work_ready": {
+      "type": "boolean"
     }
   },
   "required": [

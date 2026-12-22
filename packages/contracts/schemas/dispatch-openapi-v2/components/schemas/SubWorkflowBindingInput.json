@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "parent": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "view": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "parent",
+    "generation",
+    "task",
+    "block_id",
+    "view",
+    "artifact_id",
+    "version"
+  ],
+  "type": "object"
+}

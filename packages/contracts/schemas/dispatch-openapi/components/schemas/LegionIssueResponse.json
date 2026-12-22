@@ -1,5 +1,8 @@
 {
   "properties": {
+    "bound_steps_revision": {
+      "type": "string"
+    },
     "configured": {
       "type": "boolean"
     },

@@ -18,6 +18,15 @@
     },
     "total": {
       "type": "integer"
+    },
+    "verification_pending": {
+      "type": "boolean"
+    },
+    "work_ready": {
+      "type": "boolean"
+    },
+    "workflow_parent": {
+      "type": "string"
     }
   },
   "required": [
