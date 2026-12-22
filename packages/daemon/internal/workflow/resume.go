@@ -557,8 +557,12 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // selected task cancelled after an early take while the boot held its close, has no own state and
 // its copy may stand at done, so the sweep passes over an issue by its own state (verifying, or done:
 // out of the workflow) and by a copy in verifying, never by a copy at done alone. Each issue is
-// re-read before its recheck: a child's close may have moved the merged issues above it. An issue
-// whose last take moves it into verifying is told close-waits once, at that move. The core takes no
+// re-read before its recheck: a child's close may have moved the merged issues above it. Each
+// issue's recheck runs under a savepoint of its own (pg.Savepoint), as handBackRefusedStarts does:
+// one whose core cannot load or whose take fails is rolled back whole and logged at ERROR once the
+// boot commits, and the sweep goes on to the next issue, since a boot fact that failed instead
+// would retry without end while AwaitBoot holds every merge, close and check of the project. An
+// issue whose last take moves it into verifying is told close-waits once, at that move. The core takes no
 // merge recorded as a merge into another issue's branch (record.PullRequest.MergedIntoIssueBase),
 // and holds the issue's last take while a pull request of its set still holds the close. Then it
 // reads again, completes the
@@ -575,7 +579,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if !sweptForMerges(listed) {
+		if listed.Project != e.cfg.Project || !sweptForMerges(listed) {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
@@ -585,9 +589,17 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		judged, err := e.recheckMerges(ctx, tx, *issue, nil, "the boot")
-		if err != nil {
+		var judged judgedMerge
+		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			judged, err = e.recheckMerges(ctx, tx, *issue, nil, "the boot")
 			return err
+		}); err != nil {
+			pg.OnCommit(ctx, func() {
+				e.log.Error("workflow: the boot takes no merge of an issue, since its recheck failed; the boot goes on with the project's other issues",
+					"issue", issue.Key, "error", err)
+			})
+			continue
 		}
 		if judged.moved {
 			e.logOnCommit(ctx, "workflow: the boot takes the merge of a task whose pull request merged before the upgrade", "issue", issue.Key,
