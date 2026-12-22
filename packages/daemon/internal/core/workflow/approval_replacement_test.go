@@ -19,13 +19,15 @@ func rpHold(why string) string {
 
 // rpAtMerge is task a at its merge (place 6) as abAtMerge leaves it, its own pull request now o/r#8
 // at head, opened on its branch after o/r#7, the pull request its merge stood on (Task.MergePull),
-// closed unmerged. o/r#8 holds no approval and no reason, as the loader reads a fresh row.
+// closed unmerged at that head: the record ranks #8 the task's own once #7 no longer stands open or
+// merged (record's mergeStandsOn). o/r#8 holds no approval and no reason, as the loader reads a
+// fresh row.
 func rpAtMerge(head string, change func(*State)) State {
 	replacement := abGitHub(head)
 	replacement.Number = 8
 	return with(abAtMerge(replacement), func(s *State) {
 		s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber, s.Tasks[0].MergePull = PullRequestOpen, "o/r", 8, 7
-		s.Tasks[0].MergePullState, s.Tasks[0].MergePullHead = PullRequestClosed, head
+		s.Tasks[0].MergePullHead = head
 		if change != nil {
 			change(s)
 		}
@@ -60,12 +62,14 @@ func rpMerger(effects []Effect) []string {
 // replacement is a reset of its own (resetForReplacement): its approval reads no, told why, the
 // merger is told to hold, and the task's merge is bound to #8. At #7's last head it owes its review
 // round alone; at another head, or where the record holds no row of #7, it owes what a new commit
-// owes, the tester's step first (quality review at 33b5d587). The controls: the same pull request
-// with no recorded reason, bound to it or bound to none as before the upgrade, keeps the legacy
-// exemption (no word to the merger, no review owed); a recorded reason on the same pull request tells
-// the merger to hold; #7 still open while the ranking names #8 is no replacement (the state keeps #7,
-// as the loader's run selection does); and a state that holds #7, not the replacement, changes
-// nothing, binding included, so the rule applies again once #8's row is loaded.
+// owes, the tester's step first (quality review at 33b5d587). A replacement GitHub merged before any
+// event loaded it open is reset the same way, with no word to a merger of a pull request no longer
+// open (finding 1 at be92baa2: no unbound merged row is the task's merge). The controls: the same
+// pull request with no recorded reason, bound to it or bound to none as before the upgrade, keeps
+// the legacy exemption (no word to the merger, no review owed); a recorded reason on the same pull
+// request tells the merger to hold; #7 still open is the task's own, as the record gives the bound
+// pull request whatever ranks first, so there is no replacement; and a state that holds #7, not the
+// replacement, changes nothing, binding included, so the rule applies again once #8's row is loaded.
 func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 	t.Parallel()
 	another := []int64{3, 4}
@@ -87,17 +91,19 @@ func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 		{name: "a replacement at another head", told: []string{rpHold(rpWhy)}, why: rpWhy, reruns: another, mergePull: 8,
 			change: func(s *State) { s.Tasks[0].MergePullHead = "h2" }},
 		{name: "a replacement of a pull request the record holds no row of", told: []string{rpHold(rpWhy)}, why: rpWhy, reruns: another, mergePull: 8,
-			change: func(s *State) { s.Tasks[0].MergePullState, s.Tasks[0].MergePullHead = "", "" }},
+			change: func(s *State) { s.Tasks[0].MergePullHead = "" }},
+		{name: "a replacement GitHub merged before any event loaded it open", why: rpWhy, reruns: []int64{4}, mergePull: 8,
+			change: func(s *State) { s.Tasks[0].PullState, s.PullRequest.State = PullRequestMerged, PullRequestMerged }},
 		{name: "control: the same pull request, bound to it, with no reset reason", mergePull: 8,
 			change: func(s *State) { s.Tasks[0].MergePull = 8 }},
 		{name: "control: the same pull request, bound to none as before the upgrade",
 			change: func(s *State) { s.Tasks[0].MergePull = 0 }},
 		{name: "control: a recorded reset reason on the same pull request", told: []string{rpHold("x")}, why: "x", mergePull: 8,
 			change: func(s *State) { s.Tasks[0].MergePull, s.PullRequest.ResetWhy = 8, "x" }},
-		{name: "control: the merge's pull request still open while the ranking names another", mergePull: 7,
+		{name: "control: the merge's pull request still open is the task's own, whatever ranks first", mergePull: 7,
 			change: func(s *State) {
 				stateOn7(PullRequestOpen)(s)
-				s.Tasks[0].MergePullState = PullRequestOpen
+				s.Tasks[0].PullNumber = 7
 			}},
 		{name: "control: the state holds the replaced pull request, not the replacement", mergePull: 7, change: stateOn7(PullRequestClosed)},
 	} {
