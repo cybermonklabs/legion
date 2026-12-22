@@ -553,7 +553,8 @@ func SameGroup(a, b Group) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower && x.OrderLink == y.OrderLink && slices.Equal(x.OrderHolders, y.OrderHolders)
 		}) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
-			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind && x.Fact == y.Fact
+			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
+				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness
 		})
 }
 

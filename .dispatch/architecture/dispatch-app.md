@@ -7,6 +7,7 @@ paths:
   - packages/envoy/cmd/dispatch-migrate
   - packages/envoy/cmd/dispatch-seed
   - packages/envoy/cmd/merge-bot-check
+  - packages/envoy/going/eval
   - packages/envoy/internal/dispatch/app
   - packages/envoy/internal/dispatch/issuerecords
   - packages/envoy/internal/dispatch/api/apitest

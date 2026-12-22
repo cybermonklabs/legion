@@ -108,23 +108,50 @@ func TestTheDocumentShowsThePartAroundADecisionBlockOfAnotherWaitingType(t *test
 	}
 }
 
-// Under a manifest where ask and poll both wait on a person, ask first, a text whose id a poll
-// block and a later ask block both hold has the poll block, the first in the document, as its
-// decision block, as the settlement takes the first holder of an id, whatever order the manifest
-// gives the types.
+// Under a manifest where ask and poll both wait on a person, ask first, a text's decision block is
+// found whichever of the two types it is: an ask block alone, a poll block alone, and, where a poll
+// block and an ask block both hold the id, the first in the document, in either order, as the
+// settlement takes the first holder of an id, whatever order the manifest gives the types.
 func TestTheDecisionBlockIsTheFirstInTheDocumentWhateverItsWaitingType(t *testing.T) {
-	schema := pmdoctest.WaitingCopySchema("poll")
-	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "ask" })
-	schema.Types[at].WaitsOnPerson = true
-	pmdoctest.UseBlockSchema(t, schema)
+	pmdoctest.UseBlockSchema(t, pmdoctest.BothWaitingSchema("poll"))
 	if types := pmdoc.WaitingTypes(); !slices.Equal(types, []string{"ask", "poll"}) {
 		t.Fatalf("the waiting types are %q, want ask before poll in the manifest", types)
 	}
 	const head = "# Plan\n\n"
 	poll := ":::poll{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n:::\n"
-	document := Document{Name: "plan", Markdown: head + poll + "\n" + strings.Replace(poll, ":::poll", ":::ask", 1), BlockID: "blk"}
-	if at := document.place(); at != len(head) {
-		t.Errorf("the decision block of blk is at %d, want the poll block at %d, the first in the document", at, len(head))
+	ask := strings.Replace(poll, ":::poll", ":::ask", 1)
+	for _, test := range []struct{ name, blocks string }{
+		{name: "an ask block alone", blocks: ask},
+		{name: "a poll block alone", blocks: poll},
+		{name: "a poll block before an ask block", blocks: poll + "\n" + ask},
+		{name: "an ask block before a poll block", blocks: ask + "\n" + poll},
+	} {
+		document := Document{Name: "plan", Markdown: head + test.blocks, BlockID: "blk"}
+		if at := document.place(); at != len(head) {
+			t.Errorf("%s: the decision block of blk is at %d, want the first block at %d", test.name, at, len(head))
+		}
+	}
+}
+
+// The decision block of a text is found by its opener as the markdown writes it: an id holding a
+// space, which the markdown writes quoted (pmdoc.TypedBlockIDAttribute); an opener that holds the
+// id alone, ending at the closing brace; and not an earlier block whose longer id begins with the
+// text's id.
+func TestTheDecisionBlockIsFoundByItsOpenerAsTheMarkdownWritesIt(t *testing.T) {
+	const head = "# Plan\n\n"
+	for _, test := range []struct {
+		name, id, before, block string
+	}{
+		{name: "an id written quoted", id: "a b", block: ":::ask{id=\"a b\" urgency=\"med\" multiple=\"false\"}\nWhich store?\n:::\n"},
+		{name: "an opener with no other attribute", id: "blk", block: ":::ask{#blk}\nWhich store?\n:::\n"},
+		{name: "after a longer id", id: "blk", before: ":::ask{#blk2}\nWhich shelf?\n:::\n\n", block: ":::ask{#blk}\nWhich store?\n:::\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := Document{Name: "plan", Markdown: head + test.before + test.block + "\nThe rest.\n", BlockID: test.id}
+			if at, want := document.place(), len(head)+len(test.before); at != want {
+				t.Errorf("the decision block of %q is at %d, want the block at %d:\n%s", test.id, at, want, document.Markdown)
+			}
+		})
 	}
 }
 

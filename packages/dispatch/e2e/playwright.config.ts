@@ -532,6 +532,22 @@ export default defineConfig({
           ] as const,
         ]
       : []),
+    // The daily flaky-test reading (tools/bazelci/results) reads each case of a browser target from
+    // the JUnit report Bazel names test.xml ($XML_OUTPUT_FILE, set only for a test action): a case
+    // is its file and its title with its project, and each failed try before its last is a
+    // flakyFailure, flakyError, rerunFailure or rerunError of it.
+    ...(process.env.XML_OUTPUT_FILE
+      ? [
+          [
+            "junit",
+            {
+              outputFile: process.env.XML_OUTPUT_FILE,
+              includeProjectInTestName: true,
+              includeRetries: true,
+            },
+          ] as const,
+        ]
+      : []),
   ] satisfies ReporterDescription[],
   timeout: testTimeout,
   expect: { timeout: expectTimeout },
