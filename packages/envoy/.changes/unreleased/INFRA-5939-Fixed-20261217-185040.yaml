@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A priority's page, and an open row of the priorities table, draw the description at once, at
+  the height its editor will have, so the work table under it no longer moves down when the
+  editor's library has loaded. Until then the saved text stands in the editor's own boxes, under
+  its stylesheet, and the editor is shown in the same frame that takes that text away.
+time: 2026-12-17T18:50:40Z
+custom:
+    Issue: INFRA-5939
