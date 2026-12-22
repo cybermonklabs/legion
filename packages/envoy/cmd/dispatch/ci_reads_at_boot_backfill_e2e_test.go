@@ -307,6 +307,14 @@ func (g *bootReadsBackfillGitHub) head(w http.ResponseWriter, r *http.Request) {
 	case kind == "check-suites":
 		list("check_suites", head.suites)
 	case kind == "statuses" && page >= 1 && page <= len(head.statusPages):
+		// GitHub names the next and last pages in its Link header, on the API's own origin, and a
+		// client walks them by it: the last page names no next.
+		link := func(n int) string {
+			return fmt.Sprintf("<http://%s%s?page=%d&per_page=%d>", r.Host, r.URL.Path, n, backfillPerPage)
+		}
+		if page < len(head.statusPages) {
+			w.Header().Set("Link", link(page+1)+`; rel="next", `+link(len(head.statusPages))+`; rel="last"`)
+		}
 		bootReadsWrite(w, http.StatusOK, head.statusPages[page-1])
 	case kind == "statuses":
 		bootReadsWrite(w, http.StatusOK, []any{})

@@ -93,6 +93,14 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 
 	h.Reconcile()
 
+	var views int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_window_checks where repo = $1 and number = 1 and head_sha = $2`,
+		mergewindowtest.Repo, head).Scan(&views); err != nil {
+		t.Fatalf("count the window's views of %s: %v", short, err)
+	}
+	if views == 0 {
+		t.Fatalf("the window recorded no failed run: it holds no view of %s at all", short)
+	}
 	view, failedColumn := recordedWindowView(t, h, 1, head)
 	if view.Failed["build"] != "failure" || !slices.Contains(failedColumn, "build") {
 		t.Errorf("the window recorded no failed run: its view of %s fails %v (failed_checks %v, not passed %v), want build failed",

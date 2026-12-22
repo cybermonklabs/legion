@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -777,9 +778,10 @@ func (h *mergeBotRuntime) awaitCIResultsRepairListed(t *testing.T) {
 	testwait.Until(t, "the CI-results repair to list both CI-results workflows", func() (string, bool) {
 		answered := map[string]bool{}
 		for _, request := range h.recorder.all() {
-			path, _, _ := strings.Cut(request.URL, "?")
-			if request.Method == http.MethodGet && request.Status == http.StatusOK {
-				answered[path] = true
+			// The recorder keeps the request URI as sent, the workflow path's slashes escaped.
+			parsed, err := url.Parse(request.URL)
+			if err == nil && request.Method == http.MethodGet && request.Status == http.StatusOK {
+				answered[parsed.Path] = true
 			}
 		}
 		want := []string{runtimeCIResultsListing("ci-results.yaml"), runtimeCIResultsListing("ci-results-push.yaml")}

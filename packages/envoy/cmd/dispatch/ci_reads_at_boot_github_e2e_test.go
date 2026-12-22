@@ -97,7 +97,13 @@ const bootReadsNameW2 = "docs-links"
 
 // bootReadsSecondAttempt divides the recorded full re-run's earlier runs: its first attempt ran
 // from 22:35 to 22:37 and its second from 22:44, and its third, the listing's latest, is left out.
+// It is a recorded time, so the run shifts it as it shifts the recordings (bootReadsRecordedEpoch).
 var bootReadsSecondAttempt = time.Date(2026, 12, 18, 22, 40, 0, 0, time.UTC)
+
+// bootReadsRecordedEpoch is before every GitHub time the three recorded suites hold (from 21:45 on
+// 2026-12-18). The main step moves each recorded time by the span from it to the step's base, so
+// the recordings' order and spacing stay and every recorded fact falls after the lane's activation.
+var bootReadsRecordedEpoch = time.Date(2026, 12, 18, 21, 0, 0, 0, time.UTC)
 
 // bootReadsPull is one open pull request of the main step.
 type bootReadsPull struct {
@@ -528,8 +534,9 @@ type bootReadsRecorded struct {
 	latest, all []map[string]any
 }
 
-// bootReadsLoad reads the recorded suite name, its numbers kept.
-func bootReadsLoad(t *testing.T, name string) bootReadsRecorded {
+// bootReadsLoad reads the recorded suite name, its numbers kept and each GitHub time it holds (a
+// string under a key ending in _at) moved by shift.
+func bootReadsLoad(t *testing.T, name string, shift time.Duration) bootReadsRecorded {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", "recorded", name))
 	if err != nil {
@@ -541,6 +548,7 @@ func bootReadsLoad(t *testing.T, name string) bootReadsRecorded {
 	if err := decoder.Decode(&body); err != nil {
 		t.Fatalf("decode the recorded %s: %v", name, err)
 	}
+	bootReadsShiftTimes(t, body, shift)
 	runs := func(member string) []map[string]any {
 		listing, _ := body[member].(map[string]any)
 		listed, _ := listing["check_runs"].([]any)
@@ -558,6 +566,30 @@ func bootReadsLoad(t *testing.T, name string) bootReadsRecorded {
 		t.Fatalf("the recorded %s holds no suite, or no attempt before its newest", name)
 	}
 	return recorded
+}
+
+// bootReadsShiftTimes moves by shift each GitHub time value holds, at any depth: a string under a
+// key ending in _at, or null left null.
+func bootReadsShiftTimes(t *testing.T, value any, shift time.Duration) {
+	t.Helper()
+	switch held := value.(type) {
+	case map[string]any:
+		for key, inner := range held {
+			if text, isText := inner.(string); isText && strings.HasSuffix(key, "_at") {
+				at, err := time.Parse(time.RFC3339, text)
+				if err != nil {
+					t.Fatalf("the recorded %s %q is no GitHub time: %v", key, text, err)
+				}
+				held[key] = bootReadsGitHubTime(at.Add(shift))
+				continue
+			}
+			bootReadsShiftTimes(t, inner, shift)
+		}
+	case []any:
+		for _, inner := range held {
+			bootReadsShiftTimes(t, inner, shift)
+		}
+	}
 }
 
 // bootReadsNumber is value, a number the recorded JSON holds.
@@ -622,17 +654,19 @@ type bootReadsRerun struct {
 	jobs bool
 }
 
-// buildReruns builds S, P and N from the recorded suites.
+// buildReruns builds S, P and N from the recorded suites, each recorded time moved by the span from
+// bootReadsRecordedEpoch to the run's base.
 func (s *bootReadsServer) buildReruns() {
 	t := s.t
 	t.Helper()
-	full := bootReadsLoad(t, "suite-full-rerun-136214116973.json")
+	shift := s.base.Sub(bootReadsRecordedEpoch)
+	full := bootReadsLoad(t, "suite-full-rerun-136214116973.json", shift)
 	newest := bootReadsRecordedIDs(t, full.latest)
 	var first, second []map[string]any
 	for _, run := range full.all {
 		switch {
 		case slices.Contains(newest, bootReadsNumber(t, run["id"])):
-		case bootReadsParse(t, run["started_at"]).Before(bootReadsSecondAttempt):
+		case bootReadsParse(t, run["started_at"]).Before(bootReadsSecondAttempt.Add(shift)):
 			first = append(first, run)
 		default:
 			second = append(second, run)
@@ -645,13 +679,13 @@ func (s *bootReadsServer) buildReruns() {
 	s.short.jobs = true
 	s.short.withheld = bootReadsWithheld(t, first, second, bootReadsBaseS)
 
-	partial := bootReadsLoad(t, "suite-partial-rerun-136193127280.json")
+	partial := bootReadsLoad(t, "suite-partial-rerun-136193127280.json", shift)
 	earlier, latest := bootReadsAttempts(t, partial)
 	s.partial = bootReadsRerunOf(t, "P", partial, bootReadsBaseP, earlier, latest, int(bootReadsNumber(t, partial.suite["latest_check_runs_count"])),
 		"success", bootReadsParse(t, partial.suite["updated_at"]))
 	s.partial.jobs = true
 
-	failed := bootReadsLoad(t, "suite-failed-rerun-136210303757.json")
+	failed := bootReadsLoad(t, "suite-failed-rerun-136210303757.json", shift)
 	earlier, latest = bootReadsAttempts(t, failed)
 	s.unplaced = bootReadsRerunOf(t, "N", failed, bootReadsBaseN, earlier, latest, int(bootReadsNumber(t, failed.suite["latest_check_runs_count"])),
 		"failure", bootReadsParse(t, failed.suite["updated_at"]))
