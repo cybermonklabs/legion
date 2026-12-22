@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -626,13 +627,14 @@ func (w *driveWorld) seedRelatedQuestions(
 // deadline (testwait.UntilPolling).
 func (w *driveWorld) publishPersonWords(t *testing.T) {
 	t.Helper()
+	listen := storetest.Listener(t, w.raw.Pool)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: w.raw, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: w.raw.Pool.Listener, RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
+			Listen: listen, RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
 		}).Run(ctx)
 	}()
 	defer func() {
