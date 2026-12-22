@@ -678,7 +678,7 @@ export function legionToolDescription(host: {
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
     "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
     '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch: when that head holds your ' +
-    "commit, `jj -R <copy> git fetch`, then `jj -R <copy> new <branch>@origin`, and complete again with your report's `head` set to it; " +
+    'commit, `jj -R <copy> git fetch`, then, if it succeeds, `jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'`, and complete again with your report\'s `head` set to it; ' +
     "when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty " +
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
