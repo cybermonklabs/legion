@@ -886,11 +886,12 @@ _ALL_BROWSER_SPECS = glob(
     exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
 )
 
-# A stub spec split in parts runs in its parts alone, not in the stub group as well.
+# Only stub specs selected by the full lane belong in its groups. Step specs run separately,
+# and specs split in parts run in their parts alone.
 _STUB_BROWSER_SPECS = [
     spec
-    for spec in glob(["e2e/**/*.stub.e2e.ts"])
-    if spec not in BROWSER_SPLIT_SPECS
+    for spec in _ALL_BROWSER_SPECS
+    if spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
 _STUB_LAYOUT_SPEC = "e2e/layout-rule.stub.e2e.ts"
@@ -1115,6 +1116,9 @@ _REAL_BROWSER_DATA = [
 # the wait at most 3 s, where the default's window is 15 s (e2e/witness/recheck.ts).
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
+# The stub projects the full-lane runner selects (dispatch-browser-shard-suite.sh).
+_FULL_STUB_PROJECTS = ["stub", "stub-phone", "stub-layout"]
+
 # The group targets, e2e_full_shard_<n>, one a group. Each runs its group with four Playwright
 # workers (cpu:4; exclusive runs it alone in its leg). browser: the browser image's container
 # class. e2e-lane and e2e-shard: the identity ci-ok's browser row reader expects its records under,
@@ -1146,7 +1150,8 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         data = [":e2e_%s_closure" % group["id"]] + (
             glob(
                 [
-                    "e2e/__recordings__/*/%s/**" % spec[4:-len(".stub.e2e.ts")]
+                    "e2e/__recordings__/%s/%s/**" % (project, spec[4:-len(".stub.e2e.ts")])
+                    for project in _FULL_STUB_PROJECTS
                     for spec in group["specs"]
                 ],
                 allow_empty = True,
