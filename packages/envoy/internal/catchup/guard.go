@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // A write that expects its subject to hold no message, at 0 or at a delete marker's revision, can
@@ -41,8 +42,9 @@ var expectEmptyKinds = []writeKind{
 const guardWriter = "catchup"
 
 // guardedStreams are the streams whose series of envoy_unreadable_subject_total the start declares
-// at 0, so an alert on a series' increase sees its first unreadable record.
-var guardedStreams = []string{contextRecordsStream, budgetStream, positionsStream, bus.Stream}
+// at 0, so an alert on a series' increase sees its first unreadable record: those the guard reads,
+// and ENVOY_MAILBOXES, where a claim's check counts too (settleClaim).
+var guardedStreams = []string{contextRecordsStream, budgetStream, positionsStream, bus.Stream, native.MailboxStream}
 
 // guardAPI is the JetStream API on conn that every guard read of catch-up goes through.
 func (s *Service) guardAPI(conn *bus.Client) bus.JetStreamAPI {

@@ -73,6 +73,9 @@ type Hooks struct {
 	// EvidenceRecordReads is told of each read of a head subject's records that an evidence read
 	// makes, with the subject and the sequence it reads from.
 	EvidenceRecordReads func(ctx context.Context, subject string, from uint64)
+	// ClaimReading answers each reading a claim's check takes after its scan, in the place of the
+	// leader's STREAM.INFO of stream filtered on subject, which read takes.
+	ClaimReading func(ctx context.Context, stream, subject string, read func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
 	// PassTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one: it answers the channel the timer fires on, and ctx ends once run no
 	// longer waits for it.
@@ -130,6 +133,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		evidenceFirstRecord: h.EvidenceFirstRecord,
 		evidenceSourceFirst: h.EvidenceSourceFirst,
 		evidenceRecordReads: h.EvidenceRecordReads,
+		claimReading:        h.ClaimReading,
 		passTimer:           h.PassTimer,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
@@ -227,6 +231,59 @@ func AnswerReaderReadsForTest(s *Service, answer bus.ReaderReadAnswer) (restore 
 	store := s.store
 	s.mu.Unlock()
 	return store.AnswerReaderReadsForTest(answer)
+}
+
+// ClaimResult is what a record's claim settles (claimResult): Holds, or a race write whose walk goes
+// on from RaceFrom.
+type ClaimResult = claimResult
+
+// ErrClaimUnavailable is wrapped by a claim that three readings in a row left short of a complete
+// scan (errClaimUnavailable).
+var ErrClaimUnavailable = errClaimUnavailable
+
+// SettleClaimForTest settles, on s's storage connection, the claim of the record at x on subject of
+// stream that names q (settleClaim).
+func SettleClaimForTest(ctx context.Context, s *Service, stream, subject string, x, q uint64) (ClaimResult, error) {
+	return s.settleClaim(ctx, storeOf(s), stream, subject, x, q)
+}
+
+// NewestPassForTest is s's read of the newest pass record for a request of its own, on its storage
+// connection (newestPass): the sequence of the message it read and of the pass record that message
+// resolves to, 0 for none.
+func NewestPassForTest(ctx context.Context, s *Service) (newest, seq uint64, err error) {
+	pass, err := s.newestPass(ctx, storeOf(s), &visibilities{})
+	return pass.Newest, pass.Seq, err
+}
+
+// OriginVisibilityForTest is project's visibility as s reads it for a request of its own, on its
+// storage connection (originVisibility).
+func OriginVisibilityForTest(ctx context.Context, s *Service, project string) (native.ProjectVisibility, error) {
+	return s.originVisibility(ctx, storeOf(s), &visibilities{}, project)
+}
+
+// LastReadForTest is project's last successful authority read as s reads it for a request of its
+// own, on its storage connection (lastRead): when the stream stored the pass record that names it,
+// and false for none.
+func LastReadForTest(ctx context.Context, s *Service, project string) (time.Time, bool, error) {
+	read, err := s.lastRead(ctx, storeOf(s), &visibilities{}, project)
+	if err != nil || read == nil {
+		return time.Time{}, false, err
+	}
+	return read.at, true, nil
+}
+
+// VisibleRepositoriesForTest is each repository of the key of the GitHub subject that a context of
+// scope listing projects sees, as s reads it for a request of its own, on its storage connection
+// (visibleRepositories).
+func VisibleRepositoriesForTest(ctx context.Context, s *Service, scope string, projects []string, subject string) ([]string, error) {
+	return s.visibleRepositories(ctx, storeOf(s), contextScope{scope: scope, projects: projects}, &visibilities{}, subject)
+}
+
+// storeOf is s's storage connection.
+func storeOf(s *Service) *bus.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.store
 }
 
 // ScopePermits is the scope decision the service makes of a copy or a stored subject of

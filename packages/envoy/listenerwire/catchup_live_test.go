@@ -1842,6 +1842,73 @@ func TestEveryCatchupAuthorityChainVectorNamesItsRowsSequence(t *testing.T) {
 	}
 }
 
+// The chain fields hold an unsigned integer of at most 20 digits, from this test's own rows. A
+// validation record's header value of 20 digits, 18446744073709551614, the largest sequence a record
+// below the largest can name, decodes below its own sequence, and its header line is 50 bytes; one of
+// 21 digits is refused. A body's predecessor_seq decodes at 9007199254740991, the largest sequence
+// a body field holds, in an authority record and in a pass record alike, and is refused at 21 digits.
+func TestTheChainFieldsRefuseAValueOf21Digits(t *testing.T) {
+	t.Parallel()
+	const (
+		twenty     = "18446744073709551614"
+		bodyBound  = uint64(9007199254740991)
+		twentyOne  = "100000000000000000000"
+		bodyDigits = `"predecessor_seq":9007199254740991`
+	)
+	if line := listenerwire.CatchupAuthorityValidationHeader + ": " + twenty + "\r\n"; len(line) != 50 {
+		t.Errorf("a validation record's header line %q at 20 digits is %d bytes, want 50", line, len(line))
+	}
+	authority, err := listenerwire.EncodeCatchup(listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: bodyBound, Repositories: []listenerwire.CatchupAuthorityRepository{}})
+	if err != nil {
+		t.Fatalf("encode an authority record at predecessor_seq %d: %v", bodyBound, err)
+	}
+	pass, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
+		PredecessorSeq: bodyBound, AuthorityIndexSeq: 1, Projects: []listenerwire.CatchupPassProject{},
+		ControlStreamID: "control", NotificationsStreamID: "notifications", CoveredSeq: 1, CoveredAt: time.Unix(1, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatalf("encode a pass record at predecessor_seq %d: %v", bodyBound, err)
+	}
+	for _, body := range [][]byte{authority, pass} {
+		if !bytes.Contains(body, []byte(bodyDigits)) {
+			t.Fatalf("the encoded record %s holds no %s", body, bodyDigits)
+		}
+	}
+	over := func(body []byte) []byte {
+		return bytes.Replace(body, []byte(bodyDigits), []byte(`"predecessor_seq":`+twentyOne), 1)
+	}
+	decoders := map[string]func(uint64, []string, []byte) (bool, uint64, error){
+		"CatchupRepositoryAuthorityRecord": decodeCatchupChainRow[listenerwire.CatchupRepositoryAuthorityRecord],
+		"CatchupPassRecord":                decodeCatchupChainRow[listenerwire.CatchupPassRecord],
+	}
+	for _, row := range []struct {
+		name, record string
+		validation   []string
+		body         []byte
+		valid        bool
+		names        uint64
+	}{
+		{"an authority validation record naming 20 digits", "CatchupRepositoryAuthorityRecord", []string{twenty}, nil, true, math.MaxUint64 - 1},
+		{"a pass validation record naming 20 digits", "CatchupPassRecord", []string{twenty}, nil, true, math.MaxUint64 - 1},
+		{"an authority validation record naming 21 digits", "CatchupRepositoryAuthorityRecord", []string{twentyOne}, nil, false, 0},
+		{"a pass validation record naming 21 digits", "CatchupPassRecord", []string{twentyOne}, nil, false, 0},
+		{"an authority record whose predecessor_seq is the body's bound", "CatchupRepositoryAuthorityRecord", nil, authority, true, bodyBound},
+		{"a pass record whose predecessor_seq is the body's bound", "CatchupPassRecord", nil, pass, true, bodyBound},
+		{"an authority record whose predecessor_seq has 21 digits", "CatchupRepositoryAuthorityRecord", nil, over(authority), false, 0},
+		{"a pass record whose predecessor_seq has 21 digits", "CatchupPassRecord", nil, over(pass), false, 0},
+	} {
+		validation, names, err := decoders[row.record](math.MaxUint64, row.validation, row.body)
+		switch {
+		case !row.valid && err == nil:
+			t.Errorf("%s decodes as a validation record %t naming %d, want a refusal", row.name, validation, names)
+		case row.valid && err != nil:
+			t.Errorf("%s: %v", row.name, err)
+		case row.valid && (validation != (row.body == nil) || names != row.names):
+			t.Errorf("%s decodes as a validation record %t naming %d, want %t naming %d", row.name, validation, names, row.body == nil, row.names)
+		}
+	}
+}
+
 // readCatchupRows reads the committed vector file of a context value that is bytes rather than
 // JSON, a topic text or the authority parts, whose rows name each value in standard base64, which
 // encoding/json reads into a []byte.

@@ -667,13 +667,13 @@ func TestNoExpectEmptyWriteMakesMoreThanFourLeaderRequestsOrADirectGet(t *testin
 	})
 }
 
-// A replica exports the series of envoy_unreadable_subject_total of each stream its guard reads,
-// writer catchup, at 0 from its start, so an alert on a series' increase sees its first unreadable
-// record.
+// A replica exports the series of envoy_unreadable_subject_total of each stream its guard or a
+// claim's check reads, writer catchup, at 0 from its start, so an alert on a series' increase sees
+// its first unreadable record.
 func TestCatchupExportsItsUnreadableSeriesAtZero(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
-	for _, stream := range []string{catchuptest.ContextRecordsStream, "KV_" + topology.SenderBudgetBucket, "KV_" + native.PositionsBucket, bus.Stream} {
+	for _, stream := range []string{catchuptest.ContextRecordsStream, "KV_" + topology.SenderBudgetBucket, "KV_" + native.PositionsBucket, bus.Stream, native.MailboxStream} {
 		if value, served := unreadableSeries(t, a.service, stream); !served || value != 0 {
 			t.Errorf("after the start the replica serves envoy_unreadable_subject_total{stream=%q,writer=\"catchup\"} = %d (served %v), want the series at 0", stream, value, served)
 		}

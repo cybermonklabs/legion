@@ -148,6 +148,9 @@ type Service struct {
 	// records is the replica's admission of its writes of envoy_context_records, the writes it
 	// awaits and their series (contextRecords), which New makes.
 	records *contextRecords
+	// claims are the claims of chain records, term markers and validation records the replica has
+	// settled (settleClaim).
+	claims settledClaims
 	// readers holds one token for each request this replica runs, and for the one pull that waits
 	// for a request while a reader is free: at most topology.CatchupReadersPerReplica. The queue's
 	// consumption puts one in before each pull (bus.WithSlots) and takes it back once that request's

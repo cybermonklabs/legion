@@ -103,6 +103,11 @@ type hooks struct {
 	// makes (headRecords.next), with the subject and the sequence it reads from, so a test counts
 	// what a classification reads.
 	evidenceRecordReads func(ctx context.Context, subject string, from uint64)
+	// claimReading answers each reading a claim's check takes after its scan (settleClaim) in the
+	// place of the leader's STREAM.INFO of stream filtered on subject, which read takes, so a test
+	// lands a message around the reading or answers it as a server that holds an older part of
+	// the stream does.
+	claimReading func(ctx context.Context, stream, subject string, read func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
 	// passTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one, in place of time.NewTimer: it answers the channel the timer fires on,
 	// and ctx ends once run no longer waits for it. A test fires each timer when it chooses, so

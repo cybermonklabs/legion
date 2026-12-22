@@ -253,11 +253,13 @@ func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope co
 // key lists with a project the scope permits, with that project's visibility (originVisibility),
 // and fresh, read at the leader of ENVOY_NOTIFICATIONS on conn. The key is the subject's
 // notifications.github.<owner>.<repo> (native.RepositoryAuthoritySubject), and its set in force
-// the newest record of the key. A project is fresh when the newest pass record names, for it, a
-// successful read stored at most passFreshness before the read on the service's clock (lastRead):
-// the pass record itself when its read there succeeded, or the earlier pass record its failed read
-// names as its last success. A key with no record, or whose newest record lists no repository, is
-// no set, and its subjects are refused alike whether or not a message is stored on them.
+// the newest record of the key, which a validation record that is the key's newest message names
+// (readChained). A project is fresh when the newest pass record names, for it, a successful read
+// stored at most passFreshness before the read on the service's clock (lastRead): the pass record
+// itself when its read there succeeded, or the earlier pass record its failed read names as its
+// last success. A key with no record, whose newest message names none or does not decode, or whose
+// newest record lists no repository, is no set, and its subjects are refused alike whether or not
+// a message is stored on them.
 func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, subject string) ([]string, error) {
 	owner, rest, _ := strings.Cut(strings.TrimPrefix(subject, contracts.GithubTopicPrefix), ".")
 	repo, _, _ := strings.Cut(rest, ".")
@@ -272,14 +274,13 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 	if err != nil {
 		return nil, err
 	}
-	set, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](newest.Data)
-	if err != nil {
-		s.logger.Warn("catch-up read a repository authority record that does not decode, and takes it as no set", "subject", key, "seq", newest.Sequence, "error", err)
-		return nil, nil
+	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, key, newest)
+	if err != nil || set.Seq == 0 {
+		return nil, err
 	}
 	oldest := s.now().Add(-passFreshness)
 	var repositories []string
-	for _, repository := range set.Repositories {
+	for _, repository := range set.Record.Repositories {
 		for _, project := range repository.Projects {
 			visibility, err := s.originVisibility(ctx, conn, v, project)
 			if err != nil {
