@@ -3454,6 +3454,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, dedupeKey)
 	if published == nil && payload.OwnerStep != nil {
+		if ref := payload.Obligation; ref != nil {
+			if err := r.owedDelivered(ctx, row.Issue, core.EffectID(ref.Episode), r.coreTime()); err != nil {
+				return fmt.Errorf("tell the workflow core that the owner of %s received the step it owed: %w", row.Issue, err)
+			}
+		}
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err
 		}

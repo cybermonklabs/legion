@@ -787,6 +787,7 @@ func TestAnAnswerReachesTheOwnerDoingTheStep(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
 	r := startTasksRig(t, newLiveProofWith(t, natsURL, false, true), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), false)
+	recordOutboxWrites(t, r.st.Pool())
 	artifact := r.document("plan.md", r.planText(tasksPlan{order: []string{"a"},
 		steps: map[string]string{"a": "implementer tester:owner reviewer acceptance:owner"}}))
 	if status, answer := r.registerPlan(artifact, 1); status != http.StatusOK {
@@ -849,6 +850,35 @@ func TestAnAnswerReachesTheOwnerDoingTheStep(t *testing.T) {
 		got, err := stream.GetLastMsgForSubject(t.Context(), idleRigAgentSubjectPrefix+owner.session)
 		return err == nil && strings.Contains(string(got.Data), ask.ID) && strings.Contains(string(got.Data), decision)
 	})
+
+	subject := r.key + "/a/2/architect/1"
+	var episode int64
+	if err := r.st.Pool().QueryRow(t.Context(), `select (payload->'obligation'->>'episode')::bigint from outbox_written
+		where issue = $1 and kind = 'core_point' and payload->>'core' = 'workflow' and payload->>'point' = 'work'
+			and payload->'obligation'->>'kind' = 'step' and payload->'obligation'->>'subject' = $2`,
+		r.key, subject).Scan(&episode); err != nil || episode <= 0 {
+		t.Fatalf("the owner test's delivery obligation = %d, %v; want an opened step obligation", episode, err)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the owner's notice row to finish", func() bool {
+		var finished, open bool
+		var session string
+		err := r.st.Pool().QueryRow(t.Context(), `select owner_notice_ended_at is not null, run = 'open', owner_told_session
+			from step_starts where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+			r.key, int64(run.Generation), run.Task, run.Kind, run.Place, run.Starts).Scan(&finished, &open, &session)
+		if err != nil {
+			t.Fatalf("read the owner's run: %v", err)
+		}
+		if !open {
+			t.Fatalf("delivering the owner's task closed the run %+v", run)
+		}
+		return finished && session == owner.session
+	})
+	var live bool
+	if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from core_live_obligations
+		where core = 'workflow' and issue = $1 and generation = $2 and kind = 'step' and subject = $3 and episode = $4)`,
+		r.key, int64(run.Generation), subject, episode).Scan(&live); err != nil || live {
+		t.Fatalf("delivered owner step %s episode %d is still owed: live=%t, err=%v", subject, episode, live, err)
+	}
 }
 
 func TestOwnerSlotChangesFromImplementToReviewAcrossTasks(t *testing.T) {

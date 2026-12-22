@@ -165,7 +165,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	}
 	if role == claim.RoleArchitect {
 		if marks.owedEntry > 0 {
-			return e.startOwedOwnerStep(ctx, tx, s, begun, marks.owedEntry, pull)
+			return e.startOwedOwnerStep(ctx, tx, s, begun, marks.owedEntry, marks.obligation, pull)
 		}
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err

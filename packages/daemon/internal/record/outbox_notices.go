@@ -20,13 +20,15 @@ type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim      claim.Token    `json:"claim,omitempty"`
-	Phase      phase.Phase    `json:"phase,omitempty"`
-	Summary    string         `json:"summary,omitempty"`
-	Verdict    string         `json:"verdict,omitempty"`
-	Version    int            `json:"version,omitempty"`
-	Reason     string         `json:"reason,omitempty"`
-	Topic      string         `json:"topic,omitempty"`
+	Claim   claim.Token `json:"claim,omitempty"`
+	Phase   phase.Phase `json:"phase,omitempty"`
+	Summary string      `json:"summary,omitempty"`
+	Verdict string      `json:"verdict,omitempty"`
+	Version int         `json:"version,omitempty"`
+	Reason  string      `json:"reason,omitempty"`
+	Topic   string      `json:"topic,omitempty"`
+	// An owed owner-step keeps its step obligation on the published notice so
+	// a copy requeued after an uncertain delivery can acknowledge the same effect.
 	Obligation *ObligationRef `json:"obligation,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
@@ -236,6 +238,10 @@ type Notice struct {
 func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
+	}
+	if n.Kind == OwnerStepNotice && n.Obligation != nil &&
+		(n.Obligation.Kind != "step" || n.OwnerStep == nil || n.OwnerStep.Generation == 0) {
+		return fmt.Errorf("an owed owner-step notice requires a step obligation and its run's generation")
 	}
 	if n.Kind != CoreObligationOwnerNotice {
 		if n.Claim != "" {

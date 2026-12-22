@@ -1917,8 +1917,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	// Published that dropped it would drop for both kinds alike.
 	every := []Notice{
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
-		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
-			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
+		{Kind: OwnerStepNotice, Role: claim.RoleTester, Phase: phase.Testing, Reason: "Test LEGION-208.",
+			OwnerStep:  &NoticeStep{Task: "default", Kind: "step", Place: 3, Starts: 1, Generation: 2},
+			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/3/architect/1", Episode: 5}},
 		// A core-obligation-owner notice is valid with its obligation and a recipient claim of the
 		// issue's project, as the validation requires (outbox.go NewOutboxRow, the Notice case's
 		// CoreObligationOwnerNotice branch); the adapter's carryTable enqueues it to the issue's

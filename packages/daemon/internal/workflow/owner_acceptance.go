@@ -69,7 +69,9 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 
 // startOwedOwnerStep opens the owner's run at the exact entry the core owes.
 // An acceptance has no owed entry and keeps its separate notice path.
-func (e *Engine) startOwedOwnerStep(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart, entry int64, pull taskPull) error {
+func (e *Engine) startOwedOwnerStep(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart, entry int64,
+	obligation *record.ObligationRef, pull taskPull,
+) error {
 	step, ok := standingStep(s)
 	if !ok {
 		return fmt.Errorf("start the owner's entry %d of task %s of %s: no step stands at its place", entry, s.walk.Task, s.issue.Key)
@@ -87,7 +89,7 @@ func (e *Engine) startOwedOwnerStep(ctx context.Context, tx pgx.Tx, s TaskScope,
 	if step.place.Kind != record.PlaceStep {
 		return nil
 	}
-	return e.tellOwner(ctx, tx, s.issue, step, s.run.Starts(), task)
+	return e.tellOwner(ctx, tx, s.issue, step, s.run.Starts(), task, obligation)
 }
 
 // tellOwnersAcceptance tells the issue owner the newly started step, including the run whose
@@ -109,16 +111,16 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	return e.tellOwner(ctx, tx, issue, step, latest.Ref.Starts(), told(at))
+	return e.tellOwner(ctx, tx, issue, step, latest.Ref.Starts(), told(at), nil)
 }
 
 // tellOwner queues the task and exact run on the issue's own architect's topic. The outbox
 // rechecks the run and reads its current task text just before it sends the notice.
-func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
+func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string, obligation *record.ObligationRef) error {
 	run := step.place.Notice(starts)
 	run.Generation = issue.Generation
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: step.at,
-		Reason: task, OwnerStep: &run})
+		Reason: task, OwnerStep: &run, Obligation: obligation})
 }
 
 // owedStep is the owner's acceptance an issue stands in whose run started and has not ended
@@ -242,7 +244,7 @@ const ownerToldAgainLine = "workflow: the owner of an acceptance that no turn he
 // agent of the step is told, through the one writer of the notice (tellOwner), and logs it as the
 // fact commits. path names the reader that found the step owed.
 func (e *Engine) tellOwedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, path string) error {
-	if err := e.tellOwner(ctx, tx, issue, owed.step, owed.run.Ref.Starts(), owed.task); err != nil {
+	if err := e.tellOwner(ctx, tx, issue, owed.step, owed.run.Ref.Starts(), owed.task, nil); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, ownerToldAgainLine, "issue", issue.Key, "task", owed.step.place.Task, "kind", owed.step.place.Kind,
@@ -618,7 +620,7 @@ func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, s TaskScope, s
 	if err != nil {
 		return err
 	}
-	if err := e.tellOwner(ctx, tx, issue, step, latest.Ref.Starts(), task); err != nil {
+	if err := e.tellOwner(ctx, tx, issue, step, latest.Ref.Starts(), task, nil); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, repairedAgentLine, "issue", issue.Key, "tree", issue.Tree, "agent", agent, "starts", latest.Ref.Starts())
