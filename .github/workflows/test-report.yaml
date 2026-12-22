@@ -1,14 +1,6 @@
 name: Publish test report
 
-on:
-  workflow_call:
-    secrets:
-      AGENT_SECRETS_MACHINE_AUDIENCE:
-        required: false
-      AGENT_SECRETS_URL:
-        required: false
-      DISPATCH_URL:
-        required: false
+on: workflow_call
 
 permissions: {}
 
@@ -21,6 +13,9 @@ jobs:
       actions: read
       id-token: write
     env:
+      TEST_REPORT_BROKER_LABEL: ${{ vars.TEST_REPORT_BROKER_LABEL }}
+      TEST_REPORT_DISPATCH_LABEL: ${{ vars.TEST_REPORT_DISPATCH_LABEL }}
+      DISPATCH_TEST_REPORT_PROJECT: ${{ vars.DISPATCH_TEST_REPORT_PROJECT }}
       TAILNET_IDENTITY: >-
         ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 'PR' ||
             github.event_name == 'push' && startsWith(github.ref, 'refs/heads/automation/merge-bot/') && 'STAGING' ||
@@ -31,10 +26,6 @@ jobs:
         shell: bash
         env:
           TAILNET_CLIENT_ID: ${{ vars[format('TEST_REPORT_TAILNET_CLIENT_ID_{0}', env.TAILNET_IDENTITY)] }}
-          AGENT_SECRETS_MACHINE_AUDIENCE: ${{ secrets.AGENT_SECRETS_MACHINE_AUDIENCE }}
-          AGENT_SECRETS_URL: ${{ secrets.AGENT_SECRETS_URL }}
-          DISPATCH_URL: ${{ secrets.DISPATCH_URL }}
-          DISPATCH_TEST_REPORT_PROJECT: ${{ vars.DISPATCH_TEST_REPORT_PROJECT }}
         run: |
           if [[ -z "$TAILNET_IDENTITY" ]]; then
             echo 'No test report identity for this GitHub event and ref.' >&2
@@ -44,15 +35,16 @@ jobs:
             printf 'The repository variable TEST_REPORT_TAILNET_CLIENT_ID_%s is empty.\n' "$TAILNET_IDENTITY" >&2
             exit 1
           fi
-          for name in AGENT_SECRETS_MACHINE_AUDIENCE AGENT_SECRETS_URL DISPATCH_URL DISPATCH_TEST_REPORT_PROJECT; do
+          for name in TEST_REPORT_BROKER_LABEL TEST_REPORT_DISPATCH_LABEL DISPATCH_TEST_REPORT_PROJECT; do
             if [[ -z "${!name}" ]]; then
-              printf 'The publisher setting %s is empty.\n' "$name" >&2
+              printf 'The repository variable %s is empty.\n' "$name" >&2
               exit 1
             fi
           done
-          for origin in "$AGENT_SECRETS_URL" "$AGENT_SECRETS_MACHINE_AUDIENCE" "$DISPATCH_URL"; do
-            if [[ "$origin" =~ ^https://([a-zA-Z0-9.-]+)([:/]|$) ]]; then
-              printf '::add-mask::%s\n' "${BASH_REMATCH[1]}"
+          for name in TEST_REPORT_BROKER_LABEL TEST_REPORT_DISPATCH_LABEL; do
+            if [[ ! "${!name}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+              printf 'The repository variable %s must be one DNS label.\n' "$name" >&2
+              exit 1
             fi
           done
       - name: Check out the publisher from main
@@ -112,20 +104,38 @@ jobs:
           version: 1.104.2
           sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
           use-cache: 'false'
+          log-mode: quiet
+      - name: Resolve the publisher's private origins
+        id: origins
+        if: steps.tailnet.outcome == 'success'
+        shell: bash
+        run: |
+          if ! suffix=$(tailscale status --json 2>/dev/null | jq -er '.MagicDNSSuffix | strings | select(length > 0)'); then
+            echo 'Tailscale status did not report MagicDNSSuffix.' >&2
+            exit 1
+          fi
+          if [[ ! "$suffix" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; then
+            echo 'Tailscale status reported an invalid MagicDNSSuffix.' >&2
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$suffix"
+          broker_host="$TEST_REPORT_BROKER_LABEL.$suffix"
+          dispatch_host="$TEST_REPORT_DISPATCH_LABEL.$suffix"
+          broker_origin="https://$broker_host"
+          dispatch_origin="https://$dispatch_host"
+          printf '::add-mask::%s\n' "$broker_host" "$dispatch_host" "$broker_origin" "$dispatch_origin"
+          printf 'AGENT_SECRETS_URL=%s\nAGENT_SECRETS_MACHINE_AUDIENCE=%s\nDISPATCH_URL=%s\n' \
+            "$broker_origin" "$broker_origin" "$dispatch_origin" >> "$GITHUB_ENV"
       - name: Deliver the test report
         id: deliver
-        if: steps.tailnet.outcome == 'success'
+        if: steps.origins.outcome == 'success'
         continue-on-error: true
         shell: bash
         env:
           AGENT_SECRETS_MACHINE_IDENTITY: github-actions
-          AGENT_SECRETS_MACHINE_AUDIENCE: ${{ secrets.AGENT_SECRETS_MACHINE_AUDIENCE }}
-          AGENT_SECRETS_URL: ${{ secrets.AGENT_SECRETS_URL }}
-          DISPATCH_URL: ${{ secrets.DISPATCH_URL }}
-          DISPATCH_PROJECT: ${{ vars.DISPATCH_TEST_REPORT_PROJECT }}
         run: |
           if ! "$RUNNER_TEMP/agent-secrets" result-grant -- "$RUNNER_TEMP/ci-report" tests send \
-            --output-dir "$RUNNER_TEMP/test-report" --project "$DISPATCH_PROJECT"; then
+            --output-dir "$RUNNER_TEMP/test-report" --project "$DISPATCH_TEST_REPORT_PROJECT"; then
             echo 'Dispatch did not confirm delivery. See the delivery step log.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -138,7 +148,7 @@ jobs:
         shell: bash
         run: echo 'The publisher could not join the tailnet. Dispatch did not receive a report.' >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the undelivered report with this attempt
-        if: steps.event-fields.outcome == 'failure' || steps.tailnet.outcome == 'failure' || steps.deliver.outcome == 'failure'
+        if: ${{ !cancelled() && (steps.event-fields.outcome == 'failure' || steps.tailnet.outcome == 'failure' || steps.origins.outcome == 'failure' || steps.deliver.outcome == 'failure') }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
