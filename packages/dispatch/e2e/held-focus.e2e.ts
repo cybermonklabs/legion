@@ -815,16 +815,17 @@ for (const scope of [
 ] as const) {
   test(`New token ${scope} scope keeps keyboard focus while minting`, async ({ page }) => {
     await page.goto("/settings");
-    await page.getByLabel("Token label").fill("Replay reader");
-    const box = page.getByRole("checkbox", { exact: true, name: `${scope} (new token)` });
-    const form = page.locator("form").filter({ has: box });
+    await button(page, "New token").click();
+    const dialog = page.getByRole("dialog", { name: "New token" });
+    await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+    const box = dialog.getByRole("checkbox", { exact: true, name: `${scope} (new token)` });
     await checkPress(
       box,
       `${scope} scope`,
       /Creating token/,
       "POST",
       /\/api\/v1\/me\/agent-tokens$/,
-      { busyIn: button(form, "Creating token…") }
+      { busyIn: button(dialog, "Creating token…") }
     );
   });
 }
