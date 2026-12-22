@@ -29,8 +29,9 @@ import (
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
 // at a wake or after keptCountRetry. Every transaction it opens begins with keptCountBegin, so none
 // holds a migration's concurrent index build, which waits for every older snapshot, for long: a
-// unit its bounds end rolls back, its work is left for a later unit, and the worker runs that unit
-// after keptCountRetry.
+// unit its bounds end rolls back, the pending rows and marks it read stay for the unit the worker
+// runs after keptCountRetry, and a batch of asks to fill, taken off the list before its unit
+// began, waits for the next read of that list.
 type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
@@ -66,26 +67,28 @@ const (
 	// transactions, and keptCountTransactionBound their transaction_timeout. A migration's
 	// concurrent index build waits for every snapshot older than it, up to its 5-minute
 	// lock_timeout, so a unit must end far sooner whatever holds it. A healthy unit takes far less
-	// than the bounds: in production the worker's two statements of one ask, the reader keys and
-	// the count, took at most 34.8 ms, and 183.8 ms for 23 asks. The statement bound is the lower,
-	// so a statement held on a lock ends with its own error first.
+	// than the bounds: in production each of the worker's two statements of one ask, the reader
+	// keys and the count, took at most 34.8 ms, and all 46 of 23 asks 183.8 ms. The statement bound
+	// is the lower, so a statement held on a lock in the unit's first second ends with an error of
+	// its own, which keeps the connection; past that, the transaction bound ends the unit and
+	// closes its connection.
 	keptCountStatementBound   = 3500 * time.Millisecond
 	keptCountTransactionBound = 4500 * time.Millisecond
 )
 
 // keptCountBegin is the begin of each of the worker's transactions: REPEATABLE READ, ended at
 // keptCountTransactionBound whatever holds it, a statement or its client stalled between two, each
-// statement ended at keptCountStatementBound, and marked as the worker's. It is one message with no
-// arguments, which pgx sends as one simple query, so the statement that takes the snapshot is the
-// one that sets the bounds, with no round trip to the client between them: with arguments, pgx
-// would prepare that statement in a round trip of its own on a new connection, and the snapshot
-// would stand unbounded until the next. transaction_timeout is set to 0 first: PostgreSQL leaves
-// running the timer a session default armed at the begin when a positive value replaces it, and
-// arms one anew only from 0.
-var keptCountBegin = `begin isolation level repeatable read; select set_config('transaction_timeout', '0', true), ` +
-	`set_config('transaction_timeout', '` + strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10) + `', true), ` +
-	`set_config('statement_timeout', '` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `', true), ` +
-	`set_config('dispatch.backlink_counts_worker', 'on', true)`
+// statement ended at keptCountStatementBound, and marked as the worker's. Every statement after
+// BEGIN is a SET, which takes no snapshot, so the transaction's snapshot, taken by its first
+// statement that reads, stands only once every bound is armed: a SELECT of set_config would take
+// it at its own parse, before its calls run. It is one message with no arguments, which pgx sends
+// as one simple query. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer
+// a session default armed at the begin when a positive value replaces it, and arms one anew only
+// from 0.
+var keptCountBegin = `begin isolation level repeatable read; set local transaction_timeout = 0; ` +
+	`set local transaction_timeout = ` + strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10) + `; ` +
+	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
+	`set local dispatch.backlink_counts_worker = on`
 
 // errUnstored is a unit that found the storage identity empty, a marking trigger or a guard
 // missing or not in mode A, or the triggers and functions not this build's (keptCountManifest):

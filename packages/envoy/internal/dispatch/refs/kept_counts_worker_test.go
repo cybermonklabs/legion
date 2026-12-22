@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -171,10 +171,7 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	var holderPID int32
-	if err := holder.QueryRow(w.ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
-		t.Fatal(err)
-	}
+	holderPID := int32(holder.Conn().PgConn().PID())
 	if _, err := holder.Exec(w.ctx, `lock table refs in access exclusive mode`); err != nil {
 		t.Fatalf("hold refs: %v", err)
 	}
@@ -182,21 +179,12 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 	// behind the holder. It reads the backend's blockers on a connection of its own rather than
 	// the holder's (storetest.WaitForQueuedBehind): the build waits for every transaction that
 	// holds a snapshot, and a read in the holder's transaction can leave it one.
-	config, err := store.PoolConfig(w.pools[0].Config().ConnString())
-	if err != nil {
-		t.Fatalf("read the test database's connection string: %v", err)
-	}
-	config.MaxConns, config.MinConns = 1, 1
-	raw, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open a pool of one connection: %v", err)
-	}
-	t.Cleanup(raw.Close)
+	single := storetest.SingleConnection(t, w.database)
 	var workerPID int32
-	if err := raw.QueryRow(w.ctx, `select pg_backend_pid()`).Scan(&workerPID); err != nil {
+	if err := single.Pool.QueryRow(w.ctx, `select pg_backend_pid()`).Scan(&workerPID); err != nil {
 		t.Fatal(err)
 	}
-	worker := &KeptCounts{Pool: store.NewPool(raw)}
+	worker := &KeptCounts{Pool: single.Pool}
 	unit := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(w.ctx, keptUnitGuard)
@@ -246,6 +234,11 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 // shows in its row count.
 const keptKeysUnrelatedTuples = 20000
 
+// keptKeysCommentTuples is how many graph_tuples rows from comments the reader-keys test holds when
+// the planner's statistics are taken, each naming an issue of its own, so those statistics read a
+// target as named by few tuples.
+const keptKeysCommentTuples = 1000
+
 // The reader-keys read of one ask reads only the ask's own links from graph_tuples, under a generic
 // plan and under a custom one, while the planner's statistics are those of a store whose tuples all
 // came from comments and that held no node reserved for its author beyond the world's one, so they
@@ -261,7 +254,7 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	w := newKeptWorld(t)
 	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'comment', 'kept-comment-' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true
-		from generate_series(1, 1000) g`)
+		from generate_series(1, ` + strconv.Itoa(keptKeysCommentTuples) + `) g`)
 	// With autovacuum off on both tables, nothing analyzes them again after these statistics.
 	for _, statement := range []string{
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
@@ -303,14 +296,15 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	for _, mode := range []string{"generic", "custom"} {
 		read := 0.0
 		for _, scan := range explaintest.ScanReads(t, plans[mode]) {
-			if scan.Relation == "graph_tuples" {
+			// A bitmap read is reported for its index scan and its heap scan; the heap scan's is the read.
+			if scan.Relation == "graph_tuples" && scan.Node.Type != "Bitmap Index Scan" {
 				read += scan.RowsRead
 			}
 		}
 		t.Logf("%s plan: the reader-keys read read %.0f graph_tuples rows, and %d name the ask or a part of it", mode, read, linked)
 		if read > float64(linked) {
 			t.Errorf("%s plan: the reader-keys read of one ask read %.0f graph_tuples rows, where %d name the ask or a part of it, out of %d: it reads the table, or the ask's links more than once. Plan: %s",
-				mode, read, linked, keptKeysUnrelatedTuples+1000+linked, plans[mode])
+				mode, read, linked, keptKeysUnrelatedTuples+keptKeysCommentTuples+linked, plans[mode])
 		}
 	}
 }

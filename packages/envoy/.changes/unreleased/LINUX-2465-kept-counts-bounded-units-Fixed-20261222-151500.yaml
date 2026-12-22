@@ -9,10 +9,12 @@ body: |-
   ask's own links.
 
   Every transaction of the worker, each unit and its read of the asks left to fill, now begins in
-  one message that sets a 4.5 s `transaction_timeout` and a 3.5 s `statement_timeout`, far under the
-  5-minute `lock_timeout` a migration's concurrent index build waits for older snapshots. A unit a
-  bound ends rolls back, is logged as a failed unit, and its work is left for a later unit 5 s on;
-  its asks' reads count live until then.
+  one message that sets, before the transaction takes its snapshot, a 4.5 s `transaction_timeout`
+  and a 3.5 s `statement_timeout`, far under the 5-minute `lock_timeout` a migration's concurrent
+  index build waits for older snapshots. A unit a bound ends rolls back and is logged as a failed
+  unit. The marks and pending rows it read stay for a later unit 5 s on; a batch of asks to fill
+  waits for the next read of the list of asks left to fill. Until an ask is counted, its reads
+  count live.
 time: 2026-12-22T15:15:00Z
 custom:
   Issue: LINUX-2465
