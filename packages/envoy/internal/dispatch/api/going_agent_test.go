@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -549,6 +548,7 @@ func TestAgentDecisionRechecksAuthorityOnEveryProviderAttempt(t *testing.T) {
 func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 	t.Parallel()
 	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createTestProject(t, mux, "DEMO")
 	var visible atomic.Bool
 	visible.Store(true)
 	var outage atomic.Bool
@@ -824,7 +824,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	token := claim.Run.LeaseToken
 	read := func(t *testing.T) string {
 		t.Helper()
-		got, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: token, Kind: agentwire.KindRoute, Tool: going.ReadRoster})
+		got, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: token, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
 		if err != nil || got.Status != http.StatusOK || got.Cut {
 			t.Fatalf("read roster = %+v, %v", got, err)
 		}
@@ -835,7 +835,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		t.Fatalf("initial roster lacks the claim or the second session: %s", original)
 	}
 	body, err := json.Marshal(map[string]any{
-		"call":   map[string]string{"tool": going.ReadRoster},
+		"call":   map[string]string{"tool": agentwire.ReadRoster},
 		"result": "step 1, call 1: status 200\n" + original,
 	})
 	if err != nil {
@@ -936,7 +936,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 				initial.Total, len(initial.Sessions), strings.Contains(snapshot, issue), err)
 		}
 		saved, err := json.Marshal(map[string]any{
-			"call":   map[string]string{"tool": going.ReadRoster},
+			"call":   map[string]string{"tool": agentwire.ReadRoster},
 			"result": "step 2, call 1: status 200\n" + snapshot,
 		})
 		if err != nil {
@@ -1023,7 +1023,7 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 			if err != nil || claim.Run == nil || claim.Run.ID != run {
 				t.Fatalf("initial claim = %+v %v", claim, err)
 			}
-			call := map[string]any{"tool": going.ReadRoster}
+			call := map[string]any{"tool": agentwire.ReadRoster}
 			if tc.safe {
 				call["arguments"] = map[string]string{"query": privateArgument}
 			}

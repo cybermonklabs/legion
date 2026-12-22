@@ -316,6 +316,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agent",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",

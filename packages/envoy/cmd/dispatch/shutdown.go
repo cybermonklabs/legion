@@ -93,6 +93,12 @@ const silentProbes = 3
 // and closePool run (shutdownProbes); a test process's pause is shorter.
 const drainPollInterval = 250 * time.Millisecond
 
+// agentShutdown stops the private worker after the HTTP drain, before the pool closes.
+type agentShutdown interface {
+	Stop()
+	Close(clock.Clock, time.Time)
+}
+
 // silenceBounds time the health probes by which waitUntilIdle and closePool learn that the
 // database has stopped answering (silence): probeTimeout bounds each probe, pause is the wait
 // between two, and clock is what both run on, with the store's own bound on each probe beneath
@@ -148,7 +154,7 @@ var processStarted = time.Now()
 // queued-message publishes, and lets the pool stop waiting for leases held by cancelled passes.
 // It is returned to main to bound the CI verify watch's end.
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds, agent agentShutdown) (time.Time, error) {
 	serveErr := make(chan error, 1)
 	// Per-process worker.
 	go func() {
@@ -170,7 +176,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	armExit(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes, agent)
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -230,7 +236,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // probes and the pauses between them (waitUntilIdle, closePool) run on probes.clock, which every
 // process sets to the wall clock (shutdownProbes), and which the stop's row sets to the same fake as
 // c (TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget).
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds, agent agentShutdown) {
 	drained := make(chan struct{})
 	// Per-process shutdown worker.
 	go func() {
@@ -244,10 +250,16 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	case <-c.After(httpDrain):
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
+	if agent != nil {
+		agent.Stop()
+	}
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
 	if err := documentService.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
+	}
+	if agent != nil {
+		agent.Close(c, exitDeadline)
 	}
 	waitBackground()
 	waitIntakes()

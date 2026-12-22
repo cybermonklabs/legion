@@ -151,7 +151,7 @@ func (t *modelTransport) contentFilterWords() string {
 // (deploymentOf).
 func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c Clock, end time.Time) *modelTransport {
 	return &modelTransport{
-		base: http.DefaultTransport, kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,
+		base: cmp.Or(endpoint.Transport, http.DefaultTransport), kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,
 		endpoint: endpoint.BaseURL, final: final, log: cmp.Or(log, slog.Default()), clock: c, end: end,
 	}
 }
