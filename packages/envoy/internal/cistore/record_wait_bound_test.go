@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The ten read and request sites besides update, and the three writes Dispatch's verify loop makes
-// holding its ci-verify lease (DoneReading, DoneVerifying, and casHead's, which MarkHeld and
+// The read and request sites below besides update, and the three writes Dispatch's verify loop
+// makes holding its ci-verify lease (DoneReading, DoneVerifying, and casHead's, which MarkHeld and
 // RetireVerify share), arm RecordWait on the store's clock. Each call
 // stays pending a nanosecond before four seconds and takes its timeout path at four seconds.
 // The proxy holds the site's request in flight. Bus-owned request limits use a separate fake
@@ -217,6 +217,18 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
 		r.bound("requestHeld", held, func() error {
 			_, err := r.store().requestHeld(h.key())
+			return err
+		})
+	})
+
+	t.Run("ReadHeadFromLeader", func(t *testing.T) {
+		r := newBoundRig(t)
+		// The read is the stream message get of the newest message on the record's subject, which
+		// the stream's leader answers (bus.KeyValue.GetFromLeader), not the direct get a copy of the
+		// bucket answers (bus.KeyValue.Get).
+		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(h.key()))
+		r.bound("ReadHeadFromLeader", held, func() error {
+			_, err := r.writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha)
 			return err
 		})
 	})

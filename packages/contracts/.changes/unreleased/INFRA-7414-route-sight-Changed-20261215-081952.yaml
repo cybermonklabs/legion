@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's OpenAPI documents list the sight gate's refusal among each operation's codes: a route
+  whose path names an issue, a project, a document, an ask, a comment, a message, a check result or
+  the session of an upload into its conversation names the 404 it answers for a row its caller does
+  not see, and a route held from a restricted member names `403 RESTRICTED_MEMBER`. No field is
+  added, removed or retyped.
+time: 2026-12-15T08:19:52Z
+custom:
+    Issue: INFRA-7414
