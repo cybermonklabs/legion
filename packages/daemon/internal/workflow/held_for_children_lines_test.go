@@ -439,7 +439,7 @@ func (c retriedClaims) MachineOf(_ context.Context, token claim.Token) (*supervi
 	return m, func() {}, true, nil
 }
 
-func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
+func (c retriedClaims) Create(_ context.Context, created supervise.Claim) (*supervise.Machine, func(), bool, error) {
 	return nil, nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
 }
 
