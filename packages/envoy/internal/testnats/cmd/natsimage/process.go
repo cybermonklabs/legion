@@ -3,12 +3,12 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -35,18 +35,12 @@ func serverOf(release string) (string, error) {
 	return filepath.Join(root, filepath.FromSlash(binary)), nil
 }
 
-// processReadyTimeout bounds the wait for a nats-server process to log that it is ready.
+// processReadyTimeout bounds the wait for nats-server to publish its listeners.
 const processReadyTimeout = time.Minute
 
 // processStopTimeout is how long a stop waits for the server to end after SIGTERM before it kills
 // it, as `docker stop` waits for a container.
 const processStopTimeout = 10 * time.Second
-
-// The lines nats-server logs with the ports it took for -p -1 and -m -1.
-var (
-	clientPortLine  = regexp.MustCompile(`Listening for client connections on (\S+)`)
-	monitorPortLine = regexp.MustCompile(`Starting http monitor on (\S+)`)
-)
 
 // serverProcess is a nats-server that startProcess runs, and the directory that holds its
 // configuration and JetStream store.
@@ -58,17 +52,17 @@ type serverProcess struct {
 
 // startProcess runs binary, a nats-server of args' release, as startRelease runs its image: with
 // JetStream, its debug and protocol trace, its monitoring endpoint and args' configuration, on
-// loopback ports the server picks, its log written to log. It answers once the server has logged
-// that it is ready, with the ports that log names.
+// loopback ports the server picks, its log written to log. It reads both listeners from the NATS
+// ports file rather than parsing log lines.
 func startProcess(ctx context.Context, binary string, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	if log == nil {
-		return helper.StartReply{}, nil, fmt.Errorf("nats-server %s as a process needs a log file: its ports are read from its log", args.Release)
+		return helper.StartReply{}, nil, fmt.Errorf("nats-server %s as a process needs a log file", args.Release)
 	}
 	dir, err := os.MkdirTemp("", "natsimage-")
 	if err != nil {
 		return helper.StartReply{}, nil, fmt.Errorf("make the directory of nats-server %s: %w", args.Release, err)
 	}
-	flags := []string{"-DV", "-js", "-a", "127.0.0.1", "-p", "-1", "-m", "-1", "-sd", filepath.Join(dir, "jetstream")}
+	flags := []string{"-DV", "-js", "-a", "127.0.0.1", "-p", "-1", "-m", "-1", "-sd", filepath.Join(dir, "jetstream"), "-ports_file_dir", dir}
 	if args.Config != "" {
 		config := filepath.Join(dir, "nats.conf")
 		if err := os.WriteFile(config, []byte(args.Config), 0o644); err != nil {
@@ -93,37 +87,47 @@ func startProcess(ctx context.Context, binary string, args helper.StartArgs, log
 	return reply, p.stop, nil
 }
 
-// ready waits for the server's log, at path, to say it is ready, and answers the client URL and
-// the monitoring endpoint the log names.
-func (p *serverProcess) ready(ctx context.Context, path string) (helper.StartReply, error) {
+// ready waits for the ports file nats-server writes after resolving its listeners.
+func (p *serverProcess) ready(ctx context.Context, logPath string) (helper.StartReply, error) {
+	portFile := filepath.Join(p.dir, fmt.Sprintf("%s_%d.ports", filepath.Base(p.cmd.Args[0]), p.cmd.Process.Pid))
 	ctx, cancel := context.WithTimeout(ctx, processReadyTimeout)
 	defer cancel()
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		text, err := os.ReadFile(path)
-		if err != nil {
-			return helper.StartReply{}, fmt.Errorf("read its log: %w", err)
-		}
-		if strings.Contains(string(text), "Server is ready") {
-			client, monitor := clientPortLine.FindSubmatch(text), monitorPortLine.FindSubmatch(text)
-			if client == nil || monitor == nil {
-				return helper.StartReply{}, fmt.Errorf("its log says it is ready but names no client or monitoring port:\n%s", text)
+		data, err := os.ReadFile(portFile)
+		if err == nil {
+			var ports struct {
+				NATS       []string `json:"nats"`
+				Monitoring []string `json:"monitoring"`
 			}
-			return helper.StartReply{
-				Container: fmt.Sprintf("nats-server-%d", p.cmd.Process.Pid),
-				URL:       "nats://" + string(client[1]),
-				Monitor:   "http://" + string(monitor[1]),
-			}, nil
+			if err = json.Unmarshal(data, &ports); err == nil {
+				if len(ports.NATS) > 0 && ports.NATS[0] != "" && len(ports.Monitoring) > 0 && ports.Monitoring[0] != "" {
+					return helper.StartReply{
+						Container: fmt.Sprintf("nats-server-%d", p.cmd.Process.Pid),
+						URL:       ports.NATS[0],
+						Monitor:   ports.Monitoring[0],
+					}, nil
+				}
+				err = errors.New("ports file names no client or monitoring URL")
+			}
 		}
 		select {
 		case <-p.exited:
-			return helper.StartReply{}, fmt.Errorf("it exited (%v) before it was ready:\n%s", p.cmd.ProcessState, text)
+			return helper.StartReply{}, processStartupError(logPath, fmt.Errorf("it exited (%v) before it was ready", p.cmd.ProcessState))
 		case <-ctx.Done():
-			return helper.StartReply{}, fmt.Errorf("it did not log that it is ready within %s: %w\n%s", processReadyTimeout, ctx.Err(), text)
+			return helper.StartReply{}, processStartupError(logPath, fmt.Errorf("its ports file is not ready: %v: %w", err, ctx.Err()))
 		case <-tick.C:
 		}
 	}
+}
+
+func processStartupError(logPath string, err error) error {
+	log, _ := os.ReadFile(logPath)
+	if len(log) > 0 {
+		return fmt.Errorf("%w:\n%s", err, log)
+	}
+	return err
 }
 
 // stop ends the server as `docker stop` ends a container, SIGTERM and then SIGKILL, and removes

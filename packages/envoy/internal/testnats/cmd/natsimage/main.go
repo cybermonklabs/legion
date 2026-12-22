@@ -67,8 +67,8 @@ const monitorPort = "8222/tcp"
 func main() { os.Exit(helper.Run(startRelease)) }
 
 // startRelease runs args' release as the package comment says: as a process of the binary serverOf
-// names for it, or else as a container through the Testcontainers NATS module. It answers once the
-// server has logged that it is ready.
+// names for it, or else as a container through the Testcontainers NATS module. It answers after
+// the process publishes its ports or the container reports readiness.
 func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	binary, err := serverOf(args.Release)
 	if err != nil {

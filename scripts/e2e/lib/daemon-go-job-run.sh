@@ -49,6 +49,14 @@ daemon_go_run_tests() {
   status=${statuses[0]}
 }
 
+daemon_go_shared_executable() {
+  local copy=$1 path=$2 fields object generation sha256
+  fields=$(jq -er '[.object, .generation, .sha256] | if all(.[]; type == "string" and length > 0) then @tsv else error("invalid shared executable copy") end' <<<"$copy") || return 1
+  IFS=$'\t' read -r object generation sha256 <<<"$fields"
+  bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$object" "$generation" "$sha256" "$path.part" &&
+    chmod 0555 "$path.part" && mv -f "$path.part" "$path"
+}
+
 # daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server release CI pins.
 # Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the binary
 # the client took out of the pinned release tarball and keeps in the build bucket, held to the
@@ -66,12 +74,10 @@ daemon_go_nats_server() {
   local dir=$1 config=${2:-} said fetch copy=''
   [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
   if [ -n "$copy" ] && [ "$(uname -m)" = x86_64 ]; then
-    if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$copy")" "$(jq -r '.generation' <<<"$copy")" "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part"; then
+    if ! daemon_go_shared_executable "$copy" "$dir/nats-server"; then
       echo "the nats-server copy is not the binary of sha256 $(jq -r '.sha256' <<<"$copy") that the client read" >&2
       return 1
     fi
-    chmod 0555 "$dir/nats-server.part"
-    mv -f "$dir/nats-server.part" "$dir/nats-server"
     echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
     return 0
   fi
@@ -162,12 +168,10 @@ daemon_go_main() {
   jj=$(jq -c '.jj // empty' "$config")
   if [ -n "$jj" ]; then
     mkdir -p "$scratch/jj"
-    if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$jj")" "$(jq -r '.generation' <<<"$jj")" "$(jq -r '.sha256' <<<"$jj")" "$scratch/jj/jj.part"; then
+    if ! daemon_go_shared_executable "$jj" "$scratch/jj/jj"; then
       echo "the jj copy is not the binary of sha256 $(jq -r '.sha256' <<<"$jj") that the client read" >&2
       return 3
     fi
-    chmod 0555 "$scratch/jj/jj.part"
-    mv -f "$scratch/jj/jj.part" "$scratch/jj/jj"
     export PATH="$scratch/jj:$PATH"
     echo "jj: $("$scratch/jj/jj" --version), the copy at $(jq -r '.object' <<<"$jj")"
   fi
