@@ -1228,14 +1228,13 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
 
 theorem returnMoved_shape (st : Stepping) {id : String} (why : FailedInput) (hf : id ∈ st.s.tasks.map (·.id)) :
     ReturnStep st (returnMoved st id why) (taskIndex st.s.tasks id).1 id := by
-  obtain ⟨hid, hat, hl⟩ := returnedInput_keeps st.s id
   unfold returnMoved
   obtain ⟨ow, L, m, hL, -⟩ := leftFrom_eq st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)
     (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))
   simp only [hL]
   refine ReturnStep.of_left (ow := ow) (L := L) (m := m) ?_
   exact returnStep_shape (q := { st with s := { st.s with owed := ow, lastEffect := L }, effects := st.effects ++ m })
-    hf (returnedInput st.s id) default why hid hat hl
+    hf (returnedInput st.s id) default why rfl rfl rfl
 
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
