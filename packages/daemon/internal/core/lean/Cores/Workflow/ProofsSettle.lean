@@ -1191,6 +1191,9 @@ theorem endingOf_task (s : State) (t : Task) (p : Phase) (row : Row) (entry : Ru
   dsimp only [Id.run, pure, bind]
   split <;> rfl
 
+-- The old `split` simplifies the whole goal, here the whole unfolded loop of `settlePass`, past simp's step bound.
+-- The new `split` stops at each `if`: it reduces one whose condition a hypothesis decides, and enters no branch.
+set_option backward.split false in
 /-- One pass of the settle meets `Settled`. -/
 theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Settled st (settlePass st) := by
