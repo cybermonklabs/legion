@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -77,7 +78,7 @@ type writeAdvice struct {
 	DeclinedAsks []adviceDeclinedAsk `json:"declined_asks,omitempty"`
 	// Suggestions is the related-item check's result, set only on an issue or ask
 	// creation; nil (omitted) everywhere else.
-	Suggestions *model.Suggestions `json:"suggestions,omitempty"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions,omitempty"`
 }
 
 // suggestionsOnlyAdvice is the advice of a write with no issue state to report: an ask on an
@@ -85,7 +86,7 @@ type writeAdvice struct {
 // issue-scoped open-ask list, or an issue or ask write whose write-advice read failed. It still
 // carries the related-item check's result (withSuggestions).
 type suggestionsOnlyAdvice struct {
-	Suggestions *model.Suggestions `json:"suggestions"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions"`
 }
 
 type adviceQueryError struct {
@@ -634,9 +635,9 @@ type editBlocks struct {
 // decisionBlockCheck is one added ask block's related-item check: the block, its
 // question, and the check's result.
 type decisionBlockCheck struct {
-	BlockID     string             `json:"block_id"`
-	Question    string             `json:"question"`
-	Suggestions *model.Suggestions `json:"suggestions"`
+	BlockID     string                    `json:"block_id"`
+	Question    string                    `json:"question"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions"`
 }
 
 // supersededApproval is what a document write reports when the version it stored replaced the

@@ -266,8 +266,9 @@ func sizeEnvelopeJSON(t *testing.T, item *contracts.Envelope, size int) []byte {
 // status within the same ctx (ensureConnWithContext), and a held lock ends that read as a
 // reconnect wait before the check runs. The control: once the lock is free, the same envelope
 // under the same ended ctx is refused as too large.
+//
+//nolint:paralleltest // the held check has a wall-clock bound, heldBound and heldMargin.
 func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
-	// Not parallel: the held check has a wall-clock bound, heldBound and heldMargin.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())
 	t.Cleanup(conn.Close)
