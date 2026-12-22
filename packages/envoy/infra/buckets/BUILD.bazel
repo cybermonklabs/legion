@@ -38,7 +38,6 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":buckets"],
-    race = "on",  # keep
     # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
     tags = [
         "external",

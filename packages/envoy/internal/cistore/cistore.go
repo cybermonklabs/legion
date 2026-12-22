@@ -314,24 +314,22 @@ type State struct {
 	// the check runs (write). A head that settled before it overflowed keeps its last settlement;
 	// nothing supersedes it.
 	Overflowed bool `json:"overflowed,omitempty"`
-	// Webhook says a webhook has written this record: the listener's webhook route set it
-	// (Store.Record, Store.RecordSuite), and a read of the head written into the record keeps it.
-	// Only a record with it carries its head on by itself (carries), since only then do webhooks
-	// keep it as the head's CI changes. A record without it is read again by Dispatch's pass on a
-	// wait of its own while the pull request is open at that commit, and the listener asks no read
-	// of it (cachedRecord's waiting): one Dispatch's read made, as of a fork's head, whose webhooks
-	// name no pull request and which the listener drops, and one last written by a listener or a
-	// Dispatch that does not know the field, which drops it -- every record in the bucket when this
-	// release is deployed, and one a writer of the release before writes again during the roll. The
-	// snapshot (Hash) leaves it out.
+	// Webhook says a webhook attributed to this pull request has written the record
+	// (Store.Record, Store.RecordSuite). Dispatch's reads and Store.RecordHeld leave the mark
+	// unchanged. The listener does not ask for reads of unmarked records (cachedRecord's waiting).
+	// Dispatch's pass reads them again on its own wait while the pull request is open at that
+	// commit, unless the pass's read shows
+	// that the listener's webhooks name the pull request in its own repository for every run and
+	// suite, or that GitHub answered nothing, and the rest of the stamp's conditions hold: a pass
+	// beside a listener that marks records, a whole read, no pending status, no verify stop, and a
+	// record that waits on no end (cireconcile's takeUpHead). A fork webhook that names no pull
+	// request can update an existing record without marking it (Store.RecordHeld). A writer
+	// that predates the field drops it. The snapshot (Hash) leaves it out.
 	Webhook bool `json:"webhook,omitempty"`
-	// WebhookAt is when, in Unix milliseconds on the listener's clock, a listener's webhook last
-	// wrote the record (marked): the time of its mark, which Dispatch's pass tells the listener it
-	// runs beside by (Writer.ReadMarks). A read of Dispatch's written into the record
-	// keeps it, so no read or write of Dispatch's makes a mark newer. A listener that marks records
-	// but predates the field writes the mark without it and drops it at each write;
-	// such a record's mark is as old as its last event (LastEventAt), and the next read
-	// Dispatch writes into it keeps that time here before the write moves the last event. The
+	// WebhookAt is the mark's time in Unix milliseconds on the listener's clock. Dispatch uses
+	// it to tell which listener it runs beside (Writer.ReadMarks). Dispatch reads and held
+	// writes do not advance it. An older listener can write the mark without a time; the next
+	// read or held write keeps the record's previous LastEventAt as the mark's time. The
 	// snapshot (Hash) leaves it out.
 	WebhookAt int64 `json:"webhook_at,omitempty"`
 	// Schema is recordSchema on every record this listener writes (encodeRecord). A record last
@@ -1170,8 +1168,29 @@ func (r HeadRecord) WaitsOnAnEnd() bool {
 // or a value that does not decode, never an absent record.
 func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
+	entry, err := w.store.kv().Get(key)
+	return w.readHead(key, entry, err)
+}
+
+// ReadHeadFromLeader is ReadHead with the record read from the stream's leader within RecordWait,
+// as CarriesHead reads every record, where ReadHead's one KV Get may be answered by a copy of the
+// bucket up to one write behind the leader (bus.KeyValue.Get). A reader that decides on what a
+// write of its own just put, such as Dispatch's stamp of a head from its read (cireconcile's
+// takeUpHead), reads it here: a copy may still answer the record as it was before that write, or
+// no record, or the record without a stop that has landed since.
+func (w *Writer) ReadHeadFromLeader(owner, repo, number, sha string) (HeadRecord, error) {
+	key := Key(owner, repo, number, sha)
+	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	entry, err := w.store.kv().GetFromLeader(read, key)
+	return w.readHead(key, entry, err)
+}
+
+// readHead is what ReadHead and ReadHeadFromLeader answer of the record of key that their first
+// read answered (entry, err): for a stopped record, the stream identity and then the record again
+// from the leader, so the stop holds the stream it was read with.
+func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (HeadRecord, error) {
 	kv := w.store.kv()
-	entry, err := kv.Get(key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return HeadRecord{}, nil
 	}

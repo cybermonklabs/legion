@@ -1,0 +1,45 @@
+<!--
+  One ClickHouse Keeper server of the event store's ensemble of 3.
+  Every server reads this file, and each takes its Raft id, its place in raft_configuration, from
+  KEEPER_SERVER_ID.
+  The logs go to the console alone, where a reader of the cluster's logs looks.
+-->
+<clickhouse>
+    <logger>
+        <level>information</level>
+        <console>1</console>
+        <log remove="1"/>
+        <errorlog remove="1"/>
+    </logger>
+    <!-- A pod's address is given when it starts; the network's own policy fences who reaches it. -->
+    <listen_host>0.0.0.0</listen_host>
+    <path>/var/lib/clickhouse-keeper/</path>
+    <keeper_server>
+        <tcp_port>9181</tcp_port>
+        <server_id from_env="KEEPER_SERVER_ID"/>
+        <log_storage_path>/var/lib/clickhouse-keeper/log</log_storage_path>
+        <snapshot_storage_path>/var/lib/clickhouse-keeper/snapshots</snapshot_storage_path>
+        <coordination_settings>
+            <operation_timeout_ms>10000</operation_timeout_ms>
+            <session_timeout_ms>30000</session_timeout_ms>
+        </coordination_settings>
+        <!-- Every member at its stable name, which outlives the pod that holds it. -->
+        <raft_configuration>
+            <server>
+                <id>1</id>
+                <hostname>store-keeper-0.store-keeper.ns.svc.cluster.local</hostname>
+                <port>9234</port>
+            </server>
+            <server>
+                <id>2</id>
+                <hostname>store-keeper-1.store-keeper.ns.svc.cluster.local</hostname>
+                <port>9234</port>
+            </server>
+            <server>
+                <id>3</id>
+                <hostname>store-keeper-2.store-keeper.ns.svc.cluster.local</hostname>
+                <port>9234</port>
+            </server>
+        </raft_configuration>
+    </keeper_server>
+</clickhouse>

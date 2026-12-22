@@ -347,9 +347,9 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchDeliveryFilters are the subjects Dispatch's delivery intake consumes: every kind of
 // GitHub's lane but the copies of CI deliveries and cipher's Event Streams
-// (contracts.GithubWebhookFiltersWithoutCI), a fresh slice on each call.
+// (contracts.GithubFiltersWithoutNamedOnly), a fresh slice on each call.
 func DispatchDeliveryFilters() []string {
-	return contracts.GithubWebhookFiltersWithoutCI(contracts.GithubTopicPrefix + "*.*")
+	return contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix + "*.*")
 }
 
 // DispatchDeliveryFallbackFilter is the one filter of the delivery durable's fallback form, all of
@@ -818,7 +818,8 @@ var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes
 
 // privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
 // one agent session's private payload, read from the code that publishes it. A session may register
-// no interest reaching one but its own agent subject and its own project's controller notice lane
+// no interest reaching one but its own agent subject, exact task-subagent subjects it owns, and
+// its own project's controller notice lane
 // (ReachesPrivateStreamSubject, which POST /v1/interests/subscribe applies), since a registered
 // interest is any topic a caller names and the stored topics drive both the listener's fan-out and
 // the session's own consumer filter. Every other stream subject is deliberately absent, which
@@ -912,12 +913,23 @@ func NamesControllerNoticeLane(topics []string) bool {
 	})
 }
 
+// IsTaskSubagentAgentTopic includes malformed aliases so they cannot fall back to ordinary agent subjects.
+func IsTaskSubagentAgentTopic(topic string) bool {
+	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if !ok {
+		return false
+	}
+	_, target, _ := strings.Cut(rest, ".")
+	return strings.HasPrefix(rest, contracts.TaskSubagentPrefix) || strings.HasPrefix(target, contracts.TaskSubagentPrefix)
+}
+
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
 // wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane (a session's
 // own included), another project's controller notice lane, and wildcards reaching any of them
-// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. Two literal subjects are a
-// session's own: its agent subject, in either form (contracts.LegacyAgentSubject, and
+// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. It permits an exact
+// task-subagent subject that names this session as parent, with no wildcard in either form. It
+// also permits the session's agent subject, in either form (contracts.LegacyAgentSubject, and
 // contracts.AgentSubject under a project, NoProject or a wildcard over every project, whose old
 // form contracts.LegacyTwin reads back), and the controller notice lane of a project whose
 // controller role roles names (ControllerNoticeRole), which its holder registers because a session
@@ -933,6 +945,10 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 	}
 	if role, lane := ControllerNoticeRole(topic); lane {
 		return !slices.Contains(roles, role)
+	}
+	if IsTaskSubagentAgentTopic(topic) {
+		owner, ok := contracts.TaskSubagentTopicOwner(topic)
+		return !ok || owner != sessionID || strings.ContainsAny(topic, "*>")
 	}
 	own := contracts.LegacyAgentSubject(sessionID)
 	twin, _ := contracts.LegacyTwin(topic)
