@@ -609,6 +609,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	stream, streamErr := watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+bucket)
 	})
+	eventline.APIError("KeyValue.tooLarge", "STREAM.INFO", streamErr)
 	if streamErr != nil {
 		return fmt.Errorf("%w: a value of %d bytes for key %q past the largest value of bucket %s: %w", ErrTooLarge, value, key, bucket, err)
 	}

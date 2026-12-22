@@ -258,6 +258,7 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 		_, err := r.ConsumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
 		switch {
 		case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
+			eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
 			return r.UpdateConsumer(stream, cfg, opts...)
 		case err != nil:
 			return nil, err

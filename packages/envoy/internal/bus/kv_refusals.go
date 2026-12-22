@@ -221,6 +221,7 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 						}
 					}
 					if err := lister.Err(); err != nil {
+						eventline.APIError("sentAgainOn", "STREAM.NAMES", err)
 						return false, err
 					}
 					return found, nil

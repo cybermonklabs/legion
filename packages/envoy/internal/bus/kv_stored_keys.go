@@ -310,7 +310,9 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	return decodeSubjectsPage(answer.Data)
+	page, err := decodeSubjectsPage(answer.Data)
+	eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
+	return page, err
 }
 
 // decodeSubjectsPage decodes data, one STREAM.INFO answer to subjectsRequest, as a page of
