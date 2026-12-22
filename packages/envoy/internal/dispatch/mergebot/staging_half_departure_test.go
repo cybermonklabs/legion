@@ -394,6 +394,24 @@ func TestMergeBotSameGroupIgnoresTheGroupIDInUnjudgedEvidence(t *testing.T) {
 	}
 }
 
+// A member of a half whose trunk is another branch gets no verdict from the window. The group
+// keeps that fact with the trunk and the default branch, and the member's cause names both.
+func TestStagingHalfMemberOnAnotherTrunkNamesBothBranches(t *testing.T) {
+	t.Parallel()
+	in := botInput(readyPulls(2), 4)
+	other := &in.Snapshot.PullRequests[1]
+	other.BaseRef = "release"
+	in.EvidenceFor = []int{other.Number}
+	in.Evaluation.Admissions = in.Evaluation.Admissions[:1]
+	in.Evaluation.Heads = nil
+	g := mergebot.Build(in)
+	selected := mergebot.SelectStagingCandidates([]mergebot.Member{{Number: other.Number, Head: other.Head}}, g, nil, nil)
+	want := fmt.Sprintf("the merge window did not judge #%d: it lands on release, not %s", other.Number, in.Snapshot.DefaultBranch)
+	if len(selected.Drops) != 1 || selected.Drops[0].Cause != want {
+		t.Fatalf("drops = %+v from evidence %+v; want #%d with %q", selected.Drops, g.Verdicts, other.Number, want)
+	}
+}
+
 // A half retired with no staging of its own: one member's read fails and another's shows it
 // merged. The merged member is not told, whatever the other read did; the failed read leaves only
 // its own member unknown.

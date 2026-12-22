@@ -80,7 +80,7 @@ func evidenceCause(group Group, v WindowVerdict) string {
 	case WindowFactDraft:
 		return fmt.Sprintf("the merge window did not judge #%d: it is a draft", v.Number)
 	case WindowFactOtherTrunk:
-		return fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not the default branch", v.Number, v.Trunk)
+		return fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not %s", v.Number, v.Trunk, v.DefaultBranch)
 	}
 	return fmt.Sprintf("the merge window's read behind group %s held #%d but gave it no verdict", group.ID, v.Number)
 }

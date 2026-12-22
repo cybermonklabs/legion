@@ -161,11 +161,12 @@ type leftOutRow struct {
 // line or a fact, never a value of the pass that wrote it: a group's evidence must change only
 // when the window's own answer does (mergebot.SameGroup).
 type verdictRow struct {
-	Number int    `json:"number"`
-	Head   string `json:"head"`
-	Line   string `json:"line,omitempty"`
-	Fact   string `json:"fact,omitempty"`
-	Trunk  string `json:"trunk,omitempty"`
+	Number        int    `json:"number"`
+	Head          string `json:"head"`
+	Line          string `json:"line,omitempty"`
+	Fact          string `json:"fact,omitempty"`
+	Trunk         string `json:"trunk,omitempty"`
+	DefaultBranch string `json:"default_branch,omitempty"`
 }
 
 // queueGroupRow is one mergebot.QueueGroup as merge_bot_queue_reads.groups keeps it, the shape the
