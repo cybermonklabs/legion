@@ -200,7 +200,7 @@ module protocol {
 
   action mcpServerStep =
     nondet c = CALLS.oneOf()
-    applyMCP(c)
+    if (mcp.contains(c)) applyMCP(c) else exMCPLostResponse(c)
 
   val NoStartWithoutAllow = not(earlyUse)
   pure def refuses(answer: str): bool = answer == "deny" or answer == "fail"
@@ -208,11 +208,17 @@ module protocol {
   val DeniedNeverStarts = CALLS.forall(c =>
     refuses(hookFacts.get(c)._2) implies (starts.get(c) == 0 and mcpSends.get(c) == 0))
   val OneHookFact = CALLS.forall(c => hookFacts.get(c)._1 <= 1)
-  val NoMCPResend = CALLS.forall(c => mcpSends.get(c) <= 1)
+  val NoMCPResend = CALLS.forall(c => mcpSends.get(c) + starts.get(c) <= 1)
   val NoSendWithoutStarted = not(earlySend)
+
+  pure val EXECUTOR_MAY_HAVE_RUN = "executor_may_have_run"
+
+  val ExecutorMayHaveRunOnlyAfterStart = CALLS.forall(c =>
+    statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN) implies (startedIn(c) and not(mcp.contains(c))))
 
   val InvExtensions = all {
     hooked.union(mcp).forall(c => planned(c)),
+    CALLS.forall(c => statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN) implies not(mcp.contains(c))),
     CALLS.forall(c => all {
       (hookPending.get(c) != NO_HOOK or hookFacts.get(c) != NO_FACT) implies hooked.contains(c),
       hookPending.get(c)._1 <= leaseEpoch,
@@ -750,9 +756,22 @@ module protocol {
     keepGw, keepLease, keepDrivers, keepEx, keepCrashes, keepGhost,
   }
 
+  // A running executor call can be MCP: the request went out, but its response was lost.
+  // Unlike driver recovery, the executor can report this before discarding the terminal record.
+  action exMCPLostResponse(c: str): bool = all {
+    records.get(c) == "running",
+    not(finished(c)),
+    records' = records.set(c, "may_have_run"),
+    results' = results.set(c, results.get(c) + 1),
+    statuses' = statuses.set(c, Set(EXECUTOR_MAY_HAVE_RUN)),
+    inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
+    keepInputs, keepTurns, keepPlans, keepStarted, keepWriter, keepCheckpoint,
+    keepGw, keepLease, keepDrivers, keepCrashes, keepGhost,
+  }
+
   // Once the log holds a call's result, the executor deletes the call's record.
   action exForget(c: str): bool = all {
-    exited(records.get(c)),
+    exited(records.get(c)) or records.get(c) == "may_have_run",
     finished(c),
     records' = records.set(c, "none"),
     inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
@@ -943,7 +962,7 @@ module protocol {
   // No checkpoint covers the reply that made a call without the call's result.
   val CheckpointKeepsPairs = coveredReplies.subseteq(coveredResults)
 
-  // A call is marked may-have-run only while the executor holds no record of its process.
+  // Driver recovery reports may-have-run only for a call with no executor record.
   val MayHaveRunOnlyWithoutRecord = CALLS.forall(c => statuses.get(c).contains("may_have_run") implies records.get(c) == "none")
 
   // No process starts after a newer epoch reconciled its call or wrote in the session.
@@ -961,6 +980,7 @@ module protocol {
     NoLostInput, OneResultPerCall, NoSecondStart, FencedWrites, CheckpointKeepsPairs,
     MayHaveRunOnlyWithoutRecord, NoStartAfterNewerReconcile, NoStartAfterCancel, NotStartedOnlyWithoutStart,
     NoStartWithoutAllow, DeniedNeverStarts, OneHookFact, NoMCPResend, NoSendWithoutStarted,
+    ExecutorMayHaveRunOnlyAfterStart,
   }
 
   // The inductive invariant's clauses: what every reachable state has, so that each step keeps
@@ -989,9 +1009,9 @@ module protocol {
     CALLS.forall(c => starts.get(c) >= 1 implies startedIn(c)),
     CALLS.forall(c => (records.get(c) == "starting" or records.get(c) == "not_started") implies starts.get(c) == 0),
     CALLS.forall(c => statuses.get(c).contains("not_started") implies starts.get(c) == 0),
-    // A may-have-run result is written only for a call the log shows started.
-    CALLS.forall(c => statuses.get(c).contains("may_have_run") implies startedIn(c)),
-    CALLS.forall(c => (records.get(c) == "running" or records.get(c) == "ok" or records.get(c) == "cancelled") implies starts.get(c) == 1),
+    // An in-doubt result requires a start; the executor's in-doubt record also needs a release.
+    CALLS.forall(c => (statuses.get(c).contains("may_have_run") or statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN)) implies startedIn(c)),
+    CALLS.forall(c => records.get(c).in(Set("running", "ok", "cancelled", "may_have_run")) implies starts.get(c) == 1),
     // The write refuses a call of a cancelled turn, so no tool_started follows a cancel_applied.
     startCancelled == Set(),
     maxEpoch <= leaseEpoch,
@@ -1056,7 +1076,7 @@ module protocol {
 
   // A newer epoch reconciled a running call and the executor then logged its real result.
   val attachedAfterReconcile = CALLS.exists(c => reconciledAt.get(c) > startEpoch.get(c) and
-    statuses.get(c).exists(s => s == "ok" or s == "cancelled" or s == "not_started"))
+    statuses.get(c).exists(s => s == "ok" or s == "cancelled" or s == "not_started" or s == EXECUTOR_MAY_HAVE_RUN))
 
   val mayHaveRunMarked = CALLS.exists(c => statuses.get(c).contains("may_have_run"))
 
@@ -1069,4 +1089,7 @@ module protocol {
   val attachedWhileStarting = CALLS.exists(c => records.get(c) == "starting" and reconciledAt.get(c) > startEpoch.get(c))
 
   val notStartedReported = CALLS.exists(c => statuses.get(c).contains("not_started"))
+
+  val executorMayHaveRunWithRecord = CALLS.exists(c =>
+    statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN) and records.get(c) == "may_have_run")
 }

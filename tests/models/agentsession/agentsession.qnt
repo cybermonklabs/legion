@@ -116,7 +116,10 @@ module agentsession {
   def oResults(c: str): int = countIn(log, e => e.kind == "tool_result" and e.call == c)
 
   def oStatuses(c: str): Set[str] =
-    log.foldl(Set(), (s, e) => if (e.kind == "tool_result" and e.call == c) s.union(Set(e.status)) else s)
+    log.foldl(Set(), (s, e) =>
+      if (e.kind != "tool_result" or e.call != c) s
+      else if (e.author == "executor" and e.status == "may_have_run") s.union(Set(P::EXECUTOR_MAY_HAVE_RUN))
+      else s.union(Set(e.status)))
 
   // An input that no turn start and no model reply has seen yet.
   def oUnseenInput: bool =
@@ -186,7 +189,18 @@ module agentsession {
   val oCheckpointKeepsPairs = log.foldl(true, (b, e) => b and (e.kind == "checkpoint" implies oPairsKept(e.covers)))
 
   val oMayHaveRunOnlyWithoutRecord =
-    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "may_have_run") implies P::records.get(e.call) == "none"))
+    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.author == "driver" and e.status == "may_have_run") implies P::records.get(e.call) == "none"))
+
+  pure def executorInDoubt(e: Entry): bool = e.kind == "tool_result" and e.author == "executor" and e.status == "may_have_run"
+
+  val oExecutorMayHaveRunOnlyAfterStart = CALLS.forall(c => {
+    val result = firstIdx(log, e => executorInDoubt(e) and e.call == c)
+    val started = firstIdx(log, e => e.kind == "tool_started" and e.author == "executor" and e.call == c)
+    (result >= 0) implies (started >= 0 and started < result)
+  })
+
+  val oExecutorMayHaveRunWithRecord = CALLS.exists(c =>
+    anyIn(log, e => executorInDoubt(e) and e.call == c) and P::records.get(c) == "may_have_run")
 
   val oNoStartAfterNewerReconcile = startList.foldl(true, (b, s) => b and (s.mcp or not(s.afterNewer)))
 
@@ -201,7 +215,7 @@ module agentsession {
 
   val oAttachedAfterReconcile = CALLS.exists(c => P::reconciledAt.get(c) > oStartedEpoch(c) and anyIn(log, e => e.kind == "tool_result" and e.author == "executor" and e.call == c))
 
-  val oMayHaveRunMarked = anyIn(log, e => e.kind == "tool_result" and e.status == "may_have_run")
+  val oMayHaveRunMarked = anyIn(log, e => e.kind == "tool_result" and e.author == "driver" and e.status == "may_have_run")
 
   val oCheckpointCoversCall = anyIn(log, e => e.kind == "checkpoint" and CALLS.exists(c => oPlanned(c) and oPlannedIdx(c) < e.covers))
 
@@ -227,6 +241,7 @@ module agentsession {
   val OneHookFact = P::OneHookFact
   val NoMCPResend = P::NoMCPResend
   val NoSendWithoutStarted = P::NoSendWithoutStarted
+  val ExecutorMayHaveRunOnlyAfterStart = P::ExecutorMayHaveRunOnlyAfterStart
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile
@@ -235,6 +250,7 @@ module agentsession {
   val cancelKilledRunning = P::cancelKilledRunning
   val attachedWhileStarting = P::attachedWhileStarting
   val notStartedReported = P::notStartedReported
+  val executorMayHaveRunWithRecord = P::executorMayHaveRunWithRecord
 
   // Every summary variable is its fold over the log, every read a guard makes equals the read over
   // the log it stands for, and every property and witness equals its definition over the log.
@@ -273,7 +289,7 @@ module agentsession {
     NoStartWithoutAllow == startList.foldl(true, (ok, s) => ok and s.allow),
     DeniedNeverStarts == CALLS.forall(c => oHookAnswer(c).in(Set("deny", "fail")) implies (oActCount(c, false) + oActCount(c, true) == 0)),
     OneHookFact == CALLS.forall(c => oHookCount(c) <= 1),
-    NoMCPResend == CALLS.forall(c => oActCount(c, true) <= 1),
+    NoMCPResend == CALLS.forall(c => oActCount(c, true) + oActCount(c, false) <= 1),
     NoSendWithoutStarted == startList.foldl(true, (ok, s) => ok and (s.mcp implies s.committedStart)),
     NoLostInput == oNoLostInput,
     OneResultPerCall == oOneResultPerCall,
@@ -281,6 +297,7 @@ module agentsession {
     FencedWrites == oFencedWrites,
     CheckpointKeepsPairs == oCheckpointKeepsPairs,
     MayHaveRunOnlyWithoutRecord == oMayHaveRunOnlyWithoutRecord,
+    ExecutorMayHaveRunOnlyAfterStart == oExecutorMayHaveRunOnlyAfterStart,
     NoStartAfterNewerReconcile == oNoStartAfterNewerReconcile,
     NoStartAfterCancel == oNoStartAfterCancel,
     NotStartedOnlyWithoutStart == oNotStartedOnlyWithoutStart,
@@ -291,6 +308,7 @@ module agentsession {
     cancelKilledRunning == oCancelKilledRunning,
     attachedWhileStarting == oAttachedWhileStarting,
     notStartedReported == oNotStartedReported,
+    executorMayHaveRunWithRecord == oExecutorMayHaveRunWithRecord,
   }
 
   // The actions. Each runs protocol's action of its name and appends what it commits, read from
@@ -397,7 +415,7 @@ module agentsession {
 
   action mcpServerStep =
     nondet c = CALLS.oneOf()
-    applyMCP(c)
+    if (oMCP(c)) applyMCP(c) else exMCPLostResponse(c)
 
   action applyCancel(d: str): bool = all {
     P::applyCancel(d),
@@ -454,6 +472,12 @@ module agentsession {
   action exCollect(c: str): bool = all {
     P::exCollect(c),
     log' = log.append({ ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: P::records.get(c), epoch: oStartedEpoch(c) }),
+    startList' = startList,
+  }
+
+  action exMCPLostResponse(c: str): bool = all {
+    P::exMCPLostResponse(c),
+    log' = log.append({ ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: "may_have_run", epoch: oStartedEpoch(c) }),
     startList' = startList,
   }
 
@@ -963,6 +987,26 @@ module agentsession {
     .expect(oStatuses("c1") == Set("may_have_run") and oActCount("c1", true) == 1)
     .expect(NoMCPResend and NoSendWithoutStarted and NoStartWithoutAllow and Agrees)
 
+  run executorMayHaveRunWithRecordTest = extensionTurn
+    .then(replyWith("d1", Set("c1")))
+    .then(sendRun("d1", "c1"))
+    .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+    .then(exStart)
+    .then(pause("d1"))
+    .then(exMCPLostResponse("c1"))
+    .expect(executorMayHaveRunWithRecord and ExecutorMayHaveRunOnlyAfterStart)
+    .expect(OneResultPerCall and NoMCPResend and NoSecondStart and Agrees)
+    .then(exForget("c1"))
+    .expect(oResults("c1") == 1 and not(executorMayHaveRunWithRecord) and Agrees)
+
+  run executorRefusesInDoubtBeforeStartTest = extensionTurn
+    .then(replyWith("d1", Set("c1")))
+    .then(sendRun("d1", "c1"))
+    .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+    .then(toolwrapGateClosed("c1"))
+    .expect(not(oStartedIn("c1")) and Agrees)
+    .then(exMCPLostResponse("c1").fail())
+
   run mcpCompletesTest = extensionTurn
     .then(replyWithExtensions("d1", Set("c1"), Set(), Set("c1")))
     .then(writeDriverStarted("d1", "c1"))
@@ -996,6 +1040,7 @@ module agentsessionSim {
   val OneHookFact = P::OneHookFact
   val NoMCPResend = P::NoMCPResend
   val NoSendWithoutStarted = P::NoSendWithoutStarted
+  val ExecutorMayHaveRunOnlyAfterStart = P::ExecutorMayHaveRunOnlyAfterStart
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile
@@ -1004,6 +1049,7 @@ module agentsessionSim {
   val cancelKilledRunning = P::cancelKilledRunning
   val attachedWhileStarting = P::attachedWhileStarting
   val notStartedReported = P::notStartedReported
+  val executorMayHaveRunWithRecord = P::executorMayHaveRunWithRecord
 }
 
 // The module TLC searches, with each branch once. ViewSym counts a state and its swap of the two
@@ -1030,6 +1076,7 @@ module agentsessionTlc {
   val OneHookFact = P::OneHookFact
   val NoMCPResend = P::NoMCPResend
   val NoSendWithoutStarted = P::NoSendWithoutStarted
+  val ExecutorMayHaveRunOnlyAfterStart = P::ExecutorMayHaveRunOnlyAfterStart
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile
@@ -1038,6 +1085,7 @@ module agentsessionTlc {
   val cancelKilledRunning = P::cancelKilledRunning
   val attachedWhileStarting = P::attachedWhileStarting
   val notStartedReported = P::notStartedReported
+  val executorMayHaveRunWithRecord = P::executorMayHaveRunWithRecord
 
   pure def swap(d: str): str = if (d == "d1") "d2" else if (d == "d2") "d1" else d
 
@@ -1094,13 +1142,14 @@ module agentsessionInd {
   val OneHookFact = P::OneHookFact
   val NoMCPResend = P::NoMCPResend
   val NoSendWithoutStarted = P::NoSendWithoutStarted
+  val ExecutorMayHaveRunOnlyAfterStart = P::ExecutorMayHaveRunOnlyAfterStart
 
   pure val EPOCHS = 0.to(MAX_EPOCH)
   // Bounds keeps turns within the deliveries and call-planning replies within the calls: 2 each.
   pure val TURNS = 0.to(2)
   pure val PHASES = Set("idle", "reconciling", "reconciled", "active")
-  pure val RECORDS = Set("none", "starting", "running", "ok", "cancelled", "not_started")
-  pure val STATUSES = Set("ok", "cancelled", "not_started", "may_have_run", "error")
+  pure val RECORDS = Set("none", "starting", "running", "ok", "cancelled", "not_started", "may_have_run")
+  pure val STATUSES = Set("ok", "cancelled", "not_started", "may_have_run", "error", P::EXECUTOR_MAY_HAVE_RUN)
   pure val CMDS =
     tuples(Set("run", "kill"), CALLS, 1.to(MAX_EPOCH), DRIVERS).map(t => { kind: t._1, call: t._2, calls: Set(), epoch: t._3, driver: t._4 })
       .union(tuples(CALLS.powerset(), 1.to(MAX_EPOCH), DRIVERS).map(t => { kind: "reconcile", call: "", calls: t._1, epoch: t._2, driver: t._3 }))
