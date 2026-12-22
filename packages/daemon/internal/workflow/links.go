@@ -736,11 +736,32 @@ func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, t
 		}
 		switch {
 		case row == nil && link.ClearedRead:
-		case row == nil || row.Issue == issue && row.State == record.PullRequestOpen:
+		case row == nil || openLinkRowHoldsClose(issue, row.Issue, row.State):
 			holds = append(holds, heldLink{link: link, row: row})
 		}
 	}
 	return holds, nil
+}
+
+func openLinkRowHoldsClose(issue, rowIssue string, state record.PullRequestState) bool {
+	return rowIssue == issue && state == record.PullRequestOpen
+}
+
+// OpenLinkedHolds reads the recorded-open part of setHolds for the controller's overdue merges.
+// A missing or refused row names no pull request a merger can report.
+func (e *Engine) OpenLinkedHolds(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]*record.LinkedPullRequestRow, error) {
+	rows, err := record.LinkedPullRequestRows(ctx, tx, issues, e.cfg.RepositoryRenames)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	open := make(map[string][]*record.LinkedPullRequestRow)
+	for i := range rows {
+		pr := &rows[i]
+		if openLinkRowHoldsClose(pr.LinkIssue, pr.Issue, pr.State) {
+			open[pr.LinkIssue] = append(open[pr.LinkIssue], pr)
+		}
+	}
+	return open, nil
 }
 
 // scopedPulls is the linked pull requests of an issue beside its own pull request (issuePullRequests):
