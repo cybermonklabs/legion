@@ -71,6 +71,8 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "testHookFanout.call"}:                    "The attempt records the fanout before sending a call; no second attempt can repeat a hook whose peers may have started it.",
 	{"docs", "AnnounceDocumentRemoved"}:               "Postgres sends this only when the transaction that deleted the document commits; the deletion already makes the attempt durable.",
 	{"legion", "settingWritten"}:                      "The notification is part of the transaction that deletes or changes the setting. A rollback sends none.",
+	{"goingrun", "Create"}:                            "The notification is part of the attempt's transaction that records the queued run. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
+	{"goingrun", "endRun"}:                            "The notification is part of the attempt's transaction that appends the run's end frame. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
 	{"workflowstore", "PutPlan"}:                      "Postgres sends only after committing the newly appended plan facts; the append prevents a retry.",
 	{"workflowstore", "putStep"}:                      "Postgres sends only after committing the newly appended run facts; the append prevents a retry.",
 	{"routes", "router.apiGithubRest"}:                "The proxy sends only GET requests to GitHub and dispatches no write there.",

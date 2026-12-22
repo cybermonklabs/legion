@@ -209,6 +209,9 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		return errBatchResults{err: err}
 	}
 	s := t.state
+	if batch.Len() != 0 {
+		s.sent = true
+	}
 	batch = guardCallbacks(batch, s.attempt)
 	// Preflight already read every item. Without a test observer or fault, the
 	// aggregate is all the record needs and we need not read those classes again.

@@ -59,12 +59,13 @@ const (
 // of the savepoint's end, with the 10 texts that the tests the merge of main at b57518e8 adds or
 // adapts send through the store and no census ran (tx_end_again_test.go, refs'
 // TestACountFromAnOlderSnapshotNeverReplacesANewerOne and api's
-// TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked), and the 1 text that the test
+// TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked), the 1 text that the test
 // of ConnClosed, which the merge of the merge train's group sg3 adds, sends and no census ran,
-// counted 24,901 distinct texts sent by the server's tests
+// and the 1 text that ImportSnapshot sends for the inbox read the merge of group sg6 adds (one
+// record for every snapshot id), counted 24,902 distinct texts sent by the server's tests
 // (testdata/classof_sent.tsv.gz).
 // The spec sets the bound at twice that count, with a minimum of 4,096.
-const classCacheBound = max(4096, 2*24901)
+const classCacheBound = max(4096, 2*24902)
 
 var statementClasses = classCache{entries: make(map[string]statementClass)}
 

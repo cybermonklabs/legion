@@ -106,6 +106,8 @@ func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 			state = "resolved"
 		case "/api/v2/credential-requests/{id}/state":
 			state = "dismissed"
+		case "/api/v2/going-runs/{id}/state":
+			state = "stopped"
 		case "/api/v2/issues/{key}/decisions/{block_id}/state":
 			state = "kept"
 		case "/api/v2/messages/{id}/deliveries/{attempt}/state":
