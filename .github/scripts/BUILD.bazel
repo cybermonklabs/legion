@@ -144,7 +144,6 @@ exports_files(
         "go-vet-tool.sh",
         "go_build_tags.py",
         "go_name_lists.py",
-        "gofmt-check.sh",
         "leg_selection.py",
         "postgres-service-settings.sh",
         "proof-sdk-offline.sh",

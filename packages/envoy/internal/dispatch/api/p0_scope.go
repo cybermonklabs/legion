@@ -83,34 +83,11 @@ func refuseP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, pr
 
 const controllerP0RoleName = "controller"
 
-func canUseControllerRole(writer issueWriter, project string) bool {
-	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		(writer.callerProject == "" || writer.callerProject == project)
-}
-
-// controllerP0Select finds the binding by its project key and matches the credential's session.
-const controllerP0Select = `select 1 from project_controllers where project_key = $1 and session = $2`
-
 // controllerP0Role returns "controller" for a proven, in-scope writer whose session matches
 // the written project's binding. This read takes no row lock.
 func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
-	if !canUseControllerRole(writer, project) {
-		return "", nil
-	}
-	role, err := queryControllerP0Role(ctx, q, controllerP0Select, project, writer.actor.ID)
-	if err != nil {
-		return "", fmt.Errorf("read the controller of %s: %w", project, err)
-	}
-	return role, nil
-}
-
-func queryControllerP0Role(ctx context.Context, q queryer, statement, project, session string) (string, error) {
-	var matched int
-	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+	matched, err := projectP0ControllerMatches(ctx, q, writer, project)
+	if err != nil || !matched {
 		return "", err
 	}
 	return controllerP0RoleName, nil
@@ -252,15 +229,15 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 
 // issuePriorityStanding is what the p0 checks read of one issue: its own priority, its parent, the
 // priority it resolves to (refs.IssuePriorityTerms) and the issue that priority comes from (nil
-// where it is its own or there is none), and its project with whether that project is private and
-// whether its proven-sessions setting is on. readIssuePriorityStanding reads it: of the written
+// where it is its own or there is none), and its project with whether that project is private.
+// readIssuePriorityStanding reads it: of the written
 // issue and its parent after the write for readPriorityMove, and of a new issue's parent for
 // refuseNewChildP0WithoutScope.
 type issuePriorityStanding struct {
-	own, resolved           *int
-	parent, from            *string
-	project                 string
-	private, provenSessions bool
+	own, resolved *int
+	parent, from  *string
+	project       string
+	private       bool
 }
 
 // issuePriorityStandingQuery is refs.IssuePriorityTerms over one key, $1, with the columns of
@@ -272,7 +249,7 @@ type issuePriorityStanding struct {
 var issuePriorityStandingQuery = `
 	with recursive subjects as (select $1::text as key), ` + refs.IssuePriorityTerms + `
 	select i.priority, i.parent_key, ` + refs.IssuePriorityColumns + `,
-	       i.project_key, p.visibility = 'private', p.proven_sessions
+	       i.project_key, p.visibility = 'private'
 	from issues i
 	join projects p on p.key = i.project_key
 	` + refs.IssuePriorityJoin + `
@@ -286,7 +263,7 @@ func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issu
 	var standing issuePriorityStanding
 	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
 		&standing.own, &standing.parent, &standing.resolved, &standing.from,
-		&standing.project, &standing.private, &standing.provenSessions,
+		&standing.project, &standing.private,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issuePriorityStanding{}, false, nil
@@ -346,14 +323,14 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	role, err := queryControllerP0Role(ctx, tx, controllerP0Select+` for share`, project, session)
+	matched, err := lockProjectP0ControllerMatch(ctx, tx, project, session)
 	if err != nil {
-		return "", fmt.Errorf("lock the controller of %s: %w", project, err)
+		return "", err
 	}
-	if role == "" {
+	if !matched {
 		return "", patchP0Refusal(key, write, move, decision)
 	}
-	return role, nil
+	return controllerP0RoleName, nil
 }
 
 // patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
@@ -409,9 +386,9 @@ const specWriterArchitectRole = "architect"
 // daemon of parent's project publishes, in whatever project parent is: the architect of an issue
 // further above does not count, and neither does a session that holds another role of parent or
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on
-// a credential that proves it (model.Actor.Proven); while it is off, a credential that proves no
-// session, such as the shared token, names the session it acts as. A create that names a priority
-// of its own is not asked: refuseP0WithoutScope judges it alone.
+// a credential that proves it and a role publication that proves the daemon's session. While the
+// setting is off, a credential such as the shared token can name the session it acts as. A create
+// that names a priority of its own is not asked: refuseP0WithoutScope judges it alone.
 //
 // createIssue asks it twice. First on the pool, before the near-copy gate writes its
 // near_copy_checks row, so a refused create writes nothing: there it answers nothing for a parent
@@ -430,22 +407,26 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWr
 	if err != nil || !found {
 		return "", err
 	}
-	if writer.callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{writer.callerProject}}, standing.project, standing.private) {
+	if writer.callerProject != "" && !access.CredentialCovers(listedCredential(ctx, writer.callerProject), standing.project, standing.private) {
 		return "", nil
 	}
 	if !isPriorityZero(standing.resolved) {
 		return "", nil
 	}
-	role, err := heldRole(ctx, q, parent, sessionOf(writer.actor))
+	held, err := readIssueActorRole(ctx, q, parent, writer.actor)
 	if err != nil {
 		return "", err
 	}
-	if role == specWriterArchitectRole && (!standing.provenSessions || writer.actor.Proven) {
+	if held.role == specWriterArchitectRole {
 		return "", nil
 	}
-	role, err = controllerP0Role(ctx, q, writer, project)
+	role, err := controllerP0Role(ctx, q, writer, project)
 	if err != nil || role != "" {
 		return role, err
 	}
-	return "", missingScopeError(model.ScopeP0, p0NewChildRefusal(parent))
+	reason := p0NewChildRefusal(parent)
+	if held.unprovenRole == specWriterArchitectRole {
+		reason += " " + unprovenRoleHolderNotice(parent, held.unprovenRole, sessionOf(writer.actor))
+	}
+	return "", missingScopeError(model.ScopeP0, reason)
 }

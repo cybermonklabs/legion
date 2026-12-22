@@ -117,6 +117,42 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
 - `scripts/install-docker-debian.sh` — Docker install helper for fresh hosts.
 - `scripts/read-secret.sh` — reads a secret from local SOPS-encrypted state.
 
+## Run a standalone hub with NATS keys
+
+Stock NATS Server can authenticate the Envoy listener and sessions directly, without Cipher or a
+NATS auth callout. This example runs both servers on loopback and admits no anonymous NATS client.
+
+1. Generate a NATS user key pair for the listener and one for each session with `nk -gen user -pubout`.
+   Save each private seed in its own owner-only file. In the [tested configuration](../../envoy-client/test/fixtures/standalone-nkey.conf),
+   replace the placeholders with the public keys, not the seeds, and save the result as `nats.conf`.
+   Replace `ses_a` and `ses_b` in the grants with the actual session IDs, one NATS subject token each
+   (no dots, wildcards, spaces or control characters). Update the grant if a session's ID changes.
+2. Start NATS with `nats-server -a 127.0.0.1 -c nats.conf -sd ./nats-data` and leave it running.
+3. Before starting the listener, create the [buckets it reads](#listener-configuration):
+
+   ```sh
+   NATS_NKEY_SEED_FILE=listener.seed envoy-infra buckets create --nats nats://127.0.0.1:4222 --replicas 1
+   ```
+
+4. After the bucket command succeeds, start the listener with its seed:
+
+   ```sh
+   ENVOY_MACHINE_ID=standalone NATS_URLS=nats://127.0.0.1:4222 \
+     NATS_NKEY_SEED_FILE=listener.seed envoy-listener
+   ```
+
+   The listener uses a NATS administrator key in this example. Do not share it with sessions.
+   Check that `curl -fsS http://127.0.0.1:9020/healthz` reports `healthy`.
+5. Set each session's `envoy.url` to `http://127.0.0.1:9020` and `envoy.natsUrls` to
+   `["nats://127.0.0.1:4222"]`. Set `NATS_NKEY_SEED_FILE` in each session's environment to its own
+   seed file, or supply its seed as `envoy.natsSeed`. Leave `envoy.natsAuth` and `NATS_AUTH` unset.
+   If the listener has `ENVOY_API_TOKEN`, give each session the matching `envoy.token`; that is
+   separate from the NATS key.
+
+The NATS grants limit direct reads of the delivery subjects. They do not bind a listener HTTP
+request to a session ID or enforce Dispatch private-project membership. The Envoy infrastructure's
+`privateProjects` mode requires an auth callout and does not allow static session users.
+
 ## Image
 
 The listener and Dispatch share the image built by `../docker/Dockerfile`. Its
@@ -160,11 +196,12 @@ Signed Slack bodies that are malformed JSON or not top-level objects return 400 
 All other signed Slack objects except `url_verification` are stored, including `app_rate_limited`.
 Only an exact-case nonempty string `event_id` supplies an ID.
 Otherwise `SenderID` stays empty and the receipt token is `body` plus the first 28 lowercase-hex characters of sha256 of the complete raw body.
-Supplied IDs keep their existing 32-byte hex tokens and serialized receipts.
-Both token forms remain 32 bytes, with unchanged storage limits.
+Verified GitHub `status` requests from an integration with a valid App ID store that ID. Their `stat` token scopes the receipt to both its delivery ID and App ID.
+Other supplied IDs keep their existing 32-byte hex tokens and serialized receipts. All three token forms are 32 bytes, and storage limits are unchanged.
 Refusal logs use the body token in `sender_id` for missing-ID objects and signed invalid JSON, never the raw body.
-Before the receiver rollout starts or any receiver emits body-token receipts, every processor instance eligible to consume intake receipts must support this identity grammar and be ready.
+Before any receiver can emit body-token or App-scoped status receipts, every processor eligible to consume them must be ready and support both forms.
 Remove incompatible processor instances from the eligible consumers first; starting both rollouts together or comparing image source age does not establish compatibility.
+Before enabling traffic that can produce App-scoped status receipts, verify that no old receiver can serve new requests or finish in-flight requests, and that no old-format GitHub status receipt is pending, in flight, or held.
 
 Configure Cloud Run's startup probe to use HTTP/1.1 `GET /readyz` on the public port. Liveness (`GET /healthz`) stays up while the receiver waits for its first NATS connection.
 Scrape `/metrics` only on the separate observation port, which also serves both probes.
@@ -187,25 +224,18 @@ It skips a deployment when fetching fails or origin's `main` bookmark is missing
 
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
-to read `latest`'s digest and revision with `imagetools inspect`. The tests need the same daemon and an
-anonymous pull from `ghcr.io/cybermonklabs/legion/ci`, where they take Compose
-2.12.2 from the repository's digest-pinned copy. `deploy/scripts/autodeploy_test.sh` runs one group
-of its cases per run, `autodeploy_test.sh <group>`, and `--groups` lists the groups; each group runs
-from a fresh fixture, as CI runs each in a process of its own (bazel/sh/harness.sh). Every group runs, from
-`packages/envoy`, with `bash -c 'gs=$(bash deploy/scripts/autodeploy_test.sh --groups) || exit 1; for g in $gs; do bash deploy/scripts/autodeploy_test.sh "$g" || exit 1; done'`,
-which runs the loop under bash whatever shell reads it, and exits 1 at the first group that fails
-or when `--groups` fails.
-`autodeploy_test.sh` runs its Compose reads on the Compose plugin straight, with `DOCKER_HOST` on a
-socket nothing listens on, while the scripts themselves call `docker compose`. It takes the first
-`docker-compose` in the docker CLI's default plugin directories (its config directory's
-`cli-plugins`, then the four system directories), which must answer the version `docker compose`
-answers, or the fixture fails by name. Both scripts read `compose/.env` only through
-Compose's own resolution, and only through `docker compose config --format json`, so a setting
-counts as Compose gives it to the container, quotes, `${...}` and an `export` prefix included; they
-run on Compose 2.12.2, the oldest release their tests run (`autodeploy_test.sh` and
-`up-dispatch_test.sh` take that release's binary by digest out of this repository's copy of the
-`docker:20.10.20-cli` image, a row of `.github/ci-images.yaml`), and later ones, where
-`config --environment`, which they do not use, needs 2.28. A configuration Compose refuses is
+to read `latest`'s digest and revision with `imagetools inspect`.
+
+The tests need no Docker daemon. Bazel supplies standalone Compose 2.12.2 and 2.40.3. Both
+resolve the real Compose file; the harnesses record rather than execute container operations.
+
+```sh
+bazel test //packages/envoy/deploy/scripts:autodeploy_test //packages/envoy/deploy/scripts:up_dispatch_test
+```
+
+Both scripts read `compose/.env` through `docker compose config --format json`. Compose resolves
+quotes, `${...}` and an `export` prefix before either script reads a value. The scripts do not
+use `config --environment`, which is unavailable in Compose 2.12.2. A configuration Compose refuses is
 refused with no text of Compose's, which can quote a setting's value: the log names a required
 variable missing a value, or else gives Compose's exit status and the `docker compose config`
 command that shows its message. A failed read of the deployed tag is refused by name, never taken
@@ -376,6 +406,42 @@ With an older Dispatch that drops claim IDs, this listener settles no head with 
 Before a Dispatch rollback below the record-writer release, roll the listener back first.
 A first-release replica can still hold a claim during a rolling listener update.
 After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
+
+### Private projects rollout
+
+The provisioning Job's `envoy-infra topology apply` creates `envoy_private_projects`, and Dispatch binds it and writes project keys and the completion marker `synced` after its writes land.
+The services may roll out in any order, but the topology service gets its grant from the auth service, so `envoy-infra topology apply` can create the private-projects row only after the auth service runs this release.
+Rerun an apply that failed on that row before the auth service update.
+The topology apply must succeed before Dispatch can write the list; if it lags, listeners act as before until their first synced listing.
+
+A listener that is not an edge listener is in one of three states:
+
+- **Absent**: the bucket is missing or has no `synced` key, and the listener has never seen a synced listing.
+  The listener acts as before the private projects: no project is private, and no request gets a `503` for want of the list.
+  It reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN, once at start and once on each change into this state.
+
+- **Unknown**: a read is refused, or a previously synced bucket is missing or unsynced, or another failure leaves no fresh list.
+  The listener answers each broker token's act for a project the token does not name `503 private_projects_unknown`, holds frames that need the list, logs `listener holds no list of private projects it may act on` at WARN every 30 seconds, and reports `envoy_private_projects_unknown 1`.
+  A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
+
+- **Enforcing**: a read lists the bucket holding `synced`, and the listener holds each broker token to the private projects it names; both gauges read 0.
+
+Before Dispatch writes a complete list there is no list to enforce, so an absent listener exposes what it did before.
+A listener that has seen a synced listing treats a later missing or unsynced bucket as unknown, not absent.
+That memory is the process's own: a listener that restarts while the bucket is missing starts absent again.
+The NATS auth service grants Dispatch's key writes and the listeners' reads (`natsgrant.PrivateProjectsWrite`, `natsgrant.PrivateProjectsRead`).
+To see a hub enforce:
+
+1. Deploy the NATS auth service with a build that grants the bucket's read to listeners and its key writes to Dispatch.
+
+2. Run the provisioning Job and deploy Dispatch, in either order, then wait until `nats kv get envoy_private_projects synced` answers the time of a completed pass.
+
+3. Check that each listener reports `envoy_private_projects_absent 0` and `envoy_private_projects_unknown 0`.
+
+No Pulumi program here deploys the provisioner, Dispatch, auth service and listeners together.
+If the auth service does not yet grant a listener's read, the listener fails closed until it does, even before the first synced listing.
+Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
+A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
 
 ### Listener settings
 

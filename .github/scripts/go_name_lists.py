@@ -48,8 +48,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    target's attributes and every _test.go file of its directory, not its srcs, env, services or
    data.
 6. Each public telemetry container test that names TELEMETRY_STORE_IMAGE_HELPER reserves
-   `resources:memory:1500`. When the package is present, the graph must contain at least one such
-   public test, so an empty enumeration cannot pass.
+   `resources:memory:1500` or more: a part whose store runs two ClickHouse replicas reserves more.
+   When the package is present, the graph must contain at least one such public test, so an empty
+   enumeration cannot pass.
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
 //tools/... (go_test_rules), read from the one answer every graph check reads
@@ -92,7 +93,9 @@ GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
 TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
-TELEMETRY_MEMORY_TAG = "resources:memory:1500"
+TELEMETRY_MEMORY_MB = 1500
+TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
+RESERVATION_TAG = "resources:memory:"
 # A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
 
@@ -368,8 +371,10 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if (package == TELEMETRY_PACKAGE and "ci-inner" not in tags
                 and "TELEMETRY_STORE_IMAGE_HELPER" in env_of(attributes)):
             telemetry_parts += 1
-            if TELEMETRY_MEMORY_TAG not in tags:
-                problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG}")
+            reserved = [int(tag[len(RESERVATION_TAG):]) for tag in tags
+                        if tag.startswith(RESERVATION_TAG) and tag[len(RESERVATION_TAG):].isdigit()]
+            if max(reserved, default=0) < TELEMETRY_MEMORY_MB:
+                problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG} or more")
         if rule.get("ruleClass") == "go_test":
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes))

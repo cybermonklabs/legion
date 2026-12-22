@@ -32,8 +32,55 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
-// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
+// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase). A merge into
+// a join branch ends with joinMergeWords instead.
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
+
+// joinMergeWords is what a merge into a join branch, the issue's own, a task's or another issue's,
+// means for the issue's end: its change is on no base of the issue, so the merge ends nothing, and
+// only a later merge that carries the task's branch to the default branch takes the change there.
+// It ends the notice of that merge (otherIssueBaseReason), a carried root's task in merging
+// (writeCarriedPhase) and the retro beside such a merge (retroStackedMergeTask), in place of the
+// words that end a root or a child.
+const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge that carries the task's branch to the default branch."
+
+// mergeEnding is how the words of a merge that moves no phase end: the notice of that merge
+// (otherIssueBaseReason) and a carried root's task in merging after it (writeCarriedPhase) both
+// end by it (mergeEndingOf, words).
+type mergeEnding int
+
+const (
+	// endChild: a child's architect ends it with its own status write (endChildWords).
+	endChild mergeEnding = iota
+	// endRoot: a person closes the root (endRootWords).
+	endRoot
+	// noEndJoin: the merge put the change on a join branch, no base of the issue, so the issue is
+	// not to be ended for it (joinMergeWords).
+	noEndJoin
+)
+
+// mergeEndingOf is the ending of the words of a merge into base of a root (root) or a child:
+// noEndJoin for a join branch (claim.JoinedBranch), else endRoot or endChild.
+func mergeEndingOf(base string, root bool) mergeEnding {
+	switch {
+	case claim.JoinedBranch(base) != base:
+		return noEndJoin
+	case root:
+		return endRoot
+	}
+	return endChild
+}
+
+// words is the sentence the ending is said with.
+func (m mergeEnding) words() string {
+	switch m {
+	case noEndJoin:
+		return joinMergeWords
+	case endRoot:
+		return endRootWords
+	}
+	return endChildWords
+}
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
 // children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
@@ -102,16 +149,15 @@ const (
 
 // architectAct is an act a hold on an issue refuses, named as the request that makes it names it:
 // the sign-off (signOff) and the close of a root (closeRoot), which an acceptance hold refuses
-// (acceptanceHold.refusal), and the move back (backward, an architect's or a worker's) and the
-// owner's stop of a task (taskStopped), which a parent's wait on its children refuses with the
-// sign-off (waitingRefusal).
+// (acceptanceHold.refusal), and the owner's stop of a task (taskStopped), which a parent's wait on
+// its children refuses with the sign-off (waitingRefusal). The move back is the workflow core's to
+// refuse (its backward event).
 type architectAct string
 
 const (
-	actSignOff      architectAct = "sign_off"
-	actCloseRoot    architectAct = "close_root"
-	actBackwardMove architectAct = "request_backward_move"
-	actStopTask     architectAct = "stop_task"
+	actSignOff   architectAct = "sign_off"
+	actCloseRoot architectAct = "close_root"
+	actStopTask  architectAct = "stop_task"
 )
 
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the

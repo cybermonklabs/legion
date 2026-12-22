@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -158,6 +159,136 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 	})
 }
 
+func TestThePeriodicTurnUsesTheBlockerEvidenceSnapshot(t *testing.T) {
+	t.Parallel()
+	const dependent = "CAPTURE-50"
+	for _, tc := range []struct {
+		name, before, after, acceptance string
+		failGitHub, older               bool
+		slots                           []string
+	}{
+		{name: "reopened after the summary", before: "done", after: "in_progress"},
+		{name: "reopened before a failed GitHub read", before: "done", after: "in_progress", failGitHub: true},
+		{name: "closed after the summary", before: "in_progress", after: "done", acceptance: "done", slots: []string{dependent}},
+		{name: "older evidence leaves the summary in place", before: "done", after: "in_progress", older: true, acceptance: "done", slots: []string{dependent}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, pool := t.Context(), isolatedOutboxPool(t)
+			client := &tickDispatch{issues: map[string]dispatch.Issue{
+				foreignBlocker: {Key: foreignBlocker, Project: foreignProject, Status: tc.before, LastSeq: 5},
+			}}
+			at := time.Now()
+			records := record.NewStoreWithBlockerMerges("CAPTURE", time.Minute, func() time.Time { return at })
+			w := tickRuntimeWithStore(t, pool, client, "CAPTURE", records)
+			w.now = func() time.Time { return at }
+			evidenceSeq := int64(6)
+			if tc.older {
+				evidenceSeq = 4
+			}
+			w.blockerEvidence = func(_ context.Context, key string) (dispatch.BlockerEvidence, error) {
+				if key != foreignBlocker {
+					t.Fatalf("read evidence for %s, want %s", key, foreignBlocker)
+				}
+				evidence := dispatch.BlockerEvidence{Issue: dispatch.Issue{
+					Key: key, Project: foreignProject, Status: tc.after, LastSeq: evidenceSeq,
+					BlockedBy: []string{foreignOther}, LinksKnown: true, ResolvedRepo: "acme/widgets",
+				}}
+				if tc.failGitHub {
+					evidence.PullRequests = []dispatch.BlockerPull{{Repo: "acme/widgets", Number: 1}}
+				}
+				return evidence, nil
+			}
+			w.tokens = refusingOwnerTokens{}
+
+			seedWaitingRoot(t, pool, dependent, "A")
+			seedTickMirror(t, pool, dependent, "todo", 1, foreignBlocker)
+			seedForeignMirror(t, pool, foreignBlocker, "in_progress", 4)
+			seedFixtureRank(t, pool, "CAPTURE", nil, []string{dependent}, nil)
+
+			w.applyControllerTick(ctx, at)
+
+			if slots := tickSlotted(t, pool); !slices.Equal(slots, tc.slots) {
+				t.Errorf("slotted issues = %v, want %v", slots, tc.slots)
+			}
+			rows, err := store.ReadOnly(ctx, pool, "read the tick's mirror", func(ctx context.Context, tx pgx.Tx) ([]record.DispatchIssueRow, error) {
+				return records.DispatchIssuesOf(ctx, tx, []string{dependent})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 2 || rows[0].Key != dependent || rows[1].Key != foreignBlocker {
+				t.Fatalf("mirror read = %+v, want %s and %s", rows, dependent, foreignBlocker)
+			}
+			if kind := rows[0].Accepted[foreignBlocker]; kind != tc.acceptance {
+				t.Errorf("provisional acceptance = %q, want %q", kind, tc.acceptance)
+			}
+			row := rows[1]
+			if tc.older {
+				if row.Seq != 5 || row.Status != tc.before || len(row.Blockers) != 0 || row.Merge != nil {
+					t.Errorf("mirror row = %+v, want the newer summary at sequence 5 without its older evidence", row)
+				}
+				return
+			}
+			if row.Seq != 6 || row.Status != tc.after || !slices.Equal(row.Blockers, []string{foreignOther}) {
+				t.Errorf("mirror row = %+v, want sequence 6, status %q and blocker %s", row, tc.after, foreignOther)
+			}
+			if row.Merge == nil || row.Merge.Seq != 6 || row.Merge.Known == tc.failGitHub {
+				t.Errorf("joined evidence = %+v, want sequence 6 and known = %t", row.Merge, !tc.failGitHub)
+			}
+		})
+	}
+}
+
+func TestThePeriodicTurnUsesTheSameProjectBlockerEvidenceSnapshot(t *testing.T) {
+	t.Parallel()
+	const project, dependent, blocker = "CAPTURE", "CAPTURE-50", "CAPTURE-7"
+	for _, tc := range []struct {
+		name        string
+		evidenceSeq int64
+		wantStatus  string
+		wantSeq     int64
+		wantSlots   []string
+	}{
+		{name: "reopened after the summary", evidenceSeq: 6, wantStatus: "in_progress", wantSeq: 6},
+		{name: "older evidence leaves the summary in place", evidenceSeq: 4, wantStatus: "done", wantSeq: 5, wantSlots: []string{dependent}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			// The started dependent makes the tick list the project to check for children.
+			seedStartedWaiter(t, pool, dependent, blocker)
+			seedTickMirror(t, pool, blocker, "in_progress", 3)
+			seedFixtureRank(t, pool, project, []string{dependent}, nil, []string{dependent})
+
+			client := &tickDispatch{summaries: []dispatch.IssueSummary{
+				{Key: blocker, Status: "done", LastSeq: 5},
+			}}
+			at := time.Now()
+			records := record.NewStoreWithBlockerMerges(project, time.Minute, func() time.Time { return at })
+			w := tickRuntimeWithStore(t, pool, client, project, records)
+			w.now = func() time.Time { return at }
+			w.blockerEvidence = func(_ context.Context, key string) (dispatch.BlockerEvidence, error) {
+				if key != blocker {
+					t.Fatalf("read evidence for %s, want %s", key, blocker)
+				}
+				return dispatch.BlockerEvidence{Issue: dispatch.Issue{
+					Key: key, Project: project, Status: "in_progress", LastSeq: tc.evidenceSeq,
+					LinksKnown: true, ResolvedRepo: "acme/widgets",
+				}}, nil
+			}
+			w.tokens = refusingOwnerTokens{}
+
+			w.applyControllerTick(t.Context(), at)
+
+			if slots := tickSlotted(t, pool); !slices.Equal(slots, tc.wantSlots) {
+				t.Errorf("slotted issues = %v, want %v", slots, tc.wantSlots)
+			}
+			if row := tickMirrored(t, pool)[blocker]; row.Status != tc.wantStatus || row.Seq != tc.wantSeq {
+				t.Errorf("mirror status of %s = %q at sequence %d, want %q at sequence %d", blocker, row.Status, row.Seq, tc.wantStatus, tc.wantSeq)
+			}
+		})
+	}
+}
+
 // seedStartedWaiter records key as an issue the daemon has started that waits on blocker: it took
 // a slot, gave it back for the wait, and so stands in the project's waiting line
 // (record.Issue.ReleasedForWaitAt), which is where the turn finds the key it waits on
@@ -179,6 +310,9 @@ func seedStartedWaiter(t *testing.T, pool *store.Pool, key, blocker string) {
 		records := record.NewStore()
 		at := time.Now().UTC()
 		// The tree runs: the slot rule counts an issue of a live tree alone (record.NeedsSlot).
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

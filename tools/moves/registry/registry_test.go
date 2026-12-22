@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
@@ -18,19 +17,17 @@ import (
 // main is the branch a local run checks against: main as the remote has it.
 const main = "origin/main"
 
-// TestRegistryMoves holds the head to its moves. A run CI names gives its mode and its range:
-// REGISTRY_MODE head checks each registry directory REGISTRY_HEAD_SHA adds over its merge base
-// with REGISTRY_BASE_SHA, which must be its map applied to that merge base, and that the head edits
-// no map the base has merged; merged-range (a merge group, a manual main run) checks each
-// registry-changing commit on the head's first-parent line after the base against its own first
-// parent. A local run, which names no mode, checks the checked-out head against origin/main as
-// head does. Either mode fails where it cannot read its history; it never passes having checked
-// nothing.
-//
-// With the no-base fact CI_COMPARISON_KIND=none there is no base to hold a map
-// to: the test skips, naming the missing base, whatever range the environment names. The other
-// tests of this package read their own fixtures' histories and run as ever.
+// TestRegistryMoves checks the declared Bazel comparison. CI selects head or merged-range
+// with REGISTRY_MODE and names the endpoints in REGISTRY_HEAD_SHA and LEGION_BASE_SHA.
+// Head checks new maps against the merge base and rejects edits to merged maps. Merged-range
+// checks each registry-changing commit on the first-parent line against its first parent.
+// Native go test checks the checkout against origin/main (registryReport).
+// CI_COMPARISON_KIND=none skips only this comparison, not the scratch repository tests.
 func TestRegistryMoves(t *testing.T) {
+	if os.Getenv("TEST_SRCDIR") != "" {
+		checkDeclared(t)
+		return
+	}
 	if comparison, set := os.LookupEnv("CI_COMPARISON_KIND"); set {
 		if comparison != "none" {
 			t.Fatalf("CI_COMPARISON_KIND is %q: a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND", comparison)
@@ -40,9 +37,7 @@ func TestRegistryMoves(t *testing.T) {
 	ctx := context.Background()
 	report, err := registryReport(ctx)
 	if err != nil {
-		var formatted strings.Builder
-		refuse.Print(&formatted, err)
-		t.Fatal(strings.TrimSuffix(formatted.String(), "\n"))
+		failRegistry(t, err)
 	}
 	for _, problem := range report.Problems {
 		t.Error(problem)
@@ -50,10 +45,8 @@ func TestRegistryMoves(t *testing.T) {
 	t.Logf("checked registry maps [%s] at %s against %s", strings.Join(report.Moves, " "), report.Head, report.Base)
 }
 
-// registryReport checks the range the run names (TestRegistryMoves says how), and fails a range it
-// cannot hold the checkout to: a mode with no base or head, a mode the check has not, or, in head
-// mode, which reads the checkout's head, a head that is not the one the run names. In CI, the
-// leg's history step puts the selected base in the checkout, and ci-leg.sh validates it there.
+// registryReport checks the live checkout for native Go runs. With no registry mode it uses
+// origin/main. Report fixtures can name a mode and both endpoints explicitly.
 func registryReport(ctx context.Context) (check.Report, error) {
 	mode, named := os.LookupEnv("REGISTRY_MODE")
 	if !named {
@@ -62,8 +55,7 @@ func registryReport(ctx context.Context) (check.Report, error) {
 	base, head := os.Getenv("REGISTRY_BASE_SHA"), os.Getenv("REGISTRY_HEAD_SHA")
 	if base == "" || head == "" {
 		return check.Report{}, fmt.Errorf("REGISTRY_MODE is %q and the range needs REGISTRY_HEAD_SHA (%q) and REGISTRY_BASE_SHA (%q): "+
-			"in CI, .github/scripts/ci-leg.sh sets both from the selection; "+
-			"in a local run, set REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main) beside the other two, or set none of the three", mode, head, base)
+			"for a native run, set REGISTRY_BASE_SHA=$(git merge-base HEAD origin/main) beside the other two, or set none of the three", mode, head, base)
 	}
 	switch mode {
 	case "head":
@@ -83,11 +75,9 @@ func registryReport(ctx context.Context) (check.Report, error) {
 	}
 }
 
-// TestMain runs the tests in the checkout's directory of this package, whose history
-// TestRegistryMoves reads: the working directory under go test, and under Bazel, which runs the
-// test in its runfiles tree of links to the target's files, the directory this file's link
-// resolves to (the target runs outside the sandbox, so that is the checkout). A test that reads
-// another repository's history changes into it itself (report_test.go).
-func TestMain(m *testing.M) {
-	testcheckout.Main(m, "registry_test.go")
+func failRegistry(t *testing.T, err error) {
+	t.Helper()
+	var formatted strings.Builder
+	refuse.Print(&formatted, err)
+	t.Fatal(strings.TrimSuffix(formatted.String(), "\n"))
 }

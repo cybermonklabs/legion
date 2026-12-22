@@ -7348,12 +7348,14 @@ describe("envoy OMP extension", () => {
     ["registry only", "canonical succeeds"],
     ["registry only", "fails"],
     ["registry only", "canonical alongside raw"],
+    ["registry only", "saved canonical alongside raw"],
     ["registry only", "canonical after prune"],
   ] as const)(
     "a resumed Pi session removes actual short registry keys (%s, %s)",
     async (source, firstRemoval) => {
       const pruned = firstRemoval === "canonical after prune";
-      const competing = firstRemoval === "canonical alongside raw" || pruned;
+      const savedCanonical = firstRemoval === "saved canonical alongside raw";
+      const competing = firstRemoval === "canonical alongside raw" || savedCanonical || pruned;
       const sessionID = "ses_short_registry";
       const inbox = `notifications.agent.${sessionID}`;
       const short = "github.acme.widgets.pr.7";
@@ -7466,6 +7468,13 @@ describe("envoy OMP extension", () => {
         held.delete(`${short}.>`);
       }
       for (const topic of competingTopics) held.add(topic);
+      if (savedCanonical) {
+        entries.push({
+          type: "custom",
+          customType: "envoy-replay-state",
+          data: { ...newestReplayState(entries), topics: competingTopics },
+        });
+      }
       const second = await start("resumed");
       try {
         expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...competingTopics]);
@@ -8515,6 +8524,59 @@ describe("envoy OMP extension", () => {
     }
     expect(JSON.parse(report.slice(marker.length))).toEqual({ processEnv: "", pty: "" });
   });
+
+  // Oh My Pi gives each command and each service the environment it builds from `process.env`, and
+  // agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the
+  // process its OMP_SERVICE_REQUESTER names. A process started from another session's shell
+  // inherits that session's value; loading the entry names the process itself, in `process.env`, in
+  // `Bun.env`, and over the inherited value in the environment a PTY child begins from (`env K=V …
+  // env`, as the row above starts it). The process reads its own start time apart from the module:
+  // field 22 of its stat, through a shell (bun's comm holds no space).
+  test.skipIf(process.platform !== "linux")(
+    "loading the entry names this process in OMP_SERVICE_REQUESTER over an inherited value",
+    () => {
+      const marker = "service-requester-report ";
+      const script = `
+        await import(${JSON.stringify(join(import.meta.dir, "envoy.ts"))});
+        const overrides = Object.entries(process.env)
+          .filter(([, value]) => value !== undefined)
+          .map(([name, value]) => name + "=" + value);
+        const line = Bun.spawnSync(["env", ...overrides, "env"])
+          .stdout.toString()
+          .split("\\n")
+          .find((entry) => entry.startsWith("OMP_SERVICE_REQUESTER="));
+        const ticks = Bun.spawnSync(["sh", "-c", "cut -d' ' -f22 /proc/$PPID/stat"]).stdout.toString().trim();
+        console.log(${JSON.stringify(marker)} + JSON.stringify({
+          processEnv: process.env.OMP_SERVICE_REQUESTER ?? null,
+          bunEnv: Bun.env.OMP_SERVICE_REQUESTER ?? null,
+          pty: line === undefined ? null : line.slice("OMP_SERVICE_REQUESTER=".length),
+          self: process.pid + ":" + ticks,
+        }));
+        process.exit(0);
+      `;
+      const hostStub = join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts");
+      const { ENVOY_URL: _url, ENVOY_NATS_URL: _nats, ...rest } = process.env;
+      const run = Bun.spawnSync([process.execPath, "--preload", hostStub, "-e", script], {
+        cwd: import.meta.dir,
+        env: { ...rest, OMP_SERVICE_REQUESTER: "another-boot:1:1" },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 30_000,
+      });
+      const report = run.stdout
+        .toString()
+        .split("\n")
+        .find((line) => line.startsWith(marker));
+      if (run.exitCode !== 0 || report === undefined) {
+        throw new Error(
+          `the process that loaded the entry reported nothing: ${run.stderr.toString()}`
+        );
+      }
+      const { self, ...named } = JSON.parse(report.slice(marker.length));
+      const value = `${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${self}`;
+      expect(named).toEqual({ processEnv: value, bunEnv: value, pty: value });
+    }
+  );
 
   /** A context for `ses_title` whose live session name is `name()`, as agent `kind` runs it. */
   const titledContext = (kind: "main" | "sub", name: () => string | undefined): SessionContext => ({
@@ -24479,10 +24541,30 @@ describe("envoy OMP extension", () => {
   ) {
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
     const heartbeats: (() => void)[] = [];
-    const boot = async (id: string, file: string) => {
+    const boot = async (
+      id: string,
+      file: string,
+      sendMessage?: (content: string) => void | Promise<void>,
+      restoredEntries?: readonly unknown[]
+    ) => {
       const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      const context = sessionWithTranscript(id, file, heartbeats);
+      await envoyExtension(
+        sendMessage === undefined
+          ? fixture.pi
+          : { ...fixture.pi, sendMessage: (message) => sendMessage(message.content) }
+      );
+      const initial = sessionWithTranscript(id, file, heartbeats);
+      const context =
+        restoredEntries === undefined
+          ? initial
+          : {
+              ...initial,
+              sessionManager: {
+                ...initial.sessionManager,
+                getBranch: () => restoredEntries,
+                getEntries: () => [...restoredEntries, ...fixture.entries],
+              },
+            };
       await fixture.handlers.get("session_start")?.({}, context);
       return { ...fixture, context };
     };
@@ -24490,6 +24572,795 @@ describe("envoy OMP extension", () => {
     const parent = await boot(parentID, parentFile);
     return { boot, heartbeats, parent, parentFile };
   }
+
+  test("parent registration does not reopen an exact topic the child removed from its wildcard", async () => {
+    const fixture = transcriptFixture();
+    const topic = "notifications.team.child";
+    const wildcard = `${topic}.>`;
+    const listenerTopics = new Set<string>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (route === "/v1/interests/subscribe") {
+        for (const subject of body.topics) listenerTopics.add(subject);
+      } else if (route === "/v1/interests/unsubscribe") {
+        for (const subject of body.topics) listenerTopics.delete(subject);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess(
+      "subagent-keeps-wildcard-only",
+      "ses_parent",
+      fixture.transcript
+    );
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const call = async (target: typeof child, operation: string, topics: string[]) => {
+        const tool = target.tools.find(({ name }) => name === `envoy_${operation}`);
+        if (tool === undefined) throw new Error(`missing ${operation} tool`);
+        expect(
+          (await tool.execute("", { topics }, undefined, undefined, target.context)).isError
+        ).toBeFalsy();
+      };
+      await call(child, "subscribe", [wildcard]);
+      expect(listenerTopics.has(topic)).toBe(true);
+      await call(child, "unsubscribe", [topic]);
+      await call(host.parent, "subscribe", ["notifications.team.parent"]);
+      expect(listenerTopics.has(topic)).toBe(false);
+      expect(listenerTopics.has(wildcard)).toBe(true);
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      expect([...listenerTopics].filter((subject) => subject.startsWith(topic))).toEqual([]);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("a restarted parent does not adopt the child's spelling of its own topic", async () => {
+    const fixture = transcriptFixture();
+    const legacy = "notifications.dispatch.issue.INFRA-12.comment.created";
+    const qualified = "notifications.dispatch.issue.INFRA.INFRA-12.comment.created";
+    const listenerTopics = new Set<string>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (route === "/v1/interests/ses_parent") {
+        return response({
+          session_id: "ses_parent",
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [...listenerTopics],
+        });
+      }
+      if (route === "/v1/interests/subscribe") {
+        for (const topic of body.topics) listenerTopics.add(topic);
+      }
+      if (
+        route === "/v1/interests/unsubscribe" &&
+        body.topics.some((topic: string) => topic === legacy || topic === qualified)
+      ) {
+        // The listener merges by spelling but removes both spellings of the same interest.
+        listenerTopics.delete(legacy);
+        listenerTopics.delete(qualified);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-alias-resume", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    let resumed: typeof child | undefined;
+    try {
+      const call = async (target: typeof child, operation: string, topic: string) => {
+        const tool = target.tools.find(({ name }) => name === `envoy_${operation}`);
+        if (tool === undefined) throw new Error(`missing ${operation} tool`);
+        const result = await tool.execute(
+          "",
+          { topics: [topic] },
+          undefined,
+          undefined,
+          target.context
+        );
+        expect(result.isError).toBeFalsy();
+        return result.details;
+      };
+      await call(host.parent, "subscribe", legacy);
+      await call(child, "subscribe", qualified);
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      expect(listenerTopics.has(legacy)).toBe(true);
+      expect(listenerTopics.has(qualified)).toBe(true);
+      // A crash leaves the listener row intact. Restore the conversation in a fresh instance
+      // from the entries the original parent persisted, without sending its session shutdown.
+      resumed = await host.boot("ses_parent", host.parentFile, undefined, [...host.parent.entries]);
+      expect((await call(resumed, "unsubscribe", legacy)).removed).toContain(legacy);
+      expect(listenerTopics.has(legacy)).toBe(false);
+      expect(listenerTopics.has(qualified)).toBe(false);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await resumed?.handlers.get("session_shutdown")?.({}, resumed.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("task subagent topics reach only their subscribers and close on unsubscribe and shutdown", async () => {
+    const fixture = transcriptFixture();
+    const removed: string[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (new URL(input.toString()).pathname === "/v1/interests/unsubscribe") {
+        removed.push(...JSON.parse(init?.body?.toString() ?? "{}").topics);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-topics", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const childOnly = "notifications.team.child";
+      const shared = "notifications.team.shared";
+      const currentName = "notifications.github.acme.current.pr.42.checks";
+      const formerName = "notifications.github.acme.former.pr.42.checks";
+      const tool = async (target: typeof child, name: string, topics: string[]) => {
+        const action = target.tools.find((entry) => entry.name === `envoy_${name}`);
+        if (action === undefined) throw new Error(`tool not registered: ${name}`);
+        const result = await action.execute("", { topics }, undefined, undefined, target.context);
+        expect(result.details.registrationError).toBeUndefined();
+        expect(result.isError).toBeFalsy();
+      };
+      const publish = async (
+        subject: string,
+        label: string,
+        seq: number,
+        forParent = false,
+        identity?: { event_id: string; dedupe_key: string; source_event_id?: string }
+      ) => {
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("parent has no relay");
+        const ack = `_INBOX.${label}.${seq}`;
+        relay.push(
+          JSON.stringify({
+            event_id: label,
+            source: "github",
+            source_event_id: label,
+            topic: subject,
+            dedupe_key: `github.${label}`,
+            issued_at: 1,
+            payload_summary: label,
+            trace_id: `trace-${label}`,
+            ...identity,
+          }),
+          ack,
+          {
+            [RelayHeader.subject]: subject,
+            [RelayHeader.streamSeq]: String(seq),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: "1",
+            [RelayHeader.storedAt]: new Date().toISOString(),
+          }
+        );
+        if (forParent) {
+          const delivery = await until(`${label} handed to parent`, () =>
+            host.parent.deliveries.find(({ content }) => content.includes(label))
+          );
+          const { options: _options, ...record } = delivery;
+          await host.parent.handlers.get("message_end")?.(
+            { message: { role: "custom", ...record } },
+            host.parent.context
+          );
+        }
+        await until(`${label} settled`, () =>
+          natsState.published.some(
+            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
+          )
+        );
+      };
+      await tool(host.parent, "subscribe", [shared, currentName]);
+      await tool(child, "subscribe", [childOnly, `${shared}.>`, formerName]);
+      expect(natsState.controls.has(childOnly)).toBe(true);
+      await publish(childOnly, "child-only-delivery", 1);
+      await publish(shared, "shared-delivery", 2, true);
+      expect(child.messages.join("\n")).toContain("child-only-delivery");
+      expect(child.messages.join("\n")).toContain("shared-delivery");
+      expect(host.parent.messages.join("\n")).not.toContain("child-only-delivery");
+      expect(host.parent.messages.join("\n")).toContain("shared-delivery");
+
+      // A GitHub repository rename publishes copies of its event under both names.
+      // Each conversation gets just the one that matches its own subscription.
+      await publish(currentName, "renamed-repo-check", 3, true);
+      await publish(formerName, "renamed-repo-check", 4);
+      await publish(formerName, "renamed-repo-check", 5);
+      expect(
+        child.messages.filter((message) => message.includes("renamed-repo-check"))
+      ).toHaveLength(1);
+      expect(
+        host.parent.messages.filter((message) => message.includes("renamed-repo-check"))
+      ).toHaveLength(1);
+
+      for (const [index, identity] of [
+        { event_id: "valid-event-id-with-empty-key", dedupe_key: "" },
+        { event_id: "", source_event_id: "keyed", dedupe_key: "github.keyed" },
+      ].entries()) {
+        const label = `partially-invalid-identity-${index}`;
+        await publish(childOnly, label, 6 + 2 * index, false, identity);
+        await publish(childOnly, label, 7 + 2 * index, false, identity);
+        expect(child.messages.filter((message) => message.includes(label))).toHaveLength(1);
+      }
+
+      await tool(child, "unsubscribe", [`${shared}.>`]);
+      expect(removed).toContain(`${shared}.>`);
+      expect(removed).not.toContain(shared);
+      await publish(shared, "parent-only-delivery", 10, true);
+      expect(child.messages.join("\n")).not.toContain("parent-only-delivery");
+      expect(host.parent.messages.join("\n")).toContain("parent-only-delivery");
+      expect(natsState.controls.has(shared)).toBe(true);
+
+      const streamPrefix = "notifications.github.acme.current.stream";
+      await tool(host.parent, "subscribe", [`${streamPrefix}.>`]);
+      await tool(child, "subscribe", ["notifications.github.acme.current.>"]);
+      await publish(`${streamPrefix}.read`, "named-stream-parent-only", 11, true);
+      expect(child.messages.join("\n")).not.toContain("named-stream-parent-only");
+
+      await tool(child, "subscribe", [`${streamPrefix}.>`]);
+      await publish(`${streamPrefix}.read`, "named-stream-shared", 12, true);
+      expect(child.messages.join("\n")).toContain("named-stream-shared");
+
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      expect(removed).toContain(childOnly);
+      await publish(childOnly, "late-child-delivery", 13);
+      expect(child.messages.join("\n")).not.toContain("late-child-delivery");
+      expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("a rejected child send never NAKs the shared relay or settles ahead of a sibling", async () => {
+    const fixture = transcriptFixture();
+    recordingRegistrations();
+    const host = await subagentProcess("subagent-fanout-failure", "ses_parent", fixture.transcript);
+    const firstWrite = Promise.withResolvers<void>();
+    const secondWrite = Promise.withResolvers<void>();
+    const firstStarted = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const later = Promise.withResolvers<void>();
+    const first = await host.boot(
+      "ses_first",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/First.jsonl"),
+      (content) => {
+        if (!content.includes("child write failure fixture")) return;
+        firstStarted.resolve();
+        return firstWrite.promise;
+      }
+    );
+    const second = await host.boot(
+      "ses_second",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Second.jsonl"),
+      (content) => {
+        if (content.includes("later frame fixture")) later.resolve();
+        if (!content.includes("child write failure fixture")) return;
+        secondStarted.resolve();
+        return secondWrite.promise;
+      }
+    );
+    try {
+      const topic = "notifications.team.child";
+      for (const child of [first, second]) {
+        const tool = child.tools.find((entry) => entry.name === "envoy_subscribe");
+        expect(
+          (await tool?.execute("", { topics: [topic] }, undefined, undefined, child.context))
+            ?.isError
+        ).toBeFalsy();
+      }
+      const relay = natsState.controls.get(topic);
+      if (relay === undefined) throw new Error("the child topic was not registered");
+      const replies = () =>
+        natsState.published
+          .filter(({ subject }) => subject === "_INBOX.child.failure")
+          .map(({ data }) => new TextDecoder().decode(data));
+      const failed = JSON.stringify({
+        source: "github",
+        topic,
+        event_id: "failed-child-card",
+        issued_at: 1,
+        payload_summary: "child write failure fixture",
+      });
+      relay.push(failed, "_INBOX.child.failure");
+      await Promise.all([firstStarted.promise, secondStarted.promise]);
+      firstWrite.reject(new Error("first child did not write"));
+      relay.push(
+        JSON.stringify({
+          source: "github",
+          topic,
+          event_id: "later-child-card",
+          issued_at: 1,
+          payload_summary: "later frame fixture",
+        })
+      );
+      await later.promise;
+      expect(replies()).toEqual(["received"]);
+      secondWrite.reject(new Error("second child did not write"));
+      await until("the failed child-only frame acknowledged", () => replies().includes("done"));
+      expect(replies()).not.toContain("nak");
+      expect(host.parent.messages).toEqual([]);
+    } finally {
+      firstWrite.resolve();
+      secondWrite.resolve();
+      for (const child of [first, second, host.parent]) {
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+      }
+      fixture.remove();
+    }
+  });
+
+  for (const removal of [
+    "replayed parent removal",
+    "replayed wildcard removal",
+    "parent role release",
+  ] as const) {
+    test(`a ${removal} finishes before a child registers a removed topic`, async () => {
+      const fixture = transcriptFixture();
+      const roleRelease = removal === "parent role release";
+      const role = "legion-controller";
+      const topic = roleRelease
+        ? "notifications.slack.*.C0ALERTS.message"
+        : legacyDispatchIssueSubject("LEGION-1", ">");
+      const childTopic = removal === "replayed wildcard removal" ? topic.slice(0, -2) : topic;
+      const roleTopics = process.env.ENVOY_ROLE_TOPICS;
+      if (roleRelease) process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [topic] });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const order: string[] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const route = new URL(input.toString()).pathname;
+        const body = JSON.parse(init?.body?.toString() ?? "{}");
+        if (route === "/v1/roles/set") {
+          return response({
+            session_id: "ses_parent",
+            machine_id: "test",
+            dir: "/tmp/envoy-omp-test",
+            topics: [`notifications.role.${body.role}`],
+          });
+        }
+        if (route === "/v1/interests/unsubscribe" && body.topics.includes(topic)) {
+          entered.resolve();
+          await release.promise;
+          order.push("parent removed");
+        }
+        if (route === "/v1/interests/subscribe" && body.topics.includes(childTopic)) {
+          order.push("registered");
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const host = await subagentProcess(
+        `subagent-shared-interest-${removal.replaceAll(" ", "-")}`,
+        "ses_parent",
+        fixture.transcript
+      );
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const subscribe = (target: typeof child, one: string) =>
+          target.tools
+            .find(({ name }) => name === "envoy_subscribe")
+            ?.execute("", { topics: [one] }, undefined, undefined, target.context);
+        const roleSet = host.parent.tools.find(({ name }) => name === "envoy_role_set");
+        const moveRole = (role: string) =>
+          roleSet?.execute("", { role }, undefined, undefined, host.parent.context);
+        if (roleRelease) {
+          expect((await moveRole(role))?.details.following).toContain(topic);
+        } else {
+          await subscribe(host.parent, topic);
+        }
+        order.length = 0;
+        const moved = roleRelease ? moveRole("legion-reviewer") : undefined;
+        if (!roleRelease) {
+          natsState.controls.get("notifications.agent.ses_parent")?.push(
+            JSON.stringify({
+              source: "dispatch",
+              topic: "notifications.agent.ses_parent",
+              payload: JSON.stringify({
+                issue_key: "LEGION-1",
+                type: "subscription.removed",
+                actor: { kind: "user", id: "alice" },
+                notify: true,
+                payload: {
+                  session_id: "ses_parent",
+                  by: { kind: "user", id: "alice" },
+                  topics: [topic],
+                },
+              }),
+            })
+          );
+        }
+        await entered.promise;
+        const subscribed = subscribe(child, childTopic);
+        await settle();
+        release.resolve();
+        if (roleRelease) expect((await moved)?.isError).toBeFalsy();
+        expect((await subscribed)?.isError).toBeFalsy();
+        expect(order[0]).toBe("parent removed");
+        expect(order).toContain("registered");
+      } finally {
+        release.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        fixture.remove();
+        if (roleTopics === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+        else process.env.ENVOY_ROLE_TOPICS = roleTopics;
+      }
+    });
+  }
+
+  test("child exit finishes removing its topic before the Legion bridge subscribes", async () => {
+    const fixture = transcriptFixture();
+    const role = "legion-controller";
+    const topic = "notifications.slack.*.C0ALERTS.message";
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const order: string[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (route === "/v1/roles/set") {
+        return response({
+          session_id: "ses_parent",
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [`notifications.role.${body.role}`],
+        });
+      }
+      if (route === "/v1/interests/unsubscribe" && body.topics.includes(topic)) {
+        entered.resolve();
+        await release.promise;
+        order.push("removed");
+      }
+      if (route === "/v1/interests/subscribe" && body.topics.includes(topic)) {
+        order.push("registered");
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-removal-bridge", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      await claimEnvoyRole("ses_parent", role, host.parent.context);
+      const tool = child.tools.find(({ name }) => name === "envoy_subscribe");
+      expect(
+        (await tool?.execute("", { topics: [topic] }, undefined, undefined, child.context))?.isError
+      ).toBeFalsy();
+      order.length = 0;
+      const stopping = child.handlers.get("session_shutdown")?.({}, child.context);
+      await entered.promise;
+      const subscribed = subscribeLegionNotice("ses_parent", topic, host.parent.context, role);
+      await settle();
+      release.resolve();
+      await Promise.all([subscribed, stopping]);
+      expect(order).toEqual(["removed", "registered"]);
+    } finally {
+      release.resolve();
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test.each(["supported", "old", "rejected", "unavailable", "malformed", "omitted"] as const)(
+    "a task subagent advertises a shared direct address only after listener acceptance (%s)",
+    async (mode) => {
+      const fixture = transcriptFixture();
+      const broker = stubBroker(`shared-direct-address-${mode}`);
+      delete process.env.ENVOY_TOKEN;
+      const posted = recordingMessages();
+      const standIn = rowFetch();
+      const registrations: { session_id: string; topics: string[] }[] = [];
+      const senders: string[] = [];
+      const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+      const directTopic = `notifications.agent.${alias}`;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const url = new URL(input.toString());
+        const trade = await broker.trade(url, init);
+        if (trade !== undefined) return trade;
+        if (url.pathname === "/v1/messages/send") {
+          senders.push(broker.signedAs(new Headers(init?.headers).get("Authorization")));
+        }
+        const result = await standIn(input, init);
+        if (url.pathname !== "/v1/interests/subscribe") return result;
+        registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
+        if (mode === "old") return result;
+        if (mode === "omitted" && registrations.at(-1)?.topics.includes(directTopic)) {
+          return result;
+        }
+        if (mode === "unavailable" && registrations.at(-1)?.topics.includes(directTopic)) {
+          return Response.json({ error: "registration unavailable" }, { status: 503 });
+        }
+        const answer = await result.json();
+        return response({
+          ...answer,
+          subagent_direct:
+            mode === "malformed" && registrations.at(-1)?.topics.includes(directTopic)
+              ? "true"
+              : true,
+          topics:
+            mode === "rejected"
+              ? answer.topics.filter((topic: string) => topic !== directTopic)
+              : answer.topics,
+        });
+      });
+      try {
+        const host = await subagentProcess(
+          "shared-direct-address",
+          "ses_parent",
+          fixture.transcript
+        );
+        const child = await host.boot(
+          "ses_child",
+          fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+        );
+        try {
+          const id = mode === "supported" ? alias : "ses_parent";
+          const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+          const identity = await whoami?.execute(
+            "identity",
+            {},
+            undefined,
+            undefined,
+            child.context
+          );
+          const send = child.tools.find((tool) => tool.name === "envoy_send");
+          const sent = await send?.execute(
+            "send",
+            { session_id: "ses_peer", message: "work?", expects_reply: "required" },
+            undefined,
+            undefined,
+            child.context
+          );
+          if (
+            mode === "rejected" ||
+            mode === "unavailable" ||
+            mode === "malformed" ||
+            mode === "omitted"
+          ) {
+            expect(identity?.isError).toBe(true);
+            expect(sent?.isError).toBe(true);
+            expect(sent?.content[0]?.text).toContain(
+              "Envoy could not register the task subagent's direct reply address"
+            );
+            expect(posted).toEqual([]);
+            expect(senders).toEqual([]);
+          } else {
+            expect(identity?.details).toMatchObject({ sessionID: id });
+            expect(posted).toMatchObject([
+              { path: "/v1/messages/send", body: { source_session: id } },
+            ]);
+            expect(senders).toEqual(["ses_parent"]);
+          }
+          expect([...new Set(registrations.map((entry) => entry.session_id))]).toEqual([
+            "ses_parent",
+          ]);
+          expect(registrations.some((entry) => entry.topics.includes(directTopic))).toBe(
+            mode !== "old"
+          );
+          expect(natsState.controls.has(`notifications.envoy.deliver.${alias}`)).toBe(false);
+        } finally {
+          await child.handlers.get("session_shutdown")?.({}, child.context);
+          await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        }
+      } finally {
+        broker.stop();
+        fixture.remove();
+      }
+    }
+  );
+
+  test("a subagent reply copy cannot acknowledge an outstanding child write", async () => {
+    const fixture = transcriptFixture();
+    const standIn = rowFetch();
+    const writing = Promise.withResolvers<void>();
+    const received = Promise.withResolvers<void>();
+    const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+    const topic = `notifications.agent.${alias}`;
+    let writes = 0;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    try {
+      const host = await subagentProcess("pending-child-write", "ses_parent", fixture.transcript);
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl"),
+        () => {
+          writes++;
+          received.resolve();
+          return writing.promise;
+        }
+      );
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const identity = await whoami?.execute("whoami", {}, undefined, undefined, child.context);
+        expect(identity?.details.sessionID).toBe(alias);
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("no parent relay");
+        const send = (seq: number) => {
+          const inbox = `_INBOX.pending.${seq}`;
+          relay.push(
+            JSON.stringify({
+              event_id: "evt-pending",
+              source: "agent",
+              source_session: "ses_peer",
+              topic,
+              payload: "a direct reply still being written",
+              issued_at: 1,
+            }),
+            inbox,
+            {
+              [RelayHeader.subject]: topic,
+              [RelayHeader.streamSeq]: String(seq),
+              [RelayHeader.streamID]: TEST_STREAM_ID,
+              [RelayHeader.delivered]: "1",
+              [RelayHeader.storedAt]: new Date().toISOString(),
+            }
+          );
+          return inbox;
+        };
+        const settledAs = (inbox: string) =>
+          until(`${inbox} settles`, () =>
+            natsState.published
+              .filter(({ subject }) => subject === inbox)
+              .map(({ data }) => new TextDecoder().decode(data))
+              .find((value) => value === "done" || value.startsWith("nak"))
+          );
+        const original = send(11);
+        await received.promise;
+        expect(await settledAs(send(12))).toMatch(/^nak/);
+        await child.handlers.get("message_end")?.(
+          {
+            message: {
+              role: "custom",
+              customType: "envoy-message",
+              details: { subagentDelivery: `${TEST_STREAM_ID}:11` },
+            },
+          },
+          child.context
+        );
+        expect(await settledAs(original)).toBe("done");
+        expect(await settledAs(send(13))).toBe("done");
+        expect(writes).toBe(1);
+      } finally {
+        writing.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
+
+  test("a late legacy registration answer cannot address a stopped parent", async () => {
+    const fixture = transcriptFixture();
+    const posted = recordingMessages();
+    const standIn = rowFetch();
+    const arrived = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      const { topics } = JSON.parse(init?.body?.toString() ?? "{}");
+      if (topics.includes("notifications.agent.subagent~c2VzX3BhcmVudA~ses_child")) {
+        arrived.resolve();
+        await reply.promise;
+        return result;
+      }
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    try {
+      const host = await subagentProcess("late-legacy", "ses_parent", fixture.transcript);
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const send = child.tools.find((tool) => tool.name === "envoy_send");
+        const sent = send?.execute(
+          "send",
+          { session_id: "ses_peer", message: "work?", expects_reply: "required" },
+          undefined,
+          undefined,
+          child.context
+        );
+        await arrived.promise;
+        const stopping = host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        reply.resolve();
+        expect((await sent)?.isError).toBe(true);
+        expect(posted).toEqual([]);
+        await stopping;
+      } finally {
+        reply.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
+
+  test("a stale subagent registration cannot drop the address installed after a parent switch", async () => {
+    const fixture = transcriptFixture();
+    const standIn = rowFetch();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+    let held = false;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      const { topics } = JSON.parse(init?.body?.toString() ?? "{}");
+      if (!held && topics.includes(`notifications.agent.${alias}`)) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    try {
+      const host = await subagentProcess(
+        "subagent-stale-registration",
+        "ses_parent",
+        fixture.transcript
+      );
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        if (whoami === undefined) throw new Error("no Envoy address tool");
+        const address = (id: string) => whoami.execute(id, {}, undefined, undefined, child.context);
+        const old = address("old");
+        await entered.promise;
+        await host.parent.handlers.get("session_switch")?.(
+          { reason: "new" },
+          sessionWithTranscript(
+            "ses_away",
+            fixture.transcript("2026-09-23T00-01-00-000Z_ses_away.jsonl"),
+            host.heartbeats
+          )
+        );
+        await host.parent.handlers.get("session_switch")?.(
+          { reason: "resume" },
+          host.parent.context
+        );
+        const replacement = address("replacement");
+        // The replacement inserts its route before waiting behind the old registration.
+        const queued = Promise.withResolvers<void>();
+        setImmediate(queued.resolve);
+        await queued.promise;
+        release.resolve();
+        expect((await old).isError).toBe(true);
+        expect((await replacement).details).toMatchObject({ sessionID: alias });
+      } finally {
+        release.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
 
   test("a task subagent's sends name the parent as their source session", async () => {
     const fixture = transcriptFixture();
@@ -25175,6 +26046,21 @@ describe("envoy OMP extension", () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
+      // The host keeps one roster entry for the top-level session across a switch, whose live
+      // id moves with it, and lists the subagent with the id of the main session it spawned under.
+      let parentID = "ses_parent";
+      const liveParent = { sessionManager: { getSessionId: () => parentID } };
+      testAgentRoster().push(
+        { id: "Main", kind: "main", session: liveParent, sessionFile: null },
+        {
+          id: "Scout",
+          kind: "sub",
+          parentId: "Main",
+          history: { rootSessionId: "ses_parent" },
+          session: liveSession("ses_child"),
+          sessionFile: null,
+        }
+      );
       const host = await subagentProcess("switched-parent", "ses_parent", fixture.transcript);
       const child = await host.boot(
         "ses_child",
@@ -25182,6 +26068,7 @@ describe("envoy OMP extension", () => {
       );
       // A /fork or /handoff mints a new id for the same conversation; the parent's instance
       // republishes it, and the subagent's reply address must move with it.
+      parentID = "ses_parent_next";
       await host.parent.handlers.get("session_switch")?.(
         { reason: "fork" },
         sessionWithTranscript(
@@ -25318,7 +26205,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a session that switches transcripts leaves no record for a subagent of the old one", async () => {
+  test("a subagent of a session that switches transcripts follows it, never to the id it retired", async () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
@@ -25328,8 +26215,9 @@ describe("envoy OMP extension", () => {
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_a/Scout.jsonl")
       );
       // ses_a forks into a new id under a new transcript, and a second top-level session runs
-      // beside it, so nothing is unambiguous any more: the entry under ses_a's old transcript
-      // must be gone, or this subagent would be handed an id its session has retired.
+      // beside it. The record keeps the transcripts ses_a's instance has held, so this subagent
+      // resolves to that instance under the id it holds now: never ses_a, which it retired, and
+      // never ses_b.
       await host.parent.handlers.get("session_switch")?.(
         { reason: "fork" },
         sessionWithTranscript(
@@ -25342,17 +26230,17 @@ describe("envoy OMP extension", () => {
 
       const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
       const result = await whoami?.execute("call-1", {}, undefined, undefined, child.context);
-      expect(result?.details).toMatchObject({ sessionID: "" });
+      expect(result?.details).toMatchObject({ sessionID: "ses_a_next" });
       await child.tools
         .find((tool) => tool.name === "envoy_send")
         ?.execute(
           "call-send",
-          { session_id: "ses_target", message: "orphaned by the fork" },
+          { session_id: "ses_target", message: "after the fork" },
           undefined,
           undefined,
           child.context
         );
-      expect(posted[0]?.body).not.toHaveProperty("source_session");
+      expect(posted.map((request) => request.body.source_session)).toEqual(["ses_a_next"]);
     } finally {
       fixture.remove();
     }
@@ -25390,36 +26278,107 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a subagent that outlives its session's shutdown reports no address", async () => {
+  test("a task subagent resolves its direct relay after a lazy parent gets an id", async () => {
     const fixture = transcriptFixture();
+    const posted = recordingMessages();
+    const standIn = rowFetch();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    let parentID = "";
+    const parentFile = fixture.transcript("2026-09-23T00-01-00-000Z_ses_parent.jsonl");
+    const childFile = fixture.transcript("2026-09-23T00-02-00-000Z_ses_old/Scout.jsonl");
+    testAgentRoster().push(
+      {
+        id: "Main",
+        kind: "main",
+        session: { sessionManager: { getSessionId: () => parentID } },
+        sessionFile: parentFile,
+      },
+      {
+        id: "Scout",
+        kind: "sub",
+        parentId: "Main",
+        session: liveSession("ses_child"),
+        sessionFile: childFile,
+      }
+    );
     try {
-      const posted = recordingMessages();
-      const host = await subagentProcess("shutdown-parent", "ses_parent", fixture.transcript);
-      const child = await host.boot(
-        "ses_child",
-        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
-      );
-      // The session deregisters with the listener here, so it is no longer an address a reply
-      // reaches — the `no live session` failure this whole record exists to stop.
-      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
-
-      const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
-      const result = await whoami?.execute("call-1", {}, undefined, undefined, child.context);
-      expect(result?.details).toMatchObject({ sessionID: "" });
-      await child.tools
-        .find((tool) => tool.name === "envoy_send")
-        ?.execute(
-          "call-send",
-          { session_id: "ses_target", message: "after the parent went away" },
+      const host = await subagentProcess("late-direct-parent", "", fixture.transcript);
+      const child = await host.boot("ses_child", childFile);
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const before = await whoami?.execute("before", {}, undefined, undefined, child.context);
+        expect(before?.details).toMatchObject({ sessionID: "" });
+        parentID = "ses_parent";
+        await host.parent.handlers.get("session_switch")?.(
+          { reason: "fork" },
+          sessionWithTranscript(parentID, parentFile, host.heartbeats)
+        );
+        const send = child.tools.find((tool) => tool.name === "envoy_send");
+        await send?.execute(
+          "send",
+          { session_id: "ses_peer", message: "work?", expects_reply: "required" },
           undefined,
           undefined,
           child.context
         );
-      expect(posted[0]?.body).not.toHaveProperty("source_session");
+        expect(posted).toMatchObject([
+          { body: { source_session: "subagent~c2VzX3BhcmVudA~ses_child" } },
+        ]);
+      } finally {
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
     } finally {
       fixture.remove();
     }
   });
+
+  test.each([false, true])(
+    "a subagent that outlives its parent's shutdown reports no address (another root: %s)",
+    async (anotherRoot) => {
+      const fixture = transcriptFixture();
+      try {
+        const posted = recordingMessages();
+        const host = await subagentProcess("shutdown-parent", "ses_parent", fixture.transcript);
+        const child = await host.boot(
+          "ses_child",
+          fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+        );
+        const other = anotherRoot
+          ? await host.boot(
+              "ses_other",
+              fixture.transcript("2026-09-23T00-02-00-000Z_ses_other.jsonl")
+            )
+          : undefined;
+        // The session deregisters with the listener here, so it is no longer an address a reply
+        // reaches — the `no live session` failure this whole record exists to stop.
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const result = await whoami?.execute("call-1", {}, undefined, undefined, child.context);
+        expect(result?.details).toMatchObject({ sessionID: "" });
+        await child.tools
+          .find((tool) => tool.name === "envoy_send")
+          ?.execute(
+            "call-send",
+            { session_id: "ses_target", message: "after the parent went away" },
+            undefined,
+            undefined,
+            child.context
+          );
+        expect(posted[0]?.body).not.toHaveProperty("source_session");
+        if (other !== undefined) {
+          await other.handlers.get("session_shutdown")?.({}, other.context);
+        }
+      } finally {
+        fixture.remove();
+      }
+    }
+  );
 
   test("a subagent's publish to a role its own parent holds says it was not delivered", async () => {
     const fixture = transcriptFixture();
@@ -25569,6 +26528,44 @@ describe("envoy OMP extension", () => {
 
     expect(registrations).toEqual(["ses_ephemeral"]);
     expect(heartbeats).toHaveLength(1);
+  });
+
+  test("a task subagent without root history subscribes through its live roster parent", async () => {
+    const parent = sessionContext("ses_roster_parent");
+    const other = sessionContext("ses_roster_other");
+    const child = sessionContext("ses_roster_child");
+    testAgentRoster().push(
+      { id: "Other", kind: "main", session: other, sessionFile: null },
+      { id: "Main", kind: "main", session: parent, sessionFile: null },
+      { id: "Scout", kind: "sub", parentId: "Main", session: child, sessionFile: null }
+    );
+    const registrations = recordingRegistrations();
+    // Load after the stand-in host installs its provider mocks.
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?live-roster-parent");
+    const fixtures = [];
+    try {
+      for (const context of [other, parent, child]) {
+        const fixture = createPi();
+        fixtures.push({ fixture, context });
+        await envoyExtension(fixture.pi);
+        await fixture.handlers.get("session_start")?.({}, context);
+      }
+      const subscribe = fixtures[2]?.fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+      const topic = "notifications.team.deploys";
+      const result = await subscribe?.execute(
+        "call-1",
+        { topics: [topic] },
+        undefined,
+        undefined,
+        child
+      );
+      expect(result?.details.added).toEqual([topic]);
+      expect(registrations).toEqual(["ses_roster_other", "ses_roster_parent", "ses_roster_parent"]);
+    } finally {
+      for (const { fixture, context } of fixtures.reverse()) {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
   });
 
   test("registers the session title from the host and refreshes it on heartbeat", async () => {

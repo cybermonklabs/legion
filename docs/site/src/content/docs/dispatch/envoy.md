@@ -64,7 +64,19 @@ notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run wit
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
+notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
 ```
+
+An agent session receives `ci` and `stream` topics only when its subscription names that kind.
+For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those two
+kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>` or `….stream.>`. A wildcard
+in the owner or repository position does not replace the kind name. The Legion daemon names
+`stream.>` for each repository it reads; Dispatch's intake excludes both kinds.
+
+With `ENVOY_GITHUB_BODIES=on`, each event of a non-CI kind also carries GitHub's own body
+(`github_event`, `github_body`), or, for a body too large for one message, a marker
+(`github_body_omitted`) that names the delivery's object and keeps the capped `payload`. Unset, the
+events are as before; a reader of the body falls back to `payload` for an event without one.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the listener also publishes each CI delivery whole on its `ci`
 subject: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status`
@@ -296,6 +308,31 @@ Both copies carry the same event ID and dedupe key, so a host that follows both 
 If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
 
 Unlinked project documents and project settings keep their own subjects.
+
+A Legion run's records go out on a family of their own:
+
+```text
+notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.recorded and plan.recorded
+```
+
+Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
+The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.
+It carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload: the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, but with `plan_document` null, since a write does not read the plan), with `id` the workflow node's id and `changed` the fields of the record that write set.
+`changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
+So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent the issue back to (`returned_to`).
+A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
+The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
+A session receives the records of a project it holds and no other, as it receives an issue's events.
+A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
+An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.
+A reader that needs the rest reads it from `GET /api/v1/events/log?after=<id - 1>&limit=1`, which serves every row of the log whatever owns it, with `issue_key` null and the issue in `payload.issue`.
+An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
+
+Each build says whether it publishes the records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
+A row without the lists is a build that publishes neither event and adds no field.
+While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
+A build is announced only once every process serves it, so the writes of a roll forward come before the newer build's `announced_at`, and those of a rollback after the `announced_at` of the build rolled back from.
+A reader that needs every write therefore reads from `server_build_announcements`, which outlives any bus message, which builds publish the records, and takes the writes around each change of build from the step and plan tables.
 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 
@@ -711,10 +748,38 @@ its messages from a NATS subscription of its own, so a message published while t
 running, was restarting or had lost its connection, or while its listener restarted, reaches the
 session once when it is back, up to 72 hours later.
 The one exception is a message so close to the NATS payload limit (1 MiB by default) that its
-delivery, the message with the listener's headers, is past that limit. The listener marks such a
-message delivered without sending it, logs a warning that names the session and the event, and
-goes on to the session's next message: the session does not receive that message, and it does not
-hold back the messages after it.
+delivery, the message with the listener's headers, is past that limit. The listener accepts no such
+message from a sender that waits for its answer: a send, a publish on a topic the stream keeps and
+a role send's forward to a live holder are answered `413` when the message, with the most bytes
+those headers can take (264 bytes beside the subject the message is stored on), is past the limit,
+and the answer names the message's size, its delivery's size and the limit. A message past the
+limit itself is answered `413` naming its size with its headers and the limit, whoever holds the
+role it names and with or without a keep, and a GitHub or Slack delivery past either bound is
+refused `422`. A message stored another way can still be in that band, such as a message Dispatch's
+outbox sends, a role message kept for the role's next holder, or one stored under a larger limit.
+The session gets a notice in its place: a message from Envoy (`source` `envoy`) on the message's
+own topic, under the same headers and reply subject, whose summary begins
+`a message too large to deliver:` and whose payload names the message's stream sequence, its size,
+its delivery's size and the limit, and its event id, topic, source, sender session, summary and
+GitHub repository where they fit. The topic is kept whole up to the longest subject NATS takes,
+and one that is empty or longer gives way to the subject the message was stored on. The event id,
+source, sender session and summary are each cut to one line of 160 characters. A repository
+longer than GitHub allows and a role the notice would have to cut are left out, and each is kept
+whole otherwise. A notice that is still too large is sent bare: with none of the message's texts,
+and the subject the message was stored on as its topic. The payload's `cut` names each text the
+notice does not carry as the message held it. The session answers the notice as it would the
+message: its `done` marks the message delivered, and a `nak` has the message sent again, and so
+the notice again. The listener marks nothing delivered on its own, and logs one warning for each
+notice it sends, naming the session, the stream sequence, the event and the topic, so a `nak`, or
+a restart of the session's delivery before the session answered, sends the notice and its warning
+again. The messages after it still arrive.
+The one message no notice stands for is one on a NATS server whose payload limit cannot hold even
+the bare notice with the listener's headers: the listener sends nothing, starts the session's
+delivery again at the first message it has not marked delivered, as after any send that fails,
+and leaves that message undelivered, so it holds back the messages after it. Through an edge
+listener's relay socket a notice reaches the session only when the message it stands for is one
+the session's own token may receive, and only as the notice the listener builds of the message the
+stream holds; a notice the socket cannot check that way is answered `nak`, so it comes again later.
 A session registers no port of its own, and the listener opens no connection to a session: a
 registration naming a port above 0 is refused `400` naming the `port` field, and the answer's
 `port` is always 0.

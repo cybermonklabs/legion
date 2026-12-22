@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -281,8 +281,8 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 		if coming {
-			return routineWaiting{err: fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
-				errNoticeWaits, architect, row.Issue, published)}
+			return wait.Routine(fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
+				errNoticeWaits, architect, row.Issue, published))
 		}
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
@@ -334,9 +334,9 @@ const refusedNoReaderOutcome = "not delivered: the listener refused the message 
 // (messageRefused, finishRefused). Only architect and controller notices are decoded.
 // noReaderNoticeRow selects the original row, and noReaderRecordEndedTx writes the end for that
 // row's recipient, as it does for ordinary endings. The outcome includes the refusal as the row
-// and its ERROR line keep it (kept), with no moment of delivery. endRefused runs the write before
-// the delete in the finish's own transaction, so both commit together or neither does. Other rows
-// return no write.
+// and its ERROR line keep it (kept), with no moment of delivery. endRefusedNoReader runs the write
+// before the delete in the finish's own transaction, under the runner, so both commit together or
+// neither does. Other rows return no write.
 func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(context.Context, pgx.Tx) error, error) {
 	recipient := store.NoReaderArchitect
 	switch row.Kind {
@@ -371,19 +371,17 @@ func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(con
 // (mark, which reholdNotice marks processed): an earlier listener can send that report before its
 // HTTP answer reaches this executor, and the re-hold then queued a copy, whose record says no
 // delivery while it waits, or wrote that the notice ended undelivered, and this answer overwrites
-// neither. It reads the mark under the lifecycle serializer, and a re-hold marks before it takes
-// the serializer to write the record, so a report whose mark this read misses writes after this
-// delivery, and its record stands. A notice of any other kind writes nothing.
+// neither. It reads the mark under the project barrier held exclusive, and a re-hold of such a
+// notice marks and writes the record under it too, so the two commit one after the other: a
+// report whose mark this read misses writes after this delivery, and its record stands. A notice
+// of any other kind writes nothing.
 func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxRow, notice record.Notice, mark string) error {
 	observed, ok := noReaderNoticeRow(row.ID, notice)
 	if !ok {
 		return nil
 	}
 	reported := false
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err = treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	if err := store.TransactScoped(ctx, r.pool, "record a no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if reported, err = r.records.Processed(ctx, tx, reholdMarks, mark); err != nil || reported {
 			return err
 		}
@@ -420,7 +418,7 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, row int6
 	if !ok {
 		return nil
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.pool, "end a no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.noReaderRecordEndedTx(ctx, tx, issue, observed, recipient, mark, outcome)
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, observed, issue, err)
@@ -428,8 +426,8 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, row int6
 	return nil
 }
 
-// noReaderRecordEndedTx writes outcome for recipient on the record of observed. The store takes
-// the lifecycle serializer before updating the record (store.EndNoReaderNoticeTx). A delivery
+// noReaderRecordEndedTx writes outcome for recipient on the record of observed, in a transaction
+// that holds the project barrier (store.EndNoReaderNoticeTx refuses any other). A delivery
 // records this run's moment; an undelivered ending records none. A re-hold's mark is processed
 // first in the same transaction, and a duplicate mark writes nothing. A missing record is logged
 // only once the transaction commits (noReaderUnrecorded, pg.OnCommit).
@@ -544,12 +542,20 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	if err != nil {
 		return err
 	}
-	if !holdsRole(held) {
+	if held.ProjectReleased() || !holdsRole(held) {
 		root, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
 		}
-		if stoppedWithTree(lingers, held) {
+		stopped := stoppedWithTree(lingers, held)
+		if lingers && !stopped && held.ProjectReleased() {
+			_, starts, err := r.bootStartComing(ctx, held)
+			if err != nil {
+				return err
+			}
+			stopped = !starts
+		}
+		if stopped {
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}
@@ -589,33 +595,35 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	superseded := false
 	// The re-hold is its own transaction, so it owns the commit hook the row's write registers
 	// (projectRecords, pg.OnCommit), as ApplyFact does for a fact's rows, and the hook that
-	// logs the copy it queued.
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	// logs the copy it queued. A no-reader notice's re-hold re-opens its record, which takes the
+	// barrier (store.ReopenNoReaderNoticeTx), so it runs under the runner, exclusive, and its body
+	// alone re-opens; the re-hold of any other notice takes no barrier and cannot reach the re-open.
+	// markPublish answers whether the re-hold goes on: a superseded catch-up and a publish marked
+	// already write nothing more.
+	markPublish := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		if notice.CatchUp != nil {
 			recorded, err := r.records.Issue(ctx, tx, issue)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if superseded = catchUpSuperseded(*notice.CatchUp, held.Claim, recorded); superseded {
-				return nil
+				return false, nil
 			}
 		}
 		fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark)
 		if err != nil || !fresh {
-			return err
+			return false, err
 		}
 		pg.OnCommit(ctx, func() {
 			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
 		})
-		if notice.Kind == record.WorkspaceNoReaderNotice {
-			if _, err := store.ReopenNoReaderNoticeTx(ctx, tx, observed); err != nil {
-				return err
-			}
-		}
-		// A copy of a catch-up whose row still claims decisions (the confirmed route's answer, in the
-		// row's own run) takes those claims over before the row finishes and its deletion releases
-		// them, so no other start or catch-up names what the copy will.
+		return true, nil
+	}
+	// queue writes the copy. A copy of a catch-up whose row still claims decisions (the confirmed
+	// route's answer, in the row's own run) takes those claims over before the row finishes and its
+	// deletion releases them, so no other start or catch-up names what the copy will.
+	queue := func(ctx context.Context, tx pgx.Tx) error {
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
 			id, err := r.records.EnqueueID(ctx, tx, row)
 			if err != nil {
@@ -624,7 +632,26 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			return r.records.MoveKeptClaims(ctx, tx, reported.claims, id)
 		}
 		return r.records.Enqueue(ctx, tx, row)
-	}); err != nil {
+	}
+	if notice.Kind == record.WorkspaceNoReaderNotice {
+		err = store.TransactScoped(ctx, r.pool, "re-hold a no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if goOn, err := markPublish(ctx, tx); err != nil || !goOn {
+				return err
+			}
+			if _, err := store.ReopenNoReaderNoticeTx(ctx, tx, observed); err != nil {
+				return err
+			}
+			return queue(ctx, tx)
+		})
+	} else {
+		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if goOn, err := markPublish(ctx, tx); err != nil || !goOn {
+				return err
+			}
+			return queue(ctx, tx)
+		})
+	}
+	if err != nil {
 		return err
 	}
 	if superseded {

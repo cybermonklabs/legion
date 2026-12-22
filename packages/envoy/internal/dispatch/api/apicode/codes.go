@@ -174,14 +174,20 @@ var (
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
-	// ArtifactNotFound also answers a caller that cannot see a document's project (access.Resolve),
-	// as do IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
-	// project's key. A route that reads the document by its id runs its handler, marked
-	// (markDocumentHidden), whose read by id gives the 404 of an id no document has; every other
-	// route is answered before its handler runs, from the caller's own spelling of the path
-	// (withinSeenDocument, missingDocumentAnswer, hiddenDocumentRefs in api's document_project.go).
-	// A short id that only such items carry answers as one that names none, and no candidates list
-	// names an item of a project the caller cannot see.
+	// ArtifactNotFound also answers a caller that cannot see a document's project, as do
+	// IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
+	// project's key. A route whose path names a document is sightPath on that row, so the sight
+	// gate is its one rule and answers such a caller before the project check, the body's decoder,
+	// the Idempotency-Key layer or the route reads anything (api's sight.go). The two pairs held
+	// until a project is private (sightUntilPrivate), a person's read state of a document and the
+	// target of a document mark, are held behind the gate by a check of their own, on the viewer
+	// the gate resolved: a route that reads the document by its id runs its handler marked
+	// (markedByID), whose read by id gives the 404 of an id no document has, and the other
+	// is answered from the caller's own spelling of the path (withinSeenDocument,
+	// missingDocumentAnswer). A read whose query or body names a document answers it the same way
+	// (hiddenDocumentRefs, all in api's document_project.go). A short id that only such items carry
+	// answers as one that names none, and no candidates list names an item of a project the caller
+	// cannot see.
 	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
 	// ArtifactNotUntouched refuses the removal of a document that holds something or that
 	// something names, of the issue's spec, of a document that plays a role and of an artifact that
@@ -501,7 +507,7 @@ var (
 	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
 	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one
 	// it shares with an ask the caller sees names that ask alone, never ID_AMBIGUOUS (refs'
-	// andItemReads). A body that names the ask answers alike: an ask or a thread item of PATCH
+	// andReads). A body that names the ask answers alike: an ask or a thread item of PATCH
 	// /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the caller does not
 	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
 	// project-scoped broker token whose person cannot see the project gets [ProjectScope], the
@@ -519,6 +525,7 @@ var (
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionLabelNotPermitted  = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
 	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	MentionInput             = both("MENTION_INPUT", http.StatusBadRequest)
@@ -570,10 +577,11 @@ var (
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
 	// reads), so the two spellings change together: no mechanism shares a value between the two
 	// Go modules.
-	ParentContended      = both("PARENT_CONTENDED", http.StatusConflict)
-	ParentStatusConflict = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
-	StatusChangeInput    = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
-	StatusWriteInput     = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
+	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
+	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden)
 	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
@@ -621,6 +629,16 @@ var (
 	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
 	// deployment rather than to any one project.
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
+	// RestrictedMember refuses a restricted member a route that holds rows of projects it may not
+	// see and no rule of its own for them, among them every route whose rows are not yet held to
+	// what its caller sees (holdToSight, sightUntilPrivate), which admits every full member.
+	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden)
+	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
+	// record a broker token's proof, or not answering within its bound: the request was never
+	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
+	// proof store rather than the secrets broker, whose answer about the token was already in
+	// hand (brokerTokenActor).
+	ProofStoreUnavailable = both("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
@@ -713,6 +731,7 @@ var (
 	ThreadForbidden   = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput     = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput      = both("TOKEN_ID_INPUT", http.StatusBadRequest)
+	TokenExpired      = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked      = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput  = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
 	TurnRequiresAsk   = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
@@ -1010,6 +1029,14 @@ var (
 	// readsProjectRepositories (project_repositories.go).
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
 
+	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
+	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
+	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)
+	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound)
+	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
+	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
+	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
+
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
 	// ids answer the broker's own 404 as one of these. AskNotFound also answers an ask its caller
@@ -1157,12 +1184,13 @@ var (
 	// code, and those edits may be the only copy of what a person typed.
 	ArtifactTextNotFound = v1Only("ARTIFACT_TEXT_NOT_FOUND", http.StatusNotFound)
 
-	// The refusals of a read at a past time that answers as_of, which only a /api/v1 route is:
-	// /api/v2 stands at main's freeze
-	// (dispatch://INFRA-4071/spec R2). InvalidAsOf is an as_of the gate cannot read, one sent more
-	// than once, or a cut later than the database's present time (asOfGate); AsOfSearchNotFilled
-	// is a search at a cut that the keyword table's fill has not reached (writeSearchNotFilled).
-	InvalidAsOf         = v1Only(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
+	// The refusals of a read at a past time that answers as_of: every such /api/v1 route, and the
+	// one /api/v2 row that answers it, GET /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md,
+	// decision 18); the rest of /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2).
+	// InvalidAsOf is an as_of the gate cannot read, one sent more than once, or a cut later than
+	// the database's present time (asOfGate); AsOfSearchNotFilled is a search at a cut that the
+	// keyword table's fill has not reached (writeSearchNotFilled).
+	InvalidAsOf         = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
 	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 
 	// The refusals of POST /api/v1/projects/{key}/results, a CI job's write of the result of a

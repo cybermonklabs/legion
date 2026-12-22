@@ -238,6 +238,11 @@ type Options struct {
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
 	// DispatchProject is the project the issues of Project are recorded under (config's project).
 	Namespace, Project, DispatchProject string
+	// RetireProjectRulesConfigMap selects the ConfigMap for previewing removal of the
+	// legacy rules.md projection from stored Sandbox templates. Empty disables retirement.
+	RetireProjectRulesConfigMap string
+	// RetireProjectRulesApply writes the change instead of previewing it. It requires a target.
+	RetireProjectRulesApply bool
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -360,6 +365,8 @@ type Options struct {
 	// controller's pod then runs the launcher's roles-dir form, so no role's process reads the
 	// token (controllerPod.launcherContainer).
 	SessionStore ompsessions.Store
+	// CaptureSessionEvidence gives each Oh My Pi shim an exact native session ID to record.
+	CaptureSessionEvidence bool
 	// Agent is the command the shim wraps, before the Oh My Pi arguments the runtime appends
 	// (agentArgv: `--extension <envoy plugin> --extension <legion plugin> --model <model>`, the
 	// model runtime.SpawnSpec.OhMyPiModel answers, `--resume`, `--mode rpc`,
@@ -609,7 +616,9 @@ type Options struct {
 	// LaunchTakes is the daemon's record of a launch's own replacement of an issue pod
 	// (runtime.LaunchTakes, R7 of #5285): relaunch hands it what LaunchTook will be
 	// handed, before the replacement takes anything, and a record that cannot be written fails
-	// the launch, which then takes nothing. nil records nothing.
+	// the launch, which then takes nothing. A record refused because a stop of a project's pause
+	// covers the pod (runtime.ErrPauseStopCovers) keeps the pod, and the launch waits for its
+	// update round (pauseStopAtRecord). nil records nothing.
 	LaunchTakes runtime.LaunchTakes
 	// LaunchTook is the daemon's word of a launch's own replacement of an issue pod
 	// (runtime.LaunchTook, R7 of #5285): relaunch hands it the pod, why the launch
@@ -626,6 +635,34 @@ type Options struct {
 	// before its supervision opens, so it binds this through the holder RoundPodEnds goes through
 	// (internal/daemon's launchRounds). nil tells nobody.
 	LaunchTook runtime.LaunchTook
+	// PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a
+	// role of an issue (runtime.PauseStopCovers): what they say of a pod of the issue that a
+	// claim's launch would end. relaunch asks it under the pod's launch turn of a pod a round
+	// covers that the launch would replace for a reason of its own (took, launchReplacement), and
+	// ensureSandbox of the pod of a Running Sandbox it would suspend to relabel it for the issue's
+	// new tree: the Sandbox's live pod, or a pod of its own that is not live and not already being
+	// deleted. Where a stop covers the pod, a launcher of a live pod reads every head of its disk
+	// first, and a pod that is not live is a read that cannot be made (pauseStopRead): a read that
+	// finds work that origin lacks, or that cannot be made, keeps the pod, and the launch touches
+	// nothing and waits for the pod's update round (runtime.AwaitingPodRound); a clean read lets
+	// the act go on. Where the daemon keeps the pod now (runtime.PauseStopKeepNow), the launch
+	// keeps it in the same way with no read (pauseStopKeptNow). In relaunch an answer that no stop
+	// covers a live pod is asked again after the launch's own ordinary read (launchTaken): a stop
+	// that covers the pod then keeps it the same way, since no read of every head was made, the
+	// stop came during the read (pauseStopRecheck), and a keep now keeps it too. The relabel makes
+	// no read of its own and asks once. An error fails the launch before anything of the pod is
+	// touched. The daemon builds the runtime before its supervision opens, so it binds this
+	// through the holder RoundPodEnds goes through (internal/daemon's launchRounds).
+	// nil covers no pod.
+	PauseStopCovers runtime.PauseStopCovers
+	// PauseStopKept is the daemon's record of a launch's keep of a pod a stop of a project's pause
+	// covers, over the launcher's read of every head of its disk that found work origin lacks or
+	// could not be made (runtime.PauseStopKept): pauseStopRead hands it the pod, the moment the
+	// read began and what the read found, under the pod's launch turn, so the daemon's next answer
+	// to PauseStopCovers keeps the pod with no read while nothing has happened that can change what
+	// the read finds. It is bound through the same holder as PauseStopCovers. nil records nothing,
+	// and each launch then reads the disk again.
+	PauseStopKept runtime.PauseStopKept
 	// LaunchMarkRefused is the daemon's word that the gateway-class mark of a launch's pod is due:
 	// Kubernetes refused a write of the mark the launch made, or its answer was lost. The writes are
 	// the create of the launch's Sandbox, its pod template, a pass of its mark's writes, and the
@@ -657,6 +694,14 @@ type Options struct {
 	// daemon that runs with no GitHub App, which refuses the start of every role whose launcher
 	// names a tag and starts a launcher that names none as it is.
 	LeakCheck LeakCheckReader
+	// ProjectReleaseHolds is whether the daemon's project release holds every pod of the project
+	// now (internal/daemon's projectRelease). While it answers true the
+	// runtime makes no pod: createSandbox, the Running patch of a relaunch and of a repository
+	// cache's pod, ensureCacheSandbox, createProbe, ReplacePod and ReplaceIssuePod (replaceRoundPod)
+	// each refuse with runtime.ErrProjectReleased before they write anything (releaseHolds). It is
+	// read at each of those acts rather than once, because the mark is set while the daemon runs
+	// and cleared again only when the release's record could not be written. Nil holds nothing.
+	ProjectReleaseHolds func() bool
 	// Now stamps observations and ages pods and orphans; time.Now when nil.
 	Now func() time.Time
 	// Log receives what the runtime decides without being asked; slog.Default() when nil.
@@ -697,10 +742,19 @@ type DispatchCredential struct {
 // started with DISPATCH_TOKEN in their start command's Files, whichever daemon started them: the
 // launcher deletes those files with the generation, so a token handed to a role lives exactly as
 // long as the generation it was handed to.
+//
+// Complete is whether LiveLaunches counts the current generation of every claim: true once a
+// reconciliation has adopted every known claim that names a process, and each claim it adopted has
+// been read running, has left the watch or has been launched again. A restarted daemon learns an
+// earlier daemon's generations only from those reads, so until then LiveLaunches can be lower than
+// the generations that carry a token. It can be true for a short time while a process its claim has
+// let go still holds a token: between a relaunch's start and the earlier process's stop, or after
+// a daemon stopped in the middle of a launch. The claim's next launch stops that process.
 type DispatchTokens struct {
 	TransitionLaunches   int
 	LastTransitionLaunch time.Time
 	LiveLaunches         int
+	Complete             bool
 }
 
 // AgentSecrets is the secrets broker the runtime enrolls every pod with: the URL the

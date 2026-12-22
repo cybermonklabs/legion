@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The tool `dispatch_issue_update` takes no `include_parent`, and `ISSUE_STATUS_OPTIONS` holds
+  `include_children` and `unlink_children` alone. Its description states Dispatch's one parent
+  status rule, a closed issue has no open issue below it, where Dispatch keeps it for a project,
+  and that a status change that reopens an issue moves each closed issue above it in such a project
+  to `in_progress`; the rule that a parent is in work while a child is, is gone.
+time: 2026-12-15T21:04:09Z
+custom:
+    Issue: INFRA-3570

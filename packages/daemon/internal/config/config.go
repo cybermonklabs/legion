@@ -93,6 +93,12 @@ const (
 	ControllerLaunchDaemon ControllerLaunch = "daemon"
 )
 
+// The two values of `fact_scope` (Config.FactScope).
+const (
+	FactScopeTree   = "tree"
+	FactScopeSerial = "serial"
+)
+
 // Config is the daemon's settled configuration: the file, the environment, and the defaults
 // resolved into the values the daemon runs on.
 type Config struct {
@@ -128,6 +134,10 @@ type Config struct {
 	// bound the daemon boots with; the controller or the operator sets another while the daemon
 	// runs, which stands until it is cleared (store.EffectiveP0Bound).
 	AdmissionP0Bound *int
+	// FactScope is `fact_scope`: `tree`, the default, under which a write the daemon scopes to its
+	// issue trees takes the project barrier shared and its trees' keys, or `serial`, under which every
+	// write takes the project barrier exclusive (treelock.UseSerial).
+	FactScope string
 
 	// DaemonURL is the API address every pane is told (`LEGION_DAEMON_URL`), with no trailing
 	// slash; the loopback address on Port unless the file names another.
@@ -333,15 +343,13 @@ type Config struct {
 	// an issue's Dispatch status can stand wrong before the daemon puts it back: an operator who
 	// raises it to quiet the controller slows that repair by as much.
 	ControllerWakeInterval time.Duration
+	// BlockerMergeEndsWait is on only after the project removes its deploy-only start holds.
+	BlockerMergeEndsWait bool
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch
-	// ControllerP0 is `controller_p0`: whether the daemon publishes the registered controller's
-	// session to Dispatch, where it lets that session's broker credential make work of the project
-	// P0 with no `p0` scope (internal/daemon's publishProjectController). Off by default, and then
-	// each publication clears the binding, so Dispatch refuses the controller's P0 write as any
-	// other role's. Only a daemon under DispatchTokenBroker publishes at all: under the shared token
-	// the key changes nothing, which the loader warns of (resolveControllerP0).
+	// ControllerP0 lets a broker-enabled daemon grant its registered controller P0 authority
+	// in Dispatch. It does not control the controller's status authority.
 	ControllerP0 bool
 	// ControllerTurnBound is `controller_turn_bound_minutes`: how long a turn of the daemon's own
 	// controller (`controller: daemon`) may stay open before its keeper ends that launch, whether
@@ -573,6 +581,7 @@ type fileConfig struct {
 	StateDir         *string
 	AdmissionCap     *int
 	AdmissionP0Bound *int
+	FactScope        *string
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
@@ -582,6 +591,9 @@ type fileConfig struct {
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
+
+	BlockerMergeEndsWait *bool
+
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
 	WorkerWakesPerMinute *int
@@ -1762,6 +1774,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		}
 		cfg.AdmissionP0Bound = new(*file.AdmissionP0Bound)
 	}
+	cfg.FactScope = FactScopeTree
+	if file.FactScope != nil {
+		if *file.FactScope != FactScopeTree && *file.FactScope != FactScopeSerial {
+			return Config{}, fmt.Errorf("fact_scope must be %s or %s (got %q)", FactScopeTree, FactScopeSerial, *file.FactScope)
+		}
+		cfg.FactScope = *file.FactScope
+	}
 
 	if file.WorkerWakesPerMinute != nil {
 		cfg.WorkerWakesPerMinute = *file.WorkerWakesPerMinute
@@ -1795,6 +1814,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
+	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}

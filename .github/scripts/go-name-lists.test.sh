@@ -624,12 +624,12 @@ out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/failed.log" STUB_QUERY="
 check "exits 1" "$(is "$status" 1)"
 check "names the query and Bazel's error" "$(contains "$out" "^go_name_lists.py: bazel query //... failed: ERROR: no such package")"
 
-echo "case: each telemetry container part reserves 1,500 MB on its public target"
+echo "case: each telemetry container part reserves 1,500 MB or more on its public target"
 telemetry_dir=packages/envoy/internal/dispatch/telemetry
 telemetry_pkg="//$telemetry_dir"
 mkdir -p "$root/$telemetry_dir"
 printf 'module example.com/envoy\n\ngo 1.21\n' > "$root/packages/envoy/go.mod"
-printf 'package telemetry\n\nimport "testing"\n\nfunc TestOneRecord(t *testing.T) {}\n\nfunc TestAnother(t *testing.T) {}\n' \
+printf 'package telemetry\n\nimport "testing"\n\nfunc TestOneRecord(t *testing.T) {}\n\nfunc TestAnother(t *testing.T) {}\n\nfunc TestNoLoss(t *testing.T) {}\n' \
   > "$root/$telemetry_dir/telemetry_test.go"
 telemetry_part() {
   local name=$1 tags=$2 run=$3 inner_tags=${4:-ci-inner,manual}
@@ -658,9 +658,10 @@ check "the error names the part with the smaller reservation" \
   "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
 extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
 $(telemetry_part telemetry_containers_1_test 'requires-docker,resources:memory:1500' '^(TestAnother)$$')
+$(telemetry_part telemetry_containers_no_loss_test 'requires-docker,resources:memory:3000' '^(TestNoLoss)$$')
 $(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
 run_check telemetry_reserved
-check "the control: all parts reserve 1,500 MB and the ordinary test needs no reservation" "$(is "$status" 0)"
+check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"
 check "the control says nothing" "$(is "$out" "")"
 extra=
 

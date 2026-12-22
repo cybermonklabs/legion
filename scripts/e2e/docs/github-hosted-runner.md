@@ -189,6 +189,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `MESSAGE_REFUSED_RIG_EVIDENCE_DIR`
 
+- `MISSED_TURN_END_EVIDENCE_DIR`
+
 - `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`
 
 - `OWNER_STEPS_CLIENT_EVIDENCE_DIR`
@@ -230,6 +232,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `ROLE_PROFILE_KIND_EVIDENCE_DIR`
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
+
+- `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR`
 
 - `SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`
 

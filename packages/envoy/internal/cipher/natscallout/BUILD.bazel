@@ -89,7 +89,7 @@ go_test(
         "operator_test.go",
         "operator_unknown_test.go",
         "ossv_find_test.go",
-        "parallel_rule_test.go",
+        "private_projects_test.go",
         "proof_frontier_test.go",
         "publishers_test.go",
         "queue_test.go",
@@ -104,6 +104,7 @@ go_test(
         "storm_process_test.go",
         "storm_test.go",
         "stream_owners_test.go",
+        "testmain_test.go",
         "tokens_test.go",
     ],
     # The storms that hold a hub to its real authorization timeout (_HUB_TIMEOUT) run in
@@ -115,10 +116,20 @@ go_test(
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
+        "//packages/envoy/internal/testnats/cmd/hubprocess:hubprocess_test_plain",  # keep
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":natscallout"],
+    # The restart storm's hub (stormHub, with its flags): the hubprocess Bazel built with no race
+    # detector, whatever this test's own build.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "hubprocess",
+        "binaries": [{
+            "flags": ["-race=false"],
+            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/hubprocess:hubprocess_test_plain)",
+        }],
+    })},  # keep
     race = "on",  # keep
     # Its hold and budget tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL);
     # storetest skips each when that variable is unset.
@@ -127,6 +138,7 @@ go_test(
     # its leg's `ci-leg: machine` line at 06:57:41Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1800"],  # keep
     deps = [
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -165,7 +177,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -207,7 +218,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -249,7 +259,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -291,7 +300,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -333,7 +341,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -375,7 +382,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -417,7 +423,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -459,7 +464,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -501,7 +505,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -543,7 +546,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -585,7 +587,6 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -688,6 +689,9 @@ go_test_part(
         ":go_list_go_srcs",
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
     ],
+    # Its data replaces natscallout_test's and leaves out the hub binary, which no go list test
+    # runs, so it gives up the env that names that binary too.
+    env = {},
     race = "off",
     services = [],
     tags = [],
