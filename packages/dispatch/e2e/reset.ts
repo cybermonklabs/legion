@@ -332,6 +332,13 @@ const tablesIfPresent = [
   // No foreign key ties these rows to events, whose IDs the reset reuses.
   // Older server builds have no typed history.
   ...eventHistoryTables,
+  // The merge-bot runner's event log and durable positions (migration 20261222054128): no
+  // foreign key reaches them, and an event or position a scenario left would be read by the next
+  // scenario's runner. Optional, since an older server schema has none of them.
+  "merge_bot_runner_event_failures",
+  "merge_bot_runner_events_parked",
+  "merge_bot_runner_events",
+  "merge_bot_runner_event_positions",
 ];
 
 // `tables`, `rowLocked` and `kept` also cover older server builds. A version in
