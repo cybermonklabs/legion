@@ -15,7 +15,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-exports_files(["chromium-runtime.lock.json"])
+exports_files([
+    "chromium-runtime.lock.json",
+    "firefox-runtime.lock.json",
+    "webkit-runtime.lock.json",
+])
 
 # Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls
 # once, for one query of every rule with each select() flattened. The wrappers' inner tests (tag

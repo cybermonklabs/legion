@@ -182,6 +182,7 @@ What the two processes share, and what each keeps to itself:
   A GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls.
   A query made with a person's user access token is held only by that user's scopes: its primary limit goes under `graphql:user:<id>` and its secondary limit under `user:<id>`.
   A limit met with a token that names no installation and no user is held under `graphql`, which holds every query but a user token's (`githubapp.Client.GraphQL`).
+  When a query with an installation token meets a secondary limit, Dispatch also records the limit under `graphql` and pauses every installation's GraphQL queries for the wait GitHub gave, as a precaution.
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
   The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
@@ -190,6 +191,12 @@ What the two processes share, and what each keeps to itself:
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
+
+- Dispatch processes share two PostgreSQL advisory locks per GitHub App installation, one for bulk GraphQL reads and one for targeted reads.
+  A query holds its lock for one request and any work to record the response's cooldown.
+  Each process can hold up to four installations' connections in each lane.
+  A query waits for a connection or lock for up to 20 seconds, or until its caller's earlier deadline.
+  A full lane logs the waiting installation and any tracked holders, and increments `envoy_dispatch_github_graphql_pool_waits_total` for that lane.
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
