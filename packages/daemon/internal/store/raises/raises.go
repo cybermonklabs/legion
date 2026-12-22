@@ -84,6 +84,11 @@ type Book struct {
 	// in another transaction (hold), which drops them; no reader is handed their ids meanwhile,
 	// since their rows never committed.
 	pending map[int64]pendingRaise
+	// observers is each function Observe registered, by the number it was registered under. It is
+	// a seam for tests that read what was raised: a raise's finish or drop takes its words out of
+	// the book, often before such a test reads it, and an observer is told each entry Put gives.
+	observers    map[uint64]func(Entry)
+	nextObserver uint64
 }
 
 // pendingRaise is a raise a transaction wrote and has not committed: the connection and the
@@ -160,14 +165,42 @@ func (b *Book) woken(issue, kind string) {
 	}
 }
 
-// Put holds e, replacing any entry of its id, and wakes its lane.
+// Put holds e, replacing any entry of its id, tells each observer (Observe), and wakes its lane.
 func (b *Book) Put(e Entry) {
 	b.mu.Lock()
 	held := e
 	b.entries[e.ID] = &held
 	delete(b.pending, e.ID)
+	observers := make([]func(Entry), 0, len(b.observers))
+	for _, observe := range b.observers {
+		observers = append(observers, observe)
+	}
 	b.mu.Unlock()
+	for _, observe := range observers {
+		told := e
+		told.Payload = slices.Clone(e.Payload)
+		observe(told)
+	}
 	b.woken(e.Issue, e.Kind)
+}
+
+// Observe has fn told a copy of each entry Put gives the book from now on, outside the book's
+// lock, until stop is called. It is a seam for tests that read what was raised, the words of a
+// raise that a finish or a drop took out of the book before the test read it among them.
+func (b *Book) Observe(fn func(Entry)) (stop func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.observers == nil {
+		b.observers = map[uint64]func(Entry){}
+	}
+	b.nextObserver++
+	key := b.nextObserver
+	b.observers[key] = fn
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.observers, key)
+	}
 }
 
 // hold keeps e pending for the transaction xact on conn until that transaction commits (Insert),
