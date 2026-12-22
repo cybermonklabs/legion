@@ -63,16 +63,16 @@ func RegisterWake(hub *pglisten.Hub) <-chan struct{} {
 
 // InstallFromStore reads and installs the schema for a command outside the server.
 func InstallFromStore(ctx context.Context, db Beginner) error {
-	return (&Installer{Store: db}).Install(ctx)
+	return Install(ctx, db, pmdoc.InstallOptions{})
 }
 
-// Install reads and installs the schema before the server starts serving.
-func (i *Installer) Install(ctx context.Context) error {
-	value, err := Read(ctx, i.Store)
+// Install reads and installs the schema under options before the server starts serving.
+func Install(ctx context.Context, db Beginner, options pmdoc.InstallOptions) error {
+	value, err := Read(ctx, db)
 	if err != nil {
 		return err
 	}
-	return i.Options.Install(value)
+	return options.Install(value)
 }
 
 // Run installs the store's schema at once, then each time the wake is signalled, until ctx ends.

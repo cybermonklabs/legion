@@ -104,12 +104,8 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		}
 		boot.ClosePullRequests = true
 	}
-	switch env.get("DISPATCH_CREATE_TASK_PULL_REQUEST") {
-	case "", "off":
-	case "on":
-		boot.CreateTaskPullRequest = true
-	default:
-		return bootConfig{}, errors.New("DISPATCH_CREATE_TASK_PULL_REQUEST must be off, on or unset")
+	if boot.CreateTaskPullRequest, err = strictOnOffSetting(env, "DISPATCH_CREATE_TASK_PULL_REQUEST"); err != nil {
+		return bootConfig{}, err
 	}
 	for _, setting := range []struct {
 		name   string
