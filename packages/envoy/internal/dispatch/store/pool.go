@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -64,9 +66,14 @@ type Pool struct {
 	// user serves under the shared pool's decorators (WithSameDecorators), under the pool's
 	// decorators, in the order they were given (NewPool). decorators is that list, and checkers
 	// each layer of conn that checks a context before a dial beside the pool (contextChecker).
-	conn       Conn
-	decorators []Decorator
-	checkers   []contextChecker
+	conn                  Conn
+	decorators            []Decorator
+	checkers              []contextChecker
+	githubGraphQLBulk     *pgxpool.Pool
+	githubGraphQLTargeted *pgxpool.Pool
+	githubGraphQLSlots    map[graphQLSlotKey]chan struct{}
+	githubGraphQLHolders  [2][githubGraphQLLanePoolSize]int64
+	githubGraphQLWaits    *metrics.Counter
 }
 
 // Conn is what a Pool sends its statements through and takes the shared pool's connections from:
@@ -225,7 +232,12 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 // slots, so raising a pool or the pod count is checked against it: read SHOW max_connections on
 // the instance before raising either. A new purpose pool, or a new permanent caller of the
 // listener pool (Hijack, Dedicated), goes into testlimits.ConnectionsPerProcess with it.
-const SharedPoolSize = 64
+const SharedPoolSize = 64 - 2*githubGraphQLLanePoolSize
+
+// Dispatch's github_rate_reading logs show three active installations of its GitHub App.
+// Each lane reserves a connection for each of those installations, plus one spare, from the
+// existing shared budget. Local waiters for the same installation use no connection.
+const githubGraphQLLanePoolSize = 4
 
 // healthProbeTimeout bounds the health probe's own wait, dial and query together, and owns the
 // argument for why the probe is bounded at all. Every prober treats silence as a dead process:
@@ -796,6 +808,131 @@ func (p *LeasePool) detachStoppedPasses() {
 // (WithSameDecorators), and returns once every connection in use has come back. A purpose pool's
 // owner closes it through its PurposePool (PurposePool.Close), never through a Pool that serves it.
 func (p *Pool) Close() { p.conn.Close() }
+
+// githubGraphQLPool supplies sessions for one lane. Cooldown queries use the shared pool.
+func (p *Pool) githubGraphQLPool(bulk bool) (*pgxpool.Pool, error) {
+	if bulk {
+		return p.separate(&p.githubGraphQLBulk, p.sizes.GitHubGraphQLBulk, "GitHub bulk GraphQL", "dispatch-github-graphql-bulk", nil)
+	}
+	return p.separate(&p.githubGraphQLTargeted, p.sizes.GitHubGraphQLTargeted, "GitHub targeted GraphQL", "dispatch-github-graphql-targeted", nil)
+}
+
+const (
+	graphQLTargetedLane = iota
+	graphQLBulkLane
+)
+
+var graphQLLaneNames = [...]string{"targeted", "bulk"}
+
+// RegisterGitHubGraphQLMetrics exposes observations of a full lane at connection acquisition.
+func (p *Pool) RegisterGitHubGraphQLMetrics(registry *metrics.Registry) {
+	waits := registry.NewCounter("envoy_dispatch_github_graphql_pool_waits_total",
+		"GraphQL requests that found all connections in their lane checked out before acquisition.")
+	for _, name := range graphQLLaneNames {
+		waits.Add(0, [2]string{"lane", name})
+	}
+	p.mu.Lock()
+	p.githubGraphQLWaits = waits
+	p.mu.Unlock()
+}
+
+func (p *Pool) noteGraphQLPoolWait(ctx context.Context, lane int, installation int64) {
+	p.mu.Lock()
+	holders, waits := p.githubGraphQLHolders[lane], p.githubGraphQLWaits
+	p.mu.Unlock()
+	name := graphQLLaneNames[lane]
+	if waits != nil {
+		waits.Inc([2]string{"lane", name})
+	}
+	active := slices.DeleteFunc(holders[:], func(id int64) bool { return id == 0 })
+	slog.WarnContext(ctx, "dispatch: GitHub GraphQL lane is full", "lane", name, "installation", installation, "holding_installations", active)
+}
+
+func (p *Pool) trackGraphQLConnection(lane int, installation int64) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// This request already acquired a connection. Each other holder clears its entry before
+	// returning its connection, so at least one entry is free.
+	index := slices.Index(p.githubGraphQLHolders[lane][:], 0)
+	p.githubGraphQLHolders[lane][index] = installation
+	return index
+}
+
+func (p *Pool) forgetGraphQLConnection(lane, index int) {
+	p.mu.Lock()
+	p.githubGraphQLHolders[lane][index] = 0
+	p.mu.Unlock()
+}
+
+type graphQLSlotKey struct {
+	installation int64
+	bulk         bool
+}
+
+// graphQLLocalSlot returns a process-local gate. All clients on the same store pool use it,
+// even if they have separate rate-limit stores. Only a known GitHub installation gets a gate.
+func (p *Pool) graphQLLocalSlot(key graphQLSlotKey) chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	slot := p.githubGraphQLSlots[key]
+	if slot == nil {
+		if p.githubGraphQLSlots == nil {
+			p.githubGraphQLSlots = make(map[graphQLSlotKey]chan struct{})
+		}
+		slot = make(chan struct{}, 1)
+		p.githubGraphQLSlots[key] = slot
+	}
+	return slot
+}
+
+const graphQLSlotSQLKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+
+// TakeGraphQLSlot takes a local gate before it acquires a session and takes the cross-process
+// advisory lock. A local waiter uses no session, so one installation cannot fill a lane's pool.
+// The caller defers release until it has processed its GitHub response.
+func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (release func(), err error) {
+	local := p.graphQLLocalSlot(graphQLSlotKey{installation, bulk})
+	select {
+	case local <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() {
+		if release == nil {
+			<-local
+		}
+	}()
+	pool, err := p.githubGraphQLPool(bulk)
+	if err != nil {
+		return nil, err
+	}
+	lane := graphQLTargetedLane
+	if bulk {
+		lane = graphQLBulkLane
+	}
+	if stats := pool.Stat(); stats.AcquiredConns() >= stats.MaxConns() {
+		p.noteGraphQLPoolWait(ctx, lane, installation)
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := p.trackGraphQLConnection(lane, installation)
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+		// Cancellation can race the server granting the lock. Do not reuse that session.
+		cleanup, cancel := duty.LeaseCall()
+		defer cancel()
+		p.forgetGraphQLConnection(lane, index)
+		return nil, errors.Join(err, conn.Hijack().Close(cleanup))
+	}
+	return func() {
+		defer func() { <-local }()
+		p.forgetGraphQLConnection(lane, index)
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Warn("dispatch: release the GitHub GraphQL slot", "installation", installation, "bulk", bulk, "error", err)
+		}
+	}, nil
+}
 
 // Config returns a copy of the pool's configuration.
 func (p *Pool) Config() *pgxpool.Config { return p.conn.Config() }

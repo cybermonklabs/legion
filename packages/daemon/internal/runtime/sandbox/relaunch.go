@@ -3240,7 +3240,7 @@ func (r *Runtime) mergePatch(ctx context.Context, s *sandbox, mode string, annot
 // patch: `add` replaces the pod template whole, where a merge patch would keep every key of the
 // previous template the new one leaves out.
 func (r *Runtime) patch(ctx context.Context, s *sandbox, ops ...jsonPatchOp) (*sandbox, error) {
-	body, err := json.Marshal(append([]jsonPatchOp{{Op: "test", Path: "/metadata/uid", Value: string(s.UID)}}, ops...))
+	body, err := sandboxPatchBody(s.UID, ops)
 	if err != nil {
 		return nil, err
 	}
@@ -3249,4 +3249,8 @@ func (r *Runtime) patch(ctx context.Context, s *sandbox, ops ...jsonPatchOp) (*s
 		return nil, err
 	}
 	return decodeSandbox(u)
+}
+
+func sandboxPatchBody(uid types.UID, ops []jsonPatchOp) ([]byte, error) {
+	return json.Marshal(append([]jsonPatchOp{{Op: "test", Path: "/metadata/uid", Value: string(uid)}}, ops...))
 }
