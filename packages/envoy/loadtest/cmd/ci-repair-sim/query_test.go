@@ -8,20 +8,26 @@ import (
 	"time"
 )
 
-// Both queries the run times are read from the source Dispatch runs, never copied here, so neither
-// can drift from the code under measurement.
+// The benchmark extracts SQL from the pinned Route D checkout and does not
+// read testdata. This test checks the parser against that revision's dueNeeds
+// declaration even when the candidate no longer has the old query.
 
 func cieventsFile(file string) string {
 	return filepath.Join("..", "..", "..", "internal", "dispatch", "cievents", file)
 }
 
 func TestTheStepsQueryIsReadFromDueNeeds(t *testing.T) {
-	query, err := stepQuery(cieventsFile("repair.go"))
+	query, err := stepQuery(filepath.Join("testdata", "route-d-6530bfbe-repair.go"))
 	if err != nil {
 		t.Fatalf("read the step's query: %v", err)
 	}
 	if !strings.HasPrefix(query, stepQueryPrefix) {
 		t.Errorf("the step's query begins %.60q, want the prefix pg_stat_statements is matched by, %q", query, stepQueryPrefix)
+	}
+	at := time.Unix(0, 0).UTC()
+	args := stepArgs(query, at, at)
+	if len(args) != 7 || args[6] != at.Add(-12*time.Hour) || !strings.Contains(query, "ci_receipt_uncovered") {
+		t.Errorf("the Route D query no longer carries its receipt arbitration and seventh cutoff bind: %v", args)
 	}
 }
 
