@@ -164,10 +164,8 @@
 #             instead: the bytes those targets run that no target declares (the contracts bundle
 #             prepare built, the generated API types and OpenAPI document, the leg's tools, the
 #             container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, and
-#             its PostgreSQL server), as main's dispatch-browser workflow declared them before each
-#             shard, built and run from the checkout's root, which it reads, so they enter the
-#             shards' keys; a failed run, or an output other than the two assignments, fails the
-#             leg by name. In a test-arm64 leg,
+#             its PostgreSQL server). A failed run or output other than the two assignments fails
+#             the leg by name. In a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
@@ -741,26 +739,6 @@ export_prepared() {
   done
 }
 
-# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser`
-# (the header's service step). The program reads the checkout from its working directory, which
-# `bazel run` would set to its runfiles, so the step builds it and runs it from the checkout's root.
-browser_identities() {
-  local root files program lines
-  bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
-    fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
-  root=$(bazel info --config=ci execution_root) || fail "reading the execution root for runtime-inputs failed"
-  files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
-    fail "reading the output of //tools/bazelci/cmd/runtime-inputs failed"
-  program=$root/$files
-  lines=$("$program" browser) ||
-    fail "runtime-inputs browser failed (its error is above), so the browser shards' runtime inputs are unknown"
-  local want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
-  [[ $lines =~ $want ]] ||
-    fail "runtime-inputs browser printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
-  sed 's/^/test:ci --test_env=/' <<<"$lines" > "$rc"
-  echo "ci-leg: $job leg $leg: the browser runtime inputs are this leg's service identities"
-}
-
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
   # test-browser's container, which every test of that job runs in (its image, and the options it
@@ -776,7 +754,9 @@ cmd_service() {
     settings=$(jq -cn --arg options "${BROWSER_CONTAINER_OPTIONS:-}" '{container: {options: $options}}')
   fi
   if [ "$job" = test-browser ] && [ "$playwright" = true ]; then
-    browser_identities
+    bash "$script_dir/dispatch-browser-runtime-inputs.sh" --bazelrc "$rc" ||
+      fail "the browser shards' runtime inputs are unknown (the error above names the cause)"
+    echo "ci-leg: $job leg $leg: the browser runtime inputs are this leg's service identities"
   else
     bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
       --images-json "$images" --settings-json "$settings" --bazelrc "$rc"

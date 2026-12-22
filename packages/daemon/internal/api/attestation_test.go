@@ -136,7 +136,7 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	for _, bad := range [][]string{nil, {"c"}, {"a", "a"}} {
 		req.FailedTasks, req.GrantID = bad, tester.grant(t)
 		answer := h.complete(req)
-		if answer.Code != http.StatusConflict || !(strings.Contains(answer.Body.String(), "FAILED_TASKS_REQUIRED") || strings.Contains(answer.Body.String(), "FAILED_TASK_INVALID")) {
+		if answer.Code != http.StatusConflict || (!strings.Contains(answer.Body.String(), "FAILED_TASKS_REQUIRED") && !strings.Contains(answer.Body.String(), "FAILED_TASK_INVALID")) {
 			t.Fatalf("failed inputs %v = %d %s", bad, answer.Code, answer.Body)
 		}
 		if keys := completionKeys(t, h, key); len(keys) != 0 {

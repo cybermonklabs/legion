@@ -157,6 +157,10 @@ The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
 
+[`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) and [`user_threads_dismissed_covering`](migrations/20261221120305_user_threads_dismissed_covering.up.sql) include the project, issue, and document columns so unread counts and dismissed pages can filter by access and owner without fetching table rows.
+Keep `user_threads_unread` and `user_threads_dismissed` during this release's roll for the previous build.
+Use [the narrow Inbox index retirement procedure](#retire-the-narrow-inbox-indexes) in a later release.
+
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
 Beyond what any build can fail on, a unique build checks the rows against its key: where two rows share a key, Postgres fails the build with a unique violation (SQLSTATE 23505, `could not create unique index` where the rows were there before the build), the runner's error adds the key from Postgres's detail, the migration's version is not recorded, and the boot fails.
@@ -268,7 +272,10 @@ Under a cut the decorator refuses each connection that the pool hands out and ea
 A purpose pool (below) goes through none of the shared pool's decorators: a statement sent through the document loads', the rooms' appends', the compaction's, the event horizon's or the health probe's pool, or through the lease pool, is sent as the caller wrote it, under a cut too.
 A user that serves its purpose pool under the shared pool's decorators wraps the opened pool in `NewPool` with `WithSameDecorators`, which composes the decorators of the pool that it names, in that pool's order: the events outbox and the display tree fill do.
 Under a context with no cut, the decorator passes each call on as the caller made it; a transaction that it opened under a cut binds each of its statements to that cut, whatever context the statement's call names.
-A table that a read at a cut reads with no shadow of its own is a base table that a shadow reads (such as `events`), in `asof.MachineryTables`, the state of Dispatch's own machinery read as it is now, or in `asof.CutReadTables`, read under a predicate of its own that holds the read to the cut, each with its reason, or a partition that `pg_partition_tree` gives for a table of either list, such as `text_trees`' `text_trees_v<N>` (`api.TestAPastTimeStatementReadsNoShadowedTableDirectly`).
+A table that a read at a cut reads with no shadow of its own is a base table that a shadow reads (such as `events`), is listed with its reason in `asof.MachineryTables` or `asof.CutReadTables`, or is a partition that `pg_partition_tree` gives for a table of either list, such as `text_trees`' `text_trees_v<N>` (`api.TestAPastTimeStatementReadsNoShadowedTableDirectly`).
+The machinery tables are read as they stand now.
+For a `CutReadTables` entry, content must be restricted to the cut.
+Access predicates use current grants so an earlier cut cannot restore access the caller has lost.
 
 **Twelve shadows read a typed history of their entity once its fill is done, and the payload derivation of the release before until then.**
 The shadows of `issues`, `issue_links`, `issue_external_links`, `issue_components`, `projects`, `asks`, `ask_followers`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts` each have two definitions, chosen for each entity by the process's gate (above).
@@ -687,6 +694,23 @@ create index concurrently embeddings_cosine on public.embeddings
 ```
 
 Run each statement on its own, such as one `psql -c` each: psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
+
+### Retire the narrow Inbox indexes
+
+1. Confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
+   Use the process-exit evidence above to confirm every build that needs a narrow index has stopped.
+   No controller template or rollback target may name one of those builds.
+2. In the retiring release, add `public.user_threads_unread` and `public.user_threads_dismissed` to `retiredIndexes` in [`retired_indexes.go`](retired_indexes.go).
+   Use each narrow index's catalog definition with `%I` in place of the index name, and its build clause from the migration that created it.
+   Leave those migrations unchanged.
+   Remove the narrow-index allowances from the Mark all read and filtered restore plan tests, and remove the narrow dismissed index from the restore test's index-drop control.
+   Update the covering indexes' [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) and [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback scripts so they no longer say the narrow indexes are available.
+3. Let the retiring release drop the narrow indexes in the background, not in a drop migration.
+   Check that both narrow indexes are absent and both covering indexes remain valid, ready and live.
+
+Before rolling back to a build that needs the narrow indexes, first replace all retiring processes with a build that keeps the covering indexes and does not retire the narrow ones.
+Rebuild the narrow indexes with `CREATE INDEX CONCURRENTLY` outside a transaction, using the definitions in [the unread migration](migrations/0095_user_threads.up.sql) and [the dismissed migration](migrations/20261105093503_user_threads_dismissed.up.sql).
+Start the earlier build, or drop a covering index, only after the catalog shows both narrow indexes valid, ready and live.
 
 ## Repacking search_items after a bm25 index build
 
