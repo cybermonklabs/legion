@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -37,11 +37,10 @@ import (
 // and the rig's routes are held to the give-up (heldToTheGiveUp), and a row that keeps a role's
 // message holds the delivery configuration's clock there too, so the keep's window
 // (roleKeepPublishWindow) and its read of the role's holder end when the bus answers them. So no
-// answer a row reads ends at a bound on the machine's clock but one: each 503 a row reads is the
-// bus's refusal before it sends, or a keep whose publish went out and no JetStream answered
-// (keepUnanswered), and the 504 the send's window's end (publishDeliveryWindow), on the wall clock.
-// The window is armed on the routes' clock, which the 504's row sets back to the real clock, where
-// it measures the window.
+// answer a row reads ends at a bound on the machine's clock: each 503 a row reads is the bus's
+// refusal before it sends, or a keep whose publish went out and no JetStream answered
+// (keepUnanswered), and the 504 the send's window's end (publishDeliveryWindow), on a held clock
+// that the 504's row moves past it.
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -696,7 +695,11 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 //
 // It pins what the listener already does, which the hub move accepts: a change that refused the
 // forward before it was sent, and answered the not-sent 503 that costs nothing, fails it at the
-// status.
+// status. The routes' clock, on which the send's window is armed, is a held one here
+// (heldToTheGiveUp) that the row moves, so the window ends after forwards whose answers the send
+// has read: on the wall clock a forward made near the window's end has only what is left of the
+// window for its flush, and a flush that a loaded machine holds past that end is unacknowledged,
+// the 503 maybe_stored.
 func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504AndCostsOne(t *testing.T) {
 	t.Parallel()
 	const (
@@ -707,30 +710,45 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	)
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
-	// The routes run on the real clock in this row, since the row measures the send's window
-	// (publishDeliveryWindow, armed on the routes' clock) there: its verdict reads the wall clock.
-	rig.deps.clock = clock.Real()
+	windowClock := heldToTheGiveUp(t)
+	rig.deps.clock = windowClock
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
-		return forward()
+	var answered atomic.Int64
+	rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+		wait, err := forward()
+		if err != nil {
+			answered.Add(1)
+			return nil, err
+		}
+		return func() (bus.StoredAck, error) {
+			ack, err := wait()
+			answered.Add(1)
+			return ack, err
+		}, nil
 	})
 	original := rig.narrow(t, agent)
 	baseline := rig.lastSeq(t)
 
-	// Step 1: the 504 once the window has ended, after at least one forward, and its one line,
+	// Step 1: while its window holds, the send forwards again, each forward answered that nothing
+	// took it, and it answers only once the whole window has ended: the 504, and its one line,
 	// which names the sender because the send cost it one.
-	started := time.Now()
-	answer := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
-	elapsed := time.Since(started)
-	answer.requireStatus(t, what, http.StatusGatewayTimeout)
-	if elapsed < publishDeliveryWindow {
-		t.Fatalf("%s: answered after %s, want the %s window to have ended first", what, elapsed, publishDeliveryWindow)
+	pending := rig.start(rig.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil))
+	awaitAnswered := func(what string, want int64) {
+		t.Helper()
+		testwait.Until(t, what, func() (int64, bool) {
+			pending.requireUnanswered(t, "its window ended")
+			n := answered.Load()
+			return n, n >= want
+		})
 	}
+	awaitAnswered("the send's first forward to be answered", 1)
+	windowClock.Advance(publishDeliveryWindow - time.Nanosecond)
+	awaitAnswered("two more forwards to be answered a nanosecond before the window's end", answered.Load()+2)
+	windowClock.Advance(time.Nanosecond)
+	answer := pending.answer(t)
+	answer.requireStatus(t, what, http.StatusGatewayTimeout)
 	if answer.Reason != string(sendDeliveryFailed) || answer.Holder != holder {
 		t.Fatalf("%s: body %s, want reason %s naming holder %s", what, answer.raw, sendDeliveryFailed, holder)
-	}
-	if *forwards == 0 {
-		t.Fatalf("%s: the send made no forward, so its 504 says nothing of a forward the stream did not store", what)
 	}
 	answer.requireOutcome(t, what, outcomeDeliveryFailed)
 	if answer.line["status"] != float64(http.StatusGatewayTimeout) {
