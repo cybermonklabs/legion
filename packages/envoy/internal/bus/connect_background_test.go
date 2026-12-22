@@ -219,9 +219,9 @@ func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testi
 // A configuration error still fails each constructor with WithConnectInBackground, before any
 // dial: a seed that is not one, a server that is not this machine's, a SOCKS5 setting that is not
 // an address. Only an unreachable or refusing server waits for the background.
+//
+//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
 func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T) {
-	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
-	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	local := []string{"nats://127.0.0.1:1"}
 	cases := []struct {
@@ -277,9 +277,9 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 // attempt. Before a connection has first connected, nats.go v1.55.0 reported no refusal, and
 // since v1.56.0 it hands each to ReconnectErrCB, which the bus logs at WARN among the failed
 // reconnect attempts; the client's own report is what logs the refusal at ERROR.
+//
+//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
 func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
-	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
-	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	_, allowed := testnats.User(t)
 	refused, _ := testnats.User(t)
