@@ -5,7 +5,7 @@ import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { precedes } from "../../__tests__/document-order";
-import { pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import {
   answerStoppedRolePicker,
@@ -13,8 +13,10 @@ import {
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
 import type { DecisionEntry } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { DISCARD_LABEL } from "../writes/write-words";
 import { fromEntry } from "./adapters";
 import {
   type CardChangeAct,
@@ -403,6 +405,63 @@ async function decisionPressHeld(kind: "keep" | "change") {
 test("Keep keeps the focus while the keep runs", () => decisionPressHeld("keep"));
 
 test("Send change keeps the focus while the change is sent", () => decisionPressHeld("change"));
+
+// A Change a reload kept stands on a line of its own, whose Discard drops it in the browser
+// and sends nothing, so its press takes the whole line away with it at once. The focus goes to
+// Change, which stays, never to the page's body. The card is drawn inside the page's main, as the
+// Decisions tab and the Dashboard draw it, the region the page's hand-off walks back over.
+test("a kept Change's Discard hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  function Card() {
+    const [kept, setKept] = useState(true);
+    return (
+      <DecisionCard
+        authorLine={false}
+        change={{
+          ...CHANGE,
+          kept: kept
+            ? {
+                alert: false,
+                body: "Use a queue.",
+                discard: () => {
+                  setKept(false);
+                  return true;
+                },
+                id: 1,
+                method: "POST",
+                refusal: new SendStoppedError(),
+                retry: () => {},
+              }
+            : undefined,
+        }}
+        decision={WHOLE}
+        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        keep={KEEP}
+        paths={PATHS}
+        renderText={renderText}
+      />
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <main>
+        <Card />
+      </main>
+    </MemoryRouter>
+  );
+  try {
+    const discard = view.getByRole("button", { name: DISCARD_LABEL });
+    const change = view.getByRole("button", { name: DECISION_ACT_WORDS.change });
+    act(() => discard.focus());
+    await user.keyboard("{Enter}");
+    expect(discard).not.toBeInTheDocument();
+    expect(focusedName(change, DECISION_ACT_WORDS.change)).toBe(DECISION_ACT_WORDS.change);
+  } finally {
+    stopFocusFixup();
+    view.unmount();
+  }
+});
 
 test("a write the reader stopped draws the words the tab drew on main", async () => {
   const user = userEvent.setup();

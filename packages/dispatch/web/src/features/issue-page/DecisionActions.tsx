@@ -115,12 +115,13 @@ function lineButtonOf(tones: (typeof TONES)[keyof typeof TONES]): string {
 
 /**
  * Moves the focus off `control` onto its decision's own row, where `control` holds it, before
- * the write it pressed takes `control` away: Keep goes once its Keep lands, and the Change form
- * once its change lands. Neither is disabled while its write is out (`heldPress`), but a focused
- * control that goes drops the focus to the document body, which loses a keyboard reader's place
- * on the page, and the tree then closes the body the focus held (`IssueTree.tsx`), taking Change
- * with it. On the row the focus has not left the tree, so the body stays open. The row is
- * `NodeRow`'s `data-node-row`, and the move takes no scroll: the reader is already looking at it.
+ * the press takes `control` away: Keep goes once its Keep lands, the Change form once its change
+ * lands, and a kept Change's Discard at once, with the line of the write it drops. Keep and the
+ * form are not disabled while their write is out (`heldPress`), but a focused control that goes
+ * drops the focus to the document body, which loses a keyboard reader's place on the page, and
+ * the tree then closes the body the focus held (`IssueTree.tsx`), taking Change with it. On the
+ * row the focus has not left the tree, so the body stays open. The row is `NodeRow`'s
+ * `data-node-row`, and the move takes no scroll: the reader is already looking at it.
  */
 function keepFocusOnRow(control: HTMLElement): void {
   if (!control.contains(document.activeElement)) return;
@@ -407,7 +408,10 @@ function DecisionControls({
           <button
             className={lineButton}
             disabled={pending}
-            onClick={kept.discard}
+            onClick={(event) => {
+              keepFocusOnRow(event.currentTarget);
+              kept.discard();
+            }}
             type="button"
             {...pageChrome}
           >

@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { focusedName } from "../../__tests__/held-press";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -49,6 +50,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
+import { DISCARD_LABEL } from "../writes/write-words";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
 import { NoTooltips } from "./NoTooltips";
@@ -531,6 +533,53 @@ test("nothing went out: a kept Change's Retry keeps the focus in the page once i
         ).toBe(true)
       );
       expect(posted, "the Retry sent the Change more than once").toHaveBeenCalledTimes(1);
+    } finally {
+      stopFocusFixup();
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+// A kept Change's Discard drops the write in the browser and sends nothing, and its press takes
+// the line away with it at once. The tree draws the controls inside the decision's row, which
+// stays: the focus goes to it, so it never drops to the page's body and the row's body stays open.
+test("unknown outcome: a kept Change's Discard hands the focus on at its press", async () => {
+  answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf();
+
+    // Page 2, after the reload: the line's Discard pressed with Enter.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <main>
+            <div data-node-row="" tabIndex={-1}>
+              <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+            </div>
+          </main>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      const user = userEvent.setup();
+      const row = second.container.querySelector<HTMLElement>("[data-node-row]");
+      if (row === null) throw new Error("the page drew no decision row");
+      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
+        .parentElement as HTMLElement;
+      const discard = within(line).getByRole("button", { name: DISCARD_LABEL });
+      act(() => discard.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(discard).not.toBeInTheDocument());
+      expect(focusedName(row, "the decision's row")).toBe("the decision's row");
     } finally {
       stopFocusFixup();
       second.unmount();
