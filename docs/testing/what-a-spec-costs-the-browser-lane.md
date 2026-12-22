@@ -26,6 +26,7 @@ A merged report by itself cannot distinguish execution from reuse.
 
 To rank stored rows for diagnosis, read the merged report from the last attempt of a successful nightly browser run.
 The `test-browser` job in `ci.yaml` does not upload that merged report.
+Choose only a run that contains `dispatch-browser-report-<attempt>` because a re-record-only run does not upload it.
 This prints every spec with a row that ran, the costliest first, with its rows, its share of the lane's row time and the projects that ran it, and fails on a report that holds none:
 
 ```bash
